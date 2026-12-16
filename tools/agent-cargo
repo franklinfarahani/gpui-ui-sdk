@@ -1,0 +1,52 @@
+#!/bin/sh
+# Run focused checks from the root of the main checkout or a linked Git worktree.
+set -eu
+focus_wrapper=
+case "${1-}" in
+    check|test) ;;
+    focus)
+        shift
+        if [ "$#" -eq 0 ]; then
+            echo "usage: tools/agent-cargo focus MODULE [MODULE ...]" >&2
+            exit 2
+        fi
+        for module do
+            case "$module" in
+                ''|*[!a-z0-9_]*) echo "Invalid module: $module" >&2; exit 2 ;;
+            esac
+            if ! grep -rqF --include='*.rs' "sdk_focus = \"$module\"" src; then
+                echo "No focused tests for module: $module" >&2
+                exit 2
+            fi
+        done
+        if [ -n "${RUSTC_WORKSPACE_WRAPPER-}${CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER-}" ]; then
+            echo "Focus needs its own workspace wrapper. Use test for a custom wrapper." >&2
+            exit 2
+        fi
+        export GPUI_SDK_TEST_MODULES="$*"
+        focus_wrapper="$PWD/tools/focus-rustc"
+        set -- test --locked --all-features --lib
+        ;;
+    test-once)
+        # Fresh, disposable worktrees don't need an incremental SDK cache.
+        shift
+        set -- test --config profile.test.package.gpui-ui-sdk.incremental=false "$@"
+        ;;
+    *) echo "usage: tools/agent-cargo {check|test|test-once|focus} ..." >&2; exit 2 ;;
+esac
+
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+if [ -f .git ] && [ "${common##*/}" = .git ] && [ -f "${common%/.git}/Cargo.toml" ]; then
+    # Share compiled dependencies, but keep the final target directory local.
+    # A shared build directory alone can run another checkout's older test binary.
+    if [ -n "${CARGO_TARGET_DIR-}${CARGO_BUILD_TARGET_DIR-}${CARGO_BUILD_BUILD_DIR-}${RUSTC_WORKSPACE_WRAPPER-}${CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER-}" ]; then
+        echo "Custom Cargo paths or wrapper set. Using your existing Cargo settings." >&2
+    else
+        export CARGO_BUILD_BUILD_DIR="${common%/.git}/target"
+        export RUSTC_WORKSPACE_WRAPPER="$PWD/tools/worktree-rustc"
+    fi
+fi
+if [ -n "$focus_wrapper" ]; then
+    export RUSTC_WORKSPACE_WRAPPER="$focus_wrapper"
+fi
+exec cargo "$@"

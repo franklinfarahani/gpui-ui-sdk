@@ -1,0 +1,8 @@
+#!/bin/sh
+# A distinct wrapper keeps focused artifacts separate from ordinary unit tests.
+# Only workspace crates receive these flags. Cargo still reuses dependencies.
+set -efu
+for module in ${GPUI_SDK_TEST_MODULES:?}; do
+    set -- "$@" --cfg "sdk_focus=\"$module\""
+done
+exec "$@" --cfg sdk_focus

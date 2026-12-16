@@ -1,0 +1,43 @@
+name: Parity difference
+description: Compare a native interaction or result with the pinned UI SDK.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Compare against the [pinned UI SDK](https://github.com/vercel-labs/ui/tree/21c25165af8272747d029c06a98a1269ea0db729).
+        Use invented data. Keep private information and security-sensitive details out of public issues.
+  - type: textarea
+    id: upstream
+    attributes:
+      label: Upstream behavior and source
+      description: Name the component or utility. Link a test, example or public contract where possible. Mention the revision if it differs from the pin.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Native environment
+      description: Include the gpui-ui-sdk version or commit, OS and desktop backend. Identify any relevant input device, simulated events or host callbacks.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Shared inputs and steps
+      description: Describe the starting state, options and actions needed to compare the two implementations.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected outcome from the UI SDK
+      description: Which observable result matters to the user or application?
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed outcome in GPUI
+      description: Explain what differs, what already matches and whether the host supplies part of the behavior.
+    validations:
+      required: true

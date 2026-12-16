@@ -1,0 +1,305 @@
+# UI SDK for GPUI
+
+`gpui-ui-sdk` is an independent Rust port of [Vercel's UI SDK](https://github.com/vercel-labs/ui)
+for [GPUI](https://github.com/zed-industries/gpui), the UI framework from Zed Industries.
+Use the built-in controls or draw your own with the same keyboard navigation,
+selection, focus and undo logic.
+
+**Developer preview.** The API can change. Pin your app to a commit you've tested.
+
+[Try the gallery](#run-the-desktop-example) · [Known differences](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/PORT.md#known-differences) · [Roadmap](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/ROADMAP.md) · [Contributing](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/CONTRIBUTING.md)
+
+![Native meeting scheduler with a host selector, meeting format, duration slider, reminder switch and calendar](https://raw.githubusercontent.com/franklinfarahani/gpui-ui-sdk/main/assets/gallery.png)
+
+I used AI coding agents to write and review most of the code and tests.
+The port doesn't yet match every UI SDK interaction. If a control behaves
+differently in your app, [report the steps to reproduce it](https://github.com/franklinfarahani/gpui-ui-sdk/issues/new/choose).
+
+## Run the desktop example
+
+The gallery is a meeting scheduler. It keeps your changes in memory.
+
+You'll need Rust 1.100 or later and a GPUI desktop backend. The repository
+pins Rust 1.100.1 through rustup. On Linux, use X11 or Wayland with a Vulkan
+driver. On Ubuntu 24.04, install the build dependencies and Mesa for software
+rendering.
+
+```sh
+sudo apt-get update
+sudo apt-get install build-essential pkg-config libfontconfig1-dev libfreetype-dev \
+  libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
+```
+
+Clone the repository and run the gallery.
+
+```sh
+git clone https://github.com/franklinfarahani/gpui-ui-sdk.git
+cd gpui-ui-sdk
+cargo run --locked --example gallery
+```
+
+1. Focus **Host** and type a name. Press Down to open the list. Use the arrow
+   keys to highlight a host, then Enter to choose or Escape to cancel.
+2. Press Tab to move to **Meeting format** and choose **Remote**. Pick a date
+   on the calendar and check the summary.
+3. Click **Apply team review preset**. The meeting switches to Ada Lovelace,
+   Hybrid and 60 minutes.
+4. Drag the duration slider to 90 minutes, then click **Undo preset**.
+   The previous host and format return. Your 90-minute edit stays.
+
+<details>
+<summary>Host selector with a disabled option</summary>
+
+![The open Host picker marks Grace Hopper as selected and shows Alan Turing as unavailable](https://raw.githubusercontent.com/franklinfarahani/gpui-ui-sdk/main/assets/gallery-select.png)
+
+</details>
+
+## Use it in your app
+
+If your app and this repository share a parent directory, add these dependencies
+to your app's `Cargo.toml`. Only the tool client example needs `serde_json`.
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { path = "../gpui-ui-sdk" }
+serde_json = "1"
+```
+
+For a Git dependency, replace `path` with
+`git = "https://github.com/franklinfarahani/gpui-ui-sdk.git"` and
+`rev = "<commit SHA>"` in the same table.
+
+Create the picker once in your view's constructor. Keep its entity between
+renders. This view subscribes to `SelectionChanged` so the name beside the
+picker updates when the user chooses a host.
+
+```rust
+use gpui::{Context, Entity, Window, div, prelude::*};
+use gpui_ui_sdk::{Select, SelectionChanged, navigation::Item};
+
+struct Assignment {
+    picker: Entity<Select>,
+}
+
+impl Assignment {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let items = ["Ada", "Grace", "Margaret"].map(Item::new);
+        let picker = cx.new(|cx| Select::new("Host", items.into(), None, window, cx));
+        cx.subscribe(&picker, |_, _, _: &SelectionChanged, cx| cx.notify()).detach();
+        Self { picker }
+    }
+}
+
+impl Render for Assignment {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let host = self.picker.read(cx).value().map(|item| item.label.clone());
+        div().child(self.picker.clone()).child(host.unwrap_or_else(|| "Unassigned".into()))
+    }
+}
+```
+
+Your app handles Tab and Shift+Tab when a control leaves them unhandled.
+The gallery calls `Window::focus_next` and `Window::focus_prev` for those keys.
+The crate installs no global keybindings.
+
+## Combine controls in a view
+
+### Forms and pickers
+
+Wrap each control in a `forms::Field` and register it with `forms::Form`.
+On submission, the form validates its fields and focuses the first invalid
+control. It preserves repeated field names. Reset restores the configured defaults.
+
+Call `bind_form` on a text editor to submit on Enter or the configured textarea
+shortcut. Keep the form's `Rc` alive while the editor needs it.
+
+- Use `PickerOption` with `Select::set_options` when labels can change or repeat.
+  Save option keys to restore choices across filtering and reordering.
+- Use `search::Combobox` to search by label and select by key. Attach
+  `search::AsyncOptions` to cancel stale requests. Call `set_create_action`
+  to let users add a missing choice. For free text, use `search::Autocomplete`.
+- Call `set_adaptive_popup` on either search control to show a sheet on narrow
+  touchscreens. The editor gets keyboard focus when the user taps it.
+- In a segmented date or time editor, cancel a proposed edit in `on_value_change`.
+  With `set_controlled_value`, your app decides when to display the new value.
+- On Linux, enable `desktop-portal` and call `ColorPicker::with_portal_eyedropper`
+  to sample a color on screen. Other hosts can supply an asynchronous picker
+  with `ColorPicker::with_eyedropper`.
+
+### Overlays and layout
+
+Mount `overlays::OverlayHost` at the window root. Open dialogs, drawers and
+popovers through that host so it can dismiss nested menus and restore focus.
+
+For a split view, `panes::Resizable::new_with_sizing` combines pixel limits with
+percentage defaults. Percentages refer to the space between splitters.
+Use `with_layout_filter` to reject a resize before the view changes.
+
+### Sliders and custom rendering
+
+For frequency or zoom, give `Slider` or `numeric::RangeSlider` a positive range
+and call `with_scale(controls::NumberScale::Log)`. Keyboard steps stay in value
+units. Use `Slider::with_direction` for right-to-left or bottom-to-top movement.
+On a custom track, `Number::scrub_to` with `NumberSnap` previews nearby targets.
+`Number::key_target_with_snap` lets the arrow keys reach the same targets.
+
+For a custom canvas, combine `kernel` controllers with the models.
+`layout::Viewport` converts coordinates and `manipulation` handles drag gestures.
+Pass bounds in the coordinate space each model expects. Use `CanvasView::set_lasso`
+for selection and `CanvasView::set_connection_ports` for connections.
+
+## In-process automation and undo
+
+Create one `agent::Agent` per window. It runs inside your app and opens no
+network listener. Register only the views you want to expose. The agent holds
+weak references, so your app must keep the views alive.
+
+This example registers the host picker and selects Ada. Use `act` when the
+control can apply the change immediately.
+
+```rust
+use gpui::{Context, Entity};
+use gpui_ui_sdk::{Select, agent::{Access, Agent, Failure, Step}};
+
+fn assign(host: &Entity<Select>, cx: &mut Context<Agent>) -> Result<Agent, Failure> {
+    let mut agent = Agent::new(64);
+    let target = agent.track(host, Access::Interactive, cx);
+    agent.act(&[Step {
+        target,
+        action: "setValue".into(),
+        args: vec!["Ada".into()],
+    }], cx)?;
+    Ok(agent)
+}
+```
+
+### Find a control and limit access
+
+Read `snapshot` or `query` for current values and available actions. Use
+`track_in_row` to distinguish controls with the same label. A snapshot can
+retain up to 50 previously visible public fields after they unmount. A control
+with the same kind, name and row can reclaim its reference when it remounts.
+Call `remove` to revoke the reference and forget the saved field.
+
+Choose interactive, read-only, secret or approval-required access per view.
+`track_password` reports redacted edits and allows no actions. Use
+`Agent::with_overlay_host` and `place_in_layer` to restrict actions to the
+active modal. Call `confirm_item` to require approval before an agent selects
+or removes a particular option.
+
+`Agent::place_behind` links a control to the tab or section that reveals it.
+For example, `Email > Deploy failures` names the section and control separately.
+A query leaves the section closed. A write can open it through the parent's
+setter. The result lists that change before the edit to the child.
+
+### Run a sequence of actions
+
+`agent::agent_tools()` returns schemas for `snapshot`, `query` and `act`.
+The following tool call selects Grace and checks the result. If a step fails,
+the agent stops and keeps the changes it already made.
+
+```rust
+use gpui::{App, Entity, Task, Window};
+use gpui_ui_sdk::agent::Agent;
+use serde_json::{Value, json};
+
+fn choose_host(agent: &Entity<Agent>, window: &Window, cx: &mut App) -> Task<Value> {
+    let input = json!({"steps": [
+        {"ref":"Host", "action":"setValue", "args":["Grace"]},
+        {"ref":"Host", "action":"expect", "args":["Grace"]}
+    ]});
+    agent.update(cx, |agent, cx| agent.call_in("act", &input, window, cx))
+}
+```
+
+Await the returned task. The agent runs steps in order. Dropping the task
+cancels the remaining steps. A control's owner has about one second to
+acknowledge a change. If a button or menu action takes more than 15 seconds,
+the agent reports it as pending. The action can still finish on its own.
+
+Use `call_in_with` to approve each write, including navigation steps. For
+asynchronous approval, `call_in_with_approval` gives your app the requested
+step and its current target. Cancellation or timeout frees the queue.
+
+### Observe changes and undo edits
+
+Subscribe to `agent::Live` for intermediate edits and `agent::Change` for
+committed ones. With `agent::observe`, choose `Observation::Live` for every
+slider update or `Observation::Committed` for the final value. Checkboxes
+and switches report requests before the owner updates the value.
+`Agent::subscribe` limits delivery to visible controls and disclosure changes.
+
+You can observe a Select's visibility and search query without adding entries
+to its selection history. To undo the agent's changes while keeping later
+user edits, call `undo_source(Source::Agent, cx)`. It reports any controls
+it couldn't restore.
+
+Use `seek` to move through history synchronously. Use `seek_in` when the
+owner must acknowledge a proposed value. For a controlled number, `seek`
+rejects the restore without sending a proposal.
+
+## Coverage and verification
+
+The [port inventory](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/PORT.md)
+maps 55 components, 41 behaviors and 13 utilities to Rust APIs. It also lists
+known differences. The [behavior ledger](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/tests/behavior.tsv)
+links Rust tests to individual scenarios in the [pinned UI SDK revision](https://github.com/vercel-labs/ui/tree/21c25165af8272747d029c06a98a1269ea0db729).
+A passing test can cover just one assertion in a longer scenario.
+
+The gallery ran on Linux under WSL2. Scripted keyboard and clipboard checks
+ran in isolated X11 sessions. I still need device tests for touch, camera
+capture, screen-reader announcements and native input methods.
+
+### Run the Rust checks
+
+```sh
+cargo test --locked --all-features --all-targets
+cargo test --locked --doc
+cargo clippy --locked --all-features --all-targets -- -D warnings
+cargo fmt --check
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
+cargo run --locked --example gallery -- --smoke-test
+cargo package --locked
+```
+
+The smoke test opens a native window and closes it on the second frame.
+To test your own views, enable `test-support` in your development dependencies.
+Use `testing::mount` to send input, record events and inspect the accessibility tree.
+
+### Compare the port with UI SDK
+
+The Rust tests use checked-in fixtures offline. To regenerate them, run the
+following commands in the [source repository](https://github.com/franklinfarahani/gpui-ui-sdk)
+with Python 3, Bun 1.4.5 and a local copy of UI SDK. Check the upstream commit
+against the pinned revision first. Use the unfiltered test log only after a
+successful run on the same source and tests.
+
+```sh
+UI=/path/to/vercel-labs-ui
+git -C "$UI" rev-parse HEAD
+mkdir -p target
+cargo test --locked --all-features --all-targets > target/tests.log
+python3 tools/check_catalog.py "$UI"
+bun tools/reference.ts "$UI" | diff - tests/reference.jsonl
+bun tools/date-lexicon.ts | diff - src/dates/lexicon.json
+bun tools/date-labels.ts | diff - src/dates/labels.json
+python3 tools/check_behavior.py "$UI" target/tests.log --unmapped > target/unmapped.tsv
+```
+
+The ledger checker verifies that each upstream declaration exists and that
+the linked Rust test passed. Only the reference fixtures compare the results
+of both implementations directly.
+
+## Credits and license
+
+Vercel and the [UI SDK contributors](https://github.com/vercel-labs/ui) designed
+the original behaviors and reference cases. Zed Industries and its contributors
+build [GPUI](https://gpui.rs/). Neither team maintains this port.
+Several keyboard, focus and paste tests draw on examples from Longbridge's
+[gpui-base](https://github.com/longbridge/gpui-kit/tree/9c586e3a6ee147841a75aed97a33dcc8f47a870f/crates/base).
+
+The [Apache License 2.0](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/LICENSE) covers this port.
+See [NOTICE](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/NOTICE)
+for source revisions, copyright notices and Unicode data attribution.

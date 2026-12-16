@@ -1,0 +1,648 @@
+use super::*;
+use std::{cell::RefCell, rc::Rc};
+
+fn pointer(x: f64, y: f64) -> Pointer {
+    Pointer::mouse(Point { x, y }, Modifiers::default())
+}
+
+fn rect(left: f64, top: f64, right: f64, bottom: f64) -> Rect {
+    Rect {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+fn part(key: &str, rect: Rect) -> PartBounds {
+    PartBounds {
+        key: key.into(),
+        rect,
+    }
+}
+
+fn key(stroke: &'static str) -> Keystroke {
+    Keystroke::parse(stroke).unwrap()
+}
+
+#[test]
+fn lasso_snapshots_eligible_boxes_and_commits_shift_selection_once() {
+    let parts = [
+        part("locked", rect(120.0, 120.0, 140.0, 140.0)),
+        part("hit", rect(140.0, 120.0, 160.0, 140.0)),
+        part("edge", rect(170.0, 120.0, 190.0, 140.0)),
+    ];
+    let surface = rect(100.0, 100.0, 400.0, 400.0);
+    let mut lasso = create_lasso(
+        vec!["selected".into()],
+        LassoOptions {
+            selectable: Some(Box::new(|item| item != "locked")),
+            ..Default::default()
+        },
+    );
+    let mut down = pointer(105.0, 105.0);
+    down.modifiers.shift = true;
+    assert!(lasso.pointer_down(down, surface, &parts));
+    lasso.pointer_move(pointer(107.0, 107.0));
+    assert!(lasso.draft().is_none());
+    lasso.pointer_move(pointer(170.0, 160.0));
+    assert_eq!(lasso.style(), Some(rect(5.0, 5.0, 70.0, 60.0)));
+    assert!(lasso.touches("hit"));
+    assert!(!lasso.touches("edge"));
+    assert_eq!(lasso.selection(), ["selected"]);
+    assert!(lasso.pointer_up(pointer(170.0, 160.0)));
+    assert_eq!(lasso.selection(), ["selected", "hit"]);
+    assert!(lasso.style().is_none());
+
+    lasso.pointer_down(down, surface, &parts);
+    lasso.pointer_move(pointer(130.0, 140.0));
+    assert!(lasso.key_down(&key("escape")));
+    assert!(!lasso.pointer_up(pointer(130.0, 140.0)));
+    assert_eq!(lasso.selection(), ["selected", "hit"]);
+}
+
+#[test]
+fn lasso_secondary_touch_cannot_replace_or_commit_the_primary_draft() {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let recorded = calls.clone();
+    let mut lasso = create_lasso(
+        Vec::new(),
+        LassoOptions {
+            set: Some(Box::new(move |selection, change| {
+                recorded.borrow_mut().push((selection, change.reason));
+                true
+            })),
+            ..Default::default()
+        },
+    );
+    let surface = rect(100., 100., 500., 500.);
+    let items = [
+        part("a", rect(120., 130., 150., 160.)),
+        part("d", rect(210., 180., 260., 220.)),
+    ];
+    let touch = |id, x, y| Pointer {
+        id,
+        kind: PointerKind::Touch,
+        primary: id == 1,
+        ..pointer(x, y)
+    };
+
+    assert!(lasso.pointer_down(touch(1, 105., 105.), surface, &items));
+    lasso.pointer_move(touch(1, 300., 215.));
+    assert_eq!(lasso.style(), Some(rect(5., 5., 200., 115.)));
+    assert!(lasso.touches("d"));
+    assert!(!lasso.pointer_down(touch(2, 450., 350.), surface, &items));
+    assert!(!lasso.pointer_up(touch(2, 450., 350.)));
+    assert!(calls.borrow().is_empty());
+    assert!(lasso.pointer_up(touch(1, 300., 215.)));
+    assert_eq!(lasso.selection(), ["a", "d"]);
+    assert!(lasso.style().is_none());
+    assert_eq!(
+        *calls.borrow(),
+        [(vec!["a".to_string(), "d".to_string()], LassoReason::Lasso)]
+    );
+}
+
+#[test]
+fn lasso_click_below_drag_threshold_preserves_selection() {
+    let mut lasso = create_lasso(
+        vec!["selected".into()],
+        LassoOptions {
+            set: Some(Box::new(|_, _| panic!("click must not update selection"))),
+            ..Default::default()
+        },
+    );
+    assert!(lasso.pointer_down(pointer(300., 300.), rect(0., 0., 500., 500.), &[]));
+    lasso.pointer_move(pointer(301., 301.));
+    assert!(lasso.draft().is_none());
+    assert!(!lasso.pointer_up(pointer(301., 301.)));
+    assert_eq!(lasso.selection(), ["selected"]);
+}
+
+#[test]
+fn movement_snaps_live_then_applies_grid_and_bounds_after_clearing_draft() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let draft_events = events.clone();
+    let change_events = events.clone();
+    let guide = SnapGuide {
+        from: Point::default(),
+        to: Point { x: 0.0, y: 20.0 },
+    };
+    let mut movement = create_move(
+        Positions::from([("a".into(), Point::default())]),
+        MoveOptions {
+            group: Some(Box::new(|_| vec!["a".into(), "disabled".into()])),
+            disabled: Some(Box::new(|key| key == "disabled")),
+            scale: Some(Box::new(|| 2.0)),
+            step: Some(Box::new(|| 10.0)),
+            bounds: Some(Box::new(|_| {
+                Some(MoveBounds {
+                    min: Point::default(),
+                    max: Point { x: 25.0, y: 30.0 },
+                })
+            })),
+            snap: Some(Box::new(move |offset, keys, event| {
+                assert_eq!(keys, ["a"]);
+                MoveSnap {
+                    offset: if event.modifiers.alt {
+                        offset
+                    } else {
+                        Point {
+                            x: 27.0,
+                            y: offset.y,
+                        }
+                    },
+                    guides: Some(vec![guide]),
+                }
+            })),
+            on_draft_change: Some(Box::new(move |draft, _| {
+                draft_events
+                    .borrow_mut()
+                    .push(draft.map_or("clear", |draft| {
+                        if draft.offset == Point::default() {
+                            "start"
+                        } else {
+                            "move"
+                        }
+                    }));
+            })),
+            set: Some(Box::new(move |_, _| {
+                change_events.borrow_mut().push("commit");
+                true
+            })),
+            ..Default::default()
+        },
+    );
+    movement.pointer_down(pointer(0.0, 0.0), "a");
+    movement.pointer_move(pointer(40.0, 22.0));
+    assert_eq!(movement.style("a"), Some(Point { x: 27.0, y: 11.0 }));
+    assert_eq!(movement.draft().unwrap().guides, Some(vec![guide]));
+    assert!(movement.pointer_up(pointer(40.0, 22.0)));
+    assert_eq!(movement.positions()["a"], Point { x: 25.0, y: 10.0 });
+    assert_eq!(*events.borrow(), ["start", "move", "clear", "commit"]);
+    assert!(movement.key_down(&key("alt-left"), "a"));
+    assert_eq!(movement.positions()["a"].x, 20.0);
+    assert!(movement.move_to("a", Point { x: 13.0, y: 7.0 }));
+    assert_eq!(movement.positions()["a"], Point { x: 13.0, y: 7.0 });
+}
+
+#[test]
+fn area_maps_rtl_and_bottom_up_axes_and_commits_last_change() {
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let recorded = commits.clone();
+    let mut area = create_area(
+        Point::default(),
+        AreaOptions {
+            x: Some(Box::new(|| AreaAxis {
+                step: 0.1,
+                label: Some("Saturation".into()),
+                ..AreaAxis::default()
+            })),
+            on_commit: Some(Box::new(move |at, change| {
+                recorded.borrow_mut().push((at, change.reason))
+            })),
+            ..Default::default()
+        },
+    );
+    let bounds = rect(0.0, 0.0, 200.0, 100.0);
+    assert!(area.pointer_down(pointer(50.0, 20.0), bounds, false));
+    assert_eq!(area.value(), Point { x: 0.3, y: 0.8 });
+    assert_eq!(area.thumb_attrs().text, "Saturation 30%, Y 80%");
+    assert_eq!(area.thumb_style().top, 0.2);
+    area.pointer_move(pointer(150.0, 50.0), bounds, true);
+    area.set_disabled(true);
+    assert_eq!(commits.borrow().len(), 1);
+    area.pointer_move(pointer(190.0, 90.0), bounds, true);
+    area.pointer_up(pointer(190.0, 90.0));
+    assert_eq!(area.value(), Point { x: 0.3, y: 0.5 });
+    assert_eq!(
+        *commits.borrow(),
+        [(Point { x: 0.3, y: 0.5 }, AreaReason::Drag)]
+    );
+    area.set_disabled(false);
+    assert!(area.key_down(&key("right"), true, false));
+    assert_eq!(area.value(), Point { x: 0.2, y: 0.5 });
+    assert!(area.key_down(&key("pageup"), false, false));
+    assert_eq!(area.value(), Point { x: 0.2, y: 0.6 });
+    area.pointer_down(pointer(80.0, 70.0), bounds, false);
+    area.pointer_move(pointer(120.0, 60.0), bounds, false);
+    assert_eq!(area.value(), Point { x: 0.6, y: 0.4 });
+    area.teardown();
+    assert_eq!(commits.borrow().len(), 3);
+    area.pointer_up(pointer(120.0, 60.0));
+    assert_eq!(commits.borrow().len(), 3);
+}
+
+#[test]
+fn preview_scrubs_through_options_and_keeps_only_on_release_or_confirmation() {
+    let parts = [
+        part("dark", rect(0.0, 0.0, 10.0, 10.0)),
+        part("blue", rect(10.0, 0.0, 20.0, 10.0)),
+    ];
+    let mut preview = create_preview(
+        Some("light".into()),
+        PreviewOptions {
+            disabled: Some(Box::new(|key| key == "off")),
+            ..Default::default()
+        },
+    );
+    preview.pointer_down(pointer(5.0, 5.0), "dark", &parts);
+    preview.pointer_move(pointer(15.0, 5.0));
+    assert_eq!(preview.current(), Some("blue"));
+    assert_eq!(preview.value(), Some("light"));
+    assert!(!preview.pointer_up(pointer(25.0, 5.0)));
+    assert_eq!(preview.current(), None);
+    assert!(!preview.show(Some("off"), Change::new(PreviewReason::Imperative, None)));
+    assert!(preview.show(
+        Some("dark"),
+        Change::new(PreviewReason::ListNavigation, None)
+    ));
+    assert!(preview.key_down(&key("enter"), "blue"));
+    assert_eq!(preview.value(), Some("dark"));
+    assert_eq!(preview.current(), None);
+    preview.pointer_down(pointer(5.0, 5.0), "dark", &parts);
+    assert!(preview.pointer_up(pointer(15.0, 5.0)));
+    assert_eq!(preview.value(), Some("blue"));
+}
+
+#[test]
+fn connect_uses_directional_navigation_and_radius_snapping() {
+    let ports = [
+        part("out", rect(95.0, 45.0, 105.0, 55.0)),
+        part("east.in", rect(295.0, 45.0, 305.0, 55.0)),
+        part("south.in", rect(95.0, 195.0, 105.0, 205.0)),
+    ];
+    let connections = Rc::new(RefCell::new(Vec::new()));
+    let recorded = connections.clone();
+    let mut connect = create_connect(ConnectOptions {
+        can_connect: Some(Box::new(|_, to| to.ends_with(".in"))),
+        connect: Some(Box::new(move |from, to, change| {
+            recorded
+                .borrow_mut()
+                .push((from.to_string(), to.to_string(), change.reason));
+            true
+        })),
+        point: Some(Box::new(|point| Point {
+            x: point.x / 2.0,
+            y: point.y / 2.0,
+        })),
+        ..Default::default()
+    });
+    assert!(connect.start("out", &ports));
+    assert_eq!(connect.role("out"), Some(ConnectRole::Source));
+    assert_eq!(connect.role("east.in"), Some(ConnectRole::Candidate));
+    assert!(connect.key_down(&key("down"), &ports));
+    assert!(connect.key_down(&key("left"), &ports));
+    assert_eq!(connect.role("south.in"), Some(ConnectRole::Target));
+    assert_eq!(connect.draft().unwrap().point, Point { x: 50.0, y: 100.0 });
+    assert!(connect.key_down(&key("right"), &ports));
+    assert!(connect.key_down(&key("enter"), &ports));
+    assert!(!connect.active());
+
+    connect.pointer_down(pointer(100.0, 50.0), "out", &ports);
+    connect.pointer_move(pointer(272.0, 50.0));
+    assert_eq!(connect.role("east.in"), Some(ConnectRole::Target));
+    assert!(connect.pointer_up(pointer(272.0, 50.0)));
+    assert_eq!(
+        *connections.borrow(),
+        [
+            (
+                "out".to_string(),
+                "east.in".to_string(),
+                ConnectReason::ConnectKey
+            ),
+            (
+                "out".to_string(),
+                "east.in".to_string(),
+                ConnectReason::Drag
+            ),
+        ]
+    );
+}
+
+#[test]
+fn connect_escape_clears_roles_without_committing() {
+    let ports = [
+        part("out", rect(0., 0., 10., 10.)),
+        part("in", rect(30., 0., 40., 10.)),
+    ];
+    let mut connect = create_connect(ConnectOptions {
+        connect: Some(Box::new(|_, _, _| panic!("Escape must not connect"))),
+        ..Default::default()
+    });
+    assert!(connect.start("out", &ports));
+    assert_eq!(connect.role("out"), Some(ConnectRole::Source));
+    assert_eq!(connect.role("in"), Some(ConnectRole::Candidate));
+    assert!(connect.key_down(&key("escape"), &ports));
+    assert!(connect.draft().is_none());
+    assert_eq!(connect.role("out"), None);
+}
+
+#[test]
+fn connect_keyboard_requires_an_eligible_target() {
+    let ports = [
+        part("out", rect(0., 0., 10., 10.)),
+        part("in", rect(30., 0., 40., 10.)),
+    ];
+    let mut connect = create_connect(ConnectOptions {
+        can_connect: Some(Box::new(|_, _| false)),
+        ..Default::default()
+    });
+    assert!(!connect.start("out", &ports));
+    assert!(connect.draft().is_none());
+}
+
+#[test]
+fn movement_alt_arrows_use_fractional_grid() {
+    let mut movement = create_move(
+        Positions::from([("a".into(), Point { x: 4.5, y: 0.0 })]),
+        MoveOptions {
+            step: Some(Box::new(|| 0.5)),
+            ..Default::default()
+        },
+    );
+    for stroke in ["alt-right", "alt-right", "alt-down"] {
+        assert!(movement.key_down(&key(stroke), "a"));
+    }
+    assert_eq!(movement.positions()["a"], Point { x: 5.5, y: 0.5 });
+}
+
+#[test]
+fn movement_snap_guides_and_pointer_modifiers_reach_the_drop() {
+    let guide = SnapGuide {
+        from: Point { x: 100.0, y: 0.0 },
+        to: Point { x: 100.0, y: 50.0 },
+    };
+    for alt in [false, true] {
+        let mut movement = create_move(
+            Positions::from([("a".into(), Point::default())]),
+            MoveOptions {
+                snap: Some(Box::new(move |mut offset, _, event| {
+                    let guides = if !event.modifiers.alt && (offset.x - 100.0).abs() < 8.0 {
+                        offset.x = 100.0;
+                        Some(vec![guide])
+                    } else {
+                        None
+                    };
+                    MoveSnap { offset, guides }
+                })),
+                ..Default::default()
+            },
+        );
+        let release = pointer(95.0, if alt { 0.0 } else { 20.0 });
+        let mut sample = release;
+        sample.modifiers.alt = alt;
+        assert!(movement.pointer_down(pointer(0.0, 0.0), "a"));
+        movement.pointer_move(sample);
+        let expected = Point {
+            x: if alt { 95.0 } else { 100.0 },
+            y: release.position.y,
+        };
+        assert_eq!(movement.draft().unwrap().keys, ["a"]);
+        assert_eq!(movement.draft().unwrap().offset, expected);
+        assert_eq!(
+            movement.draft().unwrap().guides,
+            (!alt).then(|| vec![guide])
+        );
+        assert!(movement.pointer_up(release));
+        assert_eq!(movement.positions()["a"], expected);
+    }
+}
+
+#[test]
+fn movement_escape_clears_draft_without_committing() {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let seen = events.clone();
+    let mut movement = create_move(
+        Positions::from([("a".into(), Point::default())]),
+        MoveOptions {
+            on_draft_change: Some(Box::new(move |draft, _| {
+                seen.borrow_mut().push(draft.map(|draft| draft.offset));
+            })),
+            ..Default::default()
+        },
+    );
+    assert!(movement.pointer_down(pointer(0.0, 0.0), "a"));
+    movement.pointer_move(pointer(40.0, 0.0));
+    assert!(movement.key_down(&key("escape"), "a"));
+    assert!(movement.draft().is_none());
+    assert_eq!(
+        events.borrow().as_slice(),
+        [
+            Some(Point::default()),
+            Some(Point { x: 40.0, y: 0.0 }),
+            None,
+        ]
+    );
+    assert!(!movement.pointer_up(pointer(40.0, 0.0)));
+    assert_eq!(movement.positions()["a"], Point::default());
+}
+
+#[test]
+fn preview_escape_clears_and_ignores_chosen_or_disabled_options() {
+    let mut preview = create_preview(
+        Some("light".into()),
+        PreviewOptions {
+            disabled: Some(Box::new(|key| key == "off")),
+            ..Default::default()
+        },
+    );
+    let details = Change::new(PreviewReason::Imperative, None);
+    assert!(preview.show(Some("dark"), details));
+    assert!(preview.key_down(&key("escape"), "dark"));
+    assert_eq!(preview.current(), None);
+    assert_eq!(preview.value(), Some("light"));
+    assert!(!preview.show(Some("light"), details));
+    assert!(!preview.show(Some("off"), details));
+}
+
+#[test]
+fn area_keyboard_moves_each_axis_on_its_decimal_grid() {
+    let axis = || AreaAxis {
+        step: 0.1,
+        ..Default::default()
+    };
+    let mut area = create_area(
+        Point { x: 0.5, y: 0.5 },
+        AreaOptions {
+            x: Some(Box::new(axis)),
+            y: Some(Box::new(axis)),
+            ..Default::default()
+        },
+    );
+    for stroke in ["right", "up", "up"] {
+        assert!(area.key_down(&key(stroke), false, false));
+    }
+    assert_eq!(area.value(), Point { x: 0.6, y: 0.7 });
+    assert!(area.key_down(&key("shift-down"), false, false));
+    assert_eq!(area.value().y, 0.0);
+    assert!(area.key_down(&key("end"), false, false));
+    assert_eq!(area.value().x, 1.0);
+}
+
+#[test]
+fn area_delivers_track_drag_and_keyboard_reasons_to_change_and_commit() {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let change_events = changes.clone();
+    let commit_events = commits.clone();
+    let mut area = create_area(
+        Point { x: 0.5, y: 0.5 },
+        AreaOptions {
+            x: Some(Box::new(|| AreaAxis {
+                step: 0.1,
+                label: Some("Saturation".into()),
+                ..Default::default()
+            })),
+            y: Some(Box::new(|| AreaAxis {
+                step: 0.1,
+                label: Some("Brightness".into()),
+                ..Default::default()
+            })),
+            set: Some(Box::new(move |_, details| {
+                change_events.borrow_mut().push(details.reason);
+                true
+            })),
+            on_commit: Some(Box::new(move |_, details| {
+                commit_events.borrow_mut().push(details.reason);
+            })),
+            ..Default::default()
+        },
+    );
+    let surface = rect(0.0, 0.0, 200.0, 100.0);
+    let press = pointer(50.0, 20.0);
+    let end = pointer(150.0, 80.0);
+    assert!(area.pointer_down(press, surface, false));
+    assert_eq!(area.value(), Point { x: 0.3, y: 0.8 });
+    assert_eq!(area.thumb_attrs().role, gpui::accesskit::Role::Slider);
+    assert_eq!(area.thumb_attrs().text, "Saturation 30%, Brightness 80%");
+    assert_eq!(area.thumb_style().top, 0.2);
+    area.pointer_up(press);
+    assert!(area.pointer_down(press, surface, false));
+    area.pointer_move(end, surface, false);
+    area.pointer_up(end);
+    assert!(area.key_down(&key("right"), false, false));
+    let expected = [
+        AreaReason::TrackPress,
+        AreaReason::Drag,
+        AreaReason::StepKey,
+    ];
+    assert_eq!(*changes.borrow(), expected);
+    assert_eq!(*commits.borrow(), expected);
+}
+
+#[test]
+fn preview_escape_during_scrub_reports_the_key_and_ignores_release() {
+    let mut preview = create_preview(
+        Some("light".into()),
+        PreviewOptions {
+            set: Some(Box::new(|preview, details| {
+                if preview.is_none() {
+                    assert_eq!(details.reason, PreviewReason::FocusOut);
+                    assert!(
+                        matches!(details.event, Some(Input::Key(event)) if event.key == "escape")
+                    );
+                }
+                true
+            })),
+            ..Default::default()
+        },
+    );
+    let dark = part("dark", rect(0.0, 0.0, 50.0, 50.0));
+    let within_dark = pointer(25.0, 25.0);
+    assert!(preview.pointer_down(within_dark, "dark", &[dark]));
+    assert_eq!(preview.current(), Some("dark"));
+    assert!(preview.key_down(&key("escape"), "dark"));
+    assert!(!preview.dragging());
+    assert_eq!(preview.current(), None);
+    assert!(!preview.pointer_up(within_dark));
+    assert_eq!(preview.value(), Some("light"));
+}
+
+#[test]
+fn movement_group_imperative_and_keyboard_changes_report_once_per_input() {
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let recorded = reasons.clone();
+    let mut movement = create_move(
+        Positions::from([
+            ("a".into(), Point::default()),
+            ("b".into(), Point { x: 200.0, y: 0.0 }),
+            ("c".into(), Point { x: 20.0, y: 150.0 }),
+        ]),
+        MoveOptions {
+            step: Some(Box::new(|| 10.0)),
+            large_step: Some(Box::new(|| 50.0)),
+            set: Some(Box::new(move |_, details| {
+                recorded.borrow_mut().push(details.reason);
+                true
+            })),
+            ..Default::default()
+        },
+    );
+    assert!(movement.key_down(&key("alt-right"), "a"));
+    assert_eq!(movement.positions()["a"], Point { x: 10.0, y: 0.0 });
+    assert!(movement.key_down(&key("alt-shift-down"), "a"));
+    assert_eq!(movement.positions()["a"], Point { x: 10.0, y: 50.0 });
+    assert_eq!(
+        *reasons.borrow(),
+        [MoveReason::MoveKey, MoveReason::MoveKey]
+    );
+    movement.sync_positions(Positions::from([
+        ("a".into(), Point::default()),
+        ("b".into(), Point { x: 200.0, y: 0.0 }),
+        ("c".into(), Point { x: 20.0, y: 150.0 }),
+    ]));
+    assert!(movement.move_by(&["a".into(), "c".into()], Point { x: 5.0, y: -5.0 }));
+    assert_eq!(movement.positions()["a"], Point { x: 5.0, y: -5.0 });
+    assert_eq!(movement.positions()["b"], Point { x: 200.0, y: 0.0 });
+    assert_eq!(movement.positions()["c"], Point { x: 25.0, y: 145.0 });
+    assert_eq!(reasons.borrow().last(), Some(&MoveReason::Imperative));
+}
+
+#[test]
+fn movement_uses_the_first_touch_before_and_after_the_drag_threshold() {
+    for second_after_threshold in [false, true] {
+        let reasons = Rc::new(RefCell::new(Vec::new()));
+        let recorded = reasons.clone();
+        let mut movement = create_move(
+            Positions::from([
+                ("a".into(), Point::default()),
+                ("b".into(), Point { x: 200.0, y: 0.0 }),
+            ]),
+            MoveOptions {
+                step: Some(Box::new(|| 10.0)),
+                set: Some(Box::new(move |_, details| {
+                    recorded.borrow_mut().push(details.reason);
+                    true
+                })),
+                ..Default::default()
+            },
+        );
+        let touch = |id, x, y| Pointer {
+            kind: PointerKind::Touch,
+            id,
+            primary: id == 1,
+            ..pointer(x, y)
+        };
+        assert!(movement.pointer_down(touch(1, 10.0, 10.0), "a"));
+        if second_after_threshold {
+            movement.pointer_move(touch(1, 14.0, 16.0));
+            assert_eq!(movement.style("a"), Some(Point { x: 4.0, y: 6.0 }));
+            assert_eq!(movement.style("b"), None);
+            movement.pointer_move(touch(1, 40.0, 10.0));
+        }
+        assert!(!movement.pointer_down(touch(2, 210.0, 10.0), "b"));
+        assert!(!movement.pointer_up(touch(2, 210.0, 10.0)));
+        assert!(reasons.borrow().is_empty());
+
+        movement.pointer_move(touch(1, 40.0, 10.0));
+        assert_eq!(movement.draft().unwrap().keys, ["a"]);
+        assert_eq!(movement.style("a"), Some(Point { x: 30.0, y: 0.0 }));
+        assert_eq!(movement.style("b"), None);
+        movement.pointer_move(touch(1, 60.0, 30.0));
+        assert!(movement.pointer_up(touch(1, 60.0, 30.0)));
+        assert_eq!(movement.positions()["a"], Point { x: 50.0, y: 20.0 });
+        assert!(movement.draft().is_none());
+        assert_eq!(*reasons.borrow(), [MoveReason::Drag]);
+    }
+}

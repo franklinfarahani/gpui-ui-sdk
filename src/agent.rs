@@ -1,0 +1,1443 @@
+//! Opt-in, in-process component access. Keep one agent per window and register
+//! only controls the host intends to expose. The JSON tools retain the last 50
+//! previously visible public fields after their views are dropped.
+
+mod observe;
+pub use observe::{Observation, RequestedChange, observe};
+mod retired;
+mod targets;
+mod tools;
+pub use tools::agent_tools;
+
+use crate::overlays::{LayerId, OverlayHost};
+use gpui::{App, Context, Entity, EventEmitter, Subscription};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// Input accepted by the native action dispatcher.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    /// Stable ref, exact label, qualified label or unique component kind.
+    #[serde(rename = "ref")]
+    pub target: String,
+    /// An advertised action or `expect`.
+    pub action: String,
+    /// Positional arguments.
+    #[serde(default)]
+    pub args: Vec<Value>,
+}
+
+/// Exposure policy set by the application.
+#[derive(Default, Clone, Debug, Eq, PartialEq)]
+pub enum Access {
+    /// Allow only the actions the component currently advertises.
+    #[default]
+    Interactive,
+    /// Expose state only.
+    ReadOnly,
+    /// Omit all values, choices and actions.
+    Secret,
+    /// Require a host decision before each write.
+    Confirm(String),
+}
+
+/// A component's current public state.
+#[derive(Default, Clone, Debug, PartialEq, Serialize)]
+pub struct State {
+    /// Committed value, or current value during a drag.
+    pub value: Value,
+    /// Additional properties such as bounds and open state.
+    #[serde(flatten)]
+    pub properties: BTreeMap<String, Value>,
+    /// Available item labels in display order.
+    pub items: Vec<String>,
+    /// Actual keys paired with their labels for expectation checks. Empty for
+    /// controls whose numeric values are zero-based option indices.
+    #[serde(skip)]
+    pub choice_labels: Option<Vec<(Value, String)>>,
+    /// Accepted action names.
+    pub actions: Vec<&'static str>,
+    /// Coalesce live changes until this flag clears.
+    #[serde(skip)]
+    pub editing: bool,
+}
+
+fn mixed(value: &Value) -> bool {
+    matches!(value.as_str(), Some("mixed" | "indeterminate"))
+}
+
+impl State {
+    fn action_applied(&self, request: &Step, before: &Value) -> Option<bool> {
+        let action = request.action.as_str();
+        let enabled = |key: &Value| {
+            !self
+                .properties
+                .get("disabledItems")
+                .and_then(Value::as_array)
+                .is_some_and(|items| items.contains(key))
+        };
+        if action == "selectAll" && request.args.is_empty() {
+            let current = self.value.as_array()?;
+            return Some(self.items.iter().enumerate().all(|(i, _)| {
+                let key = self.choice_key(i);
+                !enabled(&key) || current.contains(&key)
+            }));
+        }
+        if matches!(action, "openAll" | "closeAll") && request.args.is_empty() {
+            let current = self.value.as_array()?;
+            let previous = before.as_array()?;
+            return Some(self.choice_labels.as_ref()?.iter().all(|(key, _)| {
+                current.contains(key)
+                    == if enabled(key) {
+                        action == "openAll"
+                    } else {
+                        previous.contains(key)
+                    }
+            }));
+        }
+        if let [argument] = request.args.as_slice()
+            && matches!(action, "open" | "close" | "toggle")
+            && let (Some(previous), Some(current)) = (before.as_array(), self.value.as_array())
+            && let Some(labels) = self.choice_labels.as_ref()
+        {
+            let key = if let Some(index) = argument.as_u64() {
+                &labels.get(usize::try_from(index).ok()?)?.0
+            } else if labels.iter().any(|(key, _)| key == argument) {
+                argument
+            } else {
+                let name = crate::fold(argument.as_str()?);
+                let mut candidates = labels
+                    .iter()
+                    .filter(|(key, label)| enabled(key) && crate::fold(label) == name);
+                let first = candidates.next()?;
+                if candidates.next().is_some() {
+                    return None;
+                }
+                &first.0
+            };
+            let expected = action == "open" || (action == "toggle" && !previous.contains(key));
+            return Some(current.contains(key) == expected);
+        }
+        match action {
+            "open" | "close" => self
+                .properties
+                .get("open")?
+                .as_bool()
+                .map(|value| value == (action == "open")),
+            "clear" => Some(self.is_empty()),
+            "toggle" => {
+                let expected = if mixed(before) {
+                    true
+                } else {
+                    !before.as_bool()?
+                };
+                Some(self.value.as_bool() == Some(expected))
+            }
+            _ => None,
+        }
+    }
+
+    fn setter(&self) -> Option<(&'static str, &'static str)> {
+        [
+            ("setValue", "value"),
+            ("setChecked", "checked"),
+            ("setPressed", "pressed"),
+            ("setOpen", "open"),
+            ("setPage", "page"),
+        ]
+        .into_iter()
+        .find(|(action, field)| {
+            self.actions.contains(action)
+                && (*field == "value" || self.properties.get(*field) == Some(&self.value))
+        })
+    }
+
+    fn field(&self) -> &'static str {
+        self.setter()
+            .map(|(_, key)| key)
+            .or_else(|| {
+                ["checked", "pressed", "page", "open", "layout"]
+                    .into_iter()
+                    .find(|key| self.properties.get(*key) == Some(&self.value))
+            })
+            .unwrap_or("value")
+    }
+
+    fn is_empty(&self) -> bool {
+        match &self.value {
+            Value::Null => true,
+            Value::String(text) => text.is_empty(),
+            Value::Array(items) => items.is_empty(),
+            _ => false,
+        }
+    }
+
+    fn accepts(&self, expected: &Value) -> bool {
+        let matches = |actual: &Value, expected: &Value| {
+            if actual == expected
+                || (self.properties.contains_key("checked") && mixed(actual) && mixed(expected))
+            {
+                return true;
+            }
+            if let Some(labels) = &self.choice_labels
+                && let Some(label) = expected.as_str()
+            {
+                if labels.iter().any(|(key, _)| key == expected) {
+                    return false;
+                }
+                let mut choices = labels
+                    .iter()
+                    .filter(|(_, text)| crate::fold(text) == crate::fold(label));
+                return choices.next().is_some_and(|(key, _)| key == actual)
+                    && choices.next().is_none();
+            }
+            if let Some(i) = actual.as_u64().and_then(|i| usize::try_from(i).ok())
+                && let Some(label) = expected.as_str()
+            {
+                return self
+                    .items
+                    .get(i)
+                    .is_some_and(|s| crate::fold(s) == crate::fold(label));
+            }
+            matches!((actual.as_f64(),expected.as_f64()),(Some(a),Some(b)) if a==b && a.abs()<9_007_199_254_740_992.)
+        };
+        match (&self.value, expected) {
+            (Value::Array(a), Value::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(v, e)| matches(v, e))
+            }
+            (a, b) => matches(a, b),
+        }
+    }
+    /// A value controlled through `setValue`.
+    pub fn writable(value: impl Into<Value>) -> Self {
+        Self {
+            value: value.into(),
+            actions: vec!["setValue"],
+            ..Self::default()
+        }
+    }
+}
+
+/// One live view in registration order.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Component {
+    /// Stable within the registry, including public remounts with the same identity.
+    #[serde(rename = "ref")]
+    pub id: String,
+    /// Component kind.
+    pub component: String,
+    /// Accessible name.
+    pub label: String,
+    /// Host-supplied group or path.
+    pub section: String,
+    /// Omitted from normal snapshots when in a collapsed section.
+    #[serde(rename = "offPage")]
+    pub off_page: bool,
+    /// Explanation shown when the host requires confirmation.
+    pub confirm: Option<String>,
+    /// State after applying access restrictions.
+    #[serde(flatten)]
+    pub state: State,
+    /// Number of additional matching choices.
+    pub more: usize,
+}
+
+/// Filter and page a snapshot.
+#[derive(Default, Debug, Deserialize)]
+#[serde(default)]
+pub struct Query {
+    /// Search visible labels and choices, ignoring case and accents.
+    pub text: String,
+    /// Restrict to one control.
+    pub within: Option<String>,
+    /// Restrict to one component type.
+    pub kind: Option<String>,
+    /// Include controls in inactive sections.
+    pub closed: bool,
+    /// Offset within each matching list.
+    pub from: usize,
+}
+
+/// A failed step. Earlier successful steps remain committed.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Failure {
+    /// Zero-based step number.
+    pub step: usize,
+    /// Explanation suitable for showing to the caller.
+    pub message: String,
+}
+
+/// Origin of a change delivered to observers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// An observed update by the application or user.
+    User,
+    /// An accepted agent action.
+    Agent,
+    /// A restore requested by the host.
+    History,
+}
+
+/// An observed value transition.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Change {
+    #[serde(skip)]
+    registration: u64,
+    /// Registered component.
+    #[serde(rename = "ref")]
+    pub id: String,
+    /// Registered component kind.
+    pub component: String,
+    /// The affected property.
+    pub key: &'static str,
+    /// Input device or caller, when reported by the native control.
+    #[serde(skip)]
+    pub input: Option<crate::kernel::ChangeSource>,
+    /// Thumb index for an observed slider gesture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<usize>,
+    /// Name when the change was observed.
+    pub label: String,
+    /// Previous value.
+    pub previous: Value,
+    /// Current value.
+    pub value: Value,
+    /// Who initiated the change.
+    pub source: Source,
+    /// Action or update that caused the change.
+    pub reason: String,
+    /// Selectively undone entries stay in the timeline but seeking skips them.
+    pub reverted: bool,
+}
+
+/// Listen for every intermediate edit, including drag positions.
+pub struct Live(pub Change);
+
+type Read = Box<dyn Fn(&App) -> Option<State>>;
+type Completion = gpui::Task<Result<(), String>>;
+
+struct Outcome {
+    info: Component,
+    changes: Vec<Change>,
+    pending: Option<Completion>,
+    goal: Step,
+    deferred: bool,
+}
+
+enum Write<'a> {
+    Action(&'a str, &'a [Value]),
+    InWindow(&'a Step, &'a mut gpui::Window, &'a mut Option<Completion>),
+    Restore(&'static str, &'a Value, bool),
+}
+type Apply = Box<dyn Fn(Write<'_>, &mut App) -> Result<(), String>>;
+type CurrentLayer = Box<dyn Fn(&Entity<OverlayHost>, &App) -> Option<LayerId>>;
+type ResolveChoice = Box<dyn Fn(&Value, &App) -> Result<Value, String>>;
+
+struct Entry {
+    info: Component,
+    row: String,
+    shown: std::cell::Cell<bool>,
+    access: Access,
+    marks: Vec<(Value, String)>,
+    read: Read,
+    apply: Apply,
+    resolve_choice: Option<ResolveChoice>,
+    committed: Value,
+    parent: Option<(u64, Value)>,
+    layer: Option<LayerId>,
+    current_layer: Option<CurrentLayer>,
+    requests: Option<Subscription>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl Entry {
+    fn current(&self, cx: &App) -> Option<Component> {
+        let mut info = self.info.clone();
+        if self.access != Access::Secret {
+            info.state = (self.read)(cx)?;
+            if info.component == "toast" && info.state.actions.is_empty() {
+                return None;
+            }
+            if !self.row.is_empty() {
+                info.state
+                    .properties
+                    .insert("row".into(), self.row.clone().into());
+            }
+            if self.access == Access::ReadOnly {
+                info.state.actions.clear();
+            }
+        }
+        Some(info)
+    }
+}
+
+impl Component {
+    fn matches(&self, target: &str) -> bool {
+        let target = crate::fold(target);
+        [
+            &self.label,
+            &self.component,
+            &format!("{} > {}", self.section, self.label),
+        ]
+        .iter()
+        .any(|s| !target.is_empty() && crate::fold(s) == target)
+    }
+}
+
+/// Per-window registry. Subscribe to `Change` for commits or `Live` for individual edits.
+#[derive(Default)]
+pub struct Agent {
+    entries: BTreeMap<u64, Entry>,
+    retired: retired::Retired,
+    next: u64,
+    history: Vec<Change>,
+    history_revision: u64,
+    cursor: usize,
+    capacity: usize,
+    calls: tools::CallQueue,
+    overlay_host: Option<gpui::WeakEntity<OverlayHost>>,
+    awaiting_restore: std::rc::Weak<tools::PendingRestore>,
+    awaiting_owner: Option<(u64, std::rc::Weak<Step>)>,
+}
+
+impl Step {
+    fn validate(steps: &[Self]) -> Result<(), Failure> {
+        let invalid = |step, message: &str| Failure {
+            step,
+            message: format!("{message}. No step ran."),
+        };
+        if steps.is_empty() {
+            return Err(invalid(0, "Expected at least one step"));
+        }
+        for (i, step) in steps.iter().enumerate() {
+            if step.target.trim().is_empty() || step.action.is_empty() {
+                return Err(invalid(i, "Each step needs a ref and an action"));
+            }
+            if step.args.is_empty()
+                && (step.action == "expect"
+                    || step
+                        .action
+                        .strip_prefix("set")
+                        .and_then(|s| s.as_bytes().first())
+                        .is_some_and(u8::is_ascii_uppercase))
+            {
+                return Err(invalid(i, "Expected a value in args"));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl EventEmitter<Change> for Agent {}
+impl EventEmitter<Live> for Agent {}
+
+impl Agent {
+    /// Keep at most this many committed changes. Zero disables retention.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            ..Self::default()
+        }
+    }
+
+    /// Restricts actions to the foreground of this window's overlay stack.
+    /// Controls start on the page. Assign controls inside popups with [Self::place_in_layer].
+    pub fn with_overlay_host(mut self, host: &Entity<OverlayHost>) -> Self {
+        self.overlay_host = Some(host.downgrade());
+        self
+    }
+
+    /// Assigns a control to a mounted popup. Pass None to move it back to the page.
+    pub fn place_in_layer(
+        &mut self,
+        target: &str,
+        layer: Option<LayerId>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let key = self.resolve(target)?;
+        if let Some(id) = layer {
+            let host = self
+                .overlay_host
+                .as_ref()
+                .and_then(|host| host.upgrade())
+                .ok_or("No overlay host")?;
+            if !host.read(cx).entries().any(|mounted| mounted == id) {
+                return Err("Layer is not mounted".into());
+            }
+        }
+        self.entries.get_mut(&key).unwrap().layer = layer;
+        cx.notify();
+        Ok(())
+    }
+
+    fn covered(&self, key: u64, cx: &App) -> bool {
+        let layer = self.entries[&key].layer;
+        self.overlay_host
+            .as_ref()
+            .and_then(|host| host.upgrade())
+            .map_or(layer.is_some(), |host| {
+                let layer = self.entries[&key]
+                    .current_layer
+                    .as_ref()
+                    .and_then(|read| read(&host, cx))
+                    .or(layer);
+                !host.read(cx).permits_interaction(layer, cx)
+            })
+    }
+
+    /// Register a view without keeping it alive. Callbacks must read the current
+    /// state and route writes through the same validation as user input.
+    pub fn bind<T: 'static>(
+        &mut self,
+        view: &Entity<T>,
+        name: (&str, &str),
+        access: Access,
+        read: impl Fn(&T) -> State + 'static,
+        apply: impl Fn(&mut T, &str, &[Value], &mut Context<T>) -> Result<(), String> + 'static,
+        cx: &mut Context<Self>,
+    ) -> String {
+        self.register(
+            view,
+            (name.0, name.1, ""),
+            access,
+            read,
+            move |view, write, cx| match write {
+                Write::Action(action, args) => apply(view, action, args, cx),
+                Write::InWindow(step, _, _) => apply(view, &step.action, &step.args, cx),
+                Write::Restore(action, value, _) => {
+                    apply(view, action, std::slice::from_ref(value), cx)
+                }
+            },
+            cx,
+        )
+    }
+
+    fn register<T: 'static>(
+        &mut self,
+        view: &Entity<T>,
+        name: (&str, &str, &str),
+        access: Access,
+        read: impl Fn(&T) -> State + 'static,
+        apply: impl Fn(&mut T, Write<'_>, &mut Context<T>) -> Result<(), String> + 'static,
+        cx: &mut Context<Self>,
+    ) -> String {
+        self.next += 1;
+        let key = self.next;
+        let id = if access == Access::Interactive {
+            self.retired.take(name.0, name.1, name.2)
+        } else {
+            None
+        }
+        .unwrap_or_else(|| format!("@{key}"));
+        let state = if access == Access::Secret {
+            State {
+                value: json!("[redacted]"),
+                ..State::default()
+            }
+        } else {
+            read(view.read(cx))
+        };
+        let info = Component {
+            id: id.clone(),
+            component: name.0.to_owned(),
+            label: name.1.to_owned(),
+            section: String::new(),
+            off_page: false,
+            confirm: match &access {
+                Access::Confirm(s) => Some(s.clone()),
+                _ => None,
+            },
+            more: 0,
+            state,
+        };
+        let watch = cx.observe(view, move |this, _, cx| {
+            this.record(key, Source::User, "update", cx);
+        });
+        let release = cx.observe_release(view, move |this, _, cx| {
+            if let Some(entry) = this.entries.remove(&key) {
+                this.retired.remember(key, entry, this.next);
+            }
+            cx.notify();
+        });
+        let reader = view.downgrade();
+        let writer = view.downgrade();
+        self.entries.insert(
+            key,
+            Entry {
+                row: name.2.to_owned(),
+                shown: Default::default(),
+                resolve_choice: None,
+                committed: info.state.value.clone(),
+                parent: None,
+                layer: None,
+                current_layer: None,
+                info,
+                access,
+                marks: Vec::new(),
+                read: Box::new(move |cx| Some(read(reader.upgrade()?.read(cx)))),
+                apply: Box::new(move |write, cx| {
+                    writer
+                        .upgrade()
+                        .ok_or("Control was removed")?
+                        .update(cx, |v, cx| apply(v, write, cx))
+                }),
+                requests: None,
+                _subscriptions: [watch, release],
+            },
+        );
+        cx.notify();
+        id
+    }
+
+    /// Name a section and mark a registered control as visible or collapsed.
+    pub fn place(&mut self, id: &str, section: &str, visible: bool, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entries.values_mut().find(|e| e.info.id == id) {
+            entry.parent = None;
+            entry.info.section = section.to_owned();
+            entry.info.off_page = !visible;
+            cx.notify();
+        }
+    }
+
+    /// Link a child to the value that reveals it on a registered page, tab or disclosure.
+    /// Reads never change the parent. Actions reveal ancestors from the outside in,
+    /// using their advertised setters and the same approval policy as explicit writes.
+    /// Calling [Self::place] removes the link.
+    pub fn place_behind(
+        &mut self,
+        child: &str,
+        parent: &str,
+        value: Value,
+        section: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let child = self.resolve(child)?;
+        let parent = self.resolve(parent)?;
+        if self.entries[&parent].access == Access::Secret {
+            return Err("A private control cannot expose a section".into());
+        }
+        if child == parent || self.ancestors(parent)?.iter().any(|(id, _)| *id == child) {
+            return Err("A section cannot contain itself".into());
+        }
+        let entry = self.entries.get_mut(&child).unwrap();
+        entry.parent = Some((parent, value));
+        entry.info.section = section.to_owned();
+        entry.info.off_page = false;
+        cx.notify();
+        Ok(())
+    }
+
+    fn ancestors(&self, mut key: u64) -> Result<Vec<(u64, Value)>, String> {
+        let mut result = Vec::new();
+        while let Some((parent, value)) =
+            &self.entries.get(&key).ok_or("Section was removed")?.parent
+        {
+            result.push((*parent, value.clone()));
+            key = *parent;
+        }
+        result.reverse();
+        Ok(result)
+    }
+
+    fn current(&self, key: u64, cx: &App) -> Option<Component> {
+        let mut info = self.entries.get(&key)?.current(cx)?;
+        if self.covered(key, cx) {
+            info.off_page = true;
+            info.state.actions.clear();
+        }
+        for (parent, value) in self.ancestors(key).ok()? {
+            let entry = self.entries.get(&parent)?;
+            if let Some(prompt) = &entry.info.confirm {
+                info.confirm = Some(match info.confirm {
+                    Some(child) => format!("{prompt}\n{child}"),
+                    None => prompt.clone(),
+                });
+            }
+            if entry.info.off_page || !entry.current(cx)?.state.accepts(&value) {
+                info.off_page = true;
+            }
+        }
+        if !info.off_page {
+            self.entries[&key].shown.set(true);
+        }
+        Some(info)
+    }
+
+    /// Revoke a registration immediately.
+    pub fn remove(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.entries.retain(|_, e| e.info.id != id);
+        self.retired.forget(id);
+        cx.notify();
+    }
+
+    /// Read active controls, returning at most 50 choices per control.
+    pub fn snapshot(&self, cx: &App) -> Vec<Component> {
+        self.query(&Query::default(), cx)
+    }
+
+    /// Search current controls and page through matching items.
+    pub fn query(&self, q: &Query, cx: &App) -> Vec<Component> {
+        let needle = crate::fold(&q.text);
+        let within = q.within.as_deref().map(|target| self.resolve(target).ok());
+        self.entries
+            .iter()
+            .filter_map(|(&key, e)| {
+                if within.is_some_and(|id| id != Some(key))
+                    || q.kind
+                        .as_ref()
+                        .is_some_and(|kind| *kind != e.info.component)
+                {
+                    return None;
+                }
+                let mut info = self.current(key, cx)?;
+                if info.off_page && !q.closed && within.is_none() {
+                    return None;
+                }
+                let all = needle.is_empty()
+                    || within.is_none()
+                        && (crate::fold(&info.label).contains(&needle)
+                            || crate::fold(&info.section).contains(&needle));
+                let mut choices = info
+                    .state
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, label)| (info.state.choice_key(index), label.clone()))
+                    .filter(|(key, label)| {
+                        all || crate::fold(label).contains(&needle)
+                            || key
+                                .as_str()
+                                .is_some_and(|k| crate::fold(k).contains(&needle))
+                    })
+                    .peekable();
+                if !all && choices.peek().is_none() && within.is_none() {
+                    return None;
+                }
+                let page: Vec<_> = choices.by_ref().skip(q.from).take(50).collect();
+                info.more = choices.count();
+                info.state.items = page.iter().map(|(_, label)| label.clone()).collect();
+                if info.state.choice_labels.is_some() || !all || q.from > 0 {
+                    info.state.choice_labels = Some(page);
+                }
+                Some(info)
+            })
+            .collect()
+    }
+
+    fn resolve(&self, target: &str) -> Result<u64, String> {
+        if let Some((key, _)) = self.entries.iter().find(|(_, e)| e.info.id == target) {
+            return Ok(*key);
+        }
+        if target.starts_with('@') {
+            return Err("Unknown ref".into());
+        }
+        let mut matches = self.entries.iter().filter(|(_, e)| e.info.matches(target));
+        let (&key, _) = matches.next().ok_or("Unknown control")?;
+        if matches.next().is_some() {
+            return Err("Ambiguous control, use its ref".into());
+        }
+        Ok(key)
+    }
+
+    fn record(
+        &mut self,
+        key: u64,
+        source: Source,
+        reason: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Change> {
+        let entry = self.entries.get_mut(&key)?;
+        let state = entry.current(cx)?.state;
+        let pending = self
+            .awaiting_owner
+            .as_ref()
+            .filter(|(target, _)| *target == key)
+            .and_then(|(_, request)| request.upgrade())
+            .filter(|request| {
+                source == Source::User
+                    && state.action_applied(request, &entry.committed).unwrap_or_else(||
+                        matches!(request.args.as_slice(), [expected] if state.accepts(expected))
+                    )
+            });
+        let restore = self.awaiting_restore.upgrade().filter(|r| {
+            source == Source::User
+                && r.key == key
+                && r.from == self.cursor
+                && r.value == state.value
+                && !state.editing
+        });
+        let (source, reason) = if let Some(restore) = restore {
+            self.cursor = restore.to;
+            restore.accepted.set(true);
+            self.awaiting_restore = Default::default();
+            (Source::History, "seek")
+        } else if let Some(request) = &pending {
+            self.awaiting_owner = None;
+            (Source::Agent, request.action.as_str())
+        } else {
+            (source, reason)
+        };
+        let previous = std::mem::replace(&mut entry.info.state, state);
+        let state = &entry.info.state;
+        if previous != *state {
+            cx.notify();
+        }
+        let change = |previous| Change {
+            registration: key,
+            component: entry.info.component.clone(),
+            key: state.field(),
+            input: None,
+            thumb: None,
+            id: entry.info.id.clone(),
+            label: entry.info.label.clone(),
+            previous,
+            value: state.value.clone(),
+            source,
+            reason: reason.into(),
+            reverted: false,
+        };
+        if entry.requests.is_none() {
+            for field in [
+                "open", "query", "expanded", "playing", "page", "pressed", "checked",
+            ] {
+                if field == state.field() || field == previous.field() {
+                    continue;
+                }
+                if let (Some(before), Some(after)) =
+                    (previous.properties.get(field), state.properties.get(field))
+                    && before != after
+                {
+                    let mut detail = change(before.clone());
+                    detail.key = field;
+                    detail.value = after.clone();
+                    cx.emit(observe::Observed(None, detail));
+                }
+            }
+        }
+        if previous.value != state.value {
+            let step = change(previous.value);
+            if entry.requests.is_none() {
+                cx.emit(observe::Observed(Some(Observation::Live), step.clone()));
+            }
+            cx.emit(Live(step));
+        }
+        if state.editing || entry.committed == state.value {
+            return None;
+        }
+        let event = change(std::mem::replace(&mut entry.committed, state.value.clone()));
+        if source != Source::History && self.capacity > 0 && state.setter().is_some() {
+            self.awaiting_restore = Default::default();
+            self.history_revision += 1;
+            self.history.truncate(self.cursor);
+            self.history.push(event.clone());
+            if self.history.len() > self.capacity {
+                let evicted = self.history.remove(0);
+                if evicted.reverted
+                    && let Some(next) = self
+                        .history
+                        .iter_mut()
+                        .find(|c| c.registration == evicted.registration)
+                    && next.previous == evicted.value
+                {
+                    next.previous = evicted.previous;
+                }
+            }
+            self.cursor = self.history.len();
+        }
+        if entry.requests.is_none() {
+            cx.emit(observe::Observed(
+                Some(Observation::Committed),
+                event.clone(),
+            ));
+        }
+        cx.emit(event.clone());
+        Some(event)
+    }
+
+    /// Run steps in order. Confirmation defaults to denial.
+    pub fn act(&mut self, steps: &[Step], cx: &mut Context<Self>) -> Result<Vec<Change>, Failure> {
+        self.act_with(steps, |info, _| info.confirm.is_none(), cx)
+    }
+
+    /// Ask the host to approve each write against a freshly read component.
+    pub fn act_with(
+        &mut self,
+        steps: &[Step],
+        allow: impl Fn(&Component, &Step) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<Change>, Failure> {
+        self.calls.check_idle()?;
+        Step::validate(steps)?;
+        let mut changes = Vec::new();
+        for (step, request) in steps.iter().enumerate() {
+            let result = self
+                .execute(
+                    request,
+                    &|_, info, goal| allow(info, goal),
+                    None,
+                    &mut None,
+                    cx,
+                )
+                .map_err(|message| Failure { step, message })?;
+            changes.extend(result.changes);
+        }
+        Ok(changes)
+    }
+
+    fn execute(
+        &mut self,
+        request: &Step,
+        allow: &impl Fn(u64, &Component, &Step) -> bool,
+        window: Option<&mut gpui::Window>,
+        warning: &mut Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<Outcome, String> {
+        let key = self.resolve_step(request, cx)?;
+        let info = self.current(key, cx).ok_or("Control was removed")?;
+        if self.entries[&key].access == Access::Secret {
+            return Err("Private control".into());
+        }
+        let mut normalized;
+        let request = if matches!(request.action.as_str(), "setValue" | "expect")
+            && let Some(resolve) = &self.entries[&key].resolve_choice
+            && let [value] = request.args.as_slice()
+            && (value.is_object() || value.is_array())
+        {
+            normalized = request.clone();
+            normalized.args[0] = match value {
+                Value::Array(_)
+                    if info.component == "token-input" && request.action == "expect" =>
+                {
+                    resolve(value, cx)?
+                }
+                Value::Array(items) => Value::Array(
+                    items
+                        .iter()
+                        .map(|item| resolve(item, cx))
+                        .collect::<Result<_, _>>()?,
+                ),
+                other => resolve(other, cx)?,
+            };
+            &normalized
+        } else {
+            request
+        };
+        if request.action == "expect" {
+            if !matches!(request.args.as_slice(),[expected] if info.state.accepts(expected) || info.matches_row(expected))
+            {
+                return Err("Expectation failed".into());
+            }
+            return Ok(Outcome {
+                info,
+                changes: Vec::new(),
+                pending: None,
+                goal: request.clone(),
+                deferred: false,
+            });
+        }
+        if self.covered(key, cx) {
+            return Err(format!(
+                "{} ({}) is behind what is open. Finish that or close it first.",
+                info.label, info.id
+            ));
+        }
+        if !info.state.actions.contains(&info.action_alias(request)) {
+            return Err(info.unavailable(&request.action));
+        }
+        let mut changes = Vec::new();
+        for (parent, value) in self.ancestors(key)? {
+            let owner = self.current(parent, cx).ok_or("Section was removed")?;
+            if owner.off_page {
+                return Err("Section is unavailable".into());
+            }
+            if owner.state.accepts(&value) {
+                continue;
+            }
+            let (setter, _) = owner.state.setter().ok_or("Cannot open this section")?;
+            let open = Step {
+                target: owner.id.clone(),
+                action: setter.into(),
+                args: vec![value.clone()],
+            };
+            changes.extend(self.write_step(parent, &owner, &open, allow, None, cx)?.0);
+            if window.is_some()
+                || !self
+                    .current(parent, cx)
+                    .is_some_and(|c| c.state.accepts(&value))
+            {
+                if window.is_none() {
+                    return Err("Section did not open".into());
+                }
+                return Ok(Outcome {
+                    info: owner,
+                    changes,
+                    pending: None,
+                    goal: open,
+                    deferred: true,
+                });
+            }
+        }
+        let current = self.current(key, cx).ok_or("Control was removed")?;
+        if current.off_page {
+            return Err("Control is off the page".into());
+        }
+        let can_wait = window.is_some();
+        let goal = current.prepare(request)?;
+        *warning = current.state.choice_warning(request, &goal);
+        let request = goal;
+        let (change, pending) = self.write_step(key, &current, &request, allow, window, cx)?;
+        changes.extend(change);
+        if !can_wait && !self.applied(&current, &request, cx)? {
+            return Err("The owner did not apply the requested value".into());
+        }
+        Ok(Outcome {
+            info: current,
+            changes,
+            pending,
+            goal: request,
+            deferred: false,
+        })
+    }
+
+    fn applied(&self, before: &Component, request: &Step, cx: &App) -> Result<bool, String> {
+        let Some(after) = self
+            .resolve(&before.id)
+            .ok()
+            .and_then(|key| self.current(key, cx))
+        else {
+            return Ok(true);
+        };
+        if let Some(applied) = after.state.action_applied(request, &before.state.value) {
+            return Ok(applied);
+        }
+        let [expected] = request.args.as_slice() else {
+            return Ok(true);
+        };
+        let field = match request.action.as_str() {
+            "setValue" => "value",
+            "setChecked" => "checked",
+            "setPressed" => "pressed",
+            "setOpen" => "open",
+            "setPage" => "page",
+            _ => return Ok(true),
+        };
+        let sorted;
+        let expected = if before.component == "token-input"
+            && expected.is_array()
+            && let Some(resolve) = &self.entries[&self.resolve(&before.id)?].resolve_choice
+        {
+            sorted = resolve(expected, cx)?;
+            &sorted
+        } else if before.component == "slider"
+            && let Value::Array(items) = expected
+            && items.iter().all(Value::is_number)
+        {
+            let mut goals = items.clone();
+            goals.sort_by(|a, b| a.as_f64().unwrap().total_cmp(&b.as_f64().unwrap()));
+            sorted = Value::Array(goals);
+            &sorted
+        } else {
+            expected
+        };
+        let (previous, actual) = if field == "value" {
+            if after.state.accepts(expected) {
+                return Ok(true);
+            }
+            (&before.state.value, &after.state.value)
+        } else if let (Some(previous), Some(actual)) = (
+            before.state.properties.get(field),
+            after.state.properties.get(field),
+        ) {
+            (previous, actual)
+        } else {
+            return Ok(true);
+        };
+        if actual == expected || (field == "checked" && mixed(actual) && mixed(expected)) {
+            return Ok(true);
+        }
+        if previous == actual {
+            return Ok(false);
+        }
+        let mismatch = |a: &Value, b: &Value| matches!((a.as_f64(), b.as_f64()), (Some(a), Some(b)) if (a-b).abs() > 1e-9 * b.abs().max(1.));
+        if mismatch(actual, expected)
+            || matches!((actual.as_array(),expected.as_array()),(Some(a),Some(b)) if a.len()==b.len() && a.iter().zip(b).any(|(v,e)| mismatch(v,e)))
+        {
+            return Err(format!(
+                "{} applied a different numeric value",
+                request.action
+            ));
+        }
+        Ok(true)
+    }
+
+    fn write_step(
+        &mut self,
+        key: u64,
+        info: &Component,
+        request: &Step,
+        allow: &impl Fn(u64, &Component, &Step) -> bool,
+        window: Option<&mut gpui::Window>,
+        cx: &mut Context<Self>,
+    ) -> Result<(Option<Change>, Option<Completion>), String> {
+        if !info.state.actions.contains(&request.action.as_str()) {
+            return Err(info.unavailable(&request.action));
+        }
+        if self.covered(key, cx) {
+            return Err("This control is behind what is open".into());
+        }
+        let guarded = self.entries[&key].guarded(info, request);
+        if !allow(key, &guarded, request) {
+            return Err("Needs a person".into());
+        }
+        let mut pending = None;
+        let write = match window {
+            Some(window) => Write::InWindow(request, window, &mut pending),
+            None => Write::Action(&request.action, &request.args),
+        };
+        crate::kernel::Cause {
+            source: Some(crate::kernel::ChangeSource::Agent),
+            acting_for: crate::kernel::Cause::current().acting_for,
+        }
+        .run(|| (self.entries[&key].apply)(write, cx))?;
+        Ok((
+            self.record(key, Source::Agent, &request.action, cx),
+            pending,
+        ))
+    }
+
+    /// Entries and the number currently applied.
+    pub fn history(&self) -> (&[Change], usize) {
+        (&self.history, self.cursor)
+    }
+
+    /// Restore changes through their original setters. Stops on a missing,
+    /// guarded, stale or non-writable control. Only successful steps move the cursor.
+    pub fn seek(&mut self, to: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.awaiting_restore.upgrade().is_some() {
+            return Err("History restoration is in progress".into());
+        }
+        if to > self.history.len() {
+            return Err("History index out of range".into());
+        }
+        self.history_revision += 1;
+        while self.cursor != to {
+            let undo = to < self.cursor;
+            let next = if undo {
+                self.cursor - 1
+            } else {
+                self.cursor + 1
+            };
+            let index = self.cursor.min(next);
+            let change = &self.history[index];
+            if !change.reverted {
+                let previous = self.value_before(index);
+                let (before, after) = if undo {
+                    (&change.value, previous)
+                } else {
+                    (previous, &change.value)
+                };
+                let key = self.restore_value(change, before, after, false, cx)?;
+                self.record(key, Source::History, "seek", cx);
+            }
+            self.cursor = next;
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    fn value_before(&self, index: usize) -> &Value {
+        let change = &self.history[index];
+        let mut previous = &change.previous;
+        for earlier in self.history[..index]
+            .iter()
+            .rev()
+            .filter(|c| c.registration == change.registration)
+        {
+            if !earlier.reverted || &earlier.value != previous {
+                break;
+            }
+            previous = &earlier.previous;
+        }
+        previous
+    }
+
+    /// Remove one source's applied edits, keeping later edits by other sources.
+    /// Returns the refs and reasons for controls that could not be restored.
+    /// Failed controls keep all their entries. The history cursor stays in place.
+    pub fn undo_source(&mut self, source: Source, cx: &mut Context<Self>) -> Vec<(String, String)> {
+        if self.awaiting_restore.upgrade().is_some() {
+            return vec![(String::new(), "History restoration is in progress".into())];
+        }
+        self.history_revision += 1;
+        let mut touched = std::collections::BTreeSet::new();
+        let mut failures = Vec::new();
+        for index in (0..self.cursor).rev() {
+            let change = &self.history[index];
+            if change.source != source || change.reverted || !touched.insert(change.registration) {
+                continue;
+            }
+            let id = change.id.clone();
+            let registration = change.registration;
+            let edits = self.history[..self.cursor]
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, e)| e.registration == registration && !e.reverted);
+            let current = &edits.clone().next().unwrap().1.value;
+            let mut desired = current;
+            for (i, edit) in edits {
+                if &edit.value != desired || edit.source != source {
+                    break;
+                }
+                desired = self.value_before(i);
+            }
+            match self.restore_value(change, current, desired, false, cx) {
+                Ok(key) => {
+                    for edit in &mut self.history[..self.cursor] {
+                        if edit.registration == registration && edit.source == source {
+                            edit.reverted = true;
+                        }
+                    }
+                    self.record(key, Source::History, "undoSource", cx);
+                    cx.notify();
+                }
+                Err(reason) => failures.push((id, reason)),
+            }
+        }
+        failures
+    }
+
+    /// Forget applied and future entries without updating any control.
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.awaiting_restore = Default::default();
+        self.history_revision += 1;
+        self.history.clear();
+        self.cursor = 0;
+        cx.notify();
+    }
+
+    fn restore_value(
+        &self,
+        change: &Change,
+        before: &Value,
+        after: &Value,
+        wait: bool,
+        cx: &mut App,
+    ) -> Result<u64, String> {
+        let id = change.id.as_str();
+        let key = change.registration;
+        let entry = self
+            .entries
+            .get(&key)
+            .ok_or("The original control was removed")?;
+        let info = self.current(key, cx).ok_or("Control was removed")?;
+        let state = &info.state;
+        let (action, _) = state.setter().ok_or("Cannot restore this change")?;
+        let restore = Step {
+            target: id.into(),
+            action: action.into(),
+            args: vec![after.clone()],
+        };
+        if entry.guarded(&info, &restore).confirm.is_some() {
+            return Err("Cannot restore this change".into());
+        }
+        if entry.access != Access::Interactive || state.editing || *before != state.value {
+            return Err("Cannot restore this change".into());
+        }
+        if before == after {
+            return Ok(key);
+        }
+        let mut cause = crate::kernel::Cause::current();
+        cause
+            .source
+            .get_or_insert(crate::kernel::ChangeSource::Programmatic);
+        let applied = cause.run(|| (entry.apply)(Write::Restore(action, after, wait), cx));
+        if wait
+            && applied.is_ok()
+            && entry
+                .current(cx)
+                .is_some_and(|info| info.state.value == *before)
+        {
+            return Ok(key);
+        }
+        if applied.is_err()
+            || entry
+                .current(cx)
+                .is_none_or(|info| info.state.value != *after)
+        {
+            if entry
+                .current(cx)
+                .is_some_and(|info| info.state.value != *before)
+            {
+                cause.run(|| (entry.apply)(Write::Restore(action, before, wait), cx))?;
+                if entry
+                    .current(cx)
+                    .is_none_or(|info| info.state.value != *before)
+                {
+                    return Err("The control could not restore either value".into());
+                }
+            }
+            return Err(applied
+                .err()
+                .unwrap_or_else(|| "Restore was rejected".into()));
+        }
+        Ok(key)
+    }
+}
+
+/// A native view that can expose its current state and validated actions.
+pub trait Control: Sized + 'static {
+    /// Component kind and accessible label.
+    fn name(&self) -> (&str, &str);
+    /// Return only values suitable for the host's agent.
+    fn inspect(&self) -> State;
+    /// Subscribe to accepted requests when they differ from applied state changes.
+    /// Returning None selects the registry's ordinary value observation.
+    fn observe_requests(
+        _view: &Entity<Self>,
+        _notify: impl FnMut(RequestedChange, &mut App) + 'static,
+        _cx: &mut App,
+    ) -> Option<Subscription> {
+        None
+    }
+    /// A dynamically mounted popup may supply its own current layer within this host.
+    fn current_layer(&self, _host: &Entity<OverlayHost>) -> Option<LayerId> {
+        None
+    }
+
+    /// Resolve an application value to its public key before approval and comparison.
+    fn resolve_choice(&self, value: &Value) -> Result<Value, String> {
+        Ok(value.clone())
+    }
+    /// Run one advertised action.
+    fn apply(&mut self, action: &str, args: &[Value], cx: &mut Context<Self>)
+    -> Result<(), String>;
+
+    /// Run an action with access to its native window. Return a task when later
+    /// steps must wait for the action to finish.
+    fn apply_in(
+        &mut self,
+        action: &str,
+        args: &[Value],
+        _window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<gpui::Task<Result<(), String>>>, String> {
+        self.apply(action, args, cx)?;
+        Ok(None)
+    }
+
+    /// Request a historical value when the caller can wait for the owner to accept it.
+    fn request_restore(&mut self, value: &Value, cx: &mut Context<Self>) -> Result<(), String> {
+        self.restore(value, cx)
+    }
+
+    /// Restore a previously committed value, including values reached by fine steps.
+    fn restore(&mut self, value: &Value, cx: &mut Context<Self>) -> Result<(), String> {
+        self.apply("setValue", std::slice::from_ref(value), cx)
+    }
+}
+
+impl Agent {
+    /// Connect an SDK control to the registry until the control is dropped.
+    pub fn track<T: Control>(
+        &mut self,
+        view: &Entity<T>,
+        access: Access,
+        cx: &mut Context<Self>,
+    ) -> String {
+        self.track_in_row(view, access, "", cx)
+    }
+
+    /// Register a control with the visible row text that distinguishes repeated labels.
+    /// A remounted public control with the same kind, name and row reuses its retired ref.
+    /// Use [Self::remove] to revoke the ref and discard its saved value.
+    pub fn track_in_row<T: Control>(
+        &mut self,
+        view: &Entity<T>,
+        access: Access,
+        row: &str,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let (kind, label) = view.read(cx).name();
+        let name = (kind.to_owned(), label.to_owned());
+        let id = self.register(
+            view,
+            (&name.0, &name.1, row),
+            access,
+            T::inspect,
+            |view, write, cx| match write {
+                Write::Action(action, args) => view.apply(action, args, cx),
+                Write::InWindow(step, window, pending) => {
+                    *pending = view.apply_in(&step.action, &step.args, window, cx)?;
+                    Ok(())
+                }
+                Write::Restore("setValue", value, true) => view.request_restore(value, cx),
+                Write::Restore("setValue", value, false) => view.restore(value, cx),
+                Write::Restore(action, value, _) => {
+                    view.apply(action, std::slice::from_ref(value), cx)
+                }
+            },
+            cx,
+        );
+        let requests = Self::observe_control(view, self.next, cx);
+        self.entries.get_mut(&self.next).unwrap().requests = requests;
+        let owner = view.downgrade();
+        if name.0 == "popup" {
+            self.entries.get_mut(&self.next).unwrap().current_layer =
+                Some(Box::new(move |host, cx| {
+                    owner.upgrade()?.read(cx).current_layer(host)
+                }));
+        }
+        let weak = view.downgrade();
+        self.entries.get_mut(&self.next).unwrap().resolve_choice =
+            Some(Box::new(move |value, app| {
+                weak.upgrade()
+                    .ok_or("Control was removed")?
+                    .read(app)
+                    .resolve_choice(value)
+            }));
+        id
+    }
+}
+
+pub(crate) fn item_index(items: &[crate::navigation::Item], arg: &Value) -> Result<usize, String> {
+    if let Some(label) = arg.as_str() {
+        let mut matches = items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| !i.disabled && crate::fold(&i.label) == crate::fold(label));
+        if let Some((index, _)) = matches.next()
+            && matches.next().is_none()
+        {
+            return Ok(index);
+        }
+    } else if let Some(i) = arg.as_u64().and_then(|i| usize::try_from(i).ok())
+        && items.get(i).is_some_and(|v| !v.disabled)
+    {
+        return Ok(i);
+    }
+    Err("Expected an enabled item index or unique label".into())
+}
+
+pub(crate) fn choices(items: &[crate::navigation::Item], value: Value) -> State {
+    State {
+        items: items.iter().map(|item| item.label.clone()).collect(),
+        properties: {
+            let disabled: Vec<_> = items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.disabled)
+                .map(|(index, _)| index)
+                .collect();
+            if disabled.is_empty() {
+                BTreeMap::new()
+            } else {
+                BTreeMap::from([("disabledItems".into(), json!(disabled))])
+            }
+        },
+        ..State::writable(value)
+    }
+}

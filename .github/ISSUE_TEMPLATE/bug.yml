@@ -1,0 +1,42 @@
+name: Bug report
+description: Report unexpected behavior in a native control, behavior or utility.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use invented data and remove private text, file paths and credentials.
+        Keep security-sensitive details out of public issues.
+  - type: input
+    id: affected
+    attributes:
+      label: Affected control or API
+      placeholder: Select in a dialog
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the gpui-ui-sdk version or commit, GPUI version, OS and desktop backend. Mention relevant feature flags, input devices or assistive technology.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Give the initial state and exact actions. A small Rust example or steps in the gallery are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: Observed result
+      description: Describe what happened and how often. Include the last working version if known.
+    validations:
+      required: true

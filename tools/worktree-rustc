@@ -1,0 +1,4 @@
+#!/bin/sh
+# Cargo hashes this wrapper's absolute path for workspace crates only.
+# Each worktree gets distinct SDK artifacts while registry dependencies stay shared.
+exec "$@"

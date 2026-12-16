@@ -1,0 +1,391 @@
+use super::*;
+
+/// A connection in progress.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConnectDraft {
+    /// Key of the source port.
+    pub from: String,
+    /// Key of the targeted port.
+    pub to: Option<String>,
+    /// Loose end in the caller's coordinate system.
+    pub point: Point,
+    /// Whether the connection started from the keyboard.
+    pub keyboard: bool,
+}
+
+/// How a connection was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectReason {
+    /// Pointer drop.
+    Drag,
+    /// Keyboard confirmation.
+    ConnectKey,
+}
+
+/// A port's role in the connection in progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectRole {
+    /// Where the connection started.
+    Source,
+    /// Where it would end if committed.
+    Target,
+    /// Eligible as an endpoint.
+    Candidate,
+}
+
+/// Information for an announcement about a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectMessage<'a> {
+    /// A keyboard connection began from this key.
+    Start(&'a str),
+    /// A port was targeted from the first key to the second.
+    Target(&'a str, &'a str),
+    /// A connection was made from the first key to the second.
+    Connect(&'a str, &'a str),
+    /// A keyboard connection from this key was canceled.
+    Cancel(&'a str),
+}
+
+/// Formats the default English connection announcement.
+pub fn connect_message(message: ConnectMessage<'_>, label: &dyn Fn(&str) -> String) -> String {
+    match message {
+        ConnectMessage::Start(from) => format!(
+            "Connecting from {}. Arrows choose a port, Enter connects, Escape cancels.",
+            label(from)
+        ),
+        ConnectMessage::Target(_, to) => format!("To {}.", label(to)),
+        ConnectMessage::Connect(from, to) => format!("Connected {} to {}.", label(from), label(to)),
+        ConnectMessage::Cancel(_) => "Canceled.".into(),
+    }
+}
+
+type ConnectHandler = Box<dyn FnMut(&str, &str, Change<'_, ConnectReason>) -> bool>;
+type ConnectPolicy = Box<dyn Fn(&str, &str) -> bool>;
+type ConnectMessageFormatter = Box<dyn Fn(ConnectMessage<'_>, &dyn Fn(&str) -> String) -> String>;
+
+/// Connection policy and output callbacks.
+#[derive(Default)]
+pub struct ConnectOptions {
+    /// Receives a proposed connection and returns whether it was accepted.
+    pub connect: Option<ConnectHandler>,
+    /// Filters candidate endpoints. A source can never target itself.
+    pub can_connect: Option<ConnectPolicy>,
+    /// Converts window pixels into the caller's coordinate system.
+    pub point: Option<Box<dyn Fn(Point) -> Point>>,
+    /// Returns pointer snap radius in window pixels. Defaults to 28.
+    pub radius: Option<Box<dyn Fn() -> f64>>,
+    /// Labels a port for announcements.
+    pub label: Option<KeyLabel>,
+    /// Formats spoken connection updates.
+    pub message: Option<ConnectMessageFormatter>,
+    /// Receives connection announcements.
+    pub announce: Option<Announce>,
+}
+
+struct ConnectGesture {
+    input: Gesture,
+    targets: Vec<(String, Point)>,
+    radius: f64,
+}
+
+/// Pointer and keyboard connection drawing.
+pub struct Connect {
+    draft: Option<ConnectDraft>,
+    options: ConnectOptions,
+    gesture: Option<ConnectGesture>,
+    window_point: Point,
+}
+
+/// Creates a connection model with no active connection.
+pub fn create_connect(options: ConnectOptions) -> Connect {
+    Connect {
+        draft: None,
+        options,
+        gesture: None,
+        window_point: Point::default(),
+    }
+}
+
+impl Connect {
+    /// Whether a connection is being drawn.
+    pub fn active(&self) -> bool {
+        self.draft.is_some()
+    }
+
+    pub(crate) fn pointer_active(&self) -> bool {
+        self.gesture.is_some()
+    }
+
+    pub(crate) fn window_point(&self) -> Point {
+        self.window_point
+    }
+
+    /// The current loose line.
+    pub fn draft(&self) -> Option<&ConnectDraft> {
+        self.draft.as_ref()
+    }
+
+    fn can(&self, from: &str, to: &str) -> bool {
+        from != to
+            && self
+                .options
+                .can_connect
+                .as_ref()
+                .is_none_or(|can| can(from, to))
+    }
+
+    fn point(&self, point: Point) -> Point {
+        self.options.point.as_ref().map_or(point, |map| map(point))
+    }
+
+    fn say(&mut self, message: ConnectMessage<'_>) {
+        let label = |key: &str| {
+            self.options
+                .label
+                .as_ref()
+                .map_or_else(|| key.to_string(), |label| label(key))
+        };
+        let text = match &self.options.message {
+            Some(format) => format(message, &label),
+            None => connect_message(message, &label),
+        };
+        say(
+            &mut self.options.announce,
+            text,
+            AnnouncementPriority::Assertive,
+        );
+    }
+
+    /// Starts a keyboard connection from a measured port with an eligible endpoint.
+    pub fn start(&mut self, from: &str, ports: &[PartBounds]) -> bool {
+        let Some(origin) = ports.iter().find(|port| port.key == from) else {
+            return false;
+        };
+        if !ports.iter().any(|port| self.can(from, &port.key)) {
+            return false;
+        }
+        self.window_point = origin.rect.center();
+        self.draft = Some(ConnectDraft {
+            from: from.to_string(),
+            to: None,
+            point: self.point(self.window_point),
+            keyboard: true,
+        });
+        self.say(ConnectMessage::Start(from));
+        true
+    }
+
+    /// Targets a port, or clears the target while leaving the endpoint where it is.
+    pub fn target(&mut self, to: Option<&str>, ports: &[PartBounds]) -> bool {
+        let Some(current) = self.draft.as_ref() else {
+            return false;
+        };
+        if to.is_some_and(|to| !self.can(&current.from, to)) {
+            return false;
+        }
+        let point = if let Some(port) = to.and_then(|to| ports.iter().find(|part| part.key == to)) {
+            self.window_point = port.rect.center();
+            self.point(self.window_point)
+        } else {
+            current.point
+        };
+        let from = current.from.clone();
+        self.draft = Some(ConnectDraft {
+            from: from.clone(),
+            to: to.map(str::to_string),
+            point,
+            keyboard: current.keyboard,
+        });
+        if let Some(to) = to {
+            self.say(ConnectMessage::Target(&from, to));
+        }
+        true
+    }
+
+    /// Ends the drawing and requests the connection if it has a target.
+    pub fn commit(&mut self, details: Change<'_, ConnectReason>) -> bool {
+        self.gesture = None;
+        let Some(ConnectDraft {
+            from, to: Some(to), ..
+        }) = self.draft.take()
+        else {
+            return false;
+        };
+        let done = self
+            .options
+            .connect
+            .as_mut()
+            .is_some_and(|connect| connect(&from, &to, details));
+        if done {
+            self.say(ConnectMessage::Connect(&from, &to));
+        }
+        done
+    }
+
+    /// Cancels the drawing. Keyboard cancellations are announced.
+    pub fn cancel(&mut self) {
+        self.gesture = None;
+        if let Some(draft) = self.draft.take().filter(|draft| draft.keyboard) {
+            self.say(ConnectMessage::Cancel(&draft.from));
+        }
+    }
+
+    /// The role of a port in the active drawing.
+    pub fn role(&self, key: &str) -> Option<ConnectRole> {
+        let draft = self.draft.as_ref()?;
+        if draft.from == key {
+            Some(ConnectRole::Source)
+        } else if draft.to.as_deref() == Some(key) {
+            Some(ConnectRole::Target)
+        } else if self.can(&draft.from, key) {
+            Some(ConnectRole::Candidate)
+        } else {
+            None
+        }
+    }
+
+    /// Handles navigation, confirmation and cancellation. Let Tab continue to traverse focus.
+    pub fn key_down(&mut self, event: &Keystroke, ports: &[PartBounds]) -> bool {
+        let Some(draft) = &self.draft else {
+            return false;
+        };
+        if self.gesture.is_some() && event.key == "escape" {
+            self.cancel();
+            return true;
+        }
+        if let Some(direction) = direction(&event.key) {
+            if let Some(origin) = ports
+                .iter()
+                .find(|port| port.key == draft.to.as_deref().unwrap_or(&draft.from))
+            {
+                let eligible = ports.iter().filter(|port| {
+                    draft.to.as_ref() != Some(&port.key) && self.can(&draft.from, &port.key)
+                });
+                if let Some(next) = nearest_in_direction(origin.rect.center(), eligible, direction)
+                {
+                    self.target(Some(next), ports);
+                }
+            }
+            return true;
+        }
+        match event.key.as_str() {
+            "enter" | "space" => {
+                if draft.to.is_some() {
+                    self.commit(Change::new(
+                        ConnectReason::ConnectKey,
+                        Some(Input::Key(event)),
+                    ));
+                }
+                true
+            }
+            "escape" | "tab" => {
+                self.cancel();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Starts pointer drawing and snapshots eligible endpoints in window pixels.
+    /// Route each press once. A repeated primary press of the same kind recovers a lost release.
+    pub fn pointer_down(&mut self, event: Pointer, from: &str, ports: &[PartBounds]) -> bool {
+        if !can_start_or_recover_lost_release(
+            self.gesture.as_ref().map(|gesture| &gesture.input),
+            event,
+        ) {
+            return false;
+        }
+        if self.gesture.is_some() {
+            self.cancel();
+        }
+        let targets = ports
+            .iter()
+            .filter(|port| self.can(from, &port.key))
+            .map(|port| (port.key.clone(), port.rect.center()))
+            .collect();
+        self.gesture = Some(ConnectGesture {
+            input: Gesture::new(event, true),
+            targets,
+            radius: self.options.radius.as_ref().map_or(28.0, |radius| radius()),
+        });
+        self.window_point = event.position;
+        self.draft = Some(ConnectDraft {
+            from: from.to_string(),
+            to: None,
+            point: self.point(event.position),
+            keyboard: false,
+        });
+        true
+    }
+
+    /// Moves the loose end, snapping to the closest eligible port within the radius.
+    pub fn pointer_move(&mut self, event: Pointer) {
+        let Some(gesture) = &mut self.gesture else {
+            return;
+        };
+        if !gesture.input.update(event) {
+            return;
+        }
+        let Some(draft) = &self.draft else {
+            return;
+        };
+        let mut best = None;
+        let mut distance = gesture.radius;
+        for (key, point) in &gesture.targets {
+            let candidate = (point.x - event.position.x).hypot(point.y - event.position.y);
+            if candidate <= gesture.radius && (best.is_none() || candidate < distance) {
+                best = Some((key.clone(), *point));
+                distance = candidate;
+            }
+        }
+        let (to, point) = best.map_or((None, event.position), |(key, point)| (Some(key), point));
+        self.window_point = point;
+        self.draft = Some(ConnectDraft {
+            from: draft.from.clone(),
+            to,
+            point: self.point(point),
+            keyboard: false,
+        });
+    }
+
+    /// Commits the last targeted port and clears the active pointer gesture.
+    pub fn pointer_up(&mut self, event: Pointer) -> bool {
+        if self
+            .gesture
+            .as_ref()
+            .is_none_or(|gesture| !gesture.input.matches(event))
+        {
+            return false;
+        }
+        self.commit(Change::new(
+            ConnectReason::Drag,
+            Some(Input::Pointer(event)),
+        ))
+    }
+}
+
+fn nearest_in_direction<'a>(
+    origin: Point,
+    ports: impl Iterator<Item = &'a PartBounds>,
+    direction: Point,
+) -> Option<&'a str> {
+    let mut best: Option<(&str, bool, f64)> = None;
+    for port in ports {
+        let point = port.rect.center();
+        let x = point.x - origin.x;
+        let y = point.y - origin.y;
+        let ahead = x * direction.x + y * direction.y;
+        if ahead <= 0.0 {
+            continue;
+        }
+        let aside = if direction.x != 0.0 { y.abs() } else { x.abs() };
+        let in_cone = aside <= ahead;
+        let score = ahead + 2.0 * aside;
+        if best.is_none_or(|(_, cone, old_score)| {
+            (in_cone && !cone) || (in_cone == cone && score < old_score)
+        }) {
+            best = Some((&port.key, in_cone, score));
+        }
+    }
+    best.map(|(key, _, _)| key)
+}

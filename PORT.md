@@ -1,0 +1,144 @@
+## UI SDK coverage
+
+This inventory maps the public entry points of [vercel-labs/ui at 21c25165](https://github.com/vercel-labs/ui/tree/21c25165af8272747d029c06a98a1269ea0db729) to Rust.
+It tracks the React component pages, core behavior pages and remaining public package
+exports. The web renderer's private interface and stylesheets are excluded. A row
+identifies a starting point, with no guarantee of identical options, events or interaction details.
+Use the Rust documentation to follow the links. Enable the `test-support` feature for the testing helpers.
+
+### Components
+
+| Upstream | Rust API |
+| --- | --- |
+| `accordion` | [`basic::Accordion`] |
+| `alert-dialog` | [`overlays::AlertDialog`] |
+| `autocomplete` | [`search::Autocomplete`] |
+| `avatar` | [`forms::Avatar`] |
+| `button` | [`basic::Button`] |
+| `calendar` | [`Calendar`] |
+| `carousel` | [`panes::Carousel`] |
+| `checkbox` | [`checks::Checkbox`] |
+| `collapsible` | [`basic::Collapsible`] |
+| `color-picker` | [`colors::ColorPicker`] |
+| `combobox` | [`search::Combobox`] |
+| `command` | [`search::Command`] |
+| `date-input` | [`dates::DateInput`] |
+| `date-picker` | [`dates::DatePicker`] |
+| `dialog` | [`overlays::Dialog`] |
+| `drawer` | [`overlays::Drawer`] |
+| `field` | [`forms::Field`] |
+| `file-input` | [`forms::FileInput`] |
+| `hover-card` | [`feedback::HoverCard`] |
+| `image-cropper` | [`crop::ImageCropper`] |
+| `input` | [`text::Input`] |
+| `label` | [`forms::Label`] |
+| `listbox` | [`ListBox`] |
+| `menu` | [`menus::Menu`] |
+| `menubar` | [`menus::Menubar`] |
+| `meter` | [`numeric::Meter`] |
+| `navigation-menu` | [`menus::NavigationMenu`] |
+| `number-input` | [`numeric::NumberInput`] |
+| `otp-input` | [`editors::OtpInput`] |
+| `pagination` | [`basic::Pagination`] |
+| `password-input` | [`text::PasswordInput`] |
+| `popover` | [`overlays::Popover`] |
+| `preferences` | [`platform::Preference`] |
+| `progress` | [`checks::Progress`] |
+| `radio` | [`ChoiceStyle::Radio`] |
+| `rating` | [`numeric::Rating`] |
+| `resizable` | [`panes::Resizable`] |
+| `scroll-area` | [`panes::ScrollArea`] |
+| `segmented-control` | [`ChoiceStyle::Segmented`] |
+| `select` | [`Select`] |
+| `separator` | [`basic::Separator`] |
+| `slider` | [`Slider`] |
+| `switch` | [`checks::Switch`] |
+| `tabs` | [`ChoiceStyle::Tabs`] |
+| `textarea` | [`multiline::Textarea`] |
+| `time-input` | [`dates::TimeInput`] |
+| `timeline` | [`timeline::Timeline`] |
+| `toast` | [`feedback::Toast`] |
+| `toggle` | [`basic::Toggle`] |
+| `token-input` | [`editors::TokenInput`] |
+| `toolbar` | [`basic::Toolbar`] |
+| `tooltip` | [`feedback::Tooltip`] |
+| `tree` | [`tree_view::Tree`] |
+| `trigger-menu` | [`menus::TriggerMenu`] |
+| `waterfall` | [`panes::Waterfall`] |
+
+### Behaviors
+
+| Upstream | Rust API |
+| --- | --- |
+| `create-roving-focus` | [`navigation::RovingFocus`] |
+| `spatial-move` | [`grid::spatial_move`] |
+| `create-grid-focus` | [`navigation::GridFocus`] |
+| `create-typeahead` | [`navigation::Typeahead`] |
+| `create-focus-recovery` | [`grid::FocusRecovery`] |
+| `keep-focus` | [`grid::keep_focus`] |
+| `input-hints` | [`platform::input_hints`] |
+| `shortcuts` | [`platform::Shortcuts`] |
+| `create-selection` | [`navigation::Selection`] |
+| `create-lasso` | [`manipulation::create_lasso`] |
+| `create-cell-range` | [`grid::create_cell_range`] |
+| `bind-drag` | [`dnd::bind_drag`] |
+| `create-reorder` | [`dnd::create_reorder`] |
+| `create-tree-reorder` | [`tree_view::create_tree_reorder`] |
+| `create-transfer` | [`dnd::create_transfer`] |
+| `bind-drag-preview` | [`dnd::bind_drag_preview`] |
+| `create-auto-scroll` | [`dnd::create_auto_scroll`] |
+| `create-move` | [`manipulation::create_move`] |
+| `create-resize` | [`layout::create_resize`] |
+| `create-spans` | [`timeline::create_spans`] |
+| `create-swipe-actions` | [`motion::create_swipe_actions`] |
+| `bind-hold` | [`motion::bind_hold`] |
+| `create-area` | [`manipulation::create_area`] |
+| `create-preview` | [`manipulation::create_preview`] |
+| `create-listbox` | [`ListBox`] |
+| `create-virtualizer` | [`scroll::MeasuredVirtualizer`] |
+| `create-stick-to-bottom` | [`scroll::StickToBottom`] |
+| `bind-scroll-picker` | [`scroll::ScrollPicker`] |
+| `create-inline-edit` | [`scroll::InlineEdit`] |
+| `create-tree-collection` | [`collections::Tree`] |
+| `tree-checked-states` | [`collections::Tree::checked_states`] |
+| `bind-panel` | [`motion::bind_panel`] |
+| `animate-in` | [`motion::animate_in`] |
+| `gestures` | [`motion::gesture`] |
+| `create-popup` | [`overlays::Popup`] |
+| `position` | [`position::compute_placement`] |
+| `bind-layer` | [`overlays::bind_layer`] |
+| `create-preference` | [`platform::Preference`] |
+| `create-color-scheme` | [`platform::ColorScheme`] |
+| `create-viewport` | [`layout::create_viewport`] |
+| `create-connect` | [`manipulation::create_connect`] |
+
+### Utilities
+
+| Upstream | Rust API |
+| --- | --- |
+| `agent` | [`agent::Agent`] |
+| `async-options` | [`search::AsyncOptions`] |
+| `color` | [`colors::Color`] |
+| `date` | [`dates::utility`] |
+| `gesture` | [`motion::gesture`] |
+| `history` | [`agent::Agent::seek`] |
+| `image` | [`crop::crop_image`] |
+| `number` | [`numeric::NumberFormat`] |
+| `observe` | [`agent::observe`] |
+| `overlays` | [`overlays::OverlayHost`] |
+| `primitive` | [`kernel::Primitive`] |
+| `testing` | [`testing::mount`](#testing-support) |
+| `text-match` | [`search::match_ranges`] |
+
+### Known differences
+
+- **Platform integration.** The host supplies the GPUI window, Tab traversal, safe-area and keyboard insets, and custom drag previews. The port uses AccessKit and GPUI styling. It has no DOM, CSS, server renderer, browser autofill or JavaScript framework bindings. Virtual lists can search unmounted rows with Ctrl/Cmd+F. They count one result per matching row.
+- **Forms and files.** Files can come from the native picker, drops, a host camera callback or the clipboard. Pasted images submit as `FormValue::FileBytes`. A memory identifier alone cannot restore bytes after removal. MIME inference uses common file extensions. Text and textarea submission require binding a form. The clipboard API does not supply HTML for mixed image and rich text decisions.
+- **Automation.** Hosts explicitly register views, section relationships and approval rules. There is no automatic browser discovery. Immediate actions and window tasks have different timing. Pending work can outlive the caller. An unacknowledged controlled update can time out. `seek_in` waits up to one second for each owner acknowledgment. Synchronous selective undo requires immediate acceptance. Observers report applied changes by default. Checkboxes, switches and sliders supply request timing and input details. Password observation requires explicit redacted registration. A replacement view can reuse a retired ref. It cannot inherit a pending approval or an undo request from the original view.
+- **Language and input.** Parsing uses a 33-locale lexicon. Display patterns cover 56 locales. Named time zones use Jiff and its available time zone database. Numeric and date formatting cover a subset of Intl calendars, eras, units, currency names and plurals. Caret behavior in mixed-direction text and platform IME composition need testing outside GPUI's simulated environment.
+- **Interaction.** The host supplies relative deltas and lock-loss notifications for pointer lock. GPUI sets a minimum touch hold delay. The immediate touch handle consumes short taps. Use `DragBinding::touch_hold_handle` to allow clicks and scrolling before pickup. Drawer swipes start on the grip. Canvas edits use one touch at a time. Zoom uses GPUI pinch events. The desktop portal eyedropper requires a Linux portal or a host callback. Screen reader announcements, hardware gestures and camera capture still need device testing.
+- **Component options.** A mapped control can expose fewer event hooks than its web counterpart. Resize events include the interaction reason, layout and commit status. Applications supply sibling trigger bounds for shared popups. Menu, Menubar and Select panels render alongside the dialog’s scrolling content, including submenus beyond its edge. Independently deferred descendants can still escape the modal’s accessibility subtree.
+
+### Verification scope
+
+The fixture compares 1,236 cases generated from the pinned TypeScript implementation. They cover dates and time zones, spring trajectories, sheet release targets, drag resistance, directional gestures, numeric grids, snapping and scales, color calculations, pagination, text matching, overlapping spans, and sequences of toggle, accordion, disclosure and checkbox changes. Native tests also exercise key, pointer, touch, clipboard, focus, accessibility and delayed owner updates. The scenario index links selected assertions to upstream tests. It does not establish full behavioral parity.

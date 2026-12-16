@@ -1,0 +1,36 @@
+## Agent skills
+
+The commands below use the optional `rtk` output filter. If it is unavailable,
+omit `rtk` or `rtk proxy` and run the underlying command directly.
+
+### Builds and parallel work
+
+- Keep independent edits in one checkout when file ownership allows it. Have one
+  integrator batch tests after each group of edits. Cargo serializes builds in the
+  same build directory. More simultaneous Cargo processes can just queue up.
+- From the repository root, use `rtk tools/agent-cargo check --locked --lib` for
+  type checks. For unit test iteration, run `rtk tools/agent-cargo focus forms select`
+  with the relevant top-level module names. This compiles only their unit tests
+  with all features. Batch related modules and keep the same selection across edits.
+  For integration tests use `rtk tools/agent-cargo test --locked --all-features --test agent`.
+- New unit test modules should use the surrounding module's `sdk_focus` guard.
+  Ordinary Cargo runs include every module. Always use those for final verification.
+- In a disposable worktree running the suite once, use
+  `rtk tools/agent-cargo test-once --locked --all-features --all-targets` to skip
+  saving SDK incremental state. Use regular `test` for repeated builds.
+- In linked Git worktrees the helper shares dependency builds with the main
+  checkout and gives each worktree distinct SDK fingerprints. Reuse a small
+  number of worktrees. Each still costs a test binary and incremental state.
+  Custom Cargo directories or workspace wrappers in the environment take
+  precedence. Avoid pointing different checkouts at one bare `CARGO_TARGET_DIR`.
+- Keep worker notes, evidence and temporary source under `.scratch/`. Don't
+  clone the source into `target/`, replay captured rustc arguments, or create a
+  second verification target. Keep Cargo's incremental cache across edits.
+- Run the full README checks once on the integrated tree. For a behavior audit,
+  save unfiltered test stdout from that same successful run with `rtk proxy`.
+  Rerun tests after edits. Cargo will reuse fresh build artifacts.
+
+### Contributions
+
+Follow [the contribution guide](CONTRIBUTING.md) for public reports and pull
+requests. Keep local planning notes and verification logs in `.scratch/`.

@@ -1,0 +1,477 @@
+use super::{Agent, Component, Entry, State, Step, tools::words};
+use gpui::{App, Context};
+use serde_json::{Value, json};
+use std::borrow::Cow;
+
+fn button_matches(label: &str, requested: &str) -> bool {
+    let term = words(requested);
+    !term.is_empty() && format!(" {} ", words(label)).contains(&format!(" {term} "))
+}
+
+struct Candidate {
+    key: u64,
+    description: String,
+    open_popup: bool,
+    exact: bool,
+    preference: u8,
+}
+
+impl Agent {
+    /// Require the host to approve actions that select or remove a particular choice.
+    /// Use the value returned by the query tool. Pass None to remove a mark.
+    pub fn confirm_item(
+        &mut self,
+        target: &str,
+        value: Value,
+        prompt: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let key = self.resolve(target)?;
+        let entry = self.entries.get_mut(&key).unwrap();
+        entry.marks.retain(|(item, _)| *item != value);
+        if let Some(message) = prompt {
+            entry.marks.push((value, message));
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    fn matches_place(&self, mut key: u64, place: &str) -> bool {
+        let mut sections = Vec::new();
+        while let Some(entry) = self.entries.get(&key) {
+            sections.push(entry.info.section.as_str());
+            let Some((parent, _)) = &entry.parent else {
+                break;
+            };
+            key = *parent;
+        }
+        let path = words(&sections.join(" "));
+        !place.is_empty()
+            && place
+                .split_whitespace()
+                .all(|part| path.split_whitespace().any(|word| word == part))
+    }
+
+    pub(super) fn resolve_step(&self, step: &Step, cx: &App) -> Result<u64, String> {
+        let target = step.target.trim();
+        if target.starts_with('@') {
+            return self.resolve(target);
+        }
+        let scope = target
+            .rsplit_once('>')
+            .map(|(place, name)| (words(place), name.trim()));
+        let name = scope.as_ref().map_or(target, |(_, name)| *name);
+        let term = words(name);
+        let mut best = None;
+        let mut matched = Vec::new();
+        let text = crate::fold(name);
+        for (&key, entry) in &self.entries {
+            let Some(info) = self.current(key, cx) else {
+                continue;
+            };
+            let has_term = |s: &str| {
+                !term.is_empty() && format!(" {} ", words(s)).contains(&format!(" {term} "))
+            };
+            let literal = scope.is_some() && crate::fold(&info.label) == crate::fold(target);
+            if !literal
+                && let Some((place, _)) = &scope
+                && !self.matches_place(key, place)
+            {
+                continue;
+            }
+            let label = has_term(&info.label)
+                || info
+                    .state
+                    .properties
+                    .get("row")
+                    .and_then(Value::as_str)
+                    .is_some_and(has_term)
+                || crate::fold(&entry.info.label) == text;
+            let tier = if literal {
+                5
+            } else if label {
+                4
+            } else if scope.is_none()
+                && !info.label.is_empty()
+                && term
+                    .strip_suffix(&words(&info.label))
+                    .and_then(|prefix| prefix.strip_suffix(' '))
+                    .is_some_and(|place| self.matches_place(key, place))
+            {
+                3
+            } else if info
+                .state
+                .items
+                .iter()
+                .any(|item| crate::fold(item) == text)
+            {
+                2
+            } else if crate::fold(&info.component) == text
+                || info.component.ends_with(&format!("-{text}"))
+            {
+                1
+            } else {
+                continue;
+            };
+            let action = info.action_alias(step);
+            let actionable = action == "expect" || info.state.actions.contains(&action);
+            let rank = (!info.off_page, tier, actionable);
+            if best.is_none_or(|score| rank > score) {
+                best = Some(rank);
+                matched.clear();
+            }
+            if best == Some(rank) {
+                let (preference, open_popup) =
+                    match (action, step.args.as_slice(), info.component.as_str()) {
+                        ("press", [Value::String(name)], "button")
+                            if button_matches(&info.label, name) =>
+                        {
+                            (2, false)
+                        }
+                        ("press", [Value::String(_)], "popup") => (
+                            1,
+                            info.state.properties.get("open").and_then(Value::as_bool)
+                                == Some(true),
+                        ),
+                        _ => (0, false),
+                    };
+                matched.push(Candidate {
+                    key,
+                    description: format!("{} {}", info.id, info.label),
+                    open_popup,
+                    exact: crate::fold(&info.label) == text,
+                    preference,
+                });
+            }
+        }
+        let Some(first) = matched.first() else {
+            return Err(format!("No component {target:?}"));
+        };
+        if matched.iter().all(|item| item.exact == first.exact) {
+            let mut open = matched.iter().filter(|item| item.open_popup);
+            if let Some(item) = open.next()
+                && open.next().is_none()
+            {
+                return Ok(item.key);
+            }
+        }
+        let preferred = matched.iter().map(|item| item.preference).max().unwrap();
+        matched.retain(|item| item.preference == preferred);
+        if let [item] = matched.as_slice() {
+            return Ok(item.key);
+        }
+        let descriptions = matched
+            .into_iter()
+            .map(|item| item.description)
+            .collect::<Vec<_>>();
+        Err(format!(
+            "{target:?} names {} components ({}). Use a ref.",
+            descriptions.len(),
+            descriptions.join(", ")
+        ))
+    }
+}
+
+impl State {
+    fn enabled(&self, key: &Value) -> bool {
+        !self
+            .properties
+            .get("disabledItems")
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.contains(key))
+    }
+
+    pub(super) fn choice_key(&self, index: usize) -> Value {
+        self.choice_labels
+            .as_ref()
+            .and_then(|labels| labels.get(index))
+            .map(|(key, _)| key.clone())
+            .unwrap_or_else(|| json!(index))
+    }
+
+    pub(super) fn choice_warning(&self, request: &Step, goal: &Step) -> Option<String> {
+        if request.action != "setValue" || self.items.is_empty() {
+            return None;
+        }
+        fn values(step: &Step) -> &[Value] {
+            step.args
+                .first()
+                .and_then(Value::as_array)
+                .unwrap_or(&step.args)
+        }
+        let mut warnings = Vec::new();
+        for (input, chosen) in values(request).iter().zip(values(goal)) {
+            let Some(text) = input.as_str() else { continue };
+            let Some(index) = (0..self.items.len()).find(|&i| self.choice_key(i) == *chosen) else {
+                continue;
+            };
+            if !(input == chosen
+                || chosen
+                    .as_number()
+                    .is_some_and(|number| number.to_string() == text))
+                || crate::fold(&self.items[index]) == crate::fold(text)
+            {
+                continue;
+            }
+            if let Some(other) = self
+                .items
+                .iter()
+                .position(|label| crate::fold(label) == crate::fold(text))
+            {
+                warnings.push(format!("{input} is the value of {}, which this step chose, and the label of the item with value {}.", json!(self.items[index]),self.choice_key(other)));
+            }
+        }
+        (!warnings.is_empty()).then(|| warnings.join(" "))
+    }
+
+    fn choice(&self, arg: &Value) -> Result<Value, String> {
+        let key_at = |i: usize| self.choice_key(i);
+        let Some(text) = arg.as_str() else {
+            if arg.is_number()
+                && let Some(labels) = self.choice_labels.as_ref()
+                && !labels.iter().any(|(key, _)| key == arg)
+                && let Some((key, _)) = labels
+                    .iter()
+                    .find(|(key, _)| key.as_str() == Some(&arg.to_string()))
+            {
+                return Ok(key.clone());
+            }
+            return Ok(arg.clone());
+        };
+        if let Some(labels) = self.choice_labels.as_ref()
+            && labels.iter().any(|(value, _)| value == arg)
+        {
+            return Ok(arg.clone());
+        }
+        if let Ok(n) = text.parse::<usize>()
+            && n.to_string() == text
+            && (0..self.items.len()).any(|i| key_at(i) == n)
+        {
+            return Ok(json!(n));
+        }
+        let needle = crate::fold(text);
+        let mut matches = self.items.iter().enumerate().filter_map(|(i, label)| {
+            let key = key_at(i);
+            (self.enabled(&key) && crate::fold(label) == needle).then_some(key)
+        });
+        let Some(key) = matches.next() else {
+            return Ok(arg.clone());
+        };
+        if matches.next().is_some() {
+            return Err("Ambiguous item label, use its value".into());
+        }
+        Ok(key)
+    }
+}
+
+impl Component {
+    pub(super) fn unavailable(&self, action: &str) -> String {
+        let actions = &self.state.actions;
+        let available = if actions.is_empty() {
+            "nothing".to_owned()
+        } else {
+            actions.join(", ")
+        };
+        let mut message = format!(
+            "{} {} takes no {action} now. Available actions are {available}.",
+            self.component, self.id
+        );
+        if actions.contains(&"press") && self.component == "popup" {
+            if self.state.items.is_empty() {
+                message.push_str(
+                    " Use press with a button label to open the popup and activate that button.",
+                );
+            } else {
+                message.push_str(&format!(
+                    " Use press with one of these button labels: {}.",
+                    self.state.items.join(", ")
+                ));
+            }
+        }
+        message
+    }
+
+    pub(super) fn matches_row(&self, expected: &Value) -> bool {
+        let Some(text) = expected.as_str() else {
+            return false;
+        };
+        let term = words(text);
+        !term.is_empty()
+            && self
+                .state
+                .properties
+                .get("row")
+                .and_then(Value::as_str)
+                .is_some_and(|s| format!(" {} ", words(s)).contains(&format!(" {term} ")))
+    }
+
+    pub(super) fn action_alias<'a>(&'a self, request: &'a Step) -> &'a str {
+        match request.action.as_str() {
+            "press" | "click" if self.component == "tabs" => "setValue",
+            "press" | "click" if self.component == "accordion" => "open",
+            "click" if self.state.actions.contains(&"press") => "press",
+            "setValue"
+                if !self.state.actions.contains(&"setValue")
+                    && self.state.actions.contains(&"press")
+                    && (self.component == "popup" || !self.state.items.is_empty()) =>
+            {
+                "press"
+            }
+            action => action,
+        }
+    }
+
+    pub(super) fn prepare(&self, request: &Step) -> Result<Step, String> {
+        let mut goal = request.clone();
+        goal.action = self.action_alias(request).to_owned();
+        if goal.action == "press"
+            && self.component == "button"
+            && let [Value::String(text)] = goal.args.as_slice()
+        {
+            if !button_matches(&self.label, text) {
+                return Err(format!("No button {text:?}. Buttons: {}.", self.label));
+            }
+            goal.args.clear();
+        }
+        let name = request
+            .target
+            .rsplit_once('>')
+            .map_or(request.target.as_str(), |(_, name)| name.trim());
+        if goal.action == "press"
+            && goal.args.is_empty()
+            && self.component == "popup"
+            && !self.matches(&request.target)
+            && !self.matches(name)
+            && self
+                .state
+                .items
+                .iter()
+                .any(|s| crate::fold(s) == crate::fold(name))
+        {
+            goal.args.push(Value::String(name.to_owned()));
+        }
+        if goal.args.is_empty()
+            && matches!(
+                (self.component.as_str(), goal.action.as_str()),
+                ("tabs", "setValue") | ("accordion", "open" | "close" | "toggle")
+            )
+        {
+            let mut candidates = self
+                .state
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| crate::fold(item) == crate::fold(name));
+            let (index, _) = candidates.next().ok_or("Expected an item name")?;
+            if candidates.next().is_some() {
+                return Err("Ambiguous item name".into());
+            }
+            goal.args.push(self.state.choice_key(index));
+        }
+        let [arg] = goal.args.as_mut_slice() else {
+            return Ok(goal);
+        };
+        let group = matches!(self.component.as_str(), "toggle-group" | "accordion");
+        let choice = |input: &Value| {
+            if group && let Some(index) = input.as_u64().and_then(|i| usize::try_from(i).ok()) {
+                return self
+                    .state
+                    .choice_labels
+                    .as_ref()
+                    .and_then(|pairs| pairs.get(index))
+                    .map(|(key, _)| key.clone())
+                    .ok_or_else(|| "Unknown item index".to_string());
+            }
+            self.state.choice(input)
+        };
+        if goal.action == "setPage"
+            && let Some(page) = arg.as_str()
+        {
+            *arg = json!(
+                page.trim()
+                    .parse::<usize>()
+                    .map_err(|_| "Expected a page number")?
+            );
+        }
+        if goal.action == "setValue" {
+            match self.component.as_str() {
+                "input" | "textarea" if arg.is_number() && self.state.value.is_string() => {
+                    *arg = Value::String(arg.to_string())
+                }
+                "number-input" | "slider" | "rating" if arg.is_string() => {
+                    let number = arg
+                        .as_str()
+                        .unwrap()
+                        .trim()
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|n| n.is_finite())
+                        .ok_or("Expected a finite number")?;
+                    *arg = json!(number);
+                }
+                "listbox" | "combobox" | "select" | "toggle-group" | "accordion" | "tabs"
+                | "radio" | "radio-group" | "segmented-control"
+                    if !arg.is_null() =>
+                {
+                    let state = &self.state;
+                    if let Some(values) = arg.as_array_mut() {
+                        if values.len() > 1
+                            && state.properties.get("multiple") == Some(&Value::Bool(false))
+                        {
+                            return Err("Expected at most one item".into());
+                        }
+                        for item in values.iter_mut() {
+                            *item = choice(item)?;
+                        }
+                    } else {
+                        *arg = choice(arg)?;
+                        if state.properties.get("multiple") == Some(&Value::Bool(true))
+                            || group
+                            || self.component == "listbox"
+                        {
+                            *arg = Value::Array(vec![arg.take()]);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else if matches!(self.component.as_str(), "toggle-group" | "accordion")
+            && matches!(goal.action.as_str(), "open" | "close" | "toggle")
+        {
+            *arg = choice(arg)?;
+        }
+        Ok(goal)
+    }
+}
+
+impl Entry {
+    pub(super) fn guarded<'a>(&self, info: &'a Component, request: &Step) -> Cow<'a, Component> {
+        let mut result = Cow::Borrowed(info);
+        let contains = |value: &Value, key: &Value| {
+            value == key || value.as_array().is_some_and(|items| items.contains(key))
+        };
+        for (key, prompt) in &self.marks {
+            let prior = contains(&info.state.value, key);
+            let targeted = request.args.iter().any(|v| contains(v, key));
+            let touches = match request.action.as_str() {
+                "setValue" => prior != targeted,
+                "clear" | "closeAll" => prior,
+                "selectAll" | "openAll" => !prior && info.state.enabled(key),
+                "open" | "toggle" if !request.args.is_empty() => {
+                    targeted
+                        || prior
+                            && info.state.properties.get("multiple") != Some(&Value::Bool(true))
+                }
+                _ => targeted,
+            };
+            if touches {
+                let confirm = &mut result.to_mut().confirm;
+                *confirm = Some(match confirm.take() {
+                    Some(message) => format!("{message}\n{prompt}"),
+                    None => prompt.clone(),
+                });
+            }
+        }
+        result
+    }
+}

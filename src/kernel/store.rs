@@ -1,0 +1,241 @@
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+
+/// A committed store write, including the state immediately before the write.
+#[derive(Clone, Debug)]
+pub struct StoreUpdate<S, K> {
+    /// The previous state.
+    pub previous: S,
+    /// The keys changed by the write.
+    pub changed: Vec<K>,
+    /// Whether the write touched only live fields.
+    pub live_only: bool,
+    /// Whether the renderer already received the values through its own inputs.
+    pub delivered: bool,
+}
+
+/// Drops a store or controller subscription. Callbacks already running can finish.
+#[must_use]
+pub struct Subscription(Option<Box<dyn FnOnce()>>);
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(remove) = self.0.take() {
+            remove();
+        }
+    }
+}
+
+type Listener<E> = Rc<dyn Fn(&E)>;
+
+pub(super) struct Listeners<E>(Rc<RefCell<BTreeMap<u64, Listener<E>>>>, u64);
+
+impl<E> Default for Listeners<E> {
+    fn default() -> Self {
+        Self(Rc::default(), 0)
+    }
+}
+
+impl<E: 'static> Listeners<E> {
+    pub(super) fn subscribe(&mut self, listener: impl Fn(&E) + 'static) -> Subscription {
+        let id = self.1;
+        self.1 += 1;
+        self.0.borrow_mut().insert(id, Rc::new(listener));
+        let source = Rc::downgrade(&self.0);
+        Subscription(Some(Box::new(move || {
+            if let Some(source) = source.upgrade() {
+                let removed = source.borrow_mut().remove(&id);
+                drop(removed);
+            }
+        })))
+    }
+
+    pub(super) fn snapshot(&self) -> impl FnOnce(&E) + use<E> {
+        let source = self.0.clone();
+        let ids = source.borrow().keys().copied().collect::<Vec<_>>();
+        move |event| {
+            for id in ids {
+                let listener = source.borrow().get(&id).cloned();
+                if let Some(listener) = listener {
+                    listener(event);
+                }
+            }
+        }
+    }
+}
+
+/// A shared, UI-thread state container. Component listeners run before part listeners.
+pub struct Store<S, K>(Rc<RefCell<Inner<S, K>>>);
+
+struct Inner<S, K> {
+    state: S,
+    viewed: Option<S>,
+    live: Vec<K>,
+    renders: u64,
+    writes: u64,
+    component: Listeners<StoreUpdate<S, K>>,
+    parts: Listeners<StoreUpdate<S, K>>,
+    selections: Listeners<StoreUpdate<S, K>>,
+}
+
+impl<S, K> Clone for Store<S, K> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K> {
+    /// Creates a store with the supplied live keys.
+    pub fn new(initial: S, live: impl IntoIterator<Item = K>) -> Self {
+        Self(Rc::new(RefCell::new(Inner {
+            state: initial,
+            viewed: None,
+            live: live.into_iter().collect(),
+            renders: 0,
+            writes: 0,
+            component: Listeners::default(),
+            parts: Listeners::default(),
+            selections: Listeners::default(),
+        })))
+    }
+
+    /// Returns a snapshot of the current state.
+    pub fn get(&self) -> S {
+        let inner = self.0.borrow();
+        inner.viewed.as_ref().unwrap_or(&inner.state).clone()
+    }
+
+    pub(super) fn held(&self) -> S {
+        self.0.borrow().state.clone()
+    }
+
+    /// Runs a render against preview state. Patches still apply to held state.
+    pub fn view<R>(&self, preview: S, render: impl FnOnce() -> R) -> R {
+        struct Restore<'a, S, K>(&'a RefCell<Inner<S, K>>, Option<S>);
+
+        impl<S, K> Drop for Restore<'_, S, K> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().viewed = self.1.take();
+            }
+        }
+
+        let previous = self.0.borrow_mut().viewed.replace(preview);
+        let _restore = Restore(&self.0, previous);
+        render()
+    }
+
+    /// Returns a version that advances for writes that can change a whole render.
+    pub fn renders(&self) -> u64 {
+        self.0.borrow().renders
+    }
+
+    /// Returns a version that advances for writes initiated by the primitive.
+    pub fn writes(&self) -> u64 {
+        self.0.borrow().writes
+    }
+
+    /// Applies a patch and reports whether state changed. Supply the keys changed
+    /// by the patch. Pass an empty list to invalidate all parts.
+    pub fn update(&self, changed: Vec<K>, delivered: bool, patch: impl FnOnce(&mut S)) -> bool {
+        let mut inner = self.0.borrow_mut();
+        let mut next = inner.state.clone();
+        patch(&mut next);
+        if next == inner.state {
+            return false;
+        }
+        let previous = std::mem::replace(&mut inner.state, next);
+        drop(inner);
+        self.notify(previous, changed, delivered);
+        true
+    }
+
+    /// Invalidates all parts without changing state.
+    pub fn touch(&self) {
+        self.notify(self.held(), Vec::new(), false);
+    }
+
+    fn notify(&self, previous: S, changed: Vec<K>, delivered: bool) {
+        let mut inner = self.0.borrow_mut();
+        let live_only = !changed.is_empty() && changed.iter().all(|key| inner.live.contains(key));
+        inner.renders += u64::from(!live_only);
+        inner.writes += u64::from(!delivered);
+        let component = inner.component.snapshot();
+        drop(inner);
+        let update = StoreUpdate {
+            previous,
+            changed,
+            live_only,
+            delivered,
+        };
+        component(&update);
+        let parts = self.0.borrow().parts.snapshot();
+        parts(&update);
+        let selections = self.0.borrow().selections.snapshot();
+        selections(&update);
+    }
+
+    /// Subscribes to every write, including live and renderer-delivered writes.
+    pub fn subscribe(&self, listener: impl Fn(&StoreUpdate<S, K>) + 'static) -> Subscription {
+        self.0.borrow_mut().component.subscribe(listener)
+    }
+
+    /// Subscribes after component listeners, skipping writes whose keys are all in `skip`.
+    pub fn subscribe_skipping(
+        &self,
+        skip: Vec<K>,
+        listener: impl Fn(&StoreUpdate<S, K>) + 'static,
+    ) -> Subscription {
+        self.0.borrow_mut().parts.subscribe(move |update| {
+            if update.changed.is_empty() || update.changed.iter().any(|key| !skip.contains(key)) {
+                listener(update);
+            }
+        })
+    }
+
+    /// Watches an individual projection, including updates to live fields.
+    pub fn select<V: Clone + PartialEq + 'static>(
+        &self,
+        read: impl Fn(&S) -> V + 'static,
+        listener: impl Fn(&V) + 'static,
+    ) -> Subscription {
+        self.select_with_update(read, move |current, _| listener(current))
+    }
+
+    /// Watches a projection of the supplied keys. Compares each relevant write's
+    /// previous state with the state after component listeners have run.
+    pub fn select_keys<V: PartialEq>(
+        &self,
+        keys: Vec<K>,
+        read: impl Fn(&S) -> V + 'static,
+        listener: impl Fn(&V, &StoreUpdate<S, K>) + 'static,
+    ) -> Subscription {
+        let weak = Rc::downgrade(&self.0);
+        self.0.borrow_mut().selections.subscribe(move |update| {
+            if !update.changed.is_empty() && !update.changed.iter().any(|key| keys.contains(key)) {
+                return;
+            }
+            let Some(inner) = weak.upgrade() else { return };
+            let current = read(&inner.borrow().state);
+            if read(&update.previous) != current {
+                listener(&current, update);
+            }
+        })
+    }
+
+    /// Watches a projection and supplies the write metadata to its listener.
+    pub fn select_with_update<V: Clone + PartialEq + 'static>(
+        &self,
+        read: impl Fn(&S) -> V + 'static,
+        listener: impl Fn(&V, &StoreUpdate<S, K>) + 'static,
+    ) -> Subscription {
+        let previous = RefCell::new(read(&self.held()));
+        let weak = Rc::downgrade(&self.0);
+        self.0.borrow_mut().selections.subscribe(move |update| {
+            let Some(inner) = weak.upgrade() else { return };
+            let current = read(&inner.borrow().state);
+            if *previous.borrow() != current {
+                previous.replace(current.clone());
+                listener(&current, update);
+            }
+        })
+    }
+}

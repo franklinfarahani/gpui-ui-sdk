@@ -1,0 +1,511 @@
+use gpui::{AppContext, TestAppContext};
+use gpui_ui_sdk::{
+    checks::{CheckState, Checkbox, CheckedChangeReason, ToggleOptions},
+    colors::{color_distance, contrast_ratio, parse_color},
+    controls::Number,
+    dates::utility::{
+        add_days, add_months, add_years, end_of_week, parse_iso_date, start_of_week, weekday,
+    },
+    motion::gesture,
+    time::Weekday,
+};
+use serde_json::{Value, json};
+
+#[gpui::test]
+fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
+    let mut differences = Vec::new();
+    for line in include_str!("reference.jsonl").lines() {
+        let case: Vec<Value> = serde_json::from_str(line).unwrap();
+        let number = |index: usize| case[index].as_f64().unwrap();
+        let string = |index: usize| case[index].as_str().unwrap();
+        let close = |actual: f64, expected: f64| {
+            (actual - expected).abs() <= 1e-10 * expected.abs().max(1.)
+        };
+        let matches = match string(0) {
+            "spring" => {
+                let solver = gesture::solve_spring(number(1), number(2), number(3), number(4));
+                case[5] == solver.settle_time()
+                    && case[6].as_array().unwrap().iter().all(|sample| {
+                        let (position, velocity) = solver.sample(sample[0].as_f64().unwrap());
+                        close(position, sample[1].as_f64().unwrap())
+                            && close(velocity, sample[2].as_f64().unwrap())
+                    })
+            }
+            "sheet" => {
+                let extent = number(1);
+                let stops = &[100., 340., 600.];
+                close(gesture::dim_amount(extent, stops, None), number(2))
+                    && close(gesture::dim_amount(extent, stops, Some(1)), number(3))
+                    && close(gesture::expand_amount(extent, stops), number(4))
+                    && close(gesture::progress_amount(extent, stops), number(5))
+            }
+            "fling" => {
+                let target = |skip| {
+                    gesture::choose_snap_target(
+                        number(1),
+                        number(2),
+                        &[0., 100., 340., 600.],
+                        0.998,
+                        0.25,
+                        skip,
+                    )
+                };
+                close(gesture::project_distance(number(2), 0.998), number(3))
+                    && case[4] == json!(target(false))
+                    && case[5] == json!(target(true))
+            }
+            "resistance" => {
+                close(gesture::rubber_band(number(1), number(2)), number(3))
+                    && close(
+                        gesture::rubber_band_inverse(number(3), number(2), 0.55),
+                        number(4),
+                    )
+                    && close(
+                        gesture::rubber_band_slope(number(1), number(2), 0.55),
+                        number(5),
+                    )
+            }
+            "sector" => {
+                let options = gesture::SectorOptions {
+                    start: number(4),
+                    ..Default::default()
+                };
+                let sector = gesture::sector_of(
+                    number(1),
+                    number(2),
+                    case[3].as_u64().unwrap() as usize,
+                    options,
+                );
+                case[5] == sector.map_or(-1, |i| i as i64)
+            }
+            "today" => {
+                use gpui_ui_sdk::{dates::utility::date_in_zone, time::OffsetDateTime};
+                let instant =
+                    OffsetDateTime::from_unix_timestamp(case[2].as_i64().unwrap()).unwrap();
+                date_in_zone(instant, string(1)).unwrap().to_string() == string(3)
+            }
+            "names" => {
+                use gpui_ui_sdk::dates::utility::{
+                    DateNameWidth as M, WeekdayNameWidth as W, month_names, weekday_names,
+                };
+                json!([M::Long, M::Short, M::Narrow].map(|w| month_names(string(1), w))) == case[2]
+                    && json!(
+                        [W::Long, W::Short, W::Narrow, W::TwoLetter].map(|w| weekday_names(
+                            string(1),
+                            w,
+                            Weekday::Monday
+                        ))
+                    ) == case[3]
+            }
+            "label" => {
+                use gpui_ui_sdk::dates::utility::{
+                    DateLabelStyle::*, format_date_label, format_date_range_label,
+                };
+                let style = if case[2].get("weekday").is_some() {
+                    Full
+                } else if case[2].get("day").is_none() {
+                    MonthYear
+                } else if case[2]["month"] == "short" {
+                    Medium
+                } else {
+                    Long
+                };
+                let start = parse_iso_date(string(3)).unwrap();
+                let label = format_date_label(start, string(1), style);
+                let ranges: Vec<_> = case[5]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|pair| {
+                        let end = parse_iso_date(pair[0].as_str().unwrap()).unwrap();
+                        json!([
+                            pair[0],
+                            format_date_range_label(start, end, string(1), style)
+                        ])
+                    })
+                    .collect();
+                if label != string(4) || ranges != *case[5].as_array().unwrap() {
+                    eprintln!("actual {} {style:?} {label} {}", string(1), json!(ranges));
+                    false
+                } else {
+                    true
+                }
+            }
+            "date" => {
+                let date = parse_iso_date(string(1)).unwrap();
+                let delta = i32::try_from(case[2].as_i64().unwrap()).unwrap();
+                let values = [
+                    add_days(date, delta),
+                    add_months(date, delta),
+                    add_years(date, delta),
+                    start_of_week(date, Weekday::Sunday),
+                    end_of_week(date, Weekday::Sunday),
+                ];
+                values
+                    .iter()
+                    .enumerate()
+                    .all(|(i, value)| value.is_some_and(|d| d.to_string() == string(3 + i)))
+                    && json!(weekday(date)) == case[8]
+            }
+            "scale" => {
+                use gpui_ui_sdk::controls::{NumberScale, wrap};
+                let scale = match string(1) {
+                    "linear" => NumberScale::Linear,
+                    "log" => NumberScale::Log,
+                    "squared" => NumberScale::Custom {
+                        to: f64::sqrt,
+                        from: |x| x * x,
+                    },
+                    _ => panic!("Unknown scale"),
+                };
+                let domain = Number::new(number(2), number(3), 0.).unwrap();
+                close(domain.fraction_of(number(4), scale), number(6))
+                    && close(domain.value_at(number(5), scale), number(7))
+                    && close(wrap(number(4), number(2), number(3)), number(8))
+            }
+            "scrub" => {
+                use gpui_ui_sdk::controls::{NumberKey, NumberKeys, NumberSnap};
+                let range = Number::new(0., 60., 0.1).unwrap();
+                let points = case[1]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_f64().unwrap())
+                    .collect::<Vec<_>>();
+                let snap = Some(NumberSnap {
+                    points: &points,
+                    threshold: number(2),
+                });
+                let value = number(3);
+                let preview = [
+                    None,
+                    Some(std::convert::identity::<f64> as fn(f64) -> f64),
+                    Some(|t| t * t),
+                ]
+                .into_iter()
+                .enumerate()
+                .all(|(i, ease)| {
+                    let result = range.scrub_to(value, snap, ease);
+                    (result.value - case[4][i][0].as_f64().unwrap()).abs() < 1e-10
+                        && result.point == case[4][i][1].as_f64()
+                });
+                let options = NumberKeys {
+                    large_step: Some(5.),
+                    ..Default::default()
+                };
+                let keys = [
+                    NumberKey::Down,
+                    NumberKey::PageDown,
+                    NumberKey::Up,
+                    NumberKey::PageUp,
+                ];
+                preview
+                    && keys.into_iter().enumerate().all(|(i, key)| {
+                        range.key_target_with_snap(value, key, options, snap) == case[5][i].as_f64()
+                    })
+            }
+            "step" => {
+                let range = Number::new(number(1), number(2), number(3)).unwrap();
+                let value = number(4);
+                [
+                    range.max_on_grid(),
+                    range.snap(value),
+                    range.step_by(value, -1),
+                    range.step_by(value, 1),
+                ]
+                .iter()
+                .enumerate()
+                .all(|(i, &value)| value == number(i + 5))
+            }
+            "parse" => {
+                use gpui_ui_sdk::dates::{DateFormat, utility::parse_date_with_reference};
+                let date = parse_date_with_reference(
+                    string(2),
+                    DateFormat::for_locale(string(1)),
+                    Some(2026),
+                );
+                json!(date.map(|date| date.to_string())) == case[3]
+            }
+            "match" => {
+                use gpui_ui_sdk::search::{MatchMode, fuzzy_score, match_ranges};
+                let text = string(1);
+                let query = string(2);
+                let ranges =
+                    [MatchMode::Contains, MatchMode::StartsWith, MatchMode::Fuzzy].map(|mode| {
+                        match_ranges(text, query, mode)
+                            .iter()
+                            .map(|range| [range.start, range.end])
+                            .collect::<Vec<_>>()
+                    });
+                json!(ranges) == case[4] && (fuzzy_score(text, query) - number(3)).abs() < 1e-10
+            }
+            "spans" => {
+                use gpui_ui_sdk::timeline::{Span, is_span_free, stack_spans};
+                let rows = case[1].as_array().unwrap();
+                let spans: Vec<_> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| Span {
+                        id: index.to_string().into(),
+                        track: (index % 2).to_string().into(),
+                        start: row[0].as_f64().unwrap(),
+                        end: row[1].as_f64().unwrap(),
+                        data: (),
+                    })
+                    .collect();
+                let lanes = stack_spans(&spans);
+                spans.iter().zip(rows).all(|(span, row)| {
+                    let placement = lanes[&span.id];
+                    row[2] == placement.lane
+                        && row[3] == placement.lanes
+                        && row[4] == is_span_free(&spans, span)
+                })
+            }
+            "pages" => {
+                use gpui_ui_sdk::controls::{Pagination, PaginationItem};
+                let argument = |i: usize| case[i].as_u64().unwrap() as usize;
+                let pages = Pagination::new(argument(2), argument(1));
+                let items = pages
+                    .items(argument(3), argument(4))
+                    .into_iter()
+                    .map(|item| match item {
+                        PaginationItem::Page(i) => json!(i),
+                        PaginationItem::GapStart => json!("ellipsis-start"),
+                        PaginationItem::GapEnd => json!("ellipsis-end"),
+                    })
+                    .collect::<Vec<_>>();
+                Value::Array(items) == case[5]
+            }
+            "toggle" | "collapsible" => binary_trace(cx, string(0), &case[1], string(2), &case[3]),
+            "accordion" => accordion_trace(cx, string(1), string(2), &case[3]),
+            "checkbox" => checkbox_trace(cx, &case[1], string(2), &case[3]),
+            "color" => {
+                let a = parse_color(string(1)).unwrap();
+                let b = parse_color(string(2)).unwrap();
+                (contrast_ratio(a, b) - number(3)).abs() < 1e-6
+                    && (color_distance(a, b) - number(4)).abs() < 1e-6
+            }
+            _ => panic!("Unknown reference input {line}"),
+        };
+        if !matches {
+            differences.push(line);
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "Mismatches\n{}",
+        differences.join("\n")
+    );
+}
+fn checkbox_trace(cx: &mut TestAppContext, initial: &Value, mode: &str, trace: &Value) -> bool {
+    use std::{cell::RefCell, rc::Rc};
+    let checked = |value: &Value| match value {
+        Value::Bool(true) => CheckState::Checked,
+        Value::Bool(false) => CheckState::Unchecked,
+        value if value == "mixed" => CheckState::Mixed,
+        _ => panic!("Invalid checked state {value}"),
+    };
+    let initial = checked(initial);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let capture = events.clone();
+    let veto = mode == "veto";
+    let view = cx.new(|cx| {
+        Checkbox::new(
+            "Reference",
+            ToggleOptions {
+                default_checked: Some(initial),
+                checked: (mode == "controlled").then_some(initial),
+                read_only: mode == "readOnly",
+                disabled: mode == "disabled",
+                ..Default::default()
+            },
+            cx,
+        )
+        .on_checked_change(move |change| {
+            assert_eq!(change.reason, CheckedChangeReason::Imperative);
+            let value = match change.checked {
+                CheckState::Checked => json!(true),
+                CheckState::Unchecked => json!(false),
+                CheckState::Mixed => json!("mixed"),
+            };
+            capture.borrow_mut().push(json!([value, "imperative"]));
+            !veto
+        })
+    });
+    trace.as_array().unwrap().iter().all(|step| {
+        view.update(cx, |control, cx| {
+            let accepted = if step[0] == "toggle" {
+                control.toggle(cx)
+            } else {
+                control.set_checked(checked(&step[0]), cx)
+            };
+            step[1] == accepted
+                && control.checked() == checked(&step[2])
+                && Value::Array(events.take()) == step[3]
+        })
+    })
+}
+fn binary_trace(
+    cx: &mut TestAppContext,
+    kind: &str,
+    initial: &Value,
+    mode: &str,
+    trace: &Value,
+) -> bool {
+    use gpui_ui_sdk::basic::{Collapsible, Toggle, ToggleState};
+    use std::{cell::RefCell, rc::Rc};
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let capture = events.clone();
+    let controlled = mode == "controlled";
+    let disabled = mode == "disabled";
+    let veto = mode == "veto";
+    let steps = trace.as_array().unwrap();
+    if kind == "toggle" {
+        let initial = match initial.as_bool() {
+            Some(true) => ToggleState::On,
+            Some(false) => ToggleState::Off,
+            None => ToggleState::Mixed,
+        };
+        let control = cx.new(|cx| {
+            Toggle::new("Reference", initial, cx).with_change_handler(
+                controlled,
+                move |request, _| {
+                    capture.borrow_mut().push(request.next.0 == ToggleState::On);
+                    if veto {
+                        request.cancel()
+                    }
+                },
+            )
+        });
+        control.update(cx, |control, cx| {
+            control.set_disabled(disabled, false, cx);
+            steps.iter().all(|step| {
+                let accepted = if let Some(value) = step[0].as_bool() {
+                    control.set_pressed(value, cx)
+                } else {
+                    control.toggle(cx)
+                };
+                let value = match control.state() {
+                    ToggleState::On => json!(true),
+                    ToggleState::Off => json!(false),
+                    ToggleState::Mixed => json!("mixed"),
+                };
+                step[1] == accepted && step[2] == value && step[3] == json!(events.take())
+            })
+        })
+    } else {
+        let control = cx.new(|cx| {
+            Collapsible::new(
+                "Reference",
+                initial.as_bool().unwrap(),
+                |_, _| gpui::div(),
+                cx,
+            )
+            .with_change_handler(controlled, move |request, _| {
+                capture.borrow_mut().push(request.next.0);
+                if veto {
+                    request.cancel()
+                }
+            })
+        });
+        control.update(cx, |control, cx| {
+            control.set_disabled(disabled, cx);
+            steps.iter().all(|step| {
+                let accepted = if let Some(value) = step[0].as_bool() {
+                    control.change_open(value, cx)
+                } else {
+                    control.toggle(cx)
+                };
+                step[1] == accepted
+                    && step[2] == control.is_open()
+                    && step[3] == json!(events.take())
+            })
+        })
+    }
+}
+
+fn accordion_trace(cx: &mut TestAppContext, layout: &str, mode: &str, trace: &Value) -> bool {
+    use gpui_ui_sdk::{
+        basic::{Accordion, AccordionItem},
+        controls::AccordionMode,
+    };
+    use std::{cell::RefCell, rc::Rc};
+    let mode = mode.to_owned();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let items = ["a", "b", "c"]
+        .into_iter()
+        .map(|key| {
+            let capture = events.clone();
+            let refuse_open = mode == "refuseOpen";
+            let refuse_close = mode == "refuseClose";
+            let item = AccordionItem::new(key, key, |_, _| gpui::div()).with_on_open_change(
+                move |req, _| {
+                    let open = req.next.0;
+                    capture.borrow_mut().push(json!([key, open]));
+                    if (open && refuse_open) || (!open && refuse_close) {
+                        req.cancel();
+                    }
+                },
+            );
+            if key == "b" && mode == "disabledItem" {
+                item.disabled()
+            } else {
+                item
+            }
+        })
+        .collect();
+    let layout = match layout {
+        "multiple" => AccordionMode::Multiple,
+        _ => AccordionMode::Single {
+            collapsible: layout == "single",
+        },
+    };
+    let capture = events.clone();
+    let labels = |keys: &[gpui::SharedString]| {
+        json!(keys.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>())
+    };
+    let view = cx.new(|cx| {
+        let mut control = Accordion::new("References", items, layout, cx).with_change_handler(
+            mode == "controlled",
+            move |req, _| {
+                capture
+                    .borrow_mut()
+                    .push(json!(["group", labels(&req.next.0)]));
+                if mode == "veto" {
+                    req.cancel();
+                    assert!(req.is_canceled());
+                }
+            },
+        );
+        control.set_open_items(["a".into()], cx);
+        control
+    });
+    view.update(cx, |v, cx| {
+        trace.as_array().unwrap().iter().all(|step| {
+            let action = step[0].as_str().unwrap();
+            let accepted = match action {
+                "openAll" => v.open_all(cx),
+                "closeAll" => v.close_all(cx),
+                "setValue" => v.change_open_items(
+                    step[1]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|k| k.as_str().unwrap().to_owned().into()),
+                    cx,
+                ),
+                "open" | "close" | "toggle" => {
+                    let key = step[1].as_str().unwrap();
+                    let open = action == "open"
+                        || (action == "toggle"
+                            && !v.open_items().iter().any(|k| k.as_ref() == key));
+                    v.change_open(key, open, cx)
+                }
+                _ => panic!("Unknown accordion action"),
+            };
+            step[2] == accepted
+                && step[3] == labels(v.open_items())
+                && step[4] == Value::Array(events.take())
+        })
+    })
+}

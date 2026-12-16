@@ -1,0 +1,29 @@
+//! Native pointer dragging, scroll assistance, and draft-based item movement.
+//!
+//! Render a controller's displayed order using stable GPUI focus handles per
+//! item. Install the drag listener once in the containing view, and use a
+//! handle's press to record which item the threshold callback should pick up.
+//! Add [`DragBinding::touch_handle`] to dedicated handles that should claim
+//! native touch drags. Its press callback can decline to leave tapping and
+//! scrolling to GPUI.
+//! Feed measured bounds to the controller on each drag sample and after edge
+//! scrolling. Handle release with a drop and cancellation with a rollback.
+//! Run keyboard events through the item's controller while its handle has focus.
+//! Pass unhandled keys to the view's focus navigation and keep the same item
+//! and child focus handles when a move rearranges the list. For grids, use
+//! [`reorder_grid_columns`] with the measured item tops to obtain the keyboard stride.
+//! Call [`Reorder::focus_left_from`] when focus leaves the item that started the pickup.
+//!
+//! A platform integration that grants pointer lock can get a
+//! [`PointerLockInput`] from the binding during the drag. Use it to send
+//! relative motion, releases handled by the platform, and lock loss.
+//! [`AutoScroll::with_hit_path`] lets the scroller refresh its targets as the
+//! window layout moves beneath a stationary pointer.
+
+mod movement;
+mod pointer;
+mod scroll;
+
+pub use movement::*;
+pub use pointer::*;
+pub use scroll::*;

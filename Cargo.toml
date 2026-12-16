@@ -1,0 +1,47 @@
+[package]
+name = "gpui-ui-sdk"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+description = "Independent Rust port of Vercel's UI SDK with native controls and interaction behaviors for GPUI"
+repository = "https://github.com/franklinfarahani/gpui-ui-sdk"
+license = "Apache-2.0"
+keywords = ["gpui", "ui", "widgets", "accessibility"]
+categories = ["gui"]
+include = ["/src/**", "/examples/**", "/tests/**", "/README.md", "/PORT.md", "/LICENSE", "/NOTICE"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+test-support = ["gpui/test-support"]
+desktop-portal = ["dep:ashpd"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { version = "0.14.3", optional = true, default-features = false, features = ["async-io", "screenshot"] }
+
+[dependencies]
+gpui = "0.3"
+time = "0.3.55"
+jiff = "0.2"
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+webp = { version = "0.3.1", default-features = false }
+futures-channel = "0.3"
+
+[dev-dependencies]
+gpui = { version = "0.3", features = ["test-support"] }
+gpui_platform = { version = "0.3", features = ["x11", "wayland"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dev-dependencies]
+# Load libfontconfig.so.1 at runtime so Cargo doesn't walk /usr/lib on every test build.
+zed-font-kit = { version = "0.3", default-features = false, features = ["source-fontconfig-dlopen"] }
+
+[profile.dev]
+debug = 0
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(sdk_focus, values(any()))'] }

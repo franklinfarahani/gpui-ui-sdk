@@ -1,0 +1,374 @@
+use super::*;
+use crate::inputs::TokenSegment;
+use gpui::TestAppContext;
+use std::cell::RefCell;
+
+fn people(marker: &str) -> TriggerDefinition {
+    TriggerDefinition::new(
+        marker.to_owned(),
+        vec![
+            TriggerSuggestion::new("alice", "Alice"),
+            TriggerSuggestion::new("alan", "Alan"),
+            TriggerSuggestion::new("bob", "Bob"),
+        ],
+    )
+}
+
+fn type_at_end(menu: &mut TriggerMenu, text: &str, cx: &mut Context<TriggerMenu>) {
+    menu.update_editor(text, text.len()..text.len(), Bounds::default(), cx);
+}
+
+#[gpui::test]
+fn trigger_menu_inserts_a_pending_token_then_applies_the_patch(cx: &mut TestAppContext) {
+    let (editor, cx) =
+        cx.add_window_view(|window, cx| TokenInput::new("Prompt", vec![], window, cx));
+    let (resolve, pending) = futures_channel::oneshot::channel();
+    let pending = RefCell::new(Some(pending));
+    let menu = cx.new(|cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
+            .with_token_editor(&editor)
+            .with_token_kind("@", "person")
+            .on_select(move |details| {
+                assert_eq!(details.selection.value.as_ref(), "bob");
+                assert_eq!(details.selection.matched.marker.as_ref(), "@");
+                assert!(details.arguments.is_empty());
+                let pending = pending.borrow_mut().take().unwrap();
+                details.wait_until(async move { pending.await.map_err(|error| error.to_string()) });
+            })
+    });
+    editor.update(cx, |editor, cx| {
+        assert!(editor.replace_range(0..0, vec![TokenSegment::Text("é @bo".into())], cx));
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "é @bo", cx);
+        assert!(menu.choose_value("bob", cx));
+        assert!(!menu.is_open());
+    });
+    let id = editor.read_with(cx, |editor, _| {
+        let value = editor.value();
+        let TokenSegment::Token(token) = &value[1] else {
+            panic!("{value:?}")
+        };
+        assert_eq!(editor.offset_text(), "é \u{fffc} ");
+        assert_eq!(
+            (&*token.kind, &*token.value, &*token.label),
+            ("person", "bob", "Bob")
+        );
+        assert!(editor.is_token_pending(&token.id));
+        token.id.clone()
+    });
+    resolve
+        .send(TokenPatch {
+            label: Some("@Bob Jones".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.label_text(), "é @Bob Jones ");
+        assert!(!editor.is_token_pending(&id));
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_selection_reports_the_value_and_replaces_the_exact_range(cx: &mut TestAppContext) {
+    let menu = cx.new(|cx| TriggerMenu::new("People", vec![people("@")], cx.focus_handle()));
+    let edit = Rc::new(RefCell::new(None));
+    cx.update(|cx| {
+        let edit = edit.clone();
+        cx.subscribe(&menu, move |_, event: &TriggerSelected, _| {
+            *edit.borrow_mut() = Some(event.clone())
+        })
+        .detach();
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "hi @bo", cx);
+        assert!(menu.choose_value("bob", cx));
+    });
+    let selected = edit.borrow_mut().take().unwrap();
+    let mut text = "hi @bo".to_owned();
+    text.replace_range(selected.matched.range, &selected.replacement);
+    assert_eq!(text, "hi @Bob ");
+    assert_eq!(selected.value.as_ref(), "bob");
+    assert_eq!(selected.matched.marker.as_ref(), "@");
+}
+
+#[gpui::test]
+fn trigger_menu_prevent_default_leaves_editor_text_untouched(cx: &mut TestAppContext) {
+    let (editor, cx) =
+        cx.add_window_view(|window, cx| TokenInput::new("Prompt", vec![], window, cx));
+    let menu = cx.new(|cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
+            .with_token_editor(&editor)
+            .on_select(TriggerSelectDetails::prevent_default)
+    });
+    editor.update(cx, |editor, cx| {
+        assert!(editor.replace_range(0..0, vec![TokenSegment::Text("@bo".into())], cx));
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@bo", cx);
+        assert!(menu.choose_value("bob", cx));
+        assert!(!menu.is_open());
+    });
+    assert_eq!(
+        editor.read_with(cx, |editor, _| editor.offset_text()),
+        "@bo"
+    );
+}
+
+#[gpui::test]
+fn trigger_menu_caps_items_across_group_boundaries(cx: &mut TestAppContext) {
+    let menu = cx.new(|cx| {
+        let mut rule = people("@");
+        rule.max_visible = Some(3);
+        let items = rule.items.clone();
+        TriggerMenu::new("People", vec![rule], cx.focus_handle()).with_groups(
+            "@",
+            vec![
+                TriggerSuggestionGroup {
+                    label: "Team".into(),
+                    items: items[..2].to_vec(),
+                },
+                TriggerSuggestionGroup {
+                    label: "Guests".into(),
+                    items: items[1..].to_vec(),
+                },
+            ],
+        )
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@", cx);
+        let labels = menu
+            .visible
+            .iter()
+            .map(|&i| menu.suggestions()[i].label.as_ref())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["Alice", "Alan", "Alan"]);
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_close_clears_query_without_reporting_a_new_typed_query(cx: &mut TestAppContext) {
+    let menu = cx.new(|cx| TriggerMenu::new("People", vec![people("@")], cx.focus_handle()));
+    let queries = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let queries = queries.clone();
+        cx.subscribe(&menu, move |_, event: &TriggerQueryChanged, _| {
+            if let Some(matched) = &event.0 {
+                queries.borrow_mut().push(matched.query.clone());
+            }
+        })
+        .detach();
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@al", cx);
+        menu.update_editor("@al", 0..0, Bounds::default(), cx);
+        assert!(!menu.is_open());
+        assert_eq!(menu.matched().map_or("", |matched| &matched.query), "");
+    });
+    assert_eq!(*queries.borrow(), ["al"]);
+}
+
+#[gpui::test]
+fn trigger_menu_loading_status_controls_unmatched_results(cx: &mut TestAppContext) {
+    let menu = cx.new(|cx| TriggerMenu::new("People", vec![people("@")], cx.focus_handle()));
+    menu.update(cx, |menu, cx| {
+        menu.set_status(AsyncOptionsStatus::Loading, cx);
+        type_at_end(menu, "@z", cx);
+        assert!(menu.is_open());
+        menu.set_status(AsyncOptionsStatus::Idle, cx);
+        assert!(!menu.is_open());
+        type_at_end(menu, "@zx", cx);
+        assert!(!menu.is_open());
+        menu.set_status(AsyncOptionsStatus::Loading, cx);
+        assert!(menu.is_open());
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_parts_apply_row_and_empty_state_changes_together(cx: &mut TestAppContext) {
+    let menu =
+        cx.new(|cx| TriggerMenu::new("People", vec![people("@"), people("/")], cx.focus_handle()));
+    menu.update(cx, |menu, cx| {
+        menu.set_parts("@", vec![], true, cx);
+        type_at_end(menu, "@zzz", cx);
+        assert!(menu.is_open());
+        menu.set_parts("@", vec![], true, cx);
+        assert!(menu.is_open());
+        menu.set_parts("@", vec![], false, cx);
+        assert!(!menu.is_open());
+        type_at_end(menu, "@zzz /nomatch", cx);
+        assert!(!menu.is_open());
+
+        let alice = TriggerSuggestion::new("alice", "Alice");
+        menu.set_parts("@", vec![alice.clone()], false, cx);
+        type_at_end(menu, "@a", cx);
+        assert!(menu.is_open());
+        menu.set_parts("@", vec![], true, cx);
+        assert!(menu.is_open());
+        menu.set_parts("@", vec![alice], false, cx);
+        assert!(menu.is_open());
+        menu.set_parts("@", vec![], false, cx);
+        assert!(!menu.is_open());
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_exit_keeps_old_rows_until_it_finishes(cx: &mut TestAppContext) {
+    let duration = Duration::from_millis(150);
+    let clock = cx.executor();
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        TriggerMenu::new(
+            "People",
+            vec![TriggerDefinition::new(
+                "@",
+                vec![
+                    TriggerSuggestion::new("hollis", "Hollis Grant"),
+                    TriggerSuggestion::new("ines", "Inès Moreau"),
+                ],
+            )],
+            cx.focus_handle(),
+        )
+        .with_exit_duration(duration)
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@hol", cx);
+        assert!(menu.choose_value("hollis", cx));
+        assert!(!menu.is_open());
+        assert!(menu.matched().is_none());
+        assert_eq!(
+            menu.exit.as_ref().unwrap().labels,
+            [SharedString::from("Hollis Grant")]
+        );
+    });
+    while clock.tick() {}
+    clock.advance_clock(duration);
+    while clock.tick() {}
+    menu.update(cx, |menu, cx| {
+        assert!(menu.exit.is_none());
+        type_at_end(menu, " @", cx);
+        assert_eq!(menu.visible, [0, 1]);
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_new_marker_filters_fresh_during_exit(cx: &mut TestAppContext) {
+    let menu = cx.new(|cx| {
+        TriggerMenu::new("People", vec![people("@"), people("/")], cx.focus_handle())
+            .with_exit_duration(Duration::from_millis(150))
+            .without_filter("/")
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@bo", cx);
+        menu.dismiss(cx);
+        assert!(!menu.is_open());
+        assert!(menu.exit.is_some());
+        type_at_end(menu, "@bo /z", cx);
+        assert!(menu.is_open());
+        assert_eq!(menu.visible, [0, 1, 2]);
+        assert!(menu.exit.is_none());
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_dismissed_range_follows_edits_before_it(cx: &mut TestAppContext) {
+    let menu = cx.new(|cx| TriggerMenu::new("People", vec![people("@")], cx.focus_handle()));
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "hi @a", cx);
+        assert!(menu.is_open());
+        menu.dismiss(cx);
+        type_at_end(menu, "oh hi @a", cx);
+        assert!(!menu.is_open());
+        type_at_end(menu, "oh hi @al", cx);
+        assert!(!menu.is_open());
+        type_at_end(menu, "well @al", cx);
+        assert!(!menu.is_open());
+        type_at_end(menu, "well al", cx);
+        type_at_end(menu, "well @al", cx);
+        assert!(menu.is_open());
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_controlled_open_requests_close_without_status(cx: &mut TestAppContext) {
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle()).with_controlled_open(false)
+    });
+    cx.simulate_accessibility_activation();
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let requests = requests.clone();
+        cx.subscribe(&menu, move |_, event: &TriggerOpenRequested, _| {
+            requests.borrow_mut().push(event.0);
+        })
+        .detach();
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@a", cx);
+        assert!(!menu.is_open());
+        menu.update_editor("@a", 2..2, Bounds::default(), cx);
+        menu.set_controlled_open(true, cx);
+        assert!(menu.is_open());
+        menu.update_editor("@a", 0..0, Bounds::default(), cx);
+        menu.set_controlled_open(false, cx);
+    });
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(!tree.contains("\"role\": \"Status\""), "{tree}");
+    assert_eq!(*requests.borrow(), [true, false]);
+}
+
+#[gpui::test]
+fn trigger_menu_a11y_positions_follow_the_filtered_native_list(cx: &mut TestAppContext) {
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        let items = (1..=100)
+            .map(|n| TriggerSuggestion::new(format!("item-{n}"), format!("Item {n}")))
+            .collect();
+        TriggerMenu::new(
+            "People",
+            vec![TriggerDefinition::new("@", items)],
+            cx.focus_handle(),
+        )
+    });
+    cx.simulate_accessibility_activation();
+    menu.update(cx, |menu, cx| type_at_end(menu, "@", cx));
+    let row = |tree: &str, label: &str| {
+        let label = format!("\"label\": \"{label}\"");
+        let index = tree.find(&label).unwrap_or_else(|| panic!("{tree}"));
+        tree[..index].rsplit_once('{').unwrap().1.to_owned()
+            + tree[index..].split_once('}').unwrap().0
+    };
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let item = row(&tree, "Item 50");
+    assert!(item.contains("\"position_in_set\": 50"), "{item}");
+    assert!(item.contains("\"size_of_set\": 100"), "{item}");
+    menu.update(cx, |menu, cx| type_at_end(menu, "@50", cx));
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let item = row(&tree, "Item 50");
+    assert!(item.contains("\"size_of_set\": 1"), "{item}");
+
+    menu.update(cx, |menu, cx| {
+        menu.set_parts("@", vec![TriggerSuggestion::new("ada", "Ada")], false, cx);
+        type_at_end(menu, "@", cx);
+    });
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let item = row(&tree, "Ada");
+    assert!(!item.contains("position_in_set"), "{item}");
+    assert!(!item.contains("size_of_set"), "{item}");
+}
+
+#[gpui::test]
+fn trigger_menu_follows_its_editor_again_after_reattaching(cx: &mut TestAppContext) {
+    let (editor, cx) =
+        cx.add_window_view(|window, cx| TokenInput::new("Prompt", vec![], window, cx));
+    let menu = cx.new(|cx| TriggerMenu::new("People", vec![people("@")], cx.focus_handle()));
+    menu.update(cx, |menu, cx| {
+        menu.follow_token_editor(Some(&editor), cx);
+        menu.follow_token_editor(None, cx);
+    });
+    cx.update(|window, cx| editor.read(cx).focus_handle(cx).focus(window, cx));
+    cx.simulate_input("hi @");
+    assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+    menu.update(cx, |menu, cx| menu.follow_token_editor(Some(&editor), cx));
+    cx.simulate_input("a");
+    assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+}

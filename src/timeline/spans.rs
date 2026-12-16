@@ -1,0 +1,1037 @@
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+use gpui::{Bounds, Keystroke, Pixels, Point, SharedString};
+
+/// A range in the units of its track, with application-defined data.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span<T = ()> {
+    /// Stable identity across tracks.
+    pub id: SharedString,
+    /// The track containing the range.
+    pub track: SharedString,
+    /// The leading value.
+    pub start: f64,
+    /// The trailing value.
+    pub end: f64,
+    /// Data preserved by editing gestures.
+    pub data: T,
+}
+
+/// Placement across the track within a connected group of overlaps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpanLane {
+    /// Zero-based lane.
+    pub lane: usize,
+    /// Total lane count shared by the group.
+    pub lanes: usize,
+}
+
+/// Packs intersecting spans across each track. Touching endpoints can share a lane.
+pub fn stack_spans<T>(spans: &[Span<T>]) -> HashMap<SharedString, SpanLane> {
+    let mut by_track = HashMap::<_, Vec<_>>::new();
+    for span in spans {
+        by_track.entry(&span.track).or_default().push(span);
+    }
+    let mut result = HashMap::new();
+    for track in by_track.values_mut() {
+        track.sort_by(|a, b| {
+            a.start
+                .total_cmp(&b.start)
+                .then_with(|| b.end.total_cmp(&a.end))
+        });
+        let mut lanes = Vec::new();
+        let mut group = Vec::new();
+        let mut group_end = f64::NEG_INFINITY;
+        for span in track {
+            if span.start >= group_end {
+                close_group(&mut result, &mut group, lanes.len());
+                lanes.clear();
+            }
+            let lane = lanes
+                .iter()
+                .position(|end| *end <= span.start)
+                .unwrap_or(lanes.len());
+            if lane == lanes.len() {
+                lanes.push(span.end);
+            } else {
+                lanes[lane] = span.end;
+            }
+            group.push((span.id.clone(), lane));
+            group_end = group_end.max(span.end);
+        }
+        close_group(&mut result, &mut group, lanes.len());
+    }
+    result
+}
+
+fn close_group(
+    result: &mut HashMap<SharedString, SpanLane>,
+    group: &mut Vec<(SharedString, usize)>,
+    lanes: usize,
+) {
+    result.extend(
+        group
+            .drain(..)
+            .map(|(id, lane)| (id, SpanLane { lane, lanes })),
+    );
+}
+
+/// Checks whether the candidate intersects another span on its track.
+pub fn is_span_free<T>(spans: &[Span<T>], span: &Span<T>) -> bool {
+    spans.iter().all(|other| {
+        other.id == span.id
+            || other.track != span.track
+            || other.end <= span.start
+            || other.start >= span.end
+    })
+}
+
+/// The operation performed on a span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpanAction {
+    /// Draw a new range.
+    Draw,
+    /// Move an existing range.
+    Move,
+    /// Adjust one edge.
+    Resize,
+    /// Remove a span.
+    Delete,
+}
+
+/// The source of a change request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpansReason {
+    /// Pointer draw, move or resize.
+    Drag,
+    /// Keyboard move or resize.
+    MoveKey,
+    /// Delete or Backspace.
+    RemovePress,
+    /// Programmatic update or removal.
+    Imperative,
+}
+
+/// Native input associated with a span edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpanInput {
+    /// The latest pointer position, in window coordinates.
+    Pointer(Point<Pixels>),
+    /// The triggering keystroke.
+    Key(Keystroke),
+}
+
+/// Metadata sent to the owner alongside the proposed spans.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpanChange {
+    /// The input source.
+    pub reason: SpansReason,
+    /// Input that requested the change, if it came from a gesture or keystroke.
+    pub input: Option<SpanInput>,
+    /// The affected ID.
+    pub id: SharedString,
+    /// The operation requested.
+    pub action: SpanAction,
+}
+
+/// The kind of announcement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpansMessageKind {
+    /// A change accepted by the owner.
+    Change(SpanAction),
+    /// An active move or resize was canceled.
+    Cancel,
+}
+
+/// Data available to a custom announcement formatter.
+pub struct SpansMessage<'a, T = ()> {
+    /// The outcome.
+    pub kind: SpansMessageKind,
+    /// The span at the announced location.
+    pub span: &'a Span<T>,
+    /// The label supplied by the caller or the default range label.
+    pub label: &'a str,
+}
+
+/// Formats an announcement in English.
+pub fn spans_message<T>(message: SpansMessage<'_, T>) -> String {
+    let prefix = match message.kind {
+        SpansMessageKind::Change(SpanAction::Draw) => "Added ",
+        SpansMessageKind::Change(SpanAction::Delete) => "Deleted ",
+        SpansMessageKind::Cancel => "Put back ",
+        _ => "",
+    };
+    format!("{prefix}{}.", message.label)
+}
+
+/// The direction values increase along a track.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpanAxis {
+    /// Values increase from inline start to inline end.
+    Horizontal,
+    /// Values increase from top to bottom.
+    #[default]
+    Vertical,
+}
+
+/// The edge under a resize handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpanEdge {
+    /// The leading edge.
+    Start,
+    /// The trailing edge.
+    End,
+}
+
+/// How the owner responds to a proposed change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpanCommit {
+    /// Apply the proposed list immediately.
+    Apply,
+    /// Keep ownership of the list and send the committed value separately.
+    Pending,
+    /// Decline the proposal.
+    Reject,
+}
+
+/// Provides a new span ID and data for a draw, or declines it.
+pub type SpanCreator<T> = Box<dyn FnMut(Span<()>) -> Option<Span<T>>>;
+/// Determines whether a span is unavailable for keyboard and pointer editing.
+pub type SpanDisabled<T> = Box<dyn Fn(&Span<T>) -> bool>;
+/// Produces the accessible name of a span.
+pub type SpanLabel<T> = Box<dyn Fn(&Span<T>) -> String>;
+/// Formats localized announcements.
+pub type SpanMessageFormatter<T> = Box<dyn Fn(SpansMessage<'_, T>) -> String>;
+/// Receives a complete proposed value and its change details.
+pub type SpanSetter<T> = Box<dyn FnMut(&[Span<T>], &SpanChange) -> SpanCommit>;
+
+/// Configuration for drawing, moving, resizing and announcing spans.
+pub struct SpansOptions<T = ()> {
+    /// Lower value of the track.
+    pub min: f64,
+    /// Upper value of the track.
+    pub max: f64,
+    /// Grid interval and keyboard step.
+    pub step: f64,
+    /// Minimum resize length, at least one step.
+    pub min_size: Option<f64>,
+    /// Maximum resize length.
+    pub max_size: Option<f64>,
+    /// Track direction.
+    pub axis: SpanAxis,
+    /// Reverses horizontal values and vertical tracks' cross-axis keys.
+    pub rtl: bool,
+    /// Allows overlapping ranges on the same track.
+    pub overlap: bool,
+    /// Factory called on a press in an empty track.
+    pub create: Option<SpanCreator<T>>,
+    /// Default length for a draw without a drag.
+    pub size: Option<f64>,
+    /// Predicate controlling keyboard and pointer edits.
+    pub disabled: Option<SpanDisabled<T>>,
+    /// Custom name for announcements and rendering.
+    pub label: Option<SpanLabel<T>>,
+    /// Custom announcement text.
+    pub message: Option<SpanMessageFormatter<T>>,
+    /// Owner callback. By default changes apply directly.
+    pub set: Option<SpanSetter<T>>,
+}
+
+impl<T> Default for SpansOptions<T> {
+    fn default() -> Self {
+        Self {
+            min: 0.,
+            max: 100.,
+            step: 1.,
+            min_size: None,
+            max_size: None,
+            axis: SpanAxis::Vertical,
+            rtl: false,
+            overlap: true,
+            create: None,
+            size: None,
+            disabled: None,
+            label: None,
+            message: None,
+            set: None,
+        }
+    }
+}
+
+/// A track's identity and the bounds of its full value range in window coordinates.
+#[derive(Clone, Debug)]
+pub struct SpanTrack {
+    /// Track identity.
+    pub id: SharedString,
+    /// Current window bounds.
+    pub bounds: Bounds<Pixels>,
+}
+
+/// Proportional placement within a track.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpanStyle {
+    /// Offset from the leading edge of the value axis.
+    pub start: f64,
+    /// Length along the value axis.
+    pub size: f64,
+    /// Offset along the cross axis.
+    pub across: f64,
+    /// Length along the cross axis.
+    pub breadth: f64,
+}
+
+/// A transient pointer preview or an accepted drop awaiting its owner's value.
+#[derive(Clone, Debug)]
+pub struct SpansDraft<T = ()> {
+    /// Active ID. Empty once the pointer has released.
+    pub id: Option<SharedString>,
+    /// The operation that produced this preview.
+    pub action: SpanAction,
+    /// All spans to display.
+    pub spans: Vec<Span<T>>,
+}
+
+/// Fields to update without changing a span's identity.
+#[derive(Clone, Debug)]
+pub struct SpanPatch<T = ()> {
+    /// Replaces the track when supplied.
+    pub track: Option<SharedString>,
+    /// Replaces the leading edge when supplied.
+    pub start: Option<f64>,
+    /// Replaces the trailing edge when supplied.
+    pub end: Option<f64>,
+    /// Replaces the application data when supplied.
+    pub data: Option<T>,
+}
+
+impl<T> Default for SpanPatch<T> {
+    fn default() -> Self {
+        Self {
+            track: None,
+            start: None,
+            end: None,
+            data: None,
+        }
+    }
+}
+
+enum Gesture {
+    Draw { at: f64, track: SharedString },
+    Move(f64),
+    Resize(SpanEdge),
+}
+
+impl Gesture {
+    fn action(&self) -> SpanAction {
+        match self {
+            Self::Draw { .. } => SpanAction::Draw,
+            Self::Move(_) => SpanAction::Move,
+            Self::Resize(_) => SpanAction::Resize,
+        }
+    }
+}
+
+struct Press<T> {
+    origin: Point<Pixels>,
+    position: Point<Pixels>,
+    span: Span<T>,
+    gesture: Gesture,
+    active: bool,
+    moved: bool,
+}
+
+struct Resting<T> {
+    draft: SpansDraft<T>,
+    earlier: Vec<Vec<Span<T>>>,
+    deadline: Instant,
+}
+
+enum Keep {
+    Start,
+    End,
+    Size,
+}
+
+/// Interaction state for a range editor, independent of its presentation.
+pub struct Spans<T = ()> {
+    value: Vec<Span<T>>,
+    options: SpansOptions<T>,
+    press: Option<Press<T>>,
+    active: Option<SpansDraft<T>>,
+    resting: Option<Resting<T>>,
+    announcement: Option<String>,
+}
+
+/// Creates an editor with its initial owner-provided spans and editing options.
+pub fn create_spans<T: Clone>(spans: Vec<Span<T>>, options: SpansOptions<T>) -> Spans<T> {
+    Spans {
+        value: spans,
+        options,
+        press: None,
+        active: None,
+        resting: None,
+        announcement: None,
+    }
+}
+
+impl<T: Clone> Spans<T> {
+    /// Returns the editor configuration.
+    pub fn options(&self) -> &SpansOptions<T> {
+        &self.options
+    }
+
+    /// Updates configuration for subsequent edits.
+    pub fn options_mut(&mut self) -> &mut SpansOptions<T> {
+        &mut self.options
+    }
+
+    /// Returns the last committed value supplied by the owner.
+    pub fn value(&self) -> &[Span<T>] {
+        &self.value
+    }
+
+    /// Returns the current preview, including a released drop awaiting confirmation.
+    pub fn draft(&self) -> Option<&SpansDraft<T>> {
+        self.active
+            .as_ref()
+            .or_else(|| self.resting.as_ref().map(|resting| &resting.draft))
+    }
+
+    /// Returns the spans to render.
+    pub fn spans(&self) -> &[Span<T>] {
+        self.draft().map_or(&self.value, |draft| &draft.spans)
+    }
+
+    /// Iterates through visible spans on a track.
+    pub fn spans_on<'a>(&'a self, track: &'a str) -> impl Iterator<Item = &'a Span<T>> {
+        self.spans()
+            .iter()
+            .filter(move |span| span.track.as_ref() == track)
+    }
+
+    /// Returns the active pointer operation for a span.
+    pub fn action(&self, id: &str) -> Option<SpanAction> {
+        self.active
+            .as_ref()
+            .filter(|draft| draft.id.as_deref() == Some(id))
+            .map(|draft| draft.action)
+    }
+
+    /// Returns and clears the latest announcement.
+    pub fn take_announcement(&mut self) -> Option<String> {
+        self.announcement.take()
+    }
+
+    /// Returns the accessible name of a span.
+    pub fn label(&self, span: &Span<T>) -> String {
+        self.options.label.as_ref().map_or_else(
+            || format!("{}, {} to {}", span.track, span.start, span.end),
+            |label| label(span),
+        )
+    }
+
+    /// Returns normalized geometry for the span's value range and optional lane.
+    pub fn span_style(&self, span: &Span<T>, lane: Option<SpanLane>) -> SpanStyle {
+        let range = self.options.max - self.options.min;
+        let range = if range == 0. { 1. } else { range };
+        SpanStyle {
+            start: (span.start - self.options.min) / range,
+            size: (span.end - span.start) / range,
+            across: lane.map_or(0., |lane| lane.lane as f64 / lane.lanes as f64),
+            breadth: lane.map_or(1., |lane| 1. / lane.lanes as f64),
+        }
+    }
+
+    /// Sets the owner's value and reconciles any active or pending pointer preview.
+    pub fn set_value(&mut self, value: Vec<Span<T>>) {
+        self.value = value;
+        if let Some(resting) = &mut self.resting {
+            if let Some(index) = resting
+                .earlier
+                .iter()
+                .position(|earlier| same_ranges(earlier, &self.value))
+            {
+                resting.earlier.drain(..=index);
+                resting.deadline = Instant::now() + Duration::from_secs(1);
+            } else {
+                self.resting = None;
+            }
+        }
+        let Some(press) = self.press.as_ref() else {
+            return;
+        };
+        let latest = self.latest();
+        let preview = self
+            .active
+            .as_ref()
+            .filter(|_| press.moved)
+            .and_then(|draft| draft.spans.iter().find(|span| span.id == press.span.id));
+        if (!matches!(press.gesture, Gesture::Draw { .. })
+            && !latest.iter().any(|span| span.id == press.span.id))
+            || preview.is_some_and(|span| !self.allowed(latest, span))
+        {
+            self.press = None;
+            self.active = None;
+        } else {
+            let data = self
+                .value
+                .iter()
+                .find(|s| s.id == press.span.id)
+                .map(|s| s.data.clone());
+            let next = preview.map_or_else(
+                || latest.to_vec(),
+                |span| {
+                    let mut span = span.clone();
+                    if let Some(data) = &data {
+                        span.data = data.clone();
+                    }
+                    replaced(latest, span)
+                },
+            );
+            if let Some(data) = data {
+                self.press.as_mut().unwrap().span.data = data;
+            }
+            if let Some(active) = &mut self.active {
+                active.spans = next;
+            }
+        }
+    }
+
+    /// Returns when a pending drop should fall back to the owner's value.
+    pub fn pending_deadline(&self) -> Option<Instant> {
+        self.resting.as_ref().map(|resting| resting.deadline)
+    }
+
+    /// Expires an unconfirmed drop once its settlement window has elapsed.
+    pub fn expire_pending(&mut self, now: Instant) -> bool {
+        if self
+            .pending_deadline()
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.resting = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the snapped value under a window position on the named track.
+    pub fn value_at(&self, tracks: &[SpanTrack], track: &str, point: Point<Pixels>) -> f64 {
+        self.snap(self.raw_value(tracks, track, point), |n| (n + 0.5).floor())
+    }
+
+    /// Begins a possible draw on an empty track.
+    pub fn track_pointer_down(
+        &mut self,
+        tracks: &[SpanTrack],
+        track: &str,
+        point: Point<Pixels>,
+    ) -> bool {
+        if self.press.is_some() || !tracks.iter().any(|t| t.id.as_ref() == track) {
+            return false;
+        }
+        let start = self.snap(self.raw_value(tracks, track, point), f64::floor);
+        let Some(span) = self.options.create.as_mut().and_then(|create| {
+            create(Span {
+                id: "".into(),
+                track: track.to_owned().into(),
+                start,
+                end: start + self.options.step,
+                data: (),
+            })
+        }) else {
+            return false;
+        };
+        self.press = Some(Press {
+            origin: point,
+            position: point,
+            span,
+            gesture: Gesture::Draw {
+                at: start,
+                track: track.to_owned().into(),
+            },
+            active: false,
+            moved: false,
+        });
+        true
+    }
+
+    /// Begins a possible move or resize on a span.
+    pub fn span_pointer_down(
+        &mut self,
+        tracks: &[SpanTrack],
+        id: &str,
+        edge: Option<SpanEdge>,
+        point: Point<Pixels>,
+    ) -> bool {
+        if self.press.is_some() {
+            return false;
+        }
+        let Some(span) = self.find(id) else {
+            return false;
+        };
+        if self.disabled(span) {
+            return false;
+        }
+        let grabbed = self.raw_value(tracks, span.track.as_ref(), point) - span.start;
+        self.press = Some(Press {
+            origin: point,
+            position: point,
+            span: span.clone(),
+            gesture: edge.map_or(Gesture::Move(grabbed), Gesture::Resize),
+            active: false,
+            moved: false,
+        });
+        true
+    }
+
+    /// Updates the pointer preview after crossing the three-pixel drag threshold.
+    pub fn pointer_move(&mut self, tracks: &[SpanTrack], point: Point<Pixels>) -> bool {
+        let Some(press) = self.press.as_ref() else {
+            return false;
+        };
+        let delta = point - press.origin;
+        if !press.active && f64::from(delta.x).abs().max(f64::from(delta.y).abs()) < 3. {
+            return false;
+        }
+        let mut span = press.span.clone();
+        let track = match &press.gesture {
+            Gesture::Draw { track, .. } => track,
+            _ => &span.track,
+        };
+        let value = self.raw_value(tracks, track.as_ref(), point);
+        let action = press.gesture.action();
+        match &press.gesture {
+            Gesture::Draw { at, track } if value >= *at => {
+                span.track = track.clone();
+                span.start = *at;
+                span.end = self.snap(value, f64::ceil);
+                span = self.fit(span, Keep::Start);
+            }
+            Gesture::Draw { at, .. } => {
+                span.start = self.snap(value, f64::floor);
+                span.end = *at + self.options.step;
+                span = self.fit(span, Keep::End);
+            }
+            Gesture::Move(grabbed) => {
+                let length = span.end - span.start;
+                if let Some(track) = self.track_at(tracks, point) {
+                    span.track = track.id.clone();
+                }
+                span.start = self.snap(
+                    self.raw_value(tracks, span.track.as_ref(), point) - *grabbed,
+                    |n| (n + 0.5).floor(),
+                );
+                span.end = span.start + length;
+                span = self.fit(span, Keep::Size);
+            }
+            Gesture::Resize(SpanEdge::Start) => {
+                span.start = self.value_at(tracks, span.track.as_ref(), point);
+                span = self.fit(span, Keep::End);
+            }
+            Gesture::Resize(SpanEdge::End) => {
+                span.end = self.value_at(tracks, span.track.as_ref(), point);
+                span = self.fit(span, Keep::Start);
+            }
+        }
+        let allowed = self.allowed(self.spans(), &span);
+        let was_active = press.active;
+        let id = press.span.id.clone();
+        if allowed {
+            self.active = Some(SpansDraft {
+                id: Some(id),
+                action,
+                spans: replaced(self.spans(), span),
+            });
+        } else if !was_active {
+            self.active = Some(SpansDraft {
+                id: Some(id),
+                action,
+                spans: self.latest().to_vec(),
+            });
+        }
+        let press = self.press.as_mut().unwrap();
+        press.position = point;
+        press.active = true;
+        press.moved |= allowed;
+        allowed || !was_active
+    }
+
+    /// Releases the pointer, proposing one change for the entire gesture.
+    pub fn pointer_up(&mut self) -> bool {
+        let Some(press) = self.press.take() else {
+            return false;
+        };
+        let change = SpanChange {
+            reason: SpansReason::Drag,
+            input: Some(SpanInput::Pointer(press.position)),
+            id: press.span.id.clone(),
+            action: press.gesture.action(),
+        };
+        if press.active {
+            let draft = self.active.take();
+            if let Some(draft) = draft.filter(|_| press.moved) {
+                return self.commit(draft.spans, change, true);
+            }
+        } else if let (Gesture::Draw { at, .. }, Some(size)) = (press.gesture, self.options.size) {
+            let span = self.fit(
+                Span {
+                    start: at,
+                    end: at + size,
+                    ..press.span
+                },
+                Keep::Size,
+            );
+            if self.allowed(self.latest(), &span) {
+                return self.commit(replaced(self.latest(), span), change, false);
+            }
+        }
+        false
+    }
+
+    /// Cancels a press or active drag, restoring the previous visible spans.
+    pub fn cancel(&mut self) -> bool {
+        let Some(press) = self.press.take() else {
+            return false;
+        };
+        self.active = None;
+        if press.active && !matches!(press.gesture, Gesture::Draw { .. }) {
+            self.announce(SpansMessageKind::Cancel, &press.span);
+        }
+        true
+    }
+
+    /// Returns whether a pointer press is in progress.
+    pub fn pointer_held(&self) -> bool {
+        self.press.is_some()
+    }
+
+    /// Handles arrows, Shift+axis arrows, Delete and Backspace on a span.
+    pub fn keydown(&mut self, id: &str, tracks: &[SharedString], key: &Keystroke) -> bool {
+        let modifiers = key.modifiers;
+        if modifiers.alt
+            || modifiers.control
+            || modifiers.platform
+            || modifiers.function
+            || self.press.as_ref().is_some_and(|press| press.active)
+        {
+            return false;
+        }
+        let Some(span) = self.find(id) else {
+            return false;
+        };
+        if self.disabled(span) {
+            return false;
+        }
+        let mut next = span.clone();
+        let mut action = SpanAction::Move;
+        let (left, right) = if self.options.rtl {
+            ("right", "left")
+        } else {
+            ("left", "right")
+        };
+        let (back, forward, before, after) = match self.options.axis {
+            SpanAxis::Vertical => ("up", "down", left, right),
+            SpanAxis::Horizontal => (left, right, "up", "down"),
+        };
+        let input = Some(SpanInput::Key(key.clone()));
+        let key = key.key.as_str();
+        if matches!(key, "delete" | "backspace") {
+            return self.remove_with_reason(id, SpansReason::RemovePress, input);
+        }
+        if key == back || key == forward {
+            let by = if key == forward {
+                self.options.step
+            } else {
+                -self.options.step
+            };
+            next.end += by;
+            if modifiers.shift {
+                action = SpanAction::Resize;
+                next = self.fit(next, Keep::Start);
+            } else {
+                next.start += by;
+                next = self.fit(next, Keep::Size);
+            }
+        } else if !modifiers.shift && (key == before || key == after) {
+            let index = tracks
+                .iter()
+                .position(|track| *track == span.track)
+                .map_or(-1, |i| i as isize);
+            let Some(track) = tracks.get((index + if key == after { 1 } else { -1 }) as usize)
+            else {
+                return false;
+            };
+            next.track = track.clone();
+        } else {
+            return false;
+        }
+        if !same_ranges(std::slice::from_ref(span), std::slice::from_ref(&next))
+            && self.allowed(self.latest(), &next)
+        {
+            self.commit(
+                replaced(self.latest(), next),
+                SpanChange {
+                    reason: SpansReason::MoveKey,
+                    input,
+                    id: id.to_owned().into(),
+                    action,
+                },
+                false,
+            );
+        }
+        true
+    }
+
+    /// Applies a form or API update, retaining the edge or length specified by the patch.
+    pub fn update(&mut self, id: &str, patch: SpanPatch<T>) -> bool {
+        let Some(span) = self.find(id) else {
+            return false;
+        };
+        let keep = match (patch.start, patch.end) {
+            (None, _) => Keep::Start,
+            (Some(_), None) => Keep::End,
+            (Some(_), Some(_)) => Keep::Size,
+        };
+        let next = self.fit(
+            Span {
+                id: span.id.clone(),
+                track: patch.track.unwrap_or_else(|| span.track.clone()),
+                start: patch.start.unwrap_or(span.start),
+                end: patch.end.unwrap_or(span.end),
+                data: patch.data.unwrap_or_else(|| span.data.clone()),
+            },
+            keep,
+        );
+        self.allowed(self.latest(), &next)
+            && self.commit(
+                replaced(self.latest(), next),
+                SpanChange {
+                    reason: SpansReason::Imperative,
+                    input: None,
+                    id: id.to_owned().into(),
+                    action: SpanAction::Move,
+                },
+                false,
+            )
+    }
+
+    /// Removes a span by identity.
+    pub fn remove(&mut self, id: &str) -> bool {
+        self.remove_with_reason(id, SpansReason::Imperative, None)
+    }
+
+    fn remove_with_reason(
+        &mut self,
+        id: &str,
+        reason: SpansReason,
+        input: Option<SpanInput>,
+    ) -> bool {
+        if self.find(id).is_none() {
+            return false;
+        }
+        let spans = self
+            .latest()
+            .iter()
+            .filter(|span| span.id.as_ref() != id)
+            .cloned()
+            .collect();
+        self.commit(
+            spans,
+            SpanChange {
+                reason,
+                input,
+                id: id.to_owned().into(),
+                action: SpanAction::Delete,
+            },
+            false,
+        )
+    }
+
+    fn latest(&self) -> &[Span<T>] {
+        self.resting
+            .as_ref()
+            .map_or(&self.value, |resting| &resting.draft.spans)
+    }
+
+    fn find(&self, id: &str) -> Option<&Span<T>> {
+        self.latest().iter().find(|span| span.id.as_ref() == id)
+    }
+
+    fn disabled(&self, span: &Span<T>) -> bool {
+        self.options
+            .disabled
+            .as_ref()
+            .is_some_and(|disabled| disabled(span))
+    }
+
+    fn allowed(&self, spans: &[Span<T>], span: &Span<T>) -> bool {
+        self.options.overlap || is_span_free(spans, span)
+    }
+
+    fn commit(&mut self, spans: Vec<Span<T>>, change: SpanChange, put_down: bool) -> bool {
+        let decision = self
+            .options
+            .set
+            .as_mut()
+            .map_or(SpanCommit::Apply, |set| set(&spans, &change));
+        if decision == SpanCommit::Reject {
+            return false;
+        }
+        let span = spans
+            .iter()
+            .find(|span| span.id == change.id)
+            .or_else(|| self.find(change.id.as_ref()))
+            .cloned();
+        if let Some(span) = span {
+            self.announce(SpansMessageKind::Change(change.action), &span);
+        }
+        match decision {
+            SpanCommit::Apply => self.set_value(spans),
+            SpanCommit::Pending if put_down => {
+                let mut earlier = Vec::new();
+                if let Some(previous) = self.resting.take() {
+                    earlier = previous.earlier;
+                    earlier.push(previous.draft.spans);
+                }
+                self.resting = Some(Resting {
+                    draft: SpansDraft {
+                        id: None,
+                        action: change.action,
+                        spans,
+                    },
+                    earlier,
+                    deadline: Instant::now() + Duration::from_secs(1),
+                });
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn announce(&mut self, kind: SpansMessageKind, span: &Span<T>) {
+        let label = self.label(span);
+        let message = SpansMessage {
+            kind,
+            span,
+            label: &label,
+        };
+        self.announcement = Some(match &self.options.message {
+            Some(format) => format(message),
+            None => spans_message(message),
+        });
+    }
+
+    fn fit(&self, mut span: Span<T>, keep: Keep) -> Span<T> {
+        let SpansOptions {
+            min,
+            max,
+            step,
+            min_size,
+            max_size,
+            ..
+        } = self.options;
+        let shortest = min_size.unwrap_or(step).max(step);
+        let longest = max_size.unwrap_or(max - min);
+        match keep {
+            Keep::Size => {
+                let size = span.end - span.start;
+                span.start = span.start.max(min).min(max - size);
+                span.end = span.start + size;
+            }
+            Keep::Start => {
+                span.end = max
+                    .min(span.start + longest)
+                    .min(span.end.max(span.start + shortest))
+            }
+            Keep::End => {
+                span.start = min
+                    .max(span.end - longest)
+                    .max(span.start.min(span.end - shortest))
+            }
+        }
+        span
+    }
+
+    fn snap(&self, value: f64, round: impl Fn(f64) -> f64) -> f64 {
+        let SpansOptions { min, step, .. } = self.options;
+        if step <= 0. || !step.is_finite() {
+            return value;
+        }
+        let base = if min.is_finite() { min } else { 0. };
+        let count = (value - base) / step;
+        let count = format!("{count:.14e}").parse().unwrap_or(count);
+        let decimals = |value: f64| {
+            value
+                .to_string()
+                .split_once('.')
+                .map_or(0, |(_, fraction)| fraction.len())
+        };
+        let precision = decimals(step).max(decimals(base)).min(100);
+        let snapped = base + round(count) * step;
+        format!("{snapped:.precision$}").parse().unwrap_or(snapped)
+    }
+
+    fn raw_value(&self, tracks: &[SpanTrack], track: &str, point: Point<Pixels>) -> f64 {
+        let SpansOptions {
+            min,
+            max,
+            axis,
+            rtl,
+            ..
+        } = self.options;
+        let Some(track) = tracks.iter().find(|t| t.id.as_ref() == track) else {
+            return min;
+        };
+        let bounds = track.bounds;
+        let (at, size) = match axis {
+            SpanAxis::Vertical => (point.y - bounds.origin.y, bounds.size.height),
+            SpanAxis::Horizontal => (point.x - bounds.origin.x, bounds.size.width),
+        };
+        let mut fraction = if size == gpui::px(0.) {
+            0.
+        } else {
+            f64::from(at) / f64::from(size)
+        };
+        if axis == SpanAxis::Horizontal && rtl {
+            fraction = 1. - fraction;
+        }
+        min + fraction.clamp(0., 1.) * (max - min)
+    }
+
+    fn track_at<'a>(&self, tracks: &'a [SpanTrack], point: Point<Pixels>) -> Option<&'a SpanTrack> {
+        tracks.iter().min_by_key(|track| {
+            let bounds = track.bounds;
+            let (at, from, to) = match self.options.axis {
+                SpanAxis::Vertical => (point.x, bounds.origin.x, bounds.right()),
+                SpanAxis::Horizontal => (point.y, bounds.origin.y, bounds.bottom()),
+            };
+            (from - at).max(at - to).max(gpui::px(0.))
+        })
+    }
+}
+
+fn replaced<T: Clone>(spans: &[Span<T>], span: Span<T>) -> Vec<Span<T>> {
+    let mut next = spans.to_vec();
+    let mut found = false;
+    for other in &mut next {
+        if other.id == span.id {
+            *other = span.clone();
+            found = true;
+        }
+    }
+    if !found {
+        next.push(span);
+    }
+    next
+}
+
+fn same_ranges<T>(a: &[Span<T>], b: &[Span<T>]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            a.id == b.id && a.track == b.track && a.start == b.start && a.end == b.end
+        })
+}

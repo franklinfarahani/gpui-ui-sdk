@@ -1,0 +1,949 @@
+use super::{Agent, Component, Failure, Query, Step};
+use gpui::{App, Context};
+use serde_json::{Value, json};
+
+/// JSON schemas for hosts that expose an in-process agent to a tool client.
+/// Labels and values in the results are application data.
+pub fn agent_tools() -> Value {
+    json!([
+        {"name":"act","description":"Run ordered steps on registered controls. Use expect to check a value before changing it. A runtime error stops later steps.",
+        "inputSchema":{"type":"object","required":["steps"],"additionalProperties":false,"properties":{
+            "steps":{"type":"array","minItems":1,"items":{"type":"object","required":["ref","action"],"additionalProperties":false,"properties":{
+                "ref":{"type":"string","minLength":1},"action":{"type":"string","minLength":1},"args":{"type":"array","items":{}}
+            }}}
+        }}},
+        {"name":"query","description":"Find controls and choices. Use within and from to page through a list in groups of 50.",
+        "inputSchema":{"type":"object","properties":{"text":{"type":"string"},"within":{"type":"string"},
+            "kind":{"type":"string"},"closed":{"type":"boolean"},"from":{"type":"integer","minimum":0}}}},
+        {"name":"snapshot","description":"Read visible controls, their refs and available actions.",
+        "inputSchema":{"type":"object","properties":{}}}
+    ])
+}
+
+fn parse_steps(input: &Value) -> Result<Vec<Step>, Failure> {
+    let invalid = |step, message: &str| Failure {
+        step,
+        message: format!("{message}. No step ran."),
+    };
+    let steps = input
+        .as_object()
+        .filter(|obj| obj.len() == 1)
+        .and_then(|obj| obj.get("steps"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid(0, "Expected an object containing only steps"))?;
+    let steps = steps
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            if !value.is_object() {
+                return Err(invalid(i, "Expected a step object"));
+            }
+            serde_json::from_value(value.clone()).map_err(|e| invalid(i, &e.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Step::validate(&steps)?;
+    Ok(steps)
+}
+
+pub(super) fn words(text: &str) -> String {
+    crate::fold(text)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn describe(info: &Component, query: Option<&Query>) -> Option<Value> {
+    let state = &info.state;
+    let mut out = json!(state.properties);
+    out["ref"] = json!(info.id);
+    out["component"] = json!(info.component);
+    out["label"] = json!(info.label);
+    out["actions"] = json!(state.actions);
+    let field = state.field();
+    out[field] = state.value.clone();
+    if !info.section.is_empty() {
+        out["section"] = json!(info.section);
+    }
+    if info.off_page {
+        out["offPage"] = json!(true);
+    }
+    if let Some(prompt) = &info.confirm {
+        out["confirm"] = json!(prompt);
+    }
+    let text = query.map_or("", |q| q.text.as_str());
+    let needle = crate::fold(text);
+    let within = query.is_some_and(|q| q.within.is_some());
+    let name_matches = text.is_empty() || {
+        let term = words(text);
+        !term.is_empty()
+            && [
+                &info.label,
+                &info.section,
+                state
+                    .properties
+                    .get("row")
+                    .and_then(Value::as_str)
+                    .unwrap_or(""),
+            ]
+            .iter()
+            .any(|s| format!(" {} ", words(s)).contains(&format!(" {term} ")))
+    };
+    let mut choices = state
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, label)| {
+            let key = match &state.choice_labels {
+                Some(keys) => &keys.get(index).filter(|(_, text)| text == label)?.0,
+                None => &json!(index),
+            };
+            if crate::fold(label).contains(&needle)
+                || key
+                    .as_str()
+                    .is_some_and(|s| crate::fold(s).contains(&needle))
+            {
+                Some(json!({"value":key,"label":label}))
+            } else {
+                None
+            }
+        })
+        .peekable();
+    if !within && !name_matches && choices.peek().is_none() {
+        return None;
+    }
+    if query.is_none() && state.items.len() > 10 {
+        out["more"] = json!(state.items.len());
+    } else if within || choices.peek().is_some() {
+        let mut choices = choices.skip(query.map_or(0, |q| q.from));
+        out["items"] = Value::Array(choices.by_ref().take(50).collect());
+        let more = choices.count();
+        if more > 0 {
+            out["more"] = json!(more);
+        }
+    }
+    Some(out)
+}
+
+impl Agent {
+    /// Dispatch a local JSON tool request. Confirmed writes require [Self::call_with].
+    pub fn call(&mut self, name: &str, input: &Value, cx: &mut Context<Self>) -> Value {
+        self.call_with(name, input, |info, _| info.confirm.is_none(), cx)
+    }
+
+    /// Ask the host before each write. A malformed batch has no side effects.
+    /// Runtime failures retain preceding successful steps and their result log.
+    pub fn call_with(
+        &mut self,
+        name: &str,
+        input: &Value,
+        allow: impl Fn(&Component, &Step) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Value {
+        match name {
+            "snapshot" => self.describe_controls(None, cx),
+            "query" => {
+                let Ok(query) = serde_json::from_value::<Query>(input.clone()) else {
+                    return json!({"error":"Invalid query arguments"});
+                };
+                if query.within.as_deref().is_none_or(str::is_empty) {
+                    if input.get("from").is_some() {
+                        return json!({"error":"from requires within"});
+                    }
+                    if query.text.is_empty()
+                        && query.kind.as_deref().is_none_or(str::is_empty)
+                        && !query.closed
+                    {
+                        return json!({"error":"Expected text, within, kind or closed"});
+                    }
+                }
+                self.describe_controls(Some(&query), cx)
+            }
+            "act" => self.act_json(input, allow, cx),
+            _ => json!({"error":"Unknown tool"}),
+        }
+    }
+
+    fn describe_controls(&self, query: Option<&Query>, cx: &App) -> Value {
+        if let Some(target) = query.and_then(|q| q.within.as_deref()) {
+            return match self
+                .resolve(target)
+                .and_then(|key| self.current(key, cx).ok_or("Control was removed".into()))
+            {
+                Ok(info) => json!([describe(&info, query)]),
+                Err(message) => json!({"error":message}),
+            };
+        }
+        let kind = query.and_then(|q| q.kind.as_deref());
+        let mut results: Vec<_> = self
+            .entries
+            .keys()
+            .filter_map(|&key| self.current(key, cx))
+            .filter(|info| !info.off_page || query.is_some_and(|q| q.closed))
+            .chain(self.retired.fields.iter().map(|(_, info)| info.clone()))
+            .filter(|info| {
+                info.component != "separator"
+                    && (!info.label.is_empty()
+                        || !info.state.value.is_null()
+                        || !info.state.actions.is_empty()
+                        || !info.state.properties.is_empty())
+            })
+            .filter(|info| {
+                kind.is_none_or(|kind| {
+                    info.component == kind || info.component.ends_with(&format!("-{kind}"))
+                })
+            })
+            .filter_map(|info| describe(&info, query))
+            .collect();
+        let sample = query.is_some_and(|q| q.closed && q.text.is_empty() && q.kind.is_none());
+        let mut previous = None;
+        let mut sections =
+            std::collections::HashMap::<String, std::collections::HashMap<String, bool>>::new();
+        let mut omitted = 0;
+        results.retain_mut(|result| {
+            let Some(row) = result["row"].as_str() else {
+                previous = None;
+                return true;
+            };
+            let section = result["section"].as_str().unwrap_or_default();
+            if sample && result["offPage"] == true && !section.is_empty() {
+                let rows = sections.entry(section.to_owned()).or_default();
+                let keep = rows.len() < 3;
+                if !*rows.entry(row.to_owned()).or_insert_with(|| {
+                    if !keep {
+                        omitted += 1;
+                    }
+                    keep
+                }) {
+                    return false;
+                }
+            }
+            let identity = (section.to_owned(), row.to_owned());
+            if previous.as_ref() == Some(&identity) {
+                result["row"] = Value::String(row.chars().take(80).collect());
+            }
+            previous = Some(identity);
+            true
+        });
+        let size = results.len() + omitted;
+        if results.len() > 100 {
+            if query.is_none() {
+                let open = results.iter().filter(|c| c["open"] == true).count();
+                let mut room = 100usize.saturating_sub(open);
+                results.retain(|c| {
+                    c["open"] == true
+                        || if room > 0 {
+                            room -= 1;
+                            true
+                        } else {
+                            false
+                        }
+                });
+            } else {
+                results.truncate(100);
+            }
+        }
+        if results.len() < size {
+            results.push(json!({"ref":"more","component":"more","more":size-results.len(),"use":"query","actions":[]}));
+        }
+        if query.is_none() {
+            let mut closed = Vec::new();
+            for (key, entry) in &self.entries {
+                if entry.access == super::Access::Secret || self.covered(*key, cx) {
+                    continue;
+                }
+                let Some(owner) = self.current(*key, cx) else {
+                    continue;
+                };
+                if owner.off_page {
+                    continue;
+                }
+                let labels = owner
+                    .state
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, label)| {
+                        let key = owner.state.choice_key(index);
+                        match owner.component.as_str() {
+                            "tabs" if owner.state.value != key => Some(label.clone()),
+                            "accordion"
+                                if !owner
+                                    .state
+                                    .value
+                                    .as_array()
+                                    .is_some_and(|list| list.contains(&key)) =>
+                            {
+                                Some(label.clone())
+                            }
+                            _ => None,
+                        }
+                    });
+                closed.extend(labels);
+                if owner.component == "collapsible"
+                    && owner.state.value == false
+                    && !owner.label.is_empty()
+                {
+                    closed.push(owner.label);
+                }
+            }
+            if !closed.is_empty() {
+                results.push(json!({"ref":"closed","component":"closed","actions":[],"closed":closed,"note":"Use query with closed set to true to list controls in these sections. An action can reveal a registered control by name."}));
+            }
+        }
+        Value::Array(results)
+    }
+
+    fn capture(&self, cx: &App) -> std::collections::BTreeMap<u64, Component> {
+        self.entries
+            .keys()
+            .filter_map(|&key| Some((key, self.current(key, cx)?)))
+            .collect()
+    }
+
+    fn act_json(
+        &mut self,
+        input: &Value,
+        allow: impl Fn(&Component, &Step) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Value {
+        let mut batch = Batch::new(self.capture(cx));
+        let result = self
+            .calls
+            .check_idle()
+            .and_then(|_| parse_steps(input))
+            .and_then(|steps| {
+                for (step, request) in steps.iter().enumerate() {
+                    let outcome = self
+                        .execute(
+                            request,
+                            &|_, info, goal| allow(info, goal),
+                            None,
+                            &mut batch.warning,
+                            cx,
+                        )
+                        .map_err(|message| Failure { step, message })?;
+                    batch
+                        .order
+                        .extend(outcome.changes.into_iter().map(|change| change.id));
+                    batch.record(&outcome.info, &outcome.goal, self.capture(cx));
+                }
+                Ok(())
+            });
+        batch.finish(
+            result,
+            self.capture(cx),
+            self.retired.fields.iter().cloned(),
+        )
+    }
+
+    /// Runs a tool in this window, waiting for pending actions before continuing.
+    /// Dropping the task stops subsequent steps. Already started button actions continue.
+    pub fn call_in(
+        &mut self,
+        name: &str,
+        input: &Value,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Value> {
+        self.call_in_with(name, input, |info, _| info.confirm.is_none(), window, cx)
+    }
+
+    /// Like [Self::call_in], with a host approval callback for each write.
+    pub fn call_in_with(
+        &mut self,
+        name: &str,
+        input: &Value,
+        allow: impl Fn(&Component, &Step) -> bool + 'static,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Value> {
+        self.call_in_with_approval(
+            name,
+            input,
+            std::time::Duration::ZERO,
+            move |info, step| std::future::ready(allow(&info, &step)),
+            window,
+            cx,
+        )
+    }
+
+    /// Ask the host before each write, including actions that reveal the target.
+    /// The host can approve ordinary writes immediately and show a prompt for
+    /// `Component::confirm`. Approval expires if the component or request changes.
+    /// A remounted control must be approved again even if it reuses the same ref.
+    /// Dropping this task cancels the pending decision and releases the queue.
+    pub fn call_in_with_approval<F: Future<Output = bool> + 'static>(
+        &mut self,
+        name: &str,
+        input: &Value,
+        timeout: std::time::Duration,
+        allow: impl Fn(Component, Step) -> F + 'static,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Value> {
+        if name != "act" {
+            let ticket = self.calls.reserve();
+            let name = name.to_owned();
+            let input = input.clone();
+            return cx.spawn_in(window, async move |agent, cx| {
+                ticket.enter().await;
+                agent
+                    .update(cx, |agent, cx| agent.call(&name, &input, cx))
+                    .unwrap_or_else(|_| json!({"error":"Agent was removed"}))
+            });
+        }
+        let steps = match parse_steps(input) {
+            Ok(steps) => steps,
+            Err(_) => return gpui::Task::ready(self.act_json(input, |_, _| false, cx)),
+        };
+        let ticket = self.calls.reserve();
+        cx.spawn_in(window, async move |agent, cx| {
+            ticket.enter().await;
+            let capture = |cx: &mut gpui::AsyncWindowContext| {
+                cx.update(|_, cx| agent.upgrade().map(|a| a.read(cx).capture(cx)))
+                    .ok()
+                    .flatten()
+            };
+            let mut batch = Batch::new(capture(cx).unwrap_or_default());
+            let mut result = Ok(());
+            'steps: for (step, request) in steps.iter().enumerate() {
+                let mut remaining = 100;
+                let mut approved: Option<Approval> = None;
+                loop {
+                    let decision = std::cell::Cell::new(None);
+                    let authorize = |key: u64, info: &Component, goal: &Step| {
+                        if let Some(prior) = &approved {
+                            return prior.matches(key, info, goal);
+                        }
+                        decision.set(Some(Approval {
+                            registration: key,
+                            component: info.clone(),
+                            goal: goal.clone(),
+                        }));
+                        false
+                    };
+                    let outcome = cx
+                        .update(|window, cx| {
+                            agent.update(cx, |agent, cx| {
+                                let outcome = agent.execute(
+                                    request,
+                                    &authorize,
+                                    Some(window),
+                                    &mut batch.warning,
+                                    cx,
+                                )?;
+                                let goal = std::rc::Rc::new(outcome.goal.clone());
+                                if !agent.applied(&outcome.info, &goal, cx)? {
+                                    let key = agent.resolve(&outcome.info.id)?;
+                                    agent.awaiting_owner =
+                                        Some((key, std::rc::Rc::downgrade(&goal)));
+                                }
+                                Ok((outcome, goal))
+                            })
+                        })
+                        .ok()
+                        .and_then(Result::ok)
+                        .unwrap_or_else(|| Err("Window or agent was removed".into()));
+                    if let Some(prompt) = decision.take() {
+                        let mut response =
+                            std::pin::pin!(allow(prompt.component.clone(), prompt.goal.clone()));
+                        let mut deadline = std::pin::pin!(cx.background_executor().timer(timeout));
+                        let accepted = std::future::poll_fn(|cx| {
+                            if let std::task::Poll::Ready(answer) = response.as_mut().poll(cx) {
+                                return std::task::Poll::Ready(Some(answer));
+                            }
+                            deadline.as_mut().poll(cx).map(|_| None)
+                        })
+                        .await;
+                        if accepted == Some(true) {
+                            approved = Some(prompt);
+                            continue;
+                        }
+                        result = Err(Failure {
+                            step,
+                            message: if accepted.is_none() {
+                                "Approval timed out"
+                            } else {
+                                "Needs a person"
+                            }
+                            .into(),
+                        });
+                        break 'steps;
+                    }
+                    approved = None;
+                    let (outcome, goal) = match outcome {
+                        Ok(outcome) => outcome,
+                        Err(message) => {
+                            result = Err(Failure { step, message });
+                            break 'steps;
+                        }
+                    };
+                    if let Some(task) = outcome.pending {
+                        match settle(task, cx).await {
+                            Some(Err(message)) => {
+                                result = Err(Failure { step, message });
+                                break 'steps;
+                            }
+                            None => {
+                                batch.record(&outcome.info, &goal, capture(cx).unwrap_or_default());
+                                batch.log[step]["result"] =
+                                    json!(format!("{} is still running.", request.action));
+                                break;
+                            }
+                            Some(Ok(())) => {}
+                        }
+                    }
+                    loop {
+                        let applied = cx
+                            .update(|_, cx| {
+                                let live = agent.upgrade().ok_or("Agent was removed")?;
+                                live.read(cx).applied(&outcome.info, &goal, cx)
+                            })
+                            .unwrap_or_else(|_| Err("Window was removed".to_string()));
+                        match applied {
+                            Ok(true) => break,
+                            Ok(false) if remaining > 0 => {
+                                remaining -= 1;
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(10))
+                                    .await;
+                            }
+                            other => {
+                                result = Err(Failure {
+                                    step,
+                                    message: other.err().unwrap_or_else(|| {
+                                        "The owner did not apply the requested value".into()
+                                    }),
+                                });
+                                break 'steps;
+                            }
+                        }
+                    }
+                    if outcome.deferred {
+                        batch.order.push(outcome.info.id);
+                        if remaining == 0 {
+                            result = Err(Failure {
+                                step,
+                                message: "Section did not open".into(),
+                            });
+                            break 'steps;
+                        }
+                        remaining -= 1;
+                        continue;
+                    }
+                    let Some(after) = capture(cx) else {
+                        result = Err(Failure {
+                            step,
+                            message: "Window or agent was removed".into(),
+                        });
+                        break 'steps;
+                    };
+                    batch.record(&outcome.info, &goal, after);
+                    break;
+                }
+            }
+            let retired = cx
+                .update(|_, cx| agent.upgrade().map(|a| a.read(cx).retired.fields.clone()))
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            batch.finish(result, capture(cx).unwrap_or_default(), retired)
+        })
+    }
+}
+
+async fn settle(
+    mut action: super::Completion,
+    cx: &gpui::AsyncWindowContext,
+) -> Option<Result<(), String>> {
+    use std::{pin::Pin, task::Poll};
+    let mut timeout = std::pin::pin!(
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(15))
+    );
+    let result = std::future::poll_fn(|cx| {
+        if let Poll::Ready(result) = Pin::new(&mut action).poll(cx) {
+            return Poll::Ready(Some(result));
+        }
+        timeout.as_mut().poll(cx).map(|_| None)
+    })
+    .await;
+    if result.is_none() {
+        action.detach();
+    }
+    result
+}
+
+type Waiter = std::rc::Rc<std::cell::Cell<Option<std::task::Waker>>>;
+
+#[derive(Clone, Default)]
+pub(super) struct CallQueue(std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<Waiter>>>);
+
+impl CallQueue {
+    pub(super) fn check_idle(&self) -> Result<(), Failure> {
+        if self.0.borrow().is_empty() {
+            Ok(())
+        } else {
+            Err(Failure {
+                step: 0,
+                message: "A window action is in progress".into(),
+            })
+        }
+    }
+
+    fn reserve(&self) -> Ticket {
+        let waiter = Waiter::default();
+        self.0.borrow_mut().push_back(waiter.clone());
+        Ticket {
+            queue: self.clone(),
+            waiter,
+        }
+    }
+}
+
+struct Ticket {
+    queue: CallQueue,
+    waiter: Waiter,
+}
+impl Ticket {
+    async fn enter(&self) {
+        std::future::poll_fn(|cx| {
+            if self
+                .queue
+                .0
+                .borrow()
+                .front()
+                .is_some_and(|w| std::rc::Rc::ptr_eq(w, &self.waiter))
+            {
+                std::task::Poll::Ready(())
+            } else {
+                self.waiter.set(Some(cx.waker().clone()));
+                std::task::Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let mut queue = self.queue.0.borrow_mut();
+        queue.retain(|w| !std::rc::Rc::ptr_eq(w, &self.waiter));
+        let next = queue.front().and_then(|w| w.take());
+        drop(queue);
+        if let Some(waker) = next {
+            waker.wake()
+        }
+    }
+}
+
+type Snapshot = std::collections::BTreeMap<u64, Component>;
+
+struct Approval {
+    registration: u64,
+    component: Component,
+    goal: Step,
+}
+
+impl Approval {
+    fn matches(&self, key: u64, info: &Component, goal: &Step) -> bool {
+        self.registration == key && &self.component == info && &self.goal == goal
+    }
+}
+
+struct Batch {
+    warning: Option<String>,
+    log: Vec<Value>,
+    order: Vec<String>,
+    before: Snapshot,
+    initial: std::collections::BTreeSet<u64>,
+    shown: std::collections::BTreeSet<u64>,
+    touched: std::collections::BTreeSet<String>,
+}
+
+impl Batch {
+    fn new(before: Snapshot) -> Self {
+        let initial: std::collections::BTreeSet<_> = before
+            .iter()
+            .filter(|(_, c)| !c.off_page)
+            .map(|(k, _)| *k)
+            .collect();
+        Self {
+            warning: None,
+            log: Vec::new(),
+            order: Vec::new(),
+            shown: initial.clone(),
+            before,
+            initial,
+            touched: Default::default(),
+        }
+    }
+
+    fn record(&mut self, info: &Component, goal: &Step, after: Snapshot) {
+        let id = info.id.clone();
+        let mut row = json!({"step":self.log.len(),"ref":id});
+        if goal.action == "press" {
+            let pressed = match (info.component.as_str(), goal.args.as_slice()) {
+                ("button", []) => Some(&info.label),
+                ("popup" | "toolbar" | "toast", [Value::String(name)]) => Some(name),
+                _ => None,
+            };
+            if let Some(name) = pressed {
+                row["result"] = json!(format!("Pressed {name:?}."));
+            }
+        }
+        let mut changes = Vec::new();
+        let mut gone = Vec::new();
+        self.order.push(id.clone());
+        let mut controls: Vec<_> = self.before.iter().collect();
+        controls.sort_by_key(|(_, prior)| {
+            self.order
+                .iter()
+                .position(|id| id == &prior.id)
+                .unwrap_or(usize::MAX)
+        });
+        self.order.clear();
+        for (key, prior) in controls {
+            if !prior.off_page && after.get(key).is_none_or(|c| c.off_page) {
+                gone.push(prior.id.clone());
+            }
+            if let Some(next) = after.get(key) {
+                if prior.state.value != next.state.value {
+                    self.touched.insert(next.id.clone());
+                }
+                append_changes(prior, next, &mut changes);
+            }
+        }
+        if !gone.is_empty() {
+            if gone.len() > 10 {
+                let others = gone.len() - 10;
+                gone.truncate(10);
+                gone.push(format!("and {others} more"));
+            } else {
+                for id in &mut gone {
+                    if let Some(item) = self.before.values().find(|item| item.id == *id)
+                        && !item.label.is_empty()
+                    {
+                        id.push(' ');
+                        id.push_str(&item.label);
+                    }
+                }
+            }
+            row["gone"] = json!(gone);
+        }
+        if !changes.is_empty() {
+            row["changes"] = Value::Array(changes);
+        }
+        if let Some(warning) = self.warning.take() {
+            row["warning"] = Value::String(warning);
+        }
+        self.shown
+            .extend(after.iter().filter(|(_, c)| !c.off_page).map(|(k, _)| *k));
+        self.before = after;
+        self.touched.insert(id);
+        self.log.push(row);
+    }
+
+    fn finish(
+        mut self,
+        result: Result<(), Failure>,
+        mut after: Snapshot,
+        retired: impl IntoIterator<Item = (u64, Component)>,
+    ) -> Value {
+        let appeared: Vec<_> = after
+            .iter()
+            .filter(|(k, c)| !c.off_page && !self.initial.contains(k))
+            .filter_map(|(_, c)| describe(c, None))
+            .collect();
+        let mut out = json!({"ok":result.is_ok(),"steps":self.log,"appeared":appeared,"values":{}});
+        if let Err(mut error) = result {
+            if let Some(warning) = self.warning {
+                error.message.push(' ');
+                error.message.push_str(&warning);
+            }
+            out["error"] = json!(error);
+        }
+        let mut open = Vec::new();
+        for (key, item) in retired {
+            self.shown.insert(key);
+            after.insert(key, item);
+        }
+        let mut fields = Vec::new();
+        let mut labels = std::collections::HashMap::new();
+        for (key, info) in after {
+            if info.state.properties.get("open") == Some(&Value::Bool(true)) {
+                if self.touched.contains(&info.id) {
+                    open.extend(describe(&info, None));
+                }
+                continue;
+            }
+            if info.off_page && !self.shown.contains(&key) {
+                continue;
+            }
+            if info.state.value.is_null() && !info.state.actions.contains(&"setValue") {
+                continue;
+            }
+            *labels.entry(info.label.clone()).or_insert(0usize) += 1;
+            fields.push(info);
+        }
+        let mut room = 100usize.saturating_sub(
+            fields
+                .iter()
+                .filter(|i| self.touched.contains(&i.id))
+                .count(),
+        );
+        let mut more = 0;
+        for info in fields {
+            if !self.touched.contains(&info.id) {
+                if room == 0 {
+                    more += 1;
+                    continue;
+                }
+                room -= 1;
+            }
+            let label = if !info.section.is_empty() && labels[&info.label] > 1 {
+                format!("{} > {}", info.section, info.label)
+            } else if info.label.is_empty() {
+                info.component
+            } else {
+                info.label
+            };
+            out["values"][format!("{} {label}", info.id)] = info.state.value;
+        }
+        if more > 0 {
+            out["values"]["more"] = json!(more);
+        }
+        if !open.is_empty() {
+            out["open"] = Value::Array(open);
+        }
+        out
+    }
+}
+
+fn append_changes(before: &Component, after: &Component, changes: &mut Vec<Value>) {
+    let mut log = |key: &str, value: &Value| {
+        changes.push(json!({"component": before.component, "label": before.label, "key": key, "value": value}));
+    };
+    let primary = before.state.field();
+    if before.state.value != after.state.value {
+        log(primary, &after.state.value);
+    }
+    for (name, value) in &after.state.properties {
+        if name != primary && before.state.properties.get(name) != Some(value) {
+            log(name, value);
+        }
+    }
+}
+
+pub(super) struct PendingRestore {
+    pub key: u64,
+    pub from: usize,
+    pub to: usize,
+    pub value: Value,
+    pub accepted: std::cell::Cell<bool>,
+    revision: u64,
+}
+
+impl Agent {
+    /// Seek through a window's action queue, allowing up to one second per delayed owner.
+    /// Each acknowledged change moves the cursor once. A refused or superseded
+    /// request stops the seek at the last accepted entry.
+    pub fn seek_in(
+        &mut self,
+        to: usize,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Result<(), String>> {
+        let ticket = self.calls.reserve();
+        let cause = crate::kernel::Cause::current();
+        cx.spawn_in(window, async move |agent, cx| {
+            ticket.enter().await;
+            let mut acknowledged = None;
+            loop {
+                let pending = agent
+                    .update(cx, |a, cx| {
+                        if acknowledged.is_some_and(|state| state != (a.cursor, a.history_revision))
+                        {
+                            return Err("History changed during restoration".to_owned());
+                        }
+                        cause.run(|| a.restore_next(to, cx))
+                    })
+                    .map_err(|_| "Agent was removed")??;
+                let Some(pending) = pending else {
+                    return Ok(());
+                };
+                acknowledged = Some((pending.to, pending.revision));
+                for _ in 0..100 {
+                    if pending.accepted.get() {
+                        break;
+                    }
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(10))
+                        .await;
+                    if !pending.accepted.get()
+                        && !agent
+                            .update(cx, |a, _| {
+                                a.awaiting_restore.ptr_eq(&std::rc::Rc::downgrade(&pending))
+                                    && a.entries.contains_key(&pending.key)
+                            })
+                            .unwrap_or(false)
+                    {
+                        return Err("History restoration was superseded".into());
+                    }
+                }
+                if !pending.accepted.get() {
+                    return Err("The owner did not accept the saved value".into());
+                }
+            }
+        })
+    }
+
+    fn restore_next(
+        &mut self,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<std::rc::Rc<PendingRestore>>, String> {
+        if to > self.history.len() {
+            return Err("History index out of range".into());
+        }
+        while self.cursor != to {
+            let undo = to < self.cursor;
+            let next = if undo {
+                self.cursor - 1
+            } else {
+                self.cursor + 1
+            };
+            let index = self.cursor.min(next);
+            let change = &self.history[index];
+            if !change.reverted {
+                let previous = self.value_before(index);
+                let (before, after) = if undo {
+                    (&change.value, previous)
+                } else {
+                    (previous, &change.value)
+                };
+                let key = self.restore_value(change, before, after, true, cx)?;
+                if self.entries[&key]
+                    .current(cx)
+                    .is_some_and(|c| c.state.value != *after)
+                {
+                    let pending = std::rc::Rc::new(PendingRestore {
+                        key,
+                        from: self.cursor,
+                        to: next,
+                        value: after.clone(),
+                        accepted: Default::default(),
+                        revision: self.history_revision,
+                    });
+                    self.awaiting_restore = std::rc::Rc::downgrade(&pending);
+                    return Ok(Some(pending));
+                }
+                self.record(key, super::Source::History, "seek", cx);
+            }
+            self.cursor = next;
+            cx.notify();
+        }
+        Ok(None)
+    }
+}

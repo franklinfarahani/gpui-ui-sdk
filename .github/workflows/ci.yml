@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Check formatting with the repository toolchain
+        run: |
+          rustup show active-toolchain
+          cargo fmt --check
+
+      - name: Install Linux build and display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential pkg-config libfontconfig1-dev libfreetype-dev \
+            libwayland-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            dbus-daemon fonts-dejavu-core libvulkan1 mesa-vulkan-drivers xauth xvfb
+
+      - name: Lint all targets
+        run: cargo clippy --locked --all-features --all-targets -- -D warnings
+
+      - name: Test all targets
+        shell: bash
+        run: cargo test --locked --all-features --all-targets | tee "$RUNNER_TEMP/tests.log"
+
+      - name: Check documentation and examples
+        run: |
+          cargo test --locked --doc
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
+
+      - name: Open the gallery on X11 with Mesa software Vulkan
+        shell: bash
+        run: |
+          cargo build --locked --example gallery
+          drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          test -f "${drivers[0]}"
+          export VK_DRIVER_FILES="${drivers[0]}"
+          unset WAYLAND_DISPLAY WAYLAND_SOCKET
+          timeout 90s dbus-run-session -- xvfb-run -a \
+            target/debug/examples/gallery --smoke-test | grep -Fx 'Gallery reached its second frame'
+
+      - name: Verify the source package
+        run: cargo package --locked
+
+      - name: Check out the UI SDK reference
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: vercel-labs/ui
+          ref: 21c25165af8272747d029c06a98a1269ea0db729
+          path: .scratch/upstream
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Check the inventory, fixtures and passing behavior links
+        shell: bash
+        run: |
+          UI=.scratch/upstream
+          python3 tools/check_catalog.py "$UI"
+          bun tools/reference.ts "$UI" | diff - tests/reference.jsonl
+          bun tools/date-lexicon.ts | diff - src/dates/lexicon.json
+          bun tools/date-labels.ts | diff - src/dates/labels.json
+          python3 tools/check_behavior.py "$UI" "$RUNNER_TEMP/tests.log"
