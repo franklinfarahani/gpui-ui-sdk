@@ -249,6 +249,7 @@ pub struct TextField<const PASSWORD: bool> {
     required: bool,
     validator: Option<Validator>,
     validation_message: Option<SharedString>,
+    described: Option<SharedString>,
 }
 
 impl<const PASSWORD: bool> TextField<PASSWORD> {
@@ -293,6 +294,27 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             required: false,
             validator: None,
             validation_message: None,
+            described: None,
+        }
+    }
+
+    /// Names the field, as a label around it does.
+    pub(crate) fn set_label(&mut self, label: SharedString, cx: &mut Context<Self>) {
+        if self.label != label {
+            self.label = label;
+            cx.notify();
+        }
+    }
+
+    /// Describes the field instead of its own states, as a part around it does.
+    pub(crate) fn set_described(
+        &mut self,
+        described: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.described != described {
+            self.described = described;
+            cx.notify();
         }
     }
 
@@ -1450,7 +1472,9 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                     .on_key_down(cx.listener(Self::key_down))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             });
-        if let Some(error) = &self.validation_message {
+        if self.bare && self.described.is_some() {
+            editor = editor.aria_description(self.described.clone().unwrap_or_default());
+        } else if let Some(error) = &self.validation_message {
             editor = editor.aria_description(error.clone());
         } else if self.disabled() {
             editor = editor.aria_description("Unavailable");

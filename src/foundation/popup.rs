@@ -92,6 +92,8 @@ pub(crate) struct PopupLayout {
     measured: Cell<Size<Pixels>>,
     pub geometry: Cell<PopupGeometry>,
     pub bounds: Cell<Option<Bounds<Pixels>>>,
+    /// Whether the popup is on the side its content was built for.
+    pub settled: Cell<bool>,
 }
 
 impl PopupLayout {
@@ -143,6 +145,7 @@ impl PopupLayout {
 }
 
 type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
+pub(crate) type Top = Box<dyn FnOnce(Size<Pixels>, &mut Window) -> Option<Pixels>>;
 type Placed = Box<dyn FnOnce(&mut Window, &mut App) -> bool>;
 
 /// Draws a popup's content above everything else. GPUI draws deferred elements
@@ -152,10 +155,13 @@ pub(crate) struct PopupElement {
     pub anchor: Rc<PartHandle>,
     pub layout: Rc<PopupLayout>,
     pub at: PopupPosition,
-    /// A window position for the popup instead of the one beside the anchor.
-    pub top: Option<Pixels>,
+    /// A window position for the popup instead of the one beside the anchor,
+    /// from its size once it has laid out.
+    pub top: Option<Top>,
     /// Keeps the rest of the window from hearing the pointer.
     pub blocks: bool,
+    /// Covers the window, for content that places itself, like a sheet.
+    pub covers: bool,
     pub build: Option<Build>,
     /// Runs once the content has its bounds. The popup stays invisible in this
     /// frame when it returns false.
@@ -212,13 +218,21 @@ impl Element for PopupElement {
             window.insert_hitbox(view, HitboxBehavior::BlockMouse);
         }
         self.layout.measure(anchor, view, self.at);
+        let built_on = self.layout.geometry.get().side;
         let mut child = build(window, cx);
         let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
         let popup = child.layout_as_root(space, window, cx);
         let placement = self.layout.place(anchor, popup, view, self.at);
+        // Styles that read the side were built for the one it guessed.
+        self.layout
+            .settled
+            .set(self.layout.geometry.get().side == built_on);
         let mut origin = placement.map_or(anchor.origin, |placement| placement.origin);
-        if let Some(top) = self.top {
+        if let Some(top) = self.top.take().and_then(|top| top(popup, window)) {
             origin = point(origin.x, top);
+        }
+        if self.covers {
+            origin = view.origin;
         }
         let origin = snap_origin(origin, window);
         let bounds = Bounds::new(origin, popup);

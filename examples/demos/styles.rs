@@ -8,7 +8,10 @@ use gpui::{
     px, rgb, svg,
 };
 use gpui_ui_sdk::{
-    field::{Field, FieldLabel},
+    button::Button,
+    checkbox::{Checkbox, CheckboxIndicator},
+    field::{Field, FieldDescription, FieldError, FieldLabel},
+    label::Label,
     select::*,
     theme::Palette,
 };
@@ -24,6 +27,7 @@ pub struct Colors {
     line: Rgba,
     line_faint: Rgba,
     line_disabled: Rgba,
+    danger: Rgba,
     tint: Rgba,
     muted: Rgba,
 }
@@ -46,6 +50,7 @@ pub fn colors() -> Colors {
         line: pick(0xa2a2a0, 0x6f6e6b),
         line_faint: pick(0xe2e2e0, 0x3a3937),
         line_disabled: pick(0xa8a8a6, 0x5f5e5b),
+        danger: pick(0xd60020, 0xec7a72),
         tint: pick(0xf4f4f3, 0x262625),
         muted: pick(0x6f6f6c, 0x9a9893),
     }
@@ -127,6 +132,69 @@ pub fn field_label(label: FieldLabel) -> FieldLabel {
         })
 }
 
+pub fn field_description(description: FieldDescription) -> FieldDescription {
+    description.text_size(px(13.)).text_color(colors().muted)
+}
+
+pub fn field_error(error: FieldError) -> FieldError {
+    error.text_size(px(13.)).text_color(colors().danger)
+}
+
+/// `button` in `base.css`, plain or `data-variant="solid"`.
+pub fn button(button: Button, solid: bool) -> Button {
+    let c = colors();
+    button
+        .h(px(34.))
+        .px(px(14.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .rounded(px(8.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .map(|button| {
+            if solid {
+                button.bg(c.ink).text_color(c.paper)
+            } else {
+                button
+                    .bg(c.surface_1)
+                    .text_color(c.ink)
+                    .border_1()
+                    .border_color(c.ink)
+            }
+        })
+}
+
+/// `checkbox.css`.
+pub fn checkbox(checkbox: Checkbox) -> Checkbox {
+    let c = colors();
+    checkbox
+        .size(px(16.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .border_1()
+        .text_color(c.paper)
+        .with_state(move |checkbox, state| {
+            let on = state.checked || state.indeterminate;
+            checkbox
+                .border_color(if on { c.ink } else { c.line })
+                .bg(if on { c.ink } else { c.surface_1 })
+        })
+}
+
+pub fn checkbox_indicator(indicator: CheckboxIndicator) -> CheckboxIndicator {
+    indicator.flex().items_center().justify_center()
+}
+
+/// A `label` around a checkbox and its text.
+pub fn check_label(label: Label) -> Label {
+    label.flex().items_center().gap_2()
+}
+
 pub fn trigger(trigger: SelectTrigger) -> SelectTrigger {
     let c = colors();
     trigger
@@ -156,7 +224,7 @@ pub fn trigger(trigger: SelectTrigger) -> SelectTrigger {
                 trigger.border_color(c.line)
             } else {
                 trigger
-                    .border_color(c.ink)
+                    .border_color(if state.invalid { c.danger } else { c.ink })
                     .shadow(vec![shadow(2., 3., -1., 0.16)])
                     .hover(|style| style.bg(c.tint))
             }

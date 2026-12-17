@@ -74,7 +74,7 @@ fn is_open(cx: &mut VisualTestContext) -> bool {
     !nodes("ListBox", cx).is_empty()
 }
 
-fn options(cx: &mut VisualTestContext) -> Vec<String> {
+fn labels(cx: &mut VisualTestContext) -> Vec<String> {
     let options = nodes("ListBoxOption", cx);
     let mut options: Vec<_> = options
         .iter()
@@ -116,7 +116,7 @@ fn demo(cx: &mut TestAppContext) {
     let cx = mount("select/demo", cx);
     assert_eq!(value(cx), "Select a role");
     press("tab down", cx);
-    assert_eq!(options(cx), ["Viewer", "Commenter", "Editor", "Admin"]);
+    assert_eq!(labels(cx), ["Viewer", "Commenter", "Editor", "Admin"]);
     press("down down", cx);
     assert_eq!(focused(cx)["label"], "Editor");
     press("enter", cx);
@@ -253,11 +253,11 @@ fn select_all(cx: &mut TestAppContext) {
 fn searchable(cx: &mut TestAppContext) {
     let cx = mount("select/searchable", cx);
     press("tab down", cx);
-    assert_eq!(options(cx), ["Canada", "Germany", "Japan"]);
+    assert_eq!(labels(cx), ["Canada", "Germany", "Japan"]);
     assert_eq!(focused(cx)["label"], "Search countries");
     press("l a n d", cx);
     assert_eq!(
-        options(cx),
+        labels(cx),
         ["Finland", "Ireland", "Netherlands", "Switzerland"]
     );
     press("down enter", cx);
@@ -268,33 +268,33 @@ fn searchable(cx: &mut TestAppContext) {
 fn search_groups(cx: &mut TestAppContext) {
     let cx = mount("select/search-groups", cx);
     press("tab down j a", cx);
-    assert_eq!(options(cx), ["Japan"]);
+    assert_eq!(labels(cx), ["Japan"]);
     assert_eq!(nodes("Group", cx).len(), 1);
     press("backspace backspace z z", cx);
-    assert!(options(cx).is_empty());
+    assert!(labels(cx).is_empty());
     assert!(cx.debug_bounds("select-empty").is_some());
     press("backspace backspace", cx);
-    assert_eq!(options(cx).len(), 9);
+    assert_eq!(labels(cx).len(), 9);
 }
 
 #[gpui::test]
 fn async_search(cx: &mut TestAppContext) {
     let cx = mount("select/async-search", cx);
     press("tab down", cx);
-    assert!(options(cx).is_empty());
+    assert!(labels(cx).is_empty());
     wait(400, cx);
-    assert_eq!(options(cx).len(), 6);
+    assert_eq!(labels(cx).len(), 6);
     press("a", cx);
     wait(200, cx);
     press("n", cx);
     wait(399, cx);
-    assert_eq!(options(cx)[0], "Argentina");
+    assert_eq!(labels(cx)[0], "Argentina");
     wait(1, cx);
     let found = ["Canada", "Finland", "France", "Germany", "Ireland", "Japan"];
-    assert_eq!(options(cx), found);
+    assert_eq!(labels(cx), found);
     press("down down down down down", cx);
     wait(400, cx);
-    assert_eq!(options(cx).len(), 8);
+    assert_eq!(labels(cx).len(), 8);
 }
 
 #[gpui::test]
@@ -312,7 +312,7 @@ fn virtualized(cx: &mut TestAppContext) {
     press("tab down end", cx);
     assert_eq!(focused(cx)["label"], "Item 10000");
     assert_eq!(focused(cx)["position_in_set"], 10_000);
-    assert!(options(cx).len() < 20);
+    assert!(labels(cx).len() < 20);
     let content = cx.debug_bounds("select-content").unwrap();
     let last = cx.debug_bounds("select-item-item-10000").unwrap();
     assert!(last.bottom() <= content.bottom());
@@ -334,4 +334,188 @@ fn scrollable(cx: &mut TestAppContext) {
     let list = cx.debug_bounds("select-list").unwrap();
     assert!(last.bottom() <= list.bottom(), "{last:?} {list:?}");
     assert!(cx.debug_bounds("select-scroll-up-arrow").is_some());
+}
+
+#[gpui::test]
+fn align_item(cx: &mut TestAppContext) {
+    let cx = mount("select/align-item", cx);
+    assert_eq!(nodes("CheckBox", cx)[0]["toggled"], "True");
+    press("tab tab down", cx);
+    let trigger = cx.debug_bounds("select-trigger").unwrap();
+    let medium = cx.debug_bounds("select-item-medium").unwrap();
+    assert!((medium.top() - trigger.top()).abs() < gpui::px(8.));
+    press("escape", cx);
+    click("checkbox", cx);
+    assert_eq!(nodes("CheckBox", cx)[0]["toggled"], "False");
+    press("tab down", cx);
+    let content = cx.debug_bounds("select-content").unwrap();
+    assert!(content.top() >= trigger.bottom());
+}
+
+#[gpui::test]
+fn invalid(cx: &mut TestAppContext) {
+    let cx = mount("select/invalid", cx);
+    assert!(cx.debug_bounds("field-error").is_none());
+    press("tab tab enter", cx);
+    assert!(LOGGED.take().is_empty());
+    assert!(cx.debug_bounds("field-error").is_some());
+    assert_eq!(focused(cx)["label"], "Shipping method");
+    press("down down enter", cx);
+    assert_eq!(value(cx), "Express");
+    assert!(cx.debug_bounds("field-error").is_none());
+    press("tab enter", cx);
+    assert_eq!(LOGGED.take(), ["Submitted shipping=express"]);
+}
+
+#[gpui::test]
+fn form(cx: &mut TestAppContext) {
+    let cx = mount("select/form", cx);
+    press("tab tab tab tab enter", cx);
+    assert!(LOGGED.take().is_empty());
+    assert_eq!(focused(cx)["label"], "Country");
+    press("down down enter", cx);
+    press("tab tab tab enter", cx);
+    assert_eq!(
+        LOGGED.take(),
+        ["Submitted country=br&topics=Design&frequency=Weekly"]
+    );
+    press("tab enter", cx);
+    assert_eq!(nodes("ComboBox", cx)[0]["placeholder"], "Select a country");
+}
+
+#[gpui::test]
+fn presentation(cx: &mut TestAppContext) {
+    let cx = mount("select/presentation", cx);
+    assert_eq!(value(cx), "Todo");
+    press("tab down", cx);
+    let viewport = cx.debug_bounds("select-viewport").unwrap();
+    let content = cx.debug_bounds("select-content").unwrap();
+    assert_eq!(content.bottom(), viewport.bottom());
+    assert_eq!(focused(cx)["label"], "Todo");
+    press("down enter", cx);
+    assert_eq!((value(cx).as_str(), is_open(cx)), ("In Progress", false));
+}
+
+#[gpui::test]
+fn controller(cx: &mut TestAppContext) {
+    let cx = mount("select/controller", cx);
+    assert_eq!(nodes("ComboBox", cx)[0]["label"], "Status");
+    assert_eq!(value(cx), "Select a status");
+    press("tab tab enter", cx);
+    assert_eq!(value(cx), "Done");
+    press("tab enter", cx);
+    assert_eq!(value(cx), "Select a status");
+    press("tab enter", cx);
+    assert_eq!(focused(cx)["label"], "Status");
+    press("shift-tab shift-tab shift-tab shift-tab enter", cx);
+    assert!(is_open(cx));
+    press("down enter", cx);
+    assert_eq!(LOGGED.take(), ["Closed by item-press, with todo"]);
+}
+
+#[gpui::test]
+fn controlled(cx: &mut TestAppContext) {
+    let cx = mount("select/controlled", cx);
+    assert_eq!(value(cx), "Viewer");
+    press("tab enter", cx);
+    assert_eq!(value(cx), "Editor");
+    press("tab enter", cx);
+    assert!(is_open(cx));
+    press("escape", cx);
+    assert!(!is_open(cx));
+    press("down", cx);
+    // Upstream closes on an item press even when the value change is canceled.
+    press("down down enter", cx);
+    assert_eq!((value(cx).as_str(), is_open(cx)), ("Editor", false));
+    press("down down enter", cx);
+    assert_eq!(value(cx), "Admin");
+    assert_eq!(
+        LOGGED.take(),
+        [
+            "open: false (escape-key)",
+            "open: true (trigger-press)",
+            "Only the owner can transfer ownership",
+            "open: false (item-press)",
+            "open: true (trigger-press)",
+            "value: admin (item-press)",
+            "open: false (item-press)",
+        ]
+    );
+}
+
+#[gpui::test]
+fn modal(cx: &mut TestAppContext) {
+    let cx = mount("select/modal", cx);
+    assert_eq!(nodes("Group", cx)[0]["label"], "Modal");
+    press("tab tab enter", cx);
+    press("tab tab down", cx);
+    assert!(is_open(cx));
+    press("escape tab enter", cx);
+    assert_eq!(LOGGED.take(), ["Pressed Save Draft"]);
+}
+
+#[gpui::test]
+fn placeholder(cx: &mut TestAppContext) {
+    let cx = mount("select/placeholder", cx);
+    let triggers = nodes("ComboBox", cx);
+    assert_eq!(triggers[0]["placeholder"], "Select a size");
+    assert!(triggers[1]["placeholder"].is_null() && triggers[1]["value"].is_null());
+}
+
+#[gpui::test]
+fn options(cx: &mut TestAppContext) {
+    let cx = mount("select/options", cx);
+    assert_eq!(value(cx), "Medium");
+    press("tab down", cx);
+    assert_eq!(nodes("Group", cx).len(), 2);
+    press("down down enter", cx);
+    assert_eq!(value(cx), "Extra small");
+}
+
+#[gpui::test]
+fn r#loop(cx: &mut TestAppContext) {
+    let cx = mount("select/loop", cx);
+    press("tab down", cx);
+    assert_eq!(focused(cx)["label"], "No priority");
+    press("down", cx);
+    assert_eq!(focused(cx)["label"], "No priority");
+    press("home up", cx);
+    assert_eq!(focused(cx)["label"], "Urgent");
+}
+
+#[gpui::test]
+fn virtual_focus(cx: &mut TestAppContext) {
+    let cx = mount("select/virtual-focus", cx);
+    press("tab down", cx);
+    assert!(is_open(cx));
+    assert_eq!(focused(cx)["role"], "ComboBox");
+    press("up enter", cx);
+    assert_eq!(value(cx), "Low");
+}
+
+#[gpui::test]
+fn custom_rendering(cx: &mut TestAppContext) {
+    let cx = mount("select/custom-rendering", cx);
+    assert_eq!(value(cx), "Hollis Grant");
+    press("tab down", cx);
+    let names = [
+        "Hollis Grant",
+        "Inès Moreau",
+        "Kofi Mensah",
+        "Wren Takahashi",
+    ];
+    assert_eq!(labels(cx), names);
+    // Wren is disabled, so the highlight wraps past it.
+    press("down down down", cx);
+    assert_eq!(focused(cx)["label"], "Hollis Grant");
+    press("up enter", cx);
+    assert_eq!(value(cx), "Kofi Mensah");
+}
+
+#[gpui::test]
+fn rtl(cx: &mut TestAppContext) {
+    let cx = mount("select/rtl", cx);
+    assert_eq!(value(cx), "اختر لغة");
+    press("tab down down enter", cx);
+    assert_eq!(value(cx), "الإنجليزية");
 }

@@ -105,7 +105,7 @@ impl ParentElement for Root {
 impl RenderOnce for Root {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = ElementId::from(self.name);
-        let instance = use_instance::<Counter>(id.clone(), self.name, window, cx);
+        let (instance, id) = use_instance::<Counter>(id, self.name, window, cx);
         Scope::current()
             .with(instance)
             .wrap(div().id(id).children(self.children))
@@ -242,4 +242,84 @@ fn a_cached_view_keeps_its_parts(cx: &mut TestAppContext) {
         gpui::Modifiers::none(),
     );
     assert!(says(cx, "a/none/1"));
+}
+
+#[gpui::test]
+fn an_app_mouse_handler_runs_first_and_can_stop_the_part(cx: &mut TestAppContext) {
+    type Seen = Rc<std::cell::RefCell<Vec<String>>>;
+    struct Stops(Seen);
+    impl Render for Stops {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let part = |name: &'static str, stop: bool, seen: Seen| {
+                PartElement::<Press>::with_props(name)
+                    .size(px(10.))
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
+                        seen.borrow_mut().push(format!("app {name}"));
+                        if stop {
+                            window.prevent_default();
+                        }
+                    })
+                    .with_state(move |part, (count, _, _)| {
+                        let said = format!("{name}/{count}");
+                        part.child(div().size(px(1.)).debug_selector(move || said))
+                    })
+            };
+            root("a")
+                .child(part("stops", true, self.0.clone()))
+                .child(part("passes", false, self.0.clone()))
+        }
+    }
+    let seen = Seen::default();
+    let (_, cx) = cx.add_window_view({
+        let seen = seen.clone();
+        |_, _| Stops(seen)
+    });
+    // Both parts count for one root.
+    let press = |cx: &mut VisualTestContext, part: &'static str| {
+        let selector: &'static str = format!("counter-press-{part}").leak();
+        let bounds = cx.debug_bounds(selector).expect(part);
+        cx.simulate_mouse_down(
+            bounds.center(),
+            gpui::MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+    };
+    press(cx, "stops");
+    assert!(says(cx, "stops/0"), "prevent_default stops the part");
+    press(cx, "passes");
+    assert!(says(cx, "passes/1"), "the part runs after the app");
+    assert_eq!(*seen.borrow(), ["app stops", "app passes"]);
+}
+
+#[gpui::test]
+fn roots_made_in_one_place_keep_their_own_state(cx: &mut TestAppContext) {
+    #[derive(IntoElement)]
+    struct Unnamed(&'static str);
+    impl RenderOnce for Unnamed {
+        fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+            // One place makes every root, as `Select::new()` in a loop does.
+            let id = ElementId::CodeLocation(*std::panic::Location::caller());
+            let (instance, id) = use_instance::<Counter>(id, self.0, window, cx);
+            Scope::current()
+                .with(instance)
+                .wrap(div().id(id).child(press(self.0)))
+        }
+    }
+    struct Loop;
+    impl Render for Loop {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().children(["one", "two"].map(Unnamed))
+        }
+    }
+    let (page, cx) = cx.add_window_view(|_, _| Loop);
+    let bounds = cx.debug_bounds("counter-press-one").unwrap();
+    cx.simulate_mouse_down(
+        bounds.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    page.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(says(cx, "one/none/1"));
+    assert!(says(cx, "two/none/0"));
 }

@@ -1,0 +1,239 @@
+//! What form controls share: their validity, what they submit, and the field
+//! and form they belong to. A browser keeps these on its elements. GPUI has
+//! none, so controls join their field and form as they render.
+
+use gpui::{
+    AnyElement, App, Bounds, InteractiveElement, IntoElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, Window, accesskit::Role, div,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+};
+
+/// The browser's validity flags, as `ValidityState` names them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ValidityKey {
+    /// A required control has no value.
+    ValueMissing,
+    /// The value isn't of the control's type, like an email address.
+    TypeMismatch,
+    /// The value doesn't match the control's pattern.
+    PatternMismatch,
+    /// The value is longer than its maximum length.
+    TooLong,
+    /// The value is shorter than its minimum length.
+    TooShort,
+    /// The value is below its minimum.
+    RangeUnderflow,
+    /// The value is above its maximum.
+    RangeOverflow,
+    /// The value isn't a whole number of steps.
+    StepMismatch,
+    /// The control can't read what was entered.
+    BadInput,
+    /// The app or a component said the value is invalid.
+    CustomError,
+}
+
+/// What a control's validation found.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Validity {
+    pub flags: Vec<ValidityKey>,
+    pub message: SharedString,
+}
+
+impl Validity {
+    pub fn is_valid(&self) -> bool {
+        self.flags.is_empty()
+    }
+
+    pub fn has(&self, key: ValidityKey) -> bool {
+        self.flags.contains(&key)
+    }
+
+    pub fn missing(kind: Missing) -> Self {
+        Self {
+            flags: vec![ValidityKey::ValueMissing],
+            message: kind.message().into(),
+        }
+    }
+}
+
+/// Which control lacks a value, for the browser's message.
+#[derive(Clone, Copy)]
+pub(crate) enum Missing {
+    Text,
+    Checkbox,
+    Select,
+}
+
+impl Missing {
+    // The messages Chromium shows in English.
+    fn message(self) -> &'static str {
+        match self {
+            Missing::Text => "Please fill out this field.",
+            Missing::Checkbox => "Please check this box if you want to proceed.",
+            Missing::Select => "Please select an item in the list.",
+        }
+    }
+}
+
+/// The entries a form submits, in the order of its controls.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormData(Vec<(SharedString, SharedString)>);
+
+impl FormData {
+    /// Adds an entry.
+    pub fn append(&mut self, name: impl Into<SharedString>, value: impl Into<SharedString>) {
+        self.0.push((name.into(), value.into()));
+    }
+
+    /// The first value submitted under `name`.
+    pub fn get(&self, name: &str) -> Option<&SharedString> {
+        self.0
+            .iter()
+            .find(|(entry, _)| entry == name)
+            .map(|(_, value)| value)
+    }
+
+    /// Every value submitted under `name`.
+    pub fn get_all(&self, name: &str) -> Vec<&SharedString> {
+        let entries = self.0.iter().filter(|(entry, _)| entry == name);
+        entries.map(|(_, value)| value).collect()
+    }
+
+    /// The entries as name and value.
+    pub fn iter(&self) -> impl Iterator<Item = (&SharedString, &SharedString)> {
+        self.0.iter().map(|(name, value)| (name, value))
+    }
+
+    /// Whether nothing is submitted.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// What a control is to its form.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ControlKind {
+    /// It submits a value.
+    Value,
+    /// A text field. Two of them stop Enter from submitting a form without a
+    /// submit button.
+    Text,
+    /// A button that submits the form.
+    Submit,
+    /// A button that resets the form.
+    Reset,
+    /// A button that does neither.
+    Button,
+}
+
+/// Says `text` to screen readers. GPUI has no announcer, so it is a status
+/// node, which is a polite live region, that never shows.
+pub(crate) fn announcement(id: &'static str, text: SharedString) -> AnyElement {
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text)
+        .absolute()
+        .size_0()
+        .overflow_hidden()
+        .into_any_element()
+}
+
+/// A control as its form and field see it.
+pub(crate) trait Control {
+    fn kind(&self) -> ControlKind {
+        ControlKind::Value
+    }
+
+    /// Disabled controls neither validate nor submit.
+    fn disabled(&self) -> bool;
+
+    fn required(&self) -> bool {
+        false
+    }
+
+    /// What its own validation finds. Read only while it validates.
+    fn validity(&self) -> Validity {
+        Validity::default()
+    }
+
+    /// Read-only controls don't validate.
+    fn validates(&self) -> bool {
+        !self.disabled()
+    }
+
+    /// Adds what it submits.
+    fn entries(&self, _data: &mut FormData) {}
+
+    fn focus(&self, window: &mut Window, cx: &mut App);
+
+    fn is_focused(&self, window: &Window, cx: &App) -> bool;
+
+    /// Where it is, so a press on it inside its label stays its own.
+    fn bounds(&self) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    /// What a press on its label does. Most controls take focus.
+    fn activate(&self, window: &mut Window, cx: &mut App) {
+        self.focus(window, cx)
+    }
+
+    /// What a button does when Enter submits its form.
+    fn click(&self, _window: &mut Window, _cx: &mut App) {}
+
+    fn reset(&self, _window: &mut Window, _cx: &mut App) {}
+}
+
+/// A field as its form sees it.
+pub(crate) trait Owner {
+    /// A submit found these controls invalid.
+    fn invalid(&self, controls: &[Rc<dyn Control>], cx: &mut App);
+    /// The form reset.
+    fn reset(&self, cx: &mut App);
+}
+
+thread_local! {
+    static DRAWN: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Members in the order they last rendered, which is the page's order. A
+/// member leaves when GPUI drops it.
+pub(crate) struct Members<T: ?Sized>(RefCell<Vec<(Weak<T>, u64)>>);
+
+impl<T: ?Sized> Default for Members<T> {
+    fn default() -> Self {
+        Self(RefCell::default())
+    }
+}
+
+impl<T: ?Sized> Members<T> {
+    pub fn join(&self, member: &Rc<T>) {
+        let order = DRAWN.with(|drawn| {
+            drawn.set(drawn.get() + 1);
+            drawn.get()
+        });
+        let mut members = self.0.borrow_mut();
+        members.retain(|(member, _)| member.strong_count() > 0);
+        let at = members
+            .iter()
+            .position(|(known, _)| std::ptr::addr_eq(known.as_ptr(), Rc::as_ptr(member)));
+        match at {
+            Some(at) => members[at].1 = order,
+            None => members.push((Rc::downgrade(member), order)),
+        }
+    }
+
+    pub fn live(&self) -> Vec<Rc<T>> {
+        let mut members = self.0.borrow().clone();
+        members.sort_by_key(|(_, order)| *order);
+        members
+            .iter()
+            .filter_map(|(member, _)| member.upgrade())
+            .collect()
+    }
+}

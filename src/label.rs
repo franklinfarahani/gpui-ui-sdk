@@ -1,0 +1,187 @@
+//! Label: names a control, and activates it when pressed. It names the control
+//! inside it, or the one its `html_for` points at by id.
+
+use crate::{
+    foundation::forms::{Control, Members},
+    kernel::{Instance, PartContext, Primitive, PrimitiveContext, Slot},
+    parts::{PartSpec, Root, RootPart},
+};
+use gpui::{App, ElementId, SharedString, Window, accesskit::Role};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
+
+/// The label's options.
+#[derive(Clone, Default)]
+pub struct LabelOptions {
+    html_for: Option<SharedString>,
+}
+
+/// The label's API.
+pub struct LabelApi {
+    context: PrimitiveContext<Self>,
+    inside: Members<dyn Control>,
+}
+
+impl Primitive for LabelApi {
+    const NAME: &'static str = "label";
+    type Options = LabelOptions;
+    type State = Option<SharedString>;
+    type Key = ();
+
+    fn state(_: &LabelOptions) -> Option<SharedString> {
+        None
+    }
+
+    fn setup(context: &PrimitiveContext<Self>) -> Self {
+        Self {
+            context: context.clone(),
+            inside: Members::default(),
+        }
+    }
+}
+
+thread_local! {
+    static BY_ID: RefCell<HashMap<SharedString, Weak<dyn Control>>> = RefCell::default();
+    static LABELS: RefCell<HashMap<SharedString, Weak<Instance<LabelApi>>>> = RefCell::default();
+}
+
+/// The id a label's `html_for` finds a control by.
+pub(crate) fn html_id(id: &ElementId) -> Option<SharedString> {
+    match id {
+        ElementId::Name(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+impl LabelApi {
+    /// What the label says.
+    pub fn text(&self) -> Option<SharedString> {
+        self.context.store().get()
+    }
+
+    fn control(&self) -> Option<Rc<dyn Control>> {
+        match &self.context.options().html_for {
+            Some(id) => BY_ID.with(|controls| controls.borrow().get(id).and_then(Weak::upgrade)),
+            None => self.inside.live().into_iter().next(),
+        }
+    }
+}
+
+/// The labels that name a control: the one around it, unless that one points
+/// elsewhere, and those whose `html_for` is its id.
+pub(crate) fn labels_of(
+    around: Option<Rc<Instance<LabelApi>>>,
+    id: Option<&SharedString>,
+) -> Vec<Rc<Instance<LabelApi>>> {
+    let mut labels: Vec<_> = around
+        .filter(|label| label.options().html_for.is_none())
+        .into_iter()
+        .collect();
+    if let Some(id) = id
+        && let Some(label) = LABELS.with(|labels| labels.borrow().get(id).and_then(Weak::upgrade))
+    {
+        labels.push(label);
+    }
+    labels
+}
+
+/// Lets labels find the control.
+pub(crate) fn join(
+    labels: &[Rc<Instance<LabelApi>>],
+    control: &Rc<dyn Control>,
+    id: Option<&SharedString>,
+) {
+    for label in labels {
+        label.inside.join(control);
+    }
+    if let Some(id) = id {
+        BY_ID.with(|controls| {
+            controls
+                .borrow_mut()
+                .insert(id.clone(), Rc::downgrade(control))
+        });
+    }
+}
+
+/// The part behind [`Label`].
+pub struct LabelPart;
+
+impl PartSpec for LabelPart {
+    type Primitive = LabelApi;
+    type Props = ();
+    type State = ();
+
+    fn slot() -> Slot<LabelApi, (), ()> {
+        Slot::new("root", |_, _: &PartContext<LabelApi, ()>| ())
+            .role(Role::Label)
+            .on_mouse_down(|part, event, window, _| {
+                // A double press doesn't select the label's text, and focus
+                // stays where the press sends it.
+                let inside = part.instance.control().and_then(|control| control.bounds());
+                if !inside.is_some_and(|bounds| bounds.contains(&event.position)) {
+                    window.prevent_default();
+                }
+            })
+            .press(|part: &PartContext<LabelApi, ()>, press, window, cx| {
+                let Some(control) = part.instance.control() else {
+                    return;
+                };
+                // A press on the control itself is the control's own.
+                let at = press.event.and_then(|event| event.mouse_position());
+                let bounds = control.bounds();
+                if let (Some(at), Some(bounds)) = (at, bounds)
+                    && bounds.contains(&at)
+                {
+                    return;
+                }
+                if !control.disabled() {
+                    control.activate(window, cx);
+                }
+            })
+    }
+
+    fn bind(part: &PartContext<LabelApi, ()>, text: SharedString, _: &mut Window, cx: &mut App) {
+        let context = part.instance.context();
+        if context.store().update(vec![()], false, |label| {
+            *label = (!text.is_empty()).then_some(text)
+        }) {
+            // The control may have laid out before its label.
+            context.notify(cx);
+        }
+    }
+}
+
+impl RootPart for LabelPart {
+    fn rendered(
+        label: &Rc<Instance<LabelApi>>,
+        _: &crate::kernel::Scope,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+        if let Some(id) = &label.options().html_for {
+            LABELS.with(|labels| labels.borrow_mut().insert(id.clone(), Rc::downgrade(label)));
+        }
+    }
+}
+
+/// Text that names a control: the one inside it, or the one
+/// [`html_for`](Self::html_for) points at. A press on it activates the control.
+pub type Label = Root<LabelPart>;
+
+impl Label {
+    /// Makes a label.
+    #[track_caller]
+    #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
+    pub fn new() -> Self {
+        Self::make(LabelOptions::default())
+    }
+
+    /// Names the control whose `id` this is, instead of the one inside.
+    pub fn html_for(self, id: impl Into<SharedString>) -> Self {
+        let id = id.into();
+        self.set(|options| options.html_for = Some(id))
+    }
+}

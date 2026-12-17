@@ -2,7 +2,9 @@
 //! live here, keys and the pointer in `input.rs`, and parts in `slots.rs`.
 
 use crate::{
+    field::FieldProps,
     foundation::{
+        forms::{Control, FormData, Missing, Validity},
         list::{ListData, Listing, Row, Step, Value, data_rows, step},
         popup::{PopupGeometry, PopupLayout, PopupPosition},
     },
@@ -72,6 +74,55 @@ pub enum SelectModal {
     Off,
 }
 
+/// What a list says to screen readers: how many items match after typing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ListAnnouncement {
+    /// Typing paused.
+    Results {
+        /// How many items match.
+        count: usize,
+        /// The text they match.
+        query: SharedString,
+        /// Whether results are still loading.
+        loading: bool,
+    },
+    /// A value was removed.
+    Removed {
+        /// The label of the value that was removed.
+        label: SharedString,
+    },
+}
+
+/// What a list says by default, in English: "3 results", "No results",
+/// "Loading" or "Pear removed".
+pub fn describe_list(change: &ListAnnouncement) -> Option<SharedString> {
+    Some(match change {
+        ListAnnouncement::Removed { label } => format!("{label} removed").into(),
+        ListAnnouncement::Results { loading: true, .. } => "Loading".into(),
+        ListAnnouncement::Results { count: 0, .. } => "No results".into(),
+        ListAnnouncement::Results { count: 1, .. } => "1 result".into(),
+        ListAnnouncement::Results { count, .. } => format!("{count} results").into(),
+    })
+}
+
+type Announce = Rc<dyn Fn(&ListAnnouncement) -> Option<SharedString>>;
+
+// How long typing must pause before result counts are said.
+const ANNOUNCE_DELAY: Duration = Duration::from_millis(500);
+
+/// How the list presents.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SelectPresentation {
+    /// Beside the trigger.
+    #[default]
+    Popover,
+    /// As a sheet from the bottom of the window, which keeps the rest of the
+    /// window from hearing the pointer.
+    Sheet,
+    /// A sheet on a small touch screen, else beside the trigger.
+    Auto,
+}
+
 /// Where focus goes when the list opens.
 #[derive(Clone, Debug, Default)]
 pub enum SelectInitialFocus {
@@ -116,19 +167,12 @@ type OnLoadMore = Rc<dyn Fn(&mut Window, &mut App)>;
 type Matches = Rc<dyn Fn(&str, &str) -> bool>;
 type OnDismissAttempt = Rc<dyn Fn(&SelectDismissAttempt, &mut Window, &mut App)>;
 
-/// What a `Field` around the select passes down.
-#[derive(Clone, Default)]
-pub(crate) struct FieldProps {
-    pub label: Option<SharedString>,
-    pub disabled: bool,
-    pub invalid: bool,
-}
-
 /// The select's options. `Select` takes each as a method.
 #[derive(Clone)]
 pub struct SelectOptions {
     pub(super) value: Option<Vec<Value>>,
     pub(super) default_value: Vec<Value>,
+    pub(super) has_default: bool,
     pub(super) on_value_change: Option<OnChange<Vec<Value>>>,
     pub(super) open: Option<bool>,
     pub(super) default_open: bool,
@@ -148,9 +192,14 @@ pub struct SelectOptions {
     pub(super) wrap: bool,
     pub(super) virtual_focus: bool,
     pub(super) modal: SelectModal,
+    pub(super) presentation: SelectPresentation,
+    pub(super) announcement: Option<Announce>,
     pub(super) disabled: bool,
     pub(super) read_only: bool,
     pub(super) required: bool,
+    pub(super) name: Option<SharedString>,
+    pub(super) form: Option<SharedString>,
+    pub(super) auto_complete: Option<SharedString>,
     pub(super) dismissible: bool,
     pub(super) on_dismiss_attempt: Option<OnDismissAttempt>,
     pub(super) field: FieldProps,
@@ -161,6 +210,7 @@ impl Default for SelectOptions {
         Self {
             value: None,
             default_value: Vec::new(),
+            has_default: false,
             on_value_change: None,
             open: None,
             default_open: false,
@@ -180,9 +230,14 @@ impl Default for SelectOptions {
             wrap: true,
             virtual_focus: false,
             modal: SelectModal::default(),
+            presentation: SelectPresentation::default(),
+            announcement: None,
             disabled: false,
             read_only: false,
             required: false,
+            name: None,
+            form: None,
+            auto_complete: None,
             dismissible: true,
             on_dismiss_attempt: None,
             field: FieldProps::default(),
@@ -274,6 +329,10 @@ pub struct SelectApi {
     pub(super) shows_icon: Cell<bool>,
     pub(super) field: RefCell<Option<SearchField>>,
     touched: Cell<bool>,
+    pub(super) sheet: Cell<bool>,
+    pub(super) announced: RefCell<Option<SharedString>>,
+    announcing: RefCell<Option<gpui::Task<()>>>,
+    this: RefCell<std::rc::Weak<Instance<SelectApi>>>,
     pub(super) focus_out: RefCell<Option<Subscription>>,
     started: Cell<Option<web_time::Instant>>,
     pending: Cell<Option<InitialHighlight>>,
@@ -350,6 +409,10 @@ impl Primitive for SelectApi {
             shows_icon: Cell::default(),
             field: RefCell::default(),
             touched: Cell::default(),
+            sheet: Cell::default(),
+            announced: RefCell::default(),
+            announcing: RefCell::default(),
+            this: RefCell::default(),
             focus_out: RefCell::default(),
             started: Cell::default(),
             pending: Cell::default(),
@@ -586,6 +649,11 @@ impl SelectApi {
     /// Runs after a frame in which the list laid out, with every option and its
     /// bounds known. `shown` is false when it laid out closed, out of sight.
     pub(super) fn laid_out(&self, shown: bool, window: &mut Window, cx: &mut App) {
+        // A cached view left items out. They join the next frame.
+        if self.context.parts().is_partial() {
+            self.listing.discard();
+            return;
+        }
         let rows = self.rows();
         let mut changed = self.listing.changed() | self.remember(&rows);
         if shown && self.is_open() {
@@ -595,10 +663,7 @@ impl SelectApi {
             } else {
                 self.keep_highlight(&rows, window, cx);
             }
-            if first_frame {
-                changed = true;
-                self.measure_item();
-            }
+            changed |= first_frame;
             let scroller = self.scroller();
             let scroll = scroller.as_ref().map(|scroller| scroller.scroll());
             let view = scroll.map(|scroll| (scroll.bounds().size.height, scroll.offset().y));
@@ -626,6 +691,72 @@ impl SelectApi {
         self.ready.get()
     }
 
+    fn initial_target<'a>(&self, initial: InitialHighlight, rows: &'a [Row]) -> Option<&'a Row> {
+        let value = self.value();
+        let mut items = rows.iter().filter(|row| !row.disabled && !row.pinned);
+        match initial {
+            InitialHighlight::Selected => items
+                .clone()
+                .find(|row| value.contains(&row.value))
+                .or_else(|| items.next()),
+            InitialHighlight::First => items.next(),
+            InitialHighlight::Last => items.next_back(),
+        }
+    }
+
+    /// Whether the list can show in the frame it just laid out: its content
+    /// was built with the highlight and side it has now.
+    pub(super) fn can_show(&self) -> bool {
+        if self.is_ready() {
+            return true;
+        }
+        let rows = self.rows();
+        let target = self
+            .pending
+            .get()
+            .and_then(|initial| self.initial_target(initial, &rows));
+        self.layout.settled.get() && target.map(|row| &row.key) == self.state().highlighted.as_ref()
+    }
+
+    /// Before the first frame, highlights the item the list will open on, as
+    /// far as the items it knows tell, so that frame can show.
+    fn predict_highlight(&self, window: &mut Window, cx: &mut App) {
+        if let Some(initial) = self.pending.get() {
+            let rows = self.rows();
+            let target = self.initial_target(initial, &rows);
+            self.set_highlight(target, &rows, None, false, window, cx);
+        }
+    }
+
+    /// Scrolls the highlighted item into view from layout alone, before the
+    /// list's first frame prepaints.
+    pub(super) fn reveal_before_paint(&self, view: Bounds<Pixels>, window: &mut Window) {
+        let Some(key) = self.state().highlighted else {
+            return;
+        };
+        let parts = self.context.parts();
+        let (Some(item), Some(scroller)) = (
+            parts
+                .get(row_slot(&key), &key)
+                .and_then(|item| item.layout()),
+            self.scroller(),
+        ) else {
+            return;
+        };
+        let item = window.layout_bounds(item);
+        let padding = self.content.borrow().scroll_padding;
+        let below = item.bottom() - (view.bottom() - padding);
+        let above = (view.top() + padding) - item.top();
+        let y = if below > px(0.) {
+            -below
+        } else if above > px(0.) {
+            px(0.)
+        } else {
+            return;
+        };
+        scroller.scroll().set_offset(point(px(0.), y.min(px(0.))));
+    }
+
     fn highlight_initial(
         &self,
         initial: InitialHighlight,
@@ -633,16 +764,7 @@ impl SelectApi {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let value = self.value();
-        let mut items = rows.iter().filter(|row| !row.disabled && !row.pinned);
-        let target = match initial {
-            InitialHighlight::Selected => items
-                .clone()
-                .find(|row| value.contains(&row.value))
-                .or_else(|| items.next()),
-            InitialHighlight::First => items.next(),
-            InitialHighlight::Last => items.next_back(),
-        };
+        let target = self.initial_target(initial, rows);
         let auto = matches!(
             self.content.borrow().initial_focus,
             SelectInitialFocus::Auto
@@ -914,10 +1036,10 @@ impl SelectApi {
         self.set_value(Vec::new(), how, window, cx);
     }
 
-    /// Returns the value to what it was at first, unless the app controls it.
+    /// Returns the value to its default, unless the app controls it without one.
     pub fn reset(&self, window: &mut Window, cx: &mut App) {
         let options = self.options();
-        if options.value.is_none() {
+        if options.value.is_none() || options.has_default {
             let how = how(ChangeReason::Reset, None);
             self.set_value(options.default_value.clone(), how, window, cx);
         }
@@ -944,9 +1066,65 @@ impl SelectApi {
                 // The matches are known once the list lays out with the text.
                 self.pending.set(Some(InitialHighlight::First));
             }
+            self.announce_later(cx);
             self.context.notify(cx);
         }
         changed
+    }
+
+    /// Remembers the select for work that runs later.
+    pub(crate) fn hold(&self, this: &Rc<Instance<SelectApi>>) {
+        self.this.replace(Rc::downgrade(this));
+    }
+
+    // Says how many items match once typing pauses, unless a status part
+    // says it instead. GPUI has no announcer, so the root shows it in a live
+    // region.
+    fn announce_later(&self, cx: &mut App) {
+        let select = self.this.borrow().clone();
+        let task = cx.spawn(async move |cx| {
+            cx.background_executor().timer(ANNOUNCE_DELAY).await;
+            cx.update(|cx| {
+                if let Some(select) = select.upgrade() {
+                    select.announce(cx);
+                }
+            });
+        });
+        self.announcing.replace(Some(task));
+    }
+
+    fn announce(&self, cx: &mut App) {
+        let query = self.query();
+        let parts = self.context.parts();
+        // An empty field shows everything, which isn't results to count.
+        if !self.is_open() || parts.get("status", "").is_some() || query.trim().is_empty() {
+            return;
+        }
+        let options = self.options();
+        let change = ListAnnouncement::Results {
+            count: self.rows().len(),
+            query,
+            loading: options.status == AsyncOptionsStatus::Loading,
+        };
+        // An empty part says no match in the app's own words.
+        if matches!(
+            change,
+            ListAnnouncement::Results {
+                count: 0,
+                loading: false,
+                ..
+            }
+        ) && parts.get("empty", "").is_some()
+        {
+            return;
+        }
+        let message = match &options.announcement {
+            Some(announcement) => announcement(&change),
+            None => describe_list(&change),
+        };
+        self.announced
+            .replace(message.filter(|message| !message.is_empty()));
+        self.context.notify(cx);
     }
 
     // ---- Opening and closing ----
@@ -1031,6 +1209,16 @@ impl SelectApi {
     }
 
     fn opened(&self, window: &mut Window, cx: &mut App) {
+        // A small touch screen is under 640 pixels wide. GPUI can't ask what
+        // kind of pointer a device has, so the press that opened it tells.
+        let sheet = match self.options().presentation {
+            SelectPresentation::Popover => false,
+            SelectPresentation::Sheet => true,
+            SelectPresentation::Auto => {
+                self.touched.get() && window.viewport_size().width <= px(640.)
+            }
+        };
+        self.sheet.set(sheet);
         self.ready.set(false);
         self.revealed.set(None);
         self.item_offset.set(None);
@@ -1041,6 +1229,7 @@ impl SelectApi {
         if self.pending.get().is_none() {
             self.pending.set(Some(InitialHighlight::Selected));
         }
+        self.predict_highlight(window, cx);
         let initial = self.content.borrow().initial_focus.clone();
         match initial {
             SelectInitialFocus::None => {}
@@ -1053,6 +1242,8 @@ impl SelectApi {
     }
 
     fn closed(&self, window: &mut Window, cx: &mut App) {
+        self.announced.take();
+        self.announcing.take();
         let closing = self.closing.take().unwrap_or_else(|| Closing {
             how: how(ChangeReason::Imperative, None),
             return_focus: true,
@@ -1149,28 +1340,25 @@ impl SelectApi {
         })
     }
 
-    // Measured once per open, so scrolling the list doesn't move it.
-    fn measure_item(&self) {
-        let value = self.value();
-        let item = value
-            .first()
-            .and_then(|value| self.context.parts().get("item", value.key()))
-            .and_then(|item| item.bounds());
-        if let (Some(item), Some(content)) = (item, self.layout.bounds.get()) {
-            self.item_offset.set(Some(item.center().y - content.top()));
-        }
-    }
-
     /// The top that puts the selected item over the trigger, when it fits.
-    pub(super) fn aligned_top(&self, window: &Window) -> Option<Pixels> {
-        if !self.content.borrow().align_item_with_trigger {
+    /// The item's place is measured from layout once per open, so scrolling
+    /// the list doesn't move it.
+    pub(super) fn aligned_top(&self, popup: Size<Pixels>, window: &mut Window) -> Option<Pixels> {
+        if !self.content.borrow().align_item_with_trigger || self.touched.get() {
             return None;
         }
-        let trigger: Bounds<Pixels> = self.context.parts().first("trigger")?.bounds()?;
-        let content = self.layout.bounds.get()?;
+        let parts = self.context.parts();
+        let trigger: Bounds<Pixels> = parts.first("trigger")?.bounds()?;
+        if self.item_offset.get().is_none() {
+            let value = self.value();
+            let item = parts.get("item", value.first()?.key())?.layout()?;
+            let content = parts.first("content")?.layout()?;
+            let offset =
+                window.layout_bounds(item).center().y - window.layout_bounds(content).top();
+            self.item_offset.set(Some(offset));
+        }
         let top = trigger.center().y - self.item_offset.get()?;
-        let fits =
-            top >= px(8.) && top + content.size.height <= window.viewport_size().height - px(8.);
+        let fits = top >= px(8.) && top + popup.height <= window.viewport_size().height - px(8.);
         fits.then_some(top)
     }
 }
@@ -1227,3 +1415,44 @@ fn row_slot(key: &str) -> &'static str {
 
 /// What the key of a select-all option starts with. No value's key does.
 pub(super) const SELECT_ALL: &str = "\u{e000}";
+
+impl Control for Instance<SelectApi> {
+    fn disabled(&self) -> bool {
+        self.is_disabled()
+    }
+
+    fn required(&self) -> bool {
+        self.options().required
+    }
+
+    fn validity(&self) -> Validity {
+        if self.options().required && self.value().is_empty() {
+            Validity::missing(Missing::Select)
+        } else {
+            Validity::default()
+        }
+    }
+
+    fn entries(&self, data: &mut FormData) {
+        let options = self.options();
+        if let Some(name) = options.name.clone().or_else(|| options.field.name.clone()) {
+            for value in self.value() {
+                data.append(name.clone(), value.key().clone());
+            }
+        }
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        SelectApi::focus(self, window, cx);
+    }
+
+    fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        window
+            .focused(cx)
+            .is_some_and(|focus| self.context.parts().own(&focus))
+    }
+
+    fn reset(&self, window: &mut Window, cx: &mut App) {
+        SelectApi::reset(self, window, cx);
+    }
+}

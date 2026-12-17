@@ -1,14 +1,14 @@
 use gpui::{
-    AccessibleAction, AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle,
-    InteractiveElement, Interactivity, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Toggled, Window, accesskit::Role,
+    AccessibleAction, AnyElement, App, Bounds, ClickEvent, ElementId, EntityId, FocusHandle,
+    InteractiveElement, Interactivity, KeyDownEvent, KeyUpEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement, Toggled, Window, accesskit::Role,
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     cmp::Reverse,
     collections::HashMap,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use super::{ChangeSource, Instance, Primitive, Scope};
@@ -19,6 +19,8 @@ pub struct Parts {
     elements: RefCell<HashMap<(&'static str, SharedString), Rc<PartHandle>>>,
     frame: Cell<u64>,
     joined: Cell<usize>,
+    partial: Cell<bool>,
+    refreshed: Cell<bool>,
 }
 
 /// What the API needs of a part's element: focus, scrolling and where it is.
@@ -30,7 +32,17 @@ pub struct PartHandle {
     made: Cell<u64>,
     frame: Cell<Option<u64>>,
     order: Cell<usize>,
+    view: Cell<Option<EntityId>>,
+    layout: Cell<Option<LayoutId>>,
+    lease: RefCell<Weak<Lease>>,
+    prepare: RefCell<Option<Prepare>>,
 }
+
+type Prepare = Box<dyn FnOnce(Bounds<Pixels>, &mut Window)>;
+
+/// Held by a part's element state, which GPUI drops when the part leaves the
+/// tree, and keeps while a cached view reuses its last frame.
+pub(crate) struct Lease;
 
 impl PartHandle {
     /// The part's key, which tells items of one slot apart.
@@ -56,17 +68,88 @@ impl PartHandle {
     pub(crate) fn measure(&self, bounds: Bounds<Pixels>) -> bool {
         self.bounds.replace(Some(bounds)) != Some(bounds)
     }
+
+    pub(crate) fn lease(&self) -> Rc<Lease> {
+        let mut held = self.lease.borrow_mut();
+        held.upgrade().unwrap_or_else(|| {
+            let lease = Rc::new(Lease);
+            *held = Rc::downgrade(&lease);
+            lease
+        })
+    }
+
+    fn is_leased(&self) -> bool {
+        self.lease.borrow().strong_count() > 0
+    }
+
+    pub(crate) fn set_layout(&self, layout: LayoutId) {
+        self.layout.set(Some(layout));
+    }
+
+    /// The part's layout in this frame, which has bounds before it prepaints.
+    pub(crate) fn layout(&self) -> Option<LayoutId> {
+        self.layout.get()
+    }
+
+    /// Runs once, with the part's bounds, before what is inside it prepaints,
+    /// such as to scroll it.
+    pub(crate) fn before_prepaint(
+        &self,
+        prepare: impl FnOnce(Bounds<Pixels>, &mut Window) + 'static,
+    ) {
+        self.prepare.replace(Some(Box::new(prepare)));
+    }
+
+    pub(crate) fn take_prepare(&self) -> Option<Prepare> {
+        self.prepare.take()
+    }
 }
 
 impl Parts {
-    /// Starts a frame. Parts that skipped the previous frame are forgotten.
+    /// Starts a frame. Parts that left the tree are forgotten.
     pub fn begin_frame(&self) {
         let last = self.frame.get();
-        self.elements
-            .borrow_mut()
-            .retain(|_, part| part.frame.get() == Some(last) || part.made.get() == last);
+        self.elements.borrow_mut().retain(|_, part| {
+            part.layout.set(None);
+            part.frame.get() == Some(last) || part.made.get() == last || part.is_leased()
+        });
         self.frame.set(last + 1);
         self.joined.set(0);
+    }
+
+    /// The views that parts rendered in.
+    pub(crate) fn views(&self) -> Vec<EntityId> {
+        let mut views = Vec::new();
+        for part in self.elements.borrow().values() {
+            if let Some(view) = part.view.get().filter(|view| !views.contains(view)) {
+                views.push(view);
+            }
+        }
+        views
+    }
+
+    /// Runs once a frame has drawn. A cached view that skipped it still shows
+    /// parts, from options and order that may be old. Returns the views to draw
+    /// again, once for each frame the app drew.
+    pub(crate) fn finish_frame(&self) -> Vec<EntityId> {
+        let mut skipped = Vec::new();
+        for part in self.elements.borrow().values() {
+            let joined = part.frame.get() == Some(self.frame.get());
+            if let Some(view) = part.view.get().filter(|_| !joined && part.is_leased())
+                && !skipped.contains(&view)
+            {
+                skipped.push(view);
+            }
+        }
+        let refresh = !skipped.is_empty() && !self.refreshed.get();
+        self.refreshed.set(refresh);
+        self.partial.set(refresh);
+        if refresh { skipped } else { Vec::new() }
+    }
+
+    /// Whether a cached view left its parts out of this frame. They join the next one.
+    pub(crate) fn is_partial(&self) -> bool {
+        self.partial.get()
     }
 
     /// The part, made ahead of its first frame when it hasn't rendered yet, so
@@ -84,6 +167,10 @@ impl Parts {
                     made: Cell::new(self.frame.get()),
                     frame: Cell::new(None),
                     order: Cell::new(0),
+                    view: Cell::new(None),
+                    layout: Cell::new(None),
+                    lease: RefCell::default(),
+                    prepare: RefCell::default(),
                 })
             })
             .clone()
@@ -93,7 +180,13 @@ impl Parts {
     /// Parts without a key are numbered, so a second separator is `separator-2`.
     /// The same key twice is the same part, since a list lays out one of its
     /// rows twice to measure it.
-    pub fn join(&self, slot: &'static str, key: &SharedString, cx: &mut App) -> Rc<PartHandle> {
+    pub fn join(
+        &self,
+        slot: &'static str,
+        key: &SharedString,
+        view: EntityId,
+        cx: &mut App,
+    ) -> Rc<PartHandle> {
         let mut part = self.ensure(slot, key, cx);
         let mut copy = 1;
         while key.is_empty() && part.frame.get() == Some(self.frame.get()) {
@@ -102,17 +195,34 @@ impl Parts {
         }
         part.frame.set(Some(self.frame.get()));
         part.order.set(self.joined.replace(self.joined.get() + 1));
+        part.view.set(Some(view));
         part
     }
 
-    /// The part, if it rendered in the current frame.
+    /// The part, if it is in the tree.
     pub fn get(&self, slot: &'static str, key: &str) -> Option<Rc<PartHandle>> {
         let part = self
             .elements
             .borrow()
             .get(&(slot, SharedString::from(key.to_owned())))?
             .clone();
-        (part.frame.get() == Some(self.frame.get())).then_some(part)
+        (part.frame.get() == Some(self.frame.get()) || part.is_leased()).then_some(part)
+    }
+
+    /// The parts of a slot in the tree, in the order they joined.
+    pub fn all(&self, slot: &'static str) -> Vec<Rc<PartHandle>> {
+        let frame = self.frame.get();
+        let mut parts: Vec<_> = self
+            .elements
+            .borrow()
+            .iter()
+            .filter(|((name, _), part)| {
+                *name == slot && (part.frame.get() == Some(frame) || part.is_leased())
+            })
+            .map(|(_, part)| part.clone())
+            .collect();
+        parts.sort_by_key(|part| (Reverse(part.frame.get()), part.order.get()));
+        parts
     }
 
     /// Whether a focus handle belongs to one of the parts.
@@ -130,7 +240,9 @@ impl Parts {
         self.elements
             .borrow()
             .iter()
-            .filter(|((name, _), part)| *name == slot && part.frame.get() >= Some(recent))
+            .filter(|((name, _), part)| {
+                *name == slot && (part.frame.get() >= Some(recent) || part.is_leased())
+            })
             .map(|(_, part)| part)
             .max_by_key(|part| (part.frame.get(), Reverse(part.order.get())))
             .cloned()
@@ -211,6 +323,7 @@ type Activate = Box<dyn FnMut(&mut Window, &mut App)>;
 
 enum On<P: Primitive, Props> {
     KeyDown(Handler<P, Props, KeyDownEvent>),
+    KeyUp(Handler<P, Props, KeyUpEvent>),
     CaptureKeyDown(Handler<P, Props, KeyDownEvent>),
     MouseDown(Handler<P, Props, MouseDownEvent>),
     MouseUp(Handler<P, Props, MouseUpEvent>),
@@ -310,6 +423,8 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
         /// Handles a key while the part or something inside it has focus. Skipped
         /// when the app's own handler called `prevent_default`.
         on_key_down => KeyDown(KeyDownEvent);
+        /// Handles a key coming up while the part or something inside it has focus.
+        on_key_up => KeyUp(KeyUpEvent);
         /// Handles a key before anything inside the part sees it.
         capture_key_down => CaptureKeyDown(KeyDownEvent);
         /// Handles the primary mouse button going down on the part.
@@ -344,6 +459,7 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
                 state: (self.state)(&state, context),
                 focus,
                 scroll: self.scrolls.then(|| context.handle.scroll.clone()),
+                pointer: self.pointer(&Rc::new(OnceCell::from(context.clone()))),
                 handlers: self.handlers(context),
                 a11y_press: self.press.map(|press| {
                     let context = context.clone();
@@ -364,6 +480,45 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
         })
     }
 
+    /// The part's mouse handlers. GPUI runs an element's mouse listeners from
+    /// the last one added to the first, so these are added before the app's
+    /// own, at a time when there is no context yet. Skipped when the app's
+    /// handler called `prevent_default`.
+    pub(crate) fn pointer(&self, context: &LatePart<P, Props>) -> Vec<Attach> {
+        let mut attach: Vec<Attach> = Vec::new();
+        for on in &self.on {
+            let context = context.clone();
+            attach.push(match *on {
+                On::MouseDown(run) => Box::new(move |i| {
+                    i.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        if let Some(context) = context.get().filter(|_| !window.default_prevented())
+                        {
+                            run(context, event, window, cx)
+                        }
+                    })
+                }),
+                On::MouseUp(run) => Box::new(move |i| {
+                    i.on_mouse_up(MouseButton::Left, move |event, window, cx| {
+                        if let Some(context) = context.get().filter(|_| !window.default_prevented())
+                        {
+                            run(context, event, window, cx)
+                        }
+                    })
+                }),
+                On::MouseMove(run) => Box::new(move |i| {
+                    i.on_mouse_move(move |event, window, cx| {
+                        if let Some(context) = context.get().filter(|_| !window.default_prevented())
+                        {
+                            run(context, event, window, cx)
+                        }
+                    })
+                }),
+                _ => continue,
+            });
+        }
+        attach
+    }
+
     fn handlers(&self, context: &PartContext<P, Props>) -> Vec<Attach> {
         let mut attach: Vec<Attach> = Vec::new();
         if self.occludes {
@@ -379,26 +534,21 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
                         }
                     })
                 }),
+                On::KeyUp(run) => Box::new(move |i| {
+                    i.on_key_up(move |event, window, cx| {
+                        if !window.default_prevented() {
+                            run(&context, event, window, cx)
+                        }
+                    })
+                }),
                 On::CaptureKeyDown(run) => Box::new(move |i| {
                     i.capture_key_down(move |event, window, cx| run(&context, event, window, cx))
                 }),
-                On::MouseDown(run) => Box::new(move |i| {
-                    i.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                        run(&context, event, window, cx)
-                    })
-                }),
-                On::MouseUp(run) => Box::new(move |i| {
-                    i.on_mouse_up(MouseButton::Left, move |event, window, cx| {
-                        run(&context, event, window, cx)
-                    })
-                }),
+                On::MouseDown(_) | On::MouseUp(_) | On::MouseMove(_) => continue,
                 On::MouseUpOut(run) => Box::new(move |i| {
                     i.on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
                         run(&context, event, window, cx)
                     })
-                }),
-                On::MouseMove(run) => Box::new(move |i| {
-                    i.on_mouse_move(move |event, window, cx| run(&context, event, window, cx))
                 }),
                 On::MouseDownOut(run) => Box::new(move |i| {
                     i.on_mouse_down_out(move |event, window, cx| run(&context, event, window, cx))
@@ -409,6 +559,9 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
             let context = context.clone();
             attach.push(Box::new(move |i| {
                 i.on_click(move |event, window, cx| {
+                    if window.default_prevented() {
+                        return;
+                    }
                     let source = match event {
                         ClickEvent::Mouse(_) => ChangeSource::Mouse,
                         ClickEvent::Touch(_) => ChangeSource::Touch,
@@ -423,16 +576,22 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
     }
 }
 
-/// `select-trigger`, or `select-item-viewer` for a part with a key.
+/// `select-trigger`, or `select-item-viewer` for a part with a key. The root's
+/// is the component's own name.
 fn part_name<P: Primitive>(slot: &str, key: &str) -> SharedString {
-    if key.is_empty() {
+    if slot == "root" {
+        P::NAME.into()
+    } else if key.is_empty() {
         format!("{}-{slot}", P::NAME).into()
     } else {
         format!("{}-{slot}-{key}", P::NAME).into()
     }
 }
 
-type Attach = Box<dyn FnOnce(&mut Interactivity)>;
+pub(crate) type Attach = Box<dyn FnOnce(&mut Interactivity)>;
+
+/// A part's context, filled in once the part renders.
+pub(crate) type LatePart<P, Props> = Rc<OnceCell<PartContext<P, Props>>>;
 
 /// One part of this frame: its state, and the props its element takes.
 pub struct Part<V> {
@@ -442,6 +601,7 @@ pub struct Part<V> {
     state: V,
     focus: Option<(FocusHandle, bool)>,
     scroll: Option<ScrollHandle>,
+    pointer: Vec<Attach>,
     handlers: Vec<Attach>,
     a11y_press: Option<Activate>,
 }
@@ -466,6 +626,7 @@ impl<V> Part<V> {
             attrs: self.attrs,
             focus: self.focus,
             scroll: self.scroll,
+            pointer: self.pointer,
             handlers: self.handlers,
             a11y_press: self.a11y_press,
             children,
@@ -484,6 +645,7 @@ pub struct PartProps {
     attrs: Attrs,
     focus: Option<(FocusHandle, bool)>,
     scroll: Option<ScrollHandle>,
+    pointer: Vec<Attach>,
     handlers: Vec<Attach>,
     a11y_press: Option<Activate>,
     children: Vec<AnyElement>,
@@ -495,17 +657,29 @@ impl PartProps {
         &mut self.attrs
     }
 
+    pub(crate) fn id(&self) -> &ElementId {
+        &self.id
+    }
+
     /// Takes the children, to place them elsewhere in the app's element.
     pub fn take_children(&mut self) -> Vec<AnyElement> {
         std::mem::take(&mut self.children)
     }
 
-    /// Makes `element` this part.
+    /// Leaves out the mouse handlers, for an element that already has them.
+    pub(crate) fn without_pointer(mut self) -> Self {
+        self.pointer.clear();
+        self
+    }
+
+    /// Makes `element` this part. Add mouse listeners to what it returns, not
+    /// to `element`, and they run before the part's own, which `prevent_default`
+    /// then skips.
     pub fn apply<E: InteractiveElement + ParentElement>(self, mut element: E) -> Stateful<E>
     where
         Stateful<E>: StatefulInteractiveElement + ParentElement,
     {
-        for attach in self.handlers {
+        for attach in self.pointer.into_iter().chain(self.handlers) {
             attach(element.interactivity());
         }
         if let Some((focus, tab_stop)) = self.focus {

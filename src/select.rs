@@ -30,9 +30,9 @@ pub use crate::foundation::{
     popup::{PopupGeometry, PopupPosition},
 };
 pub use core::{
-    AsyncOptionsStatus, SelectApi, SelectContentProps, SelectDetails, SelectDismissAttempt,
-    SelectFilter, SelectFinalFocus, SelectHighlight, SelectInitialFocus, SelectKey, SelectModal,
-    SelectOptions, SelectState,
+    AsyncOptionsStatus, ListAnnouncement, SelectApi, SelectContentProps, SelectDetails,
+    SelectDismissAttempt, SelectFilter, SelectFinalFocus, SelectHighlight, SelectInitialFocus,
+    SelectKey, SelectModal, SelectOptions, SelectPresentation, SelectState, describe_list,
 };
 pub use slots::{
     SelectArrowState, SelectClearProps, SelectClearState, SelectContentState, SelectEmptyState,
@@ -43,13 +43,14 @@ pub use slots::{
 };
 
 use crate::{
-    field::FieldApi,
-    foundation::popup::PopupElement,
+    field::Around,
+    foundation::forms::announcement,
+    foundation::popup::{PopupElement, Top},
     kernel::{ChangeReason, ChangeSource, Controller, Instance, PartContext, Scope, Slot},
     parts::{Mount, PartElement, PartSpec, Provide, use_instance},
     position::{Align, Side},
 };
-use core::{FieldProps, InitialHighlight, Interaction, how};
+use core::{InitialHighlight, Interaction, how};
 use gpui::{
     AnyElement, App, Div, ElementId, Empty, InteractiveElement, Interactivity, IntoElement,
     ParentElement, Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window, div,
@@ -135,8 +136,8 @@ pub struct Select<T: 'static = SharedString, M: 'static = Single> {
 
 impl Select {
     /// Makes a select whose values are text. GPUI tells selects apart by where
-    /// they are written, so give each one an [`id`](Self::id) when one place
-    /// makes several.
+    /// they are written, and several made in one place by their order. Give
+    /// each one an [`id`](Self::id) when that order can change.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
     pub fn new() -> Self {
@@ -181,6 +182,7 @@ impl<T: 'static> Select<T> {
     /// The value selected at first, when uncontrolled.
     pub fn default_value(mut self, value: impl IntoSelected) -> Self {
         self.options.default_value = value.into_selected();
+        self.options.has_default = true;
         self
     }
 }
@@ -195,6 +197,7 @@ impl<T: 'static> Select<T, Multiple> {
     /// The values selected at first, when uncontrolled.
     pub fn default_value<V: Into<Value>>(mut self, value: impl IntoIterator<Item = V>) -> Self {
         self.options.default_value = value.into_iter().map(Into::into).collect();
+        self.options.has_default = true;
         self
     }
 }
@@ -341,9 +344,41 @@ impl<T: 'static, M: 'static> Select<T, M> {
         self.set(|options| options.read_only = read_only)
     }
 
-    /// Says a value must be selected.
+    /// What screen readers hear after typing pauses in the search field, when
+    /// no [`SelectStatus`] is rendered. Return `None` for nothing. By default
+    /// "3 results", "No results" or "Loading", from [`describe_list`].
+    pub fn announcement(
+        self,
+        announcement: impl Fn(&ListAnnouncement) -> Option<SharedString> + 'static,
+    ) -> Self {
+        self.set(|options| options.announcement = Some(Rc::new(announcement)))
+    }
+
+    /// How the list presents: beside the trigger, as a sheet from the bottom
+    /// of the window, or a sheet only on small touch screens.
+    pub fn presentation(self, presentation: SelectPresentation) -> Self {
+        self.set(|options| options.presentation = presentation)
+    }
+
+    /// Says a value must be selected before its form submits.
     pub fn required(self, required: bool) -> Self {
         self.set(|options| options.required = required)
+    }
+
+    /// The name the value submits under. Without one, a [`Field`](crate::field::Field)'s name.
+    pub fn name(self, name: impl Into<SharedString>) -> Self {
+        self.set(|options| options.name = Some(name.into()))
+    }
+
+    /// The [`Form`](crate::form::Form) the select belongs to, by its id, when it is outside it.
+    pub fn form(self, form: impl Into<SharedString>) -> Self {
+        self.set(|options| options.form = Some(form.into()))
+    }
+
+    /// The kind of value, such as `country`, for autofill. GPUI has no
+    /// autofill, so it is kept and not used.
+    pub fn auto_complete(self, auto_complete: impl Into<SharedString>) -> Self {
+        self.set(|options| options.auto_complete = Some(auto_complete.into()))
     }
 
     /// Whether Escape, an outside press and focus leaving can close the list.
@@ -387,31 +422,20 @@ impl<T: 'static, M: 'static> ParentElement for Select<T, M> {
 impl<T: 'static, M: 'static> RenderOnce for Select<T, M> {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scope = Scope::current();
-        let field = scope.find::<Instance<FieldApi>>();
-        if let Some(field) = &field {
-            self.options.field = FieldProps {
-                label: field.label(),
-                disabled: field.is_disabled(),
-                invalid: field.is_invalid(),
-            };
-        }
-        let select = use_instance::<SelectApi>(self.id.clone(), self.options, window, cx);
+        let around = Around::find(&scope, self.options.form.as_ref(), Some(&self.id));
+        self.options.field = around.props();
+        let (select, id) = use_instance::<SelectApi>(self.id, self.options, window, cx);
         begin_frame(&select, window, cx);
         if let Some(controller) = self.controller {
             controller.0.attach(&select);
         }
-        if let Some(field) = field {
-            let select = Rc::downgrade(&select);
-            // A label focuses a popup's trigger and leaves the popup closed.
-            field.connect(move |window, cx| {
-                if let Some(select) = select.upgrade().filter(|select| !select.is_disabled()) {
-                    select.focus(window, cx);
-                }
-            });
-        }
+        around.join(select.clone());
+        select.hold(&select);
+        let said = select.announced.borrow().clone();
+        let said = said.map(|text| announcement("select-announcement", text));
         scope
             .with(select)
-            .wrap(self.host.id(self.id).children(self.children))
+            .wrap(self.host.id(id).children(self.children).children(said))
     }
 }
 
@@ -590,6 +614,14 @@ parts! {
             if part.handle.focus().is_focused(window) {
                 part.instance.near_trigger.set(true);
             }
+            // A trigger outside the select is its field's control.
+            if part.props.controller.is_some() {
+                Around::find(&part.around, None, None).join(part.instance.clone());
+            }
+        }
+
+        fn controller(props: &SelectTriggerProps) -> Option<&Controller<SelectApi>> {
+            props.controller.as_ref()
         }
     }
 
@@ -774,6 +806,13 @@ impl SelectTrigger {
     /// Stops the trigger from opening the list.
     pub fn disabled(self, disabled: bool) -> Self {
         self.map_props(|props| props.disabled = disabled)
+    }
+
+    /// Connects a trigger outside the select to the select with this
+    /// controller. It shows as a bare element until the select draws.
+    pub fn controller<T: 'static, M: 'static>(self, controller: &SelectController<T, M>) -> Self {
+        let controller = controller.0.clone();
+        self.map_props(|props| props.controller = Some(controller))
     }
 }
 
@@ -985,19 +1024,48 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
         .parts()
         .ensure("trigger", &SharedString::default(), cx);
     let listing = select.clone();
+    let sheet = select.sheet.get();
     PopupElement {
         anchor: trigger,
         layout: select.layout.clone(),
         at: part.props.at,
-        top: select.aligned_top(window),
-        blocks: select.options().modal == SelectModal::Full,
+        top: (!sheet).then(|| -> Top {
+            let select = select.clone();
+            Box::new(move |popup, window| select.aligned_top(popup, window))
+        }),
+        // A sheet is modal for the pointer.
+        blocks: sheet || select.options().modal == SelectModal::Full,
+        covers: sheet,
         build: Some(Box::new(move |window, cx| {
             listing.listing.open();
-            mount.build(window, cx)
+            let mut built = mount.build(window, cx);
+            if sheet {
+                // The full-window viewport a sheet sits in, at its bottom.
+                built = div()
+                    .debug_selector(|| "select-viewport".into())
+                    .w(window.viewport_size().width)
+                    .h(window.viewport_size().height)
+                    .flex()
+                    .flex_col()
+                    .justify_end()
+                    .child(built)
+                    .into_any_element();
+            }
+            if !listing.is_ready()
+                && let Some(scroller) = listing.scroller()
+            {
+                let select = Rc::downgrade(&listing);
+                scroller.before_prepaint(move |view, window| {
+                    if let Some(select) = select.upgrade() {
+                        select.reveal_before_paint(view, window);
+                    }
+                });
+            }
+            built
         })),
         placed: Some(Box::new(move |window, cx| {
             laid_out(window, cx);
-            select.is_ready()
+            select.can_show()
         })),
         child: None,
     }

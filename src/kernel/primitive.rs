@@ -92,11 +92,12 @@ impl<P: Primitive> PrimitiveContext<P> {
         &self.0.parts
     }
 
-    /// Draws the instance again. Safe to call while GPUI draws.
+    /// Draws the instance again, with the views its parts are in, since GPUI
+    /// skips a cached view until it is told to draw. Safe to call while GPUI draws.
     pub fn notify(&self, cx: &mut App) {
-        if let Some(view) = self.0.view.get() {
-            cx.defer(move |cx| cx.notify(view));
-        }
+        let mut views = self.0.parts.views();
+        views.extend(self.0.view.get());
+        cx.defer(move |cx| views.into_iter().for_each(|view| cx.notify(view)));
     }
 
     /// Names the GPUI view that `notify` redraws.
@@ -212,6 +213,11 @@ impl<P: Primitive> Instance<P> {
             self.context
                 .each_effect(|effect| effect.stop = (effect.start)());
         }
+    }
+
+    /// Whether the instance was destroyed, because its root left the tree.
+    pub fn is_destroyed(&self) -> bool {
+        self.context.0.lifecycle.get() == Lifecycle::Destroyed
     }
 
     /// Stops external work while retaining state and options for a later keep.

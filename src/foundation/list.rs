@@ -203,6 +203,11 @@ impl Listing {
         }
     }
 
+    /// Forgets this frame's options, for a frame that left some out.
+    pub fn discard(&self) {
+        self.joining.take();
+    }
+
     /// Starts collecting options, as the list lays out.
     pub fn open(&self) {
         self.joining.replace(Some(Vec::new()));

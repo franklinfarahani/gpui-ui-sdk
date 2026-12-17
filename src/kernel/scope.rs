@@ -29,9 +29,16 @@ impl Scope {
 
     /// The nearest value of a type.
     pub fn find<T: 'static>(&self) -> Option<Rc<T>> {
+        self.find_where(|_: &T| true)
+    }
+
+    /// The nearest value of a type that `accept` takes.
+    pub fn find_where<T: 'static>(&self, accept: impl Fn(&T) -> bool) -> Option<Rc<T>> {
         let mut scope = self;
         while let Some(provided) = &scope.0 {
-            if let Ok(value) = provided.value.clone().downcast::<T>() {
+            if let Ok(value) = provided.value.clone().downcast::<T>()
+                && accept(&value)
+            {
                 return Some(value);
             }
             scope = &provided.outer;

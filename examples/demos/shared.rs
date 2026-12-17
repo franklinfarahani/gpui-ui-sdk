@@ -30,6 +30,43 @@ pub struct Stage {
     example: Example,
     // Where Tab starts from, like a page's body.
     focus: FocusHandle,
+    // In a browser, Tab past either end leaves the demo for the page.
+    ends: Option<(FocusHandle, FocusHandle)>,
+}
+
+impl Stage {
+    // Tab onto the sentinel in the direction of travel leaves the demo; onto the
+    // other one means focus came from the stage itself, so it steps past it.
+    fn tab(&mut self, backwards: bool, window: &mut Window, cx: &mut App) {
+        let step = |window: &mut Window, cx: &mut App, back: bool| {
+            if back {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+        };
+        step(window, cx, backwards);
+        let Some((first, last)) = &self.ends else {
+            return;
+        };
+        let (exit, entry) = if backwards {
+            (first, last)
+        } else {
+            (last, first)
+        };
+        if exit.is_focused(window) {
+            #[cfg(target_family = "wasm")]
+            crate::preview_leave(backwards);
+            step(window, cx, !backwards);
+        } else if entry.is_focused(window) {
+            step(window, cx, backwards);
+        }
+    }
+
+    fn end(handle: Option<&FocusHandle>) -> Option<AnyElement> {
+        let handle = handle?;
+        Some(div().track_focus(handle).size_0().into_any_element())
+    }
 }
 
 impl Render for Stage {
@@ -50,19 +87,17 @@ impl Render for Stage {
             .flex()
             .justify_center()
             .pt(px(24.))
-            .on_key_down(|event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 let m = stroke.modifiers;
                 if stroke.key == "tab" && !m.alt && !m.control && !m.platform {
-                    if m.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
+                    this.tab(m.shift, window, cx);
                     cx.stop_propagation();
                 }
-            })
+            }))
+            .children(Self::end(self.ends.as_ref().map(|(first, _)| first)))
             .child(div().w(px(192.)).child((self.example)(window, cx)))
+            .children(Self::end(self.ends.as_ref().map(|(_, last)| last)))
     }
 }
 
@@ -77,11 +112,11 @@ macro_rules! demos {
         $(pub mod $module;)*
         /// Demo names as upstream spells them.
         pub fn names() -> Vec<String> {
-            [$(stringify!($module)),*].map(|name| name.replace('_', "-")).into()
+            [$(stringify!($module)),*].map(|name| name.trim_start_matches("r#").replace('_', "-")).into()
         }
         pub fn example(name: &str) -> Option<crate::shared::Example> {
             match name {
-                $(n if n == stringify!($module).replace('_', "-") => {
+                $(n if n == stringify!($module).trim_start_matches("r#").replace('_', "-") => {
                     Some(|window, cx| $module::example(window, cx).into_any_element())
                 })*
                 _ => None,
@@ -111,5 +146,18 @@ pub fn open(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity<Stage>
     let id = id.to_owned();
     let focus = cx.focus_handle();
     focus.focus(window, cx);
-    Some(cx.new(|_| Stage { id, example, focus }))
+    Some(cx.new(|cx| {
+        let ends = cfg!(target_family = "wasm").then(|| {
+            (
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            )
+        });
+        Stage {
+            id,
+            example,
+            focus,
+            ends,
+        }
+    }))
 }

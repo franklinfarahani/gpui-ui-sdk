@@ -5,13 +5,20 @@
 //! root: inside plain elements, the app's own components and views, deferred
 //! popups and virtualized lists.
 
-use crate::kernel::{Attrs, Instance, PartContext, PartHandle, PartProps, Primitive, Scope, Slot};
+use crate::kernel::{
+    Attrs, Controller, Instance, LatePart, Lease, PartContext, PartHandle, PartProps, Primitive,
+    Scope, Slot,
+};
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, Empty, GlobalElementId, InspectorElementId,
     InteractiveElement, Interactivity, IntoElement, LayoutId, ParentElement, Pixels, RenderOnce,
     SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
 };
-use std::rc::Rc;
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+    sync::Arc,
+};
 
 /// Elements that provide a [`Scope`] to what is inside them.
 pub trait Provide: Sized {
@@ -24,15 +31,23 @@ pub trait Provide: Sized {
 
 impl Provide for Scope {
     fn wrap(self, child: impl IntoElement) -> AnyElement {
-        wrap(self, child, None)
+        wrap(self, child, None, Vec::new())
     }
 }
 
-fn wrap(scope: Scope, child: impl IntoElement, measure: Option<Rc<PartHandle>>) -> AnyElement {
+/// Wraps a root or a part. `handles` are measured, and stay mounted for as long
+/// as GPUI keeps the element's state, which needs an ID.
+pub(crate) fn wrap(
+    scope: Scope,
+    child: impl IntoElement,
+    id: Option<ElementId>,
+    handles: Vec<Rc<PartHandle>>,
+) -> AnyElement {
     Scoped {
         scope,
         child: child.into_any_element(),
-        measure,
+        id,
+        handles,
     }
     .into_any_element()
 }
@@ -40,7 +55,8 @@ fn wrap(scope: Scope, child: impl IntoElement, measure: Option<Rc<PartHandle>>) 
 struct Scoped {
     scope: Scope,
     child: AnyElement,
-    measure: Option<Rc<PartHandle>>,
+    id: Option<ElementId>,
+    handles: Vec<Rc<PartHandle>>,
 }
 
 impl Element for Scoped {
@@ -48,7 +64,7 @@ impl Element for Scoped {
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        None
+        self.id.clone()
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -63,20 +79,31 @@ impl Element for Scoped {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let child = &mut self.child;
-        (self.scope.enter(|| child.request_layout(window, cx)), ())
+        let layout = self.scope.enter(|| child.request_layout(window, cx));
+        for handle in &self.handles {
+            handle.set_layout(layout);
+        }
+        (layout, ())
     }
 
     fn prepaint(
         &mut self,
-        _: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(handle) = &self.measure {
+        for handle in &self.handles {
             handle.measure(bounds);
+            if let Some(prepare) = handle.take_prepare() {
+                prepare(bounds, window);
+            }
+        }
+        if let Some(id) = id {
+            let leases: Vec<Rc<Lease>> = self.handles.iter().map(|handle| handle.lease()).collect();
+            window.with_element_state(id, |_: Option<Vec<Rc<Lease>>>, _| ((), leases));
         }
         let child = &mut self.child;
         self.scope.enter(|| child.prepaint(window, cx));
@@ -132,6 +159,12 @@ pub trait PartSpec: Sized + 'static {
         None
     }
 
+    /// The controller that links a part outside its root to the root, like
+    /// upstream's `Connected`.
+    fn controller(_: &Self::Props) -> Option<&Controller<Self::Primitive>> {
+        None
+    }
+
     /// Adds what the parts inside this one need to know, such as their item.
     fn provide(part: &PartContext<Self::Primitive, Self::Props>) -> Scope {
         part.around.clone()
@@ -152,6 +185,7 @@ type RenderPart<S> =
 #[derive(IntoElement)]
 pub struct PartElement<S: PartSpec> {
     props: Rc<S::Props>,
+    late: LatePart<S::Primitive, S::Props>,
     id: Option<ElementId>,
     attrs: Attrs,
     host: Div,
@@ -164,11 +198,17 @@ pub struct PartElement<S: PartSpec> {
 impl<S: PartSpec> PartElement<S> {
     /// Makes the part with its props. Components wrap this in `new` functions.
     pub fn with_props(props: S::Props) -> Self {
+        let late = LatePart::<S::Primitive, S::Props>::new(OnceCell::new());
+        let mut host = div();
+        for attach in S::slot().pointer(&late) {
+            attach(host.interactivity());
+        }
         Self {
             props: Rc::new(props),
+            late,
             id: None,
             attrs: Attrs::default(),
-            host: div(),
+            host,
             children: Vec::new(),
             text: String::new(),
             restyle: Vec::new(),
@@ -200,8 +240,15 @@ impl<S: PartSpec> PartElement<S> {
         self
     }
 
+    /// Explains the part to assistive technology, instead of what it says itself.
+    pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
+        self.attrs.description = Some(description.into());
+        self
+    }
+
     /// Renders the part as the app's own element. Call [`PartProps::apply`] on
-    /// it, or the part does nothing. Styles set on the part itself are unused.
+    /// it, or the part does nothing. Styles and listeners set on the part
+    /// itself are unused.
     pub fn render<E: IntoElement>(
         mut self,
         render: impl FnOnce(PartProps, &S::State, &mut Window, &mut App) -> E + 'static,
@@ -249,15 +296,34 @@ impl<S: PartSpec> StatefulInteractiveElement for PartElement<S> {}
 
 impl<S: PartSpec> RenderOnce for PartElement<S> {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scope = Scope::current();
+        let mut scope = Scope::current();
         let slot = S::slot().name();
-        let Some(instance) = scope.find::<Instance<S::Primitive>>() else {
-            let name = <S::Primitive as Primitive>::NAME;
-            panic!("the `{slot}` part of `{name}` needs its root around it");
+        let instance = match scope.find::<Instance<S::Primitive>>() {
+            Some(instance) => instance,
+            None => {
+                let name = <S::Primitive as Primitive>::NAME;
+                let controller = S::controller(&self.props).unwrap_or_else(|| {
+                    panic!("the `{slot}` part of `{name}` needs its root around it")
+                });
+                // Like upstream's unconnected fallback: the bare element until
+                // the root draws, which is later in this frame at the latest.
+                let Some(instance) = controller.instance() else {
+                    window.request_animation_frame();
+                    return self
+                        .host
+                        .id(ElementId::Name(slot.into()))
+                        .into_any_element();
+                };
+                scope = scope.with(instance.clone());
+                instance
+            }
         };
         let key = S::key(&self.props, &scope);
         let context = PartContext {
-            handle: instance.context().parts().join(slot, &key, cx),
+            handle: instance
+                .context()
+                .parts()
+                .join(slot, &key, window.current_view(), cx),
             props: self.props.clone(),
             instance,
             around: scope,
@@ -305,11 +371,26 @@ impl<S: PartSpec> Mount<S> {
         if element.attrs.label.is_some() {
             props.attrs_mut().label = element.attrs.label;
         }
+        if element.attrs.description.is_some() {
+            props.attrs_mut().description = element.attrs.description;
+        }
+        let id = props.id().clone();
         let built = match element.render {
             Some(render) => render(props, &state, window, cx),
-            None => props.apply(element.host).into_any_element(),
+            None => {
+                let _ = element.late.set(context.clone());
+                props
+                    .without_pointer()
+                    .apply(element.host)
+                    .into_any_element()
+            }
         };
-        wrap(S::provide(&context), built, Some(context.handle))
+        wrap(
+            S::provide(&context),
+            built,
+            Some(id),
+            vec![context.handle.clone()],
+        )
     }
 
     /// Lays out only the children, without showing them, so that the parts
@@ -319,36 +400,191 @@ impl<S: PartSpec> Mount<S> {
     }
 }
 
-struct Held<P: Primitive>(Rc<Instance<P>>);
+/// GPUI's keyed state for a root. It drops when the root leaves the tree.
+pub(crate) struct Held<P: Primitive> {
+    pub instance: Rc<Instance<P>>,
+    drawn: Cell<u64>,
+}
 
 impl<P: Primitive> Drop for Held<P> {
     fn drop(&mut self) {
-        self.0.destroy();
+        self.instance.destroy();
     }
 }
 
-/// The instance behind a root. It lives as long as a root with this ID keeps
-/// rendering in the same place.
+thread_local! {
+    static DRAW: Cell<u64> = const { Cell::new(1) };
+    static DRAWING: Cell<bool> = const { Cell::new(false) };
+}
+
+// A number that stays the same until GPUI has finished drawing.
+fn this_draw(cx: &mut App) -> u64 {
+    if !DRAWING.replace(true) {
+        cx.defer(|_| {
+            DRAWING.set(false);
+            DRAW.set(DRAW.get() + 1);
+        });
+    }
+    DRAW.get()
+}
+
+/// The instance behind a root, and the ID the root's element takes. It lives as
+/// long as a root with this ID keeps rendering in the same place.
+///
+/// A root whose ID is the place that made it can share that place with others,
+/// as in a loop. Each one after the first in a draw takes a number.
 pub fn use_instance<P: Primitive>(
     id: ElementId,
     options: P::Options,
     window: &mut Window,
     cx: &mut App,
-) -> Rc<Instance<P>> {
+) -> (Rc<Instance<P>>, ElementId) {
+    let draw = this_draw(cx);
+    let counted = matches!(id, ElementId::CodeLocation(_));
+    let mut own = id.clone();
+    let mut copy = 1;
     let mut options = Some(options);
-    let held = window.use_keyed_state(id, cx, |_, cx| {
-        let instance = Rc::new(Instance::<P>::new(options.take().expect("made once")));
-        instance.context().attach(cx.entity_id());
-        instance.keep();
-        Held(instance)
-    });
-    let instance = held.read(cx).0.clone();
-    instance.context().parts().begin_frame();
+    let held = loop {
+        let held = window.use_keyed_state(own.clone(), cx, |_, cx| {
+            let instance = Rc::new(Instance::<P>::new(options.take().expect("made once")));
+            instance.context().attach(cx.entity_id());
+            instance.keep();
+            Held {
+                instance,
+                drawn: Cell::new(0),
+            }
+        });
+        if held.read(cx).drawn.replace(draw) != draw || !counted {
+            break held;
+        }
+        copy += 1;
+        own = ElementId::NamedChild(Arc::new(id.clone()), copy.to_string().into());
+    };
+    let instance = held.read(cx).instance.clone();
+    let view = window.current_view();
+    let parts = instance.context().parts();
+    let guests = parts.views().iter().any(|part| *part != view);
+    parts.begin_frame();
     if let Some(options) = options {
         instance.set_options(options);
     }
-    instance
+    if guests {
+        let instance = Rc::downgrade(&instance);
+        cx.defer(move |cx| {
+            if let Some(instance) = instance.upgrade() {
+                for view in instance.context().parts().finish_frame() {
+                    cx.notify(view);
+                }
+            }
+        });
+    }
+    (instance, own)
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "parts")))]
 mod tests;
+
+/// A component whose root is itself a part, such as a checkbox or a button.
+pub trait RootPart: PartSpec<Props = ()> {
+    /// Reads what is around the root, such as a field, into its options.
+    fn prepare(_: &mut <Self::Primitive as Primitive>::Options, _: &Scope) {}
+
+    /// Runs as the root renders, before its parts.
+    fn rendered(_: &Rc<Instance<Self::Primitive>>, _: &Scope, _: &mut Window, _: &mut App) {}
+
+    /// A child the root adds after the app's, such as an announcement.
+    fn extra(_: &Rc<Instance<Self::Primitive>>) -> Option<AnyElement> {
+        None
+    }
+}
+
+/// A component whose root is a part. It takes children, styles and listeners
+/// like a `div`.
+#[derive(IntoElement)]
+pub struct Root<S: RootPart> {
+    id: ElementId,
+    pub(crate) options: <S::Primitive as Primitive>::Options,
+    part: PartElement<S>,
+}
+
+impl<S: RootPart> Root<S> {
+    #[track_caller]
+    pub(crate) fn make(options: <S::Primitive as Primitive>::Options) -> Self {
+        Self {
+            id: ElementId::CodeLocation(*std::panic::Location::caller()),
+            options,
+            part: PartElement::with_props(()),
+        }
+    }
+
+    pub(crate) fn set(
+        mut self,
+        change: impl FnOnce(&mut <S::Primitive as Primitive>::Options),
+    ) -> Self {
+        change(&mut self.options);
+        self
+    }
+
+    /// Tells it apart from others made in the same place. GPUI tells them apart
+    /// by where they are written, and several made in one place by their order.
+    /// Give each one an id when that order can change.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    /// Its accessible name, instead of a label's.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.part = self.part.aria_label(label);
+        self
+    }
+
+    /// Styles it, or adds children, by its state.
+    pub fn with_state(
+        mut self,
+        restyle: impl FnOnce(PartElement<S>, &S::State) -> PartElement<S> + 'static,
+    ) -> Self {
+        self.part = self.part.with_state(restyle);
+        self
+    }
+
+    /// Puts it on the app's own element instead of a `div`.
+    pub fn render<E: IntoElement>(
+        mut self,
+        render: impl FnOnce(PartProps, &S::State, &mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        self.part = self.part.render(render);
+        self
+    }
+}
+
+impl<S: RootPart> ParentElement for Root<S> {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.part.extend(elements);
+    }
+}
+
+impl<S: RootPart> Styled for Root<S> {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.part.style()
+    }
+}
+
+impl<S: RootPart> InteractiveElement for Root<S> {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.part.interactivity()
+    }
+}
+
+impl<S: RootPart> StatefulInteractiveElement for Root<S> {}
+
+impl<S: RootPart> RenderOnce for Root<S> {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let scope = Scope::current();
+        S::prepare(&mut self.options, &scope);
+        let (instance, id) = use_instance::<S::Primitive>(self.id, self.options, window, cx);
+        S::rendered(&instance, &scope, window, cx);
+        let part = self.part.id(id).children(S::extra(&instance));
+        scope.with(instance).wrap(part)
+    }
+}

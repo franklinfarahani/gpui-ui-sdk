@@ -19,11 +19,18 @@ extern "C" {
     fn preview_ready(update: JsValue);
     #[wasm_bindgen(js_name = previewLog)]
     fn preview_log_js(message: &str);
+    #[wasm_bindgen(js_name = previewLeave)]
+    fn preview_leave_js(backwards: bool);
 }
 
 /// Reaches the page's console panel. Demo files call it through `shared::log`.
 pub(crate) fn preview_log(message: &str) {
     preview_log_js(message);
+}
+
+/// Tells the page that Tab left the demo, so focus moves on in the page.
+pub(crate) fn preview_leave(backwards: bool) {
+    preview_leave_js(backwards);
 }
 
 fn palette(dark: bool, accent: Option<u32>, on_accent: Option<u32>) -> Palette {

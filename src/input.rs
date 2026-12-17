@@ -1,0 +1,728 @@
+//! Input: a one-line text field that reports why its value changes, takes part
+//! in its form, and validates like a native input. [`InputGroup`] puts text and
+//! icons around it, and [`InputClear`] empties it.
+
+use crate::{
+    field::{Around, FieldProps},
+    form::FormApi,
+    foundation::forms::{Control, ControlKind, FormData, Missing, Validity, ValidityKey},
+    kernel::{
+        Attrs, Cause, Change, ChangeDetails, ChangeReason, Controller, EventDetails, InputEvent,
+        Instance, PartContext, Primitive, PrimitiveContext, Scope, Slot,
+    },
+    parts::{PartElement, PartSpec, Root, RootPart},
+    text::TextInput,
+};
+use gpui::{
+    AnyElement, App, AppContext, Bounds, Entity, IntoElement, Pixels, SharedString, Subscription,
+    Window,
+};
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+};
+
+/// The details an input's change handler receives: why, and the event behind
+/// it. `cancel` stops it.
+pub type InputDetails = ChangeDetails<ChangeReason, InputEvent>;
+type Interaction = EventDetails<ChangeReason, InputEvent>;
+type OnChange = Rc<dyn Fn(&SharedString, &mut InputDetails, &mut Window, &mut App)>;
+
+fn how(reason: ChangeReason, event: Option<InputEvent>) -> Interaction {
+    let source = reason.source(event.as_ref().map(InputEvent::source), Cause::default());
+    Interaction {
+        reason,
+        event,
+        source,
+    }
+}
+
+/// What kind of text the input takes, as a native input's `type`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum InputType {
+    /// Any text.
+    #[default]
+    Text,
+    /// An email address.
+    Email,
+    /// An absolute URL.
+    Url,
+    /// A search.
+    Search,
+    /// A phone number.
+    Tel,
+}
+
+/// The input's options.
+#[derive(Clone, Default)]
+pub struct InputOptions {
+    value: Option<SharedString>,
+    default_value: Option<SharedString>,
+    on_value_change: Option<OnChange>,
+    controller: Option<InputController>,
+    disabled: bool,
+    read_only: bool,
+    required: bool,
+    name: Option<SharedString>,
+    form: Option<SharedString>,
+    placeholder: Option<SharedString>,
+    auto_complete: Option<SharedString>,
+    kind: InputType,
+    field: FieldProps,
+}
+
+/// What an input remembers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InputStore {
+    value: SharedString,
+    initial: SharedString,
+}
+
+/// What an input shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InputState {
+    /// Whether the field holds any text.
+    pub filled: bool,
+    /// Whether the field is disabled.
+    pub disabled: bool,
+    /// Whether the field is read-only.
+    pub read_only: bool,
+    /// Whether the field is required.
+    pub required: bool,
+}
+
+/// The input's API.
+pub struct InputApi {
+    context: PrimitiveContext<Self>,
+    value: Change<InputStore, (), SharedString>,
+    text: RefCell<Option<(Entity<TextInput>, Subscription)>>,
+    form: RefCell<Weak<Instance<FormApi>>>,
+}
+
+impl Primitive for InputApi {
+    const NAME: &'static str = "input";
+    type Options = InputOptions;
+    type State = InputStore;
+    type Key = ();
+
+    fn state(options: &InputOptions) -> InputStore {
+        let value = options
+            .value
+            .clone()
+            .or_else(|| options.default_value.clone())
+            .unwrap_or_default();
+        InputStore {
+            initial: value.clone(),
+            value,
+        }
+    }
+
+    fn setup(context: &PrimitiveContext<Self>) -> Self {
+        let api = Self {
+            context: context.clone(),
+            value: Change::new(
+                context.store().clone(),
+                (),
+                |state| &state.value,
+                |state, value| state.value = value,
+            ),
+            text: RefCell::default(),
+            form: RefCell::default(),
+        };
+        api.sync_options();
+        api
+    }
+
+    fn sync(&self, _: &InputOptions, _: &PrimitiveContext<Self>) {
+        self.sync_options();
+    }
+}
+
+// The browser's own checks of a typed value.
+fn type_mismatch(kind: InputType, value: &str) -> Option<&'static str> {
+    let valid = match kind {
+        InputType::Email => {
+            let (local, domain) = value.split_once('@').unwrap_or(("", ""));
+            let local_ok = !local.is_empty()
+                && local
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(c));
+            let domain_ok = !domain.is_empty()
+                && domain.split('.').all(|label| {
+                    !label.is_empty()
+                        && label.len() <= 63
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                });
+            local_ok && domain_ok
+        }
+        InputType::Url => value.split_once(':').is_some_and(|(scheme, rest)| {
+            scheme
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+                && !rest.is_empty()
+                && !value.contains(char::is_whitespace)
+        }),
+        _ => true,
+    };
+    // The messages Firefox shows in English.
+    (!valid).then_some(match kind {
+        InputType::Email => "Please enter an email address.",
+        _ => "Please enter a URL.",
+    })
+}
+
+impl InputApi {
+    fn sync_options(&self) {
+        let options = self.context.options();
+        self.value.sync(options.value.clone());
+        // Like a native default, changing it changes what a reset returns to.
+        if let Some(initial) = &options.default_value {
+            self.context
+                .store()
+                .update(vec![()], false, |state| state.initial = initial.clone());
+        }
+    }
+
+    fn is_disabled(&self) -> bool {
+        let options = self.context.options();
+        options.disabled || options.field.disabled
+    }
+
+    /// The current value.
+    pub fn get_value(&self) -> SharedString {
+        self.value.get()
+    }
+
+    fn input_state(&self) -> InputState {
+        let options = self.context.options();
+        InputState {
+            filled: !self.value.get().is_empty(),
+            disabled: self.is_disabled(),
+            read_only: options.read_only,
+            required: options.required,
+        }
+    }
+
+    /// Proposes a value. Returns false when nothing changed or it was canceled.
+    fn set_value(
+        &self,
+        value: SharedString,
+        how: Interaction,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let callback = self.context.options().on_value_change.clone();
+        let changed = self.value.request(value, how, |value, details| {
+            if let Some(callback) = callback {
+                callback(value, details, window, cx)
+            }
+        });
+        // The text goes back when the change was refused or the app controls it.
+        self.context.notify(cx);
+        changed
+    }
+
+    fn editable(&self) -> bool {
+        !self.is_disabled() && !self.context.options().read_only
+    }
+
+    fn text(&self) -> Option<Entity<TextInput>> {
+        self.text.borrow().as_ref().map(|(text, _)| text.clone())
+    }
+
+    /// Makes the text field the first time, and keeps it showing the value.
+    fn join_text(
+        this: &Rc<Instance<Self>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<TextInput> {
+        if this.text.borrow().is_none() {
+            let input = cx.new(|cx| TextInput::new("", window, cx).bare());
+            let api = Rc::downgrade(this);
+            let changes = window.observe(&input, cx, move |input, window, cx| {
+                let Some(api) = api.upgrade() else {
+                    return;
+                };
+                let text = SharedString::from(input.read(cx).value().to_owned());
+                if text != api.value.get() {
+                    api.set_value(text, how(ChangeReason::InputChange, None), window, cx);
+                }
+            });
+            this.text.replace(Some((input, changes)));
+        }
+        let input = this.text().expect("made above");
+        let options = this.context.options();
+        let value = this.value.get();
+        let editable = this.editable();
+        let disabled = this.is_disabled();
+        let label = options.field.label.clone().unwrap_or_default();
+        let described = described(this, &options);
+        input.update(cx, |input, cx| {
+            if !input.is_composing() && input.value() != value.as_ref() {
+                input.set_controlled_value(Some(value.as_ref()), cx);
+                input.set_controlled_value(None, cx);
+            }
+            input.set_placeholder(options.placeholder.clone().unwrap_or_default(), cx);
+            input.set_disabled(disabled, cx);
+            input.set_read_only(!editable && !disabled, cx);
+            input.set_label(label, cx);
+            input.set_described(described, cx);
+        });
+        input
+    }
+
+    fn clear(&self, how: Interaction, window: &mut Window, cx: &mut App) -> bool {
+        self.set_value(SharedString::default(), how, window, cx)
+    }
+
+    fn focus_text(&self, window: &mut Window, cx: &mut App) {
+        if let Some(text) = self.text() {
+            let focus = text.read(cx).focus().clone();
+            focus.focus(window, cx);
+        }
+    }
+}
+
+// GPUI has no `aria-required`, `-invalid` or `-describedby`, so the
+// description says them, then the field's own.
+fn described(api: &InputApi, options: &InputOptions) -> Option<SharedString> {
+    let flags = [
+        api.is_disabled().then_some("Unavailable"),
+        (options.read_only && !api.is_disabled()).then_some("Read only"),
+        options.required.then_some("Required"),
+        options.field.invalid.then_some("Invalid"),
+        options.field.description.as_deref(),
+    ];
+    let said: Vec<&str> = flags.into_iter().flatten().collect();
+    Some(said.join(". ").into())
+}
+
+impl Control for Instance<InputApi> {
+    fn kind(&self) -> ControlKind {
+        ControlKind::Text
+    }
+
+    fn disabled(&self) -> bool {
+        self.is_disabled()
+    }
+
+    fn required(&self) -> bool {
+        self.context.options().required
+    }
+
+    // A read-only field doesn't validate, as a native one.
+    fn validates(&self) -> bool {
+        self.editable()
+    }
+
+    fn validity(&self) -> Validity {
+        let options = self.context.options();
+        let value = self.value.get();
+        if value.is_empty() {
+            return if options.required {
+                Validity::missing(Missing::Text)
+            } else {
+                Validity::default()
+            };
+        }
+        match type_mismatch(options.kind, &value) {
+            Some(message) => Validity {
+                flags: vec![ValidityKey::TypeMismatch],
+                message: message.into(),
+            },
+            None => Validity::default(),
+        }
+    }
+
+    fn entries(&self, data: &mut FormData) {
+        let options = self.context.options();
+        if let Some(name) = options.name.clone().or_else(|| options.field.name.clone()) {
+            data.append(name, self.value.get());
+        }
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus_text(window, cx);
+    }
+
+    fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.text()
+            .is_some_and(|text| text.read(cx).focus().is_focused(window))
+    }
+
+    fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.context.parts().get("root", "")?.bounds()
+    }
+
+    fn reset(&self, window: &mut Window, cx: &mut App) {
+        let options = self.context.options();
+        if options.value.is_some() && options.default_value.is_none() {
+            return;
+        }
+        let initial = self.context.store().get().initial;
+        self.set_value(initial, how(ChangeReason::Reset, None), window, cx);
+    }
+}
+
+type Part = PartContext<InputApi, ()>;
+
+/// The part behind [`Input`].
+pub struct InputPart;
+
+impl PartSpec for InputPart {
+    type Primitive = InputApi;
+    type Props = ();
+    type State = InputState;
+
+    fn slot() -> Slot<InputApi, (), InputState> {
+        Slot::new("root", |_, part: &Part| part.instance.input_state()).on_key_down(
+            |part, event, window, cx| {
+                let stroke = &event.keystroke;
+                // Enter submits the form the field is in.
+                if stroke.key == "enter"
+                    && !stroke.modifiers.modified()
+                    && !event.is_held
+                    && !window.default_prevented()
+                {
+                    let form = part.instance.form.borrow().upgrade();
+                    if let Some(form) = form {
+                        window.prevent_default();
+                        form.submit_implicitly(window, cx);
+                    }
+                }
+            },
+        )
+    }
+
+    fn children(part: &Part, _: &InputState) -> Option<AnyElement> {
+        part.instance.text().map(IntoElement::into_any_element)
+    }
+}
+
+impl RootPart for InputPart {
+    fn rendered(input: &Rc<Instance<InputApi>>, scope: &Scope, window: &mut Window, cx: &mut App) {
+        let options = input.context.options();
+        let around = Around::find(scope, options.form.as_ref(), None);
+        let props = around.props();
+        if props != options.field {
+            let mut next = (*options).clone();
+            next.field = props;
+            input.set_options(next);
+        }
+        if let Some(controller) = &options.controller {
+            controller.0.attach(input);
+        }
+        let form = around.form();
+        input
+            .form
+            .replace(form.as_ref().map_or_else(Weak::new, Rc::downgrade));
+        around.join(input.clone());
+        if let Some(group) = scope.find::<Instance<InputGroupApi>>() {
+            group.input.replace(Rc::downgrade(input));
+        }
+        InputApi::join_text(input, window, cx);
+    }
+}
+
+/// A one-line text field.
+pub type Input = Root<InputPart>;
+
+impl Input {
+    /// Makes an input.
+    #[track_caller]
+    #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
+    pub fn new() -> Self {
+        Self::make(InputOptions::default())
+    }
+
+    /// The value. Pass it to control the field.
+    pub fn value(self, value: impl Into<SharedString>) -> Self {
+        let value = value.into();
+        self.set(|options| options.value = Some(value))
+    }
+
+    /// The value at first, when uncontrolled. A form reset returns to it.
+    pub fn default_value(self, value: impl Into<SharedString>) -> Self {
+        let value = value.into();
+        self.set(|options| options.default_value = Some(value))
+    }
+
+    /// Runs when typing, a clear press, a form reset or a controller wants to
+    /// change the value. The details say why, and `cancel` stops it.
+    pub fn on_value_change(
+        self,
+        change: impl Fn(&SharedString, &mut InputDetails, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.set(|options| options.on_value_change = Some(Rc::new(change)))
+    }
+
+    /// Reads and writes the field from outside.
+    pub fn controller(self, controller: &InputController) -> Self {
+        let controller = controller.clone();
+        self.set(|options| options.controller = Some(controller))
+    }
+
+    /// Disables the field.
+    pub fn disabled(self, disabled: bool) -> Self {
+        self.set(|options| options.disabled = disabled)
+    }
+
+    /// Makes the field read-only.
+    pub fn read_only(self, read_only: bool) -> Self {
+        self.set(|options| options.read_only = read_only)
+    }
+
+    /// Blocks its form's submission while it's empty.
+    pub fn required(self, required: bool) -> Self {
+        self.set(|options| options.required = required)
+    }
+
+    /// The name it submits under. Without one, a field's name.
+    pub fn name(self, name: impl Into<SharedString>) -> Self {
+        let name = name.into();
+        self.set(|options| options.name = Some(name))
+    }
+
+    /// The [`Form`](crate::form::Form) it belongs to, by its id, when it is outside it.
+    pub fn form(self, form: impl Into<SharedString>) -> Self {
+        let form = form.into();
+        self.set(|options| options.form = Some(form))
+    }
+
+    /// What shows while it's empty.
+    pub fn placeholder(self, placeholder: impl Into<SharedString>) -> Self {
+        let placeholder = placeholder.into();
+        self.set(|options| options.placeholder = Some(placeholder))
+    }
+
+    /// The kind of value, such as `username`, for autofill. GPUI has no
+    /// autofill, so it is kept and not used.
+    pub fn auto_complete(self, auto_complete: impl Into<SharedString>) -> Self {
+        let auto_complete = auto_complete.into();
+        self.set(|options| options.auto_complete = Some(auto_complete))
+    }
+
+    /// What kind of text it takes, which its validation checks. Upstream
+    /// calls it `type`, a Rust keyword.
+    pub fn kind(self, kind: InputType) -> Self {
+        self.set(|options| options.kind = kind)
+    }
+}
+
+/// Reads and writes an input from outside it.
+#[derive(Clone, Default)]
+pub struct InputController(Controller<InputApi>);
+
+impl InputController {
+    /// Makes a controller to pass to [`Input::controller`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The current value.
+    pub fn get_value(&self) -> SharedString {
+        self.0
+            .instance()
+            .map(|input| input.get_value())
+            .unwrap_or_default()
+    }
+
+    /// Sets the value as if the user typed it. Returns false when the change
+    /// was canceled or nothing changed.
+    pub fn set_value(
+        &self,
+        value: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let input = self.0.instance();
+        let how = how(ChangeReason::Imperative, None);
+        input.is_some_and(|input| input.set_value(value.into(), how, window, cx))
+    }
+
+    /// Empties the field, as if the user deleted the text.
+    pub fn clear(&self, window: &mut Window, cx: &mut App) -> bool {
+        let input = self.0.instance();
+        let how = how(ChangeReason::Imperative, None);
+        input.is_some_and(|input| input.clear(how, window, cx))
+    }
+
+    /// Moves focus to the field.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(input) = self.0.instance() {
+            input.focus_text(window, cx);
+        }
+    }
+}
+
+// ---- The group ----
+
+/// What an input group and its clear button show.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InputGroupState {
+    /// Whether the field in the group holds any text.
+    pub filled: bool,
+    /// Whether the field in the group is disabled.
+    pub disabled: bool,
+    /// Whether the field in the group is read-only.
+    pub read_only: bool,
+}
+
+/// The input group's API.
+pub struct InputGroupApi {
+    context: PrimitiveContext<Self>,
+    input: RefCell<Weak<Instance<InputApi>>>,
+}
+
+impl Primitive for InputGroupApi {
+    const NAME: &'static str = "input";
+    type Options = ();
+    type State = ();
+    type Key = ();
+
+    fn state(_: &()) {}
+
+    fn setup(context: &PrimitiveContext<Self>) -> Self {
+        Self {
+            context: context.clone(),
+            input: RefCell::default(),
+        }
+    }
+}
+
+impl InputGroupApi {
+    fn input(&self) -> Option<Rc<Instance<InputApi>>> {
+        self.input.borrow().upgrade()
+    }
+
+    fn group_state(&self) -> InputGroupState {
+        self.input().map_or_else(InputGroupState::default, |input| {
+            let state = input.input_state();
+            InputGroupState {
+                filled: state.filled,
+                disabled: state.disabled,
+                read_only: state.read_only,
+            }
+        })
+    }
+
+    // Empties the field the way typing would, then returns focus to it.
+    fn clear(&self, event: Option<InputEvent>, window: &mut Window, cx: &mut App) {
+        let state = self.group_state();
+        if let Some(input) = self.input()
+            && !state.disabled
+            && !state.read_only
+        {
+            input.clear(how(ChangeReason::ClearPress, event), window, cx);
+            input.focus_text(window, cx);
+        }
+    }
+}
+
+type GroupContext<Props> = PartContext<InputGroupApi, Props>;
+
+/// The part behind [`InputGroup`].
+pub struct GroupPart;
+
+impl PartSpec for GroupPart {
+    type Primitive = InputGroupApi;
+    type Props = ();
+    type State = InputGroupState;
+
+    fn slot() -> Slot<InputGroupApi, (), InputGroupState> {
+        Slot::new("group", |_, part: &GroupContext<()>| {
+            part.instance.group_state()
+        })
+        // Presses on the group's own text and icons focus the field, like a label would.
+        .press(|part, press, window, cx| {
+            let Some(input) = part.instance.input() else {
+                return;
+            };
+            let at = press.event.and_then(|event| event.mouse_position());
+            let inside = input
+                .bounds()
+                .zip(at)
+                .is_some_and(|(bounds, at)| bounds.contains(&at));
+            let clear = part.instance.context.parts().get("clear", "");
+            let on_clear = clear
+                .and_then(|clear| clear.bounds())
+                .zip(at)
+                .is_some_and(|(bounds, at)| bounds.contains(&at));
+            if !inside && !on_clear && !input.is_disabled() {
+                input.focus_text(window, cx);
+            }
+        })
+        // Escape empties a filled field that has a clear button, like a
+        // native search field.
+        .on_key_down(|part, event, window, cx| {
+            let state = part.instance.group_state();
+            if event.keystroke.key == "escape"
+                && !window.default_prevented()
+                && part.instance.context.parts().get("clear", "").is_some()
+                && state.filled
+                && !state.disabled
+                && !state.read_only
+            {
+                window.prevent_default();
+                let event = InputEvent::Key(event.clone());
+                part.instance.clear(Some(event), window, cx);
+            }
+        })
+    }
+}
+
+impl RootPart for GroupPart {}
+
+/// Puts text and icons around an [`Input`]. A press on them focuses it.
+pub type InputGroup = Root<GroupPart>;
+
+impl InputGroup {
+    /// Makes a group.
+    #[track_caller]
+    #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
+    pub fn new() -> Self {
+        Self::make(())
+    }
+}
+
+/// The part behind [`InputClear`].
+pub struct ClearPart;
+
+impl PartSpec for ClearPart {
+    type Primitive = InputGroupApi;
+    type Props = ();
+    type State = InputGroupState;
+
+    fn slot() -> Slot<InputGroupApi, (), InputGroupState> {
+        Slot::new("clear", |_, part: &GroupContext<()>| {
+            part.instance.group_state()
+        })
+        .role(gpui::accesskit::Role::Button)
+        .present(|_, part| {
+            let state = part.instance.group_state();
+            state.filled && !state.disabled && !state.read_only
+        })
+        .attrs(|_, _| Attrs::default())
+        .press(|part, press, window, cx| {
+            let event = press.event.cloned().map(InputEvent::Click);
+            part.instance.clear(event, window, cx);
+        })
+    }
+}
+
+/// A button that empties the field. It shows while the field has text it can clear.
+pub type InputClear = PartElement<ClearPart>;
+
+impl InputClear {
+    /// Makes a clear button.
+    #[expect(clippy::new_without_default, reason = "a part is always a child")]
+    pub fn new() -> Self {
+        Self::with_props(())
+    }
+}

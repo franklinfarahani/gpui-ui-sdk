@@ -447,7 +447,11 @@ impl Render for ToggleView {
         let part = PartContext {
             instance: self.0.clone(),
             props: Rc::new(()),
-            handle: self.0.context().parts().join("root", &"".into(), cx),
+            handle: self
+                .0
+                .context()
+                .parts()
+                .join("root", &"".into(), cx.entity_id(), cx),
             around: Scope::default(),
         };
         let part = slot.part(&part).unwrap();

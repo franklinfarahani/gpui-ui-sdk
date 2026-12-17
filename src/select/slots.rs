@@ -1,14 +1,16 @@
 //! A select's parts: their roles, accessibility, state and events.
 
 use super::core::{
-    AsyncOptionsStatus, SELECT_ALL, SearchField, SelectApi, SelectContentProps, SelectState, how,
+    AsyncOptionsStatus, SELECT_ALL, SearchField, SelectApi, SelectContentProps, SelectPresentation,
+    SelectState, how,
 };
 use crate::{
+    field::Around,
     foundation::{
         list::{ListData, Row, Value, join_labels},
         popup::PopupGeometry,
     },
-    kernel::{Attrs, ChangeReason, Focusable, PartContext, Scope, Slot},
+    kernel::{Attrs, ChangeReason, Controller, Focusable, PartContext, Scope, Slot},
     text::TextInput,
 };
 use gpui::{App, AppContext, Pixels, SharedString, Toggled, Window, accesskit::Role};
@@ -47,19 +49,28 @@ pub struct SelectTriggerState {
 #[derive(Default)]
 pub struct SelectTriggerProps {
     pub(super) disabled: bool,
+    pub(super) controller: Option<Controller<SelectApi>>,
 }
 
+// GPUI has no `aria-disabled`, `-readonly`, `-required`, `-invalid` or
+// `-describedby`, so the description says them, then the field's own.
 fn unavailable(api: &SelectApi) -> Option<SharedString> {
     let options = api.options();
-    if api.is_disabled() {
-        Some("Unavailable".into())
+    let flag = if api.is_disabled() {
+        Some("Unavailable")
     } else if options.read_only {
-        Some("Read only".into())
+        Some("Read only")
     } else if options.required {
-        Some("Required".into())
+        Some("Required")
     } else {
         None
-    }
+    };
+    let invalid = options.field.invalid.then_some("Invalid");
+    let said: Vec<&str> = [flag, invalid, options.field.description.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!said.is_empty()).then(|| said.join(". ").into())
 }
 
 fn name(api: &SelectApi) -> Option<SharedString> {
@@ -91,8 +102,10 @@ pub(super) fn trigger() -> Slot<SelectApi, SelectTriggerProps, SelectTriggerStat
         let api = &part.instance;
         let options = api.options();
         let labels = api.labels();
+        // A trigger outside the select takes its name from its own field.
+        let own = || Around::find(&part.around, None, None).props().label;
         Attrs {
-            label: name(api),
+            label: name(api).or_else(own),
             description: unavailable(api),
             value: (!labels.is_empty()).then(|| join_labels(&labels, None, |_| "".into())),
             placeholder: options.placeholder.clone().filter(|_| labels.is_empty()),
@@ -202,6 +215,8 @@ pub struct SelectContentState {
     pub status: AsyncOptionsStatus,
     /// The trigger's size and the room around it.
     pub geometry: PopupGeometry,
+    /// How the list presents now: beside the trigger, or as a sheet.
+    pub presentation: SelectPresentation,
 }
 
 fn content_state<Props>(open: bool, part: &Part<Props>) -> SelectContentState {
@@ -212,6 +227,11 @@ fn content_state<Props>(open: bool, part: &Part<Props>) -> SelectContentState {
         items: part.instance.shown_items(),
         status: options.status,
         geometry: part.instance.geometry(),
+        presentation: if part.instance.sheet.get() {
+            SelectPresentation::Sheet
+        } else {
+            SelectPresentation::Popover
+        },
     }
 }
 

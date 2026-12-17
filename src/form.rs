@@ -1,0 +1,264 @@
+//! Form: what a browser's `<form>` does for the controls inside it. GPUI has no
+//! form, so this stands in for it: it validates its controls, collects what they
+//! submit, and resets them.
+
+use crate::{
+    foundation::forms::{Control, ControlKind, Members, Owner},
+    kernel::{Controller, Instance, Primitive, PrimitiveContext, Scope},
+    parts::{Provide, use_instance},
+};
+use gpui::{
+    AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    accesskit::Role, div,
+};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    panic::Location,
+    rc::{Rc, Weak},
+};
+
+pub use crate::foundation::forms::{FormData, ValidityKey};
+
+type OnSubmit = Rc<dyn Fn(&FormData, &mut Window, &mut App)>;
+type OnReset = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The form's options.
+#[derive(Clone, Default)]
+pub struct FormOptions {
+    name: Option<SharedString>,
+    no_validate: bool,
+    on_submit: Option<OnSubmit>,
+    on_reset: Option<OnReset>,
+}
+
+/// The form's API, which its controls and buttons call.
+pub struct FormApi {
+    context: PrimitiveContext<Self>,
+    pub(crate) controls: Members<dyn Control>,
+    pub(crate) owners: Members<dyn Owner>,
+}
+
+impl Primitive for FormApi {
+    const NAME: &'static str = "form";
+    type Options = FormOptions;
+    type State = ();
+    type Key = ();
+
+    fn state(_: &FormOptions) {}
+
+    fn setup(context: &PrimitiveContext<Self>) -> Self {
+        Self {
+            context: context.clone(),
+            controls: Members::default(),
+            owners: Members::default(),
+        }
+    }
+}
+
+thread_local! {
+    static NAMED: RefCell<HashMap<SharedString, Weak<Instance<FormApi>>>> = RefCell::default();
+}
+
+/// The form a control belongs to: the one its `form` option names, else the
+/// one around it.
+pub(crate) fn form_of(
+    named: Option<&SharedString>,
+    scope: &Scope,
+) -> Option<Rc<Instance<FormApi>>> {
+    match named {
+        Some(name) => NAMED.with(|named| named.borrow().get(name).and_then(Weak::upgrade)),
+        None => scope.find::<Instance<FormApi>>(),
+    }
+}
+
+impl FormApi {
+    /// Validates the controls, then submits what they hold, as a browser's
+    /// `requestSubmit` does. A submit button passes itself.
+    pub(crate) fn request_submit(&self, window: &mut Window, cx: &mut App) {
+        let controls = self.controls.live();
+        let options = self.context.options();
+        if !options.no_validate {
+            let invalid: Vec<_> = controls
+                .iter()
+                .filter(|control| control.validates() && !control.validity().is_valid())
+                .cloned()
+                .collect();
+            if let Some(first) = invalid.first() {
+                for owner in self.owners.live() {
+                    owner.invalid(&invalid, cx);
+                }
+                // The browser focuses the first invalid control and shows its
+                // message there. Fields show their own.
+                first.focus(window, cx);
+                return;
+            }
+        }
+        let mut data = FormData::default();
+        for control in controls.iter().filter(|control| !control.disabled()) {
+            control.entries(&mut data);
+        }
+        if let Some(on_submit) = &options.on_submit {
+            on_submit(&data, window, cx);
+        }
+    }
+
+    /// Puts every control back to its default value.
+    pub(crate) fn reset(&self, window: &mut Window, cx: &mut App) {
+        if let Some(on_reset) = &self.context.options().on_reset {
+            on_reset(window, cx);
+        }
+        for control in self.controls.live() {
+            control.reset(window, cx);
+        }
+        for owner in self.owners.live() {
+            owner.reset(cx);
+        }
+    }
+
+    /// Enter in a control: presses the first submit button, or submits a form
+    /// without one when it has at most one text field.
+    pub(crate) fn submit_implicitly(&self, window: &mut Window, cx: &mut App) {
+        let controls = self.controls.live();
+        let button = controls
+            .iter()
+            .find(|control| control.kind() == ControlKind::Submit);
+        if let Some(button) = button {
+            if !button.disabled() {
+                button.click(window, cx);
+            }
+            return;
+        }
+        let texts = controls
+            .iter()
+            .filter(|control| control.kind() == ControlKind::Text)
+            .count();
+        if texts <= 1 {
+            self.request_submit(window, cx);
+        }
+    }
+}
+
+/// Submits and resets a form from outside it.
+#[derive(Clone, Default)]
+pub struct FormController(Controller<FormApi>);
+
+impl FormController {
+    /// Makes a controller to pass to [`Form::controller`].
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Validates the form and submits it, as a submit button does.
+    pub fn submit(&self, window: &mut Window, cx: &mut App) {
+        if let Some(form) = self.0.instance() {
+            form.request_submit(window, cx);
+        }
+    }
+
+    /// Resets the form, as a reset button does.
+    pub fn reset(&self, window: &mut Window, cx: &mut App) {
+        if let Some(form) = self.0.instance() {
+            form.reset(window, cx);
+        }
+    }
+}
+
+/// Groups controls that submit together, as a browser's `<form>`.
+#[derive(IntoElement)]
+pub struct Form {
+    id: ElementId,
+    options: FormOptions,
+    controller: Option<FormController>,
+    host: Div,
+    children: Vec<AnyElement>,
+}
+
+impl Form {
+    /// Makes a form.
+    #[track_caller]
+    #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
+    pub fn new() -> Self {
+        Self {
+            id: ElementId::CodeLocation(*Location::caller()),
+            options: FormOptions::default(),
+            controller: None,
+            host: div(),
+            children: Vec::new(),
+        }
+    }
+
+    /// Names the form, so controls outside it can join it with their `form`
+    /// option, as a browser's form `id` does.
+    pub fn id(mut self, id: impl Into<SharedString>) -> Self {
+        let id = id.into();
+        self.id = ElementId::Name(id.clone());
+        self.options.name = Some(id);
+        self
+    }
+
+    /// Submits without validating the controls first.
+    pub fn no_validate(mut self, no_validate: bool) -> Self {
+        self.options.no_validate = no_validate;
+        self
+    }
+
+    /// Called with what the controls submit, once they are all valid.
+    pub fn on_submit(
+        mut self,
+        on_submit: impl Fn(&FormData, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.options.on_submit = Some(Rc::new(on_submit));
+        self
+    }
+
+    /// Called as the form resets, before its controls do.
+    pub fn on_reset(mut self, on_reset: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.options.on_reset = Some(Rc::new(on_reset));
+        self
+    }
+
+    /// Submits and resets the form from outside it.
+    pub fn controller(mut self, controller: &FormController) -> Self {
+        self.controller = Some(controller.clone());
+        self
+    }
+}
+
+impl Styled for Form {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.host.style()
+    }
+}
+
+impl InteractiveElement for Form {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.host.interactivity()
+    }
+}
+
+impl ParentElement for Form {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl RenderOnce for Form {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let name = self.options.name.clone();
+        let (form, id) = use_instance::<FormApi>(self.id, self.options, window, cx);
+        if let Some(name) = name {
+            NAMED.with(|named| named.borrow_mut().insert(name, Rc::downgrade(&form)));
+        }
+        if let Some(controller) = self.controller {
+            controller.0.attach(&form);
+        }
+        Scope::current()
+            .with(form)
+            .wrap(self.host.id(id).role(Role::Form).children(self.children))
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "form")))]
+mod tests;

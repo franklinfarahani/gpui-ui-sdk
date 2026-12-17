@@ -1348,3 +1348,109 @@ fn in_a_dialog_tab_stays_inside_and_escape_closes_one_at_a_time(cx: &mut TestApp
         }
     }
 }
+
+#[gpui::test]
+fn the_list_paints_in_the_frame_it_opens(cx: &mut TestAppContext) {
+    for aligned in [false, true] {
+        let frames = Rc::new(std::cell::Cell::new((0, 0)));
+        let seen = frames.clone();
+        let page = mount(cx, move |select| {
+            let seen = seen.clone();
+            let counted = SelectItem::new("15").h(px(20.)).flex_none().child(
+                gpui::canvas(
+                    {
+                        let seen = seen.clone();
+                        move |_, _, _| seen.set((seen.get().0 + 1, seen.get().1))
+                    },
+                    move |_, _, _, _| {
+                        if seen.get().1 == 0 {
+                            seen.set((seen.get().0, seen.get().0))
+                        }
+                    },
+                )
+                .size(px(1.)),
+            );
+            div().pt(px(150.)).child(
+                select.default_value("15").child(trigger()).child(
+                    SelectContent::new().align_item_with_trigger(aligned).child(
+                        SelectList::new()
+                            .max_h(px(60.))
+                            .overflow_y_scroll()
+                            .children((0..15).map(|index| {
+                                SelectItem::new(index.to_string()).h(px(20.)).flex_none()
+                            }))
+                            .child(counted)
+                            .children((16..30).map(|index| {
+                                SelectItem::new(index.to_string()).h(px(20.)).flex_none()
+                            })),
+                    ),
+                ),
+            )
+        });
+        let select = page.select.clone();
+        page.cx.update(|window, cx| drop(select.open(window, cx)));
+        page.cx.run_until_parked();
+        let (laid, painted) = frames.get();
+        assert_eq!(painted, 1, "aligned {aligned}: laid out {laid} times");
+        let list = page.cx.debug_bounds("select-list").unwrap();
+        let item = page.cx.debug_bounds("select-item-15").unwrap();
+        assert!(list.contains(&item.center()), "aligned {aligned}");
+        assert_eq!(page.highlighted().as_deref(), Some("15"));
+    }
+}
+
+#[gpui::test]
+fn a_sheet_sits_at_the_bottom_of_the_window(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        roles(select.presentation(SelectPresentation::Sheet))
+    });
+    page.click("select-trigger");
+    assert!(page.shows("select-viewport"));
+    let viewport = page.cx.debug_bounds("select-viewport").unwrap();
+    let content = page.cx.debug_bounds("select-content").unwrap();
+    assert_eq!(
+        viewport.size,
+        page.cx.update(|window, _| window.viewport_size())
+    );
+    assert_eq!(content.bottom(), viewport.bottom());
+    page.press("escape");
+    assert!(!page.shows("select-viewport"));
+}
+
+#[gpui::test]
+fn typing_pauses_say_how_many_items_match(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select
+            .announcement(|change| match change {
+                ListAnnouncement::Results { count, query, .. } => {
+                    Some(format!("{count} for {query}").into())
+                }
+                _ => None,
+            })
+            .child(trigger())
+            .child(
+                SelectContent::new()
+                    .w(px(120.))
+                    .child(SelectInput::new("Search"))
+                    .child(
+                        SelectList::new()
+                            .children(["Chile", "China", "Japan"].map(|city| item(city, city))),
+                    ),
+            )
+    });
+    let said = |page: &mut Mounted| {
+        let tree = page.tree();
+        nodes(&tree, "Status")
+            .filter_map(|node| node["aria"]["label"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    page.focus_trigger();
+    page.press("down");
+    page.press("c h");
+    assert!(said(&mut page).is_empty(), "not while typing");
+    page.cx.executor().advance_clock(Duration::from_millis(500));
+    page.cx.run_until_parked();
+    let held = page.select.0.instance().unwrap().announced.borrow().clone();
+    assert_eq!(held.as_deref(), Some("2 for ch"));
+    assert_eq!(said(&mut page), ["2 for ch"]);
+}

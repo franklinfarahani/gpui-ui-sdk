@@ -214,5 +214,5 @@ test("the page asks for the demos it has files for, and each is live or waiting"
   await page.goto(page_);
   for (const name of Object.keys(flows).filter((name) => name !== "searchable"))
     await expect(demo(page, `select/${name}`).root).toHaveCount(1);
-  await expect(page.locator("[data-demo-slot]")).toHaveCount(4);
+  await expect(page.locator("[data-demo-slot]"), "every demo has its Rust file").toHaveCount(0);
 });
