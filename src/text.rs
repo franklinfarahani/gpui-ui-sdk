@@ -6,7 +6,7 @@ use gpui::{
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyDownEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
     ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    div, fill, point, prelude::*, px, relative, rgb, rgba,
+    div, fill, point, prelude::*, px, relative, rgb,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -1250,6 +1250,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Geometry> {
+        let palette = crate::theme::Palette::get(cx);
         let input = self.0.read(cx);
         let style = window.text_style();
         let boundaries_including_end: Vec<_> = input
@@ -1270,7 +1271,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         let run = TextRun {
             len: display.len(),
             color: if empty {
-                rgb(0x68736d).into()
+                rgb(palette.muted).into()
             } else {
                 style.color
             },
@@ -1349,6 +1350,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let palette = crate::theme::Palette::get(cx);
         let geometry = state.take().expect("text was shaped during prepaint");
         let input = self.0.read(cx);
         let focus = input.focus.clone();
@@ -1374,7 +1376,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
             if focused && !selection.is_empty() {
                 window.paint_quad(fill(
                     geometry.rectangle(selection.clone()),
-                    rgba(0x3678e04d),
+                    rgb(palette.accent).opacity(0.3),
                 ));
             }
             let _ = geometry.line.paint(
@@ -1388,7 +1390,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
             if focused && selection.is_empty() {
                 let mut cursor = geometry.rectangle(caret..caret);
                 cursor.size.width = px(1.5);
-                window.paint_quad(fill(cursor, rgb(0x2361ac)));
+                window.paint_quad(fill(cursor, rgb(palette.accent)));
             }
         });
         self.0.update(cx, |input, _| {
@@ -1400,6 +1402,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
 
 impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let focused = !self.disabled() && self.focus.is_focused(window);
         let mut editor = div()
             .id("text-editor")
@@ -1449,14 +1452,14 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(if self.validation_message.is_some() {
-                        0xb83232
+                        palette.danger
                     } else if focused {
-                        0x2361ac
+                        palette.accent
                     } else {
-                        0xa7b2ab
+                        palette.border
                     }))
-                    .bg(rgb(0xffffff))
-                    .text_color(rgb(0x232824))
+                    .bg(rgb(palette.surface))
+                    .text_color(rgb(palette.text))
                     .text_sm()
                     .when(self.disabled(), |row| row.opacity(0.5))
                     .child(editor)
@@ -1511,11 +1514,12 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                         )
                     }),
             )
-            .children(
-                self.validation_message
-                    .clone()
-                    .map(|message| div().text_sm().text_color(rgb(0xb83232)).child(message)),
-            )
+            .children(self.validation_message.clone().map(|message| {
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette.danger))
+                    .child(message)
+            }))
     }
 }
 

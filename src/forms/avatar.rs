@@ -92,6 +92,7 @@ impl EventEmitter<AvatarStatusChanged> for Avatar {}
 
 impl Render for Avatar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if !self.fallback_ready && self._timer.is_none() {
             let delay = self.delay;
             self._timer = Some(cx.spawn(async move |avatar, cx| {
@@ -131,7 +132,7 @@ impl Render for Avatar {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgb(0xe5ece8))
+            .bg(rgb(palette.track))
             .when_some(self.image.clone(), |element, image| {
                 element.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover))
             })

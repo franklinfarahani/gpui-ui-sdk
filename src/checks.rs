@@ -7,9 +7,6 @@ use gpui::{
     Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, relative, rgb,
 };
 
-const ACCENT: u32 = 0x22684f;
-const TRACK: u32 = 0xdce4df;
-
 /// A three-state checkbox. Pressing a mixed checkbox checks it.
 pub type Checkbox = Toggle<CheckState>;
 
@@ -244,6 +241,7 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
         next: fn(T) -> T,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let palette = crate::theme::Palette::get(cx);
         let disabled = self.disabled();
         div()
             .id(id)
@@ -257,7 +255,7 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
             .rounded_md()
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus_visible(|d| d.border_color(rgb(ACCENT)))
+            .focus_visible(|d| d.border_color(rgb(palette.accent)))
             .when(disabled, |d| d.opacity(0.5).aria_description("Disabled"))
             .when(!disabled, |d| d.track_focus(&self.focus).tab_stop(true))
             .when(!disabled && self.options.read_only, |d| {
@@ -488,6 +486,7 @@ impl<T: AgentChecked + 'static> crate::agent::Control for Toggle<T> {
 
 impl Render for Checkbox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let checked = self.checked();
         let (toggled, symbol) = match checked {
             CheckState::Checked => (Toggled::True, "✓"),
@@ -503,9 +502,11 @@ impl Render for Checkbox {
                     .size(px(17.))
                     .rounded_sm()
                     .border_1()
-                    .border_color(rgb(ACCENT))
-                    .text_color(rgb(0xffffff))
-                    .when(checked != CheckState::Unchecked, |d| d.bg(rgb(ACCENT)))
+                    .border_color(rgb(palette.accent))
+                    .text_color(rgb(palette.on_accent))
+                    .when(checked != CheckState::Unchecked, |d| {
+                        d.bg(rgb(palette.accent))
+                    })
                     .child(symbol),
             )
             .child(self.label.clone())
@@ -514,6 +515,7 @@ impl Render for Checkbox {
 
 impl Render for Switch {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let checked = self.checked();
         self.root(
             "switch",
@@ -532,9 +534,18 @@ impl Render for Switch {
                 .h(px(21.))
                 .p(px(3.))
                 .rounded_full()
-                .bg(rgb(if checked { ACCENT } else { 0x919f98 }))
+                .bg(rgb(if checked {
+                    palette.accent
+                } else {
+                    palette.muted
+                }))
                 .when(checked, |d| d.justify_end())
-                .child(div().size(px(15.)).rounded_full().bg(rgb(0xffffff))),
+                .child(
+                    div()
+                        .size(px(15.))
+                        .rounded_full()
+                        .bg(rgb(palette.on_accent)),
+                ),
         )
     }
 }
@@ -734,7 +745,8 @@ impl crate::agent::Control for Progress {
 }
 
 impl Render for Progress {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let state = self.state();
         let formatted = self.value_text();
         let value_text = match &self.value_label {
@@ -749,11 +761,11 @@ impl Render for Progress {
             ),
             None => (!formatted.is_empty()).then(|| formatted.clone()),
         };
-        let indicator = div().h_full().rounded_full().bg(rgb(ACCENT));
+        let indicator = div().h_full().rounded_full().bg(rgb(palette.accent));
         let track = div()
             .w_full()
             .h(px(6.))
-            .bg(rgb(TRACK))
+            .bg(rgb(palette.track))
             .rounded_full()
             .overflow_hidden()
             .child(match state.percent {

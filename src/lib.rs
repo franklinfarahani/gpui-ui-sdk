@@ -49,6 +49,7 @@ pub mod search;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod text;
+pub mod theme;
 pub mod timeline;
 pub mod tree_view;
 pub mod widgets;

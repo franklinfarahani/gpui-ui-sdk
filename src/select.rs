@@ -9,12 +9,14 @@ use crate::kernel::{ChangeDetails, ChangeReason, ChangeSource, EventDetails, dis
 use crate::navigation::{GridFocus, Item, NavigationKey, Selection, SelectionMode, Typeahead};
 use crate::overlays::{DialogPanels, PanelOwner};
 use crate::text::TextInput;
+use crate::theme::Palette;
 use gpui::{
     Anchor, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     MouseButton, Pixels, Role, ScrollHandle, SharedString, Window, anchored, deferred, div, point,
     prelude::*, px, rgb,
 };
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::{cell::Cell, rc::Rc};
+use web_time::Instant;
 
 pub(crate) fn below_trigger(trigger: Bounds<Pixels>) -> gpui::Anchored {
     anchored()
@@ -1568,6 +1570,7 @@ impl Select {
         range: std::ops::Range<usize>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let palette = Palette::get(cx);
         let enabled = self.selectable_indices(range.clone());
         let selected = enabled
             .clone()
@@ -1613,7 +1616,7 @@ impl Select {
                 row.focusable()
                     .tab_stop(true)
                     .cursor_pointer()
-                    .focus_visible(|row| row.bg(rgb(0xe1f1e9)))
+                    .focus_visible(|row| row.bg(rgb(palette.highlight)))
                     .on_click(cx.listener(move |this, event, _, cx| {
                         this.request_toggle_all(
                             click.clone(),
@@ -1686,6 +1689,7 @@ impl Select {
 
 impl Render for Select {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::get(cx);
         if self.open {
             self.option_focus.sync(&self.items, self.skip_disabled, cx);
             self.option_focus
@@ -1776,7 +1780,7 @@ impl Render for Select {
                 d.aria_description("Read only")
             })
             .text_sm()
-            .text_color(rgb(0x232824))
+            .text_color(rgb(palette.text))
             .map(|view| Self::bind_keys(view, dialog.is_some(), cx))
             .child(
                 div()
@@ -1796,16 +1800,16 @@ impl Render for Select {
                     .min_w_0()
                     .h(px(38.))
                     .px_3()
-                    .bg(rgb(0xffffff))
+                    .bg(rgb(palette.surface))
                     .border_1()
                     .rounded_md()
                     .border_color(rgb(
                         if self.scope.contains_focused(window, cx)
                             || self.panel_scope.contains_focused(window, cx)
                         {
-                            0x22684f
+                            palette.accent
                         } else {
-                            0xd3dcd7
+                            palette.border
                         },
                     ))
                     .child(div().truncate().child(title))
@@ -1848,7 +1852,7 @@ impl Render for Select {
                             .cursor_pointer()
                             .p_2()
                             .child("×")
-                            .focus_visible(|d| d.bg(rgb(0xe1f1e9)))
+                            .focus_visible(|d| d.bg(rgb(palette.highlight)))
                             .on_click(cx.listener(|this, event, window, cx| {
                                 this.clear_from_ui(
                                     click_source(event),
@@ -1888,9 +1892,9 @@ impl Render for Select {
                     .id(("select-panel", id))
                     .occlude()
                     .w(bounds.size.width)
-                    .bg(rgb(0xffffff))
+                    .bg(rgb(palette.surface))
                     .border_1()
-                    .border_color(rgb(0xd3dcd7))
+                    .border_color(rgb(palette.border))
                     .rounded_md()
                     .shadow_lg()
                     .p_1()
@@ -2029,7 +2033,7 @@ impl Render for Select {
                                 .h(px(32.))
                                 .px_2()
                                 .when(active == Some(i), |d| {
-                                    d.bg(rgb(0xe1f1e9))
+                                    d.bg(rgb(palette.highlight))
                                         .when(virtual_focus, |row| row.aria_active_descendant())
                                 })
                                 .when(item.disabled, |d| {
@@ -2091,7 +2095,7 @@ impl Render for Select {
                                             .id(("select-separator", i))
                                             .debug_selector(move || format!("select-separator-{i}"))
                                             .h(px(1.))
-                                            .bg(rgb(0xd4d4d4))
+                                            .bg(rgb(palette.border))
                                     },
                                 );
                             separator
@@ -2114,7 +2118,7 @@ impl Render for Select {
                     let panel = panel.tab_index(isize::MAX).tab_group().track_focus(&scope);
                     let panel = Self::bind_keys(panel, true, cx)
                         .text_sm()
-                        .text_color(rgb(0x232824));
+                        .text_color(rgb(palette.text));
                     dialog.push(anchored_panel(
                         bounds,
                         PanelOwner::Layer(dialog.owner),

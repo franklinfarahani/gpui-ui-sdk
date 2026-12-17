@@ -1,5 +1,6 @@
 use crate::kernel::{Cause, ChangeDetails, ChangeReason, ChangeSource, EventDetails, dispatch};
 use crate::navigation::{Item, NavigationKey, Orientation, RovingFocus};
+use crate::theme::Palette;
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Role,
     SharedString, Window, div, prelude::*, px, rgb,
@@ -445,6 +446,7 @@ impl ChoiceGroup {
 
 impl Render for ChoiceGroup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::get(cx);
         if self.blur.is_none() {
             self.blur = Some(cx.on_focus_out(&self.focus, window, |this, _, _, cx| {
                 this.current = this.tab_stop();
@@ -486,11 +488,11 @@ impl Render for ChoiceGroup {
             .when(!vertical && self.navigation.rtl, |d| d.flex_row_reverse())
             .p(px(3.))
             .gap(px(3.))
-            .bg(rgb(0xeef2ef))
+            .bg(rgb(palette.track))
             .rounded_lg()
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus_visible(|s| s.border_color(rgb(0x22684f)))
+            .focus_visible(|s| s.border_color(rgb(palette.accent)))
             .children(self.items.iter().enumerate().map(|(i, item)| {
                 let active = self.selected == Some(i);
                 let disabled = self.is_disabled() || item.disabled;
@@ -503,7 +505,7 @@ impl Render for ChoiceGroup {
                             .tab_index(0)
                             .tab_stop(stop == Some(i));
                         d.track_focus(&focus)
-                            .focus_visible(|s| s.border_1().border_color(rgb(0x22684f)))
+                            .focus_visible(|s| s.border_1().border_color(rgb(palette.accent)))
                     })
                     .map(|d| {
                         if tabs {
@@ -521,10 +523,12 @@ impl Render for ChoiceGroup {
                     })
                     .h(px(30.))
                     .text_sm()
-                    .text_color(rgb(0x4f6058))
+                    .text_color(rgb(palette.muted))
                     .rounded_md()
                     .when(active, |d| {
-                        d.bg(rgb(0xffffff)).text_color(rgb(0x22684f)).shadow_sm()
+                        d.bg(rgb(palette.surface))
+                            .text_color(rgb(palette.accent))
+                            .shadow_sm()
                     })
                     .when(disabled, |d| d.opacity(0.5).aria_description("Unavailable"))
                     .when(!disabled, |d| {

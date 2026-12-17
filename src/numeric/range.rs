@@ -605,6 +605,7 @@ impl EventEmitter<RangeSliderCommitted> for RangeSlider {}
 
 impl Render for RangeSlider {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if self.is_disabled()
             && (self.root_focus.is_focused(window)
                 || self.focus.iter().any(|f| f.is_focused(window)))
@@ -723,8 +724,9 @@ impl Render for RangeSlider {
                         )
                     }
                 };
-                window.paint_quad(fill(rail(0.0, 1.0), rgb(0xdce4df)).corner_radii(px(2.0)));
-                window.paint_quad(fill(rail(start, end), rgb(0x22684f)).corner_radii(px(2.0)));
+                window.paint_quad(fill(rail(0.0, 1.0), rgb(palette.track)).corner_radii(px(2.0)));
+                window
+                    .paint_quad(fill(rail(start, end), rgb(palette.accent)).corner_radii(px(2.0)));
             },
         )
         .absolute()
@@ -791,7 +793,7 @@ impl Render for RangeSlider {
                 .absolute()
                 .size(px(14.0))
                 .rounded_full()
-                .bg(rgb(0x22684f))
+                .bg(rgb(palette.accent))
                 .mt(px(-7.0))
                 .ml(px(-7.0));
             if !self.is_disabled() {
@@ -803,7 +805,7 @@ impl Render for RangeSlider {
                 thumb = thumb.left(fraction).top(relative(0.5));
             }
             if focus.is_focused(window) {
-                thumb = thumb.border_2().border_color(rgb(0x132b20));
+                thumb = thumb.border_2().border_color(rgb(palette.text));
             }
             if !self.locked() {
                 thumb = thumb

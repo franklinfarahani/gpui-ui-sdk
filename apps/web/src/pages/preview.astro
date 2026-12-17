@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Loading GPUI</title>
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+      }
+    </style>
+  </head>
+  <!-- GPUI focuses its hidden input as soon as it creates the window. -->
+  <body inert>
+    <script is:inline type="module">
+      const notify = (event) => parent.postMessage(event, location.origin);
+      const failed = () => notify("gpui-error");
+      window.addEventListener("error", failed);
+      window.addEventListener("unhandledrejection", failed);
+      window.addEventListener(
+        "keydown",
+        (event) => {
+          if (event.key === "F6") {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            notify("gpui-exit");
+          }
+        },
+        true,
+      );
+      // Chromium can keep the frame's original prefers-color-scheme after a
+      // manual override. Forward the resolved docs theme without resetting GPUI.
+      const root = window.frameElement?.ownerDocument.documentElement;
+      function theme() {
+        if (!root) return [matchMedia("(prefers-color-scheme: dark)").matches];
+        const styles = getComputedStyle(root);
+        const token = (name) => {
+          const hex = styles.getPropertyValue(name).trim();
+          return /^#[0-9a-f]{6}$/i.test(hex) ? parseInt(hex.slice(1), 16) : undefined;
+        };
+        return [
+          root.classList.contains("dark"),
+          token("--color-fd-primary"),
+          token("--color-fd-primary-foreground"),
+        ];
+      }
+      window.previewReady = (update) => {
+        if (root) {
+          const observer = new MutationObserver(() => update(...theme()));
+          observer.observe(root, { attributes: true, attributeFilter: ["class"] });
+          window.addEventListener("pagehide", () => observer.disconnect(), { once: true });
+          queueMicrotask(() => update(...theme()));
+        }
+        document.body.inert = false;
+        if (!window.frameElement) document.querySelector("textarea")?.focus();
+        notify("gpui-ready");
+      };
+      const { default: init, start } = await import("/wasm/preview.js");
+      await init();
+      start(new URLSearchParams(location.search).get("example") ?? "gallery", ...theme());
+    </script>
+  </body>
+</html>

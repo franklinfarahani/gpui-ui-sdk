@@ -1,0 +1,35 @@
+---
+title: Select
+description: Choose a single host. Moving the highlight leaves the current choice intact until you press Enter.
+---
+
+import Gallery from "../src/components/Gallery";
+import Preview from "../src/components/Preview";
+
+## Choosing a host
+
+In the [meeting scheduler](/getting-started/), focus Host. Grace Hopper starts selected.
+
+<Preview example="gallery">
+  <Gallery />
+</Preview>
+
+Use <kbd>F6</kbd> to exit the live example.
+
+| Key                | Result                                             |
+| ------------------ | -------------------------------------------------- |
+| <kbd>↓</kbd> twice | Open the list and move past the disabled option.   |
+| <kbd>Esc</kbd>     | Close the list and keep Grace Hopper.              |
+| <kbd>Enter</kbd>   | Choose the highlighted host when the list is open. |
+
+[View the Rust source](https://github.com/franklinfarahani/gpui-ui-sdk/blob/601c66df8975c76cd461500cf1dc9439b40ee0bf/examples/gallery.rs#L28-L39)
+
+## Focus after Escape
+
+[UI SDK’s keyboard test](https://github.com/vercel-labs/ui/blob/21c25165af8272747d029c06a98a1269ea0db729/packages/core/test/select-virtual-focus.test.ts#L69-L80) checks that Escape closes the popup, preserves the choice and leaves focus on the trigger.
+
+The [GPUI keyboard test](https://github.com/franklinfarahani/gpui-ui-sdk/blob/601c66df8975c76cd461500cf1dc9439b40ee0bf/src/select.rs#L3162-L3204) checks closure, the previous value and the absence of a change event. A [separate test](https://github.com/franklinfarahani/gpui-ui-sdk/blob/601c66df8975c76cd461500cf1dc9439b40ee0bf/src/select.rs#L2479-L2511) checks focus returning to the trigger when the popup content had focus.
+
+## In your app
+
+Keep the Select entity between renders. The host handles Tab and Shift+Tab when the control leaves them unhandled. See [Typeahead](/create-typeahead/) for matching options by typing.

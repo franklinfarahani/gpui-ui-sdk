@@ -1220,6 +1220,7 @@ impl Focusable for Resizable {
 
 impl Render for Resizable {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if self.activation.is_none() {
             self.activation = Some(cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
@@ -1329,7 +1330,7 @@ impl Render for Resizable {
             let mut splitter = div()
                 .id(("splitter", index))
                 .track_focus(&self.handles[index])
-                .focus(|style| style.bg(rgb(0x7196c8)))
+                .focus(|style| style.bg(rgb(palette.accent)))
                 .role(Role::Splitter)
                 .aria_label(panel.label.clone())
                 .aria_orientation(match axis {
@@ -1340,7 +1341,7 @@ impl Render for Resizable {
                 .aria_max_numeric_value(f64::from(max))
                 .aria_numeric_value(f64::from(*portion))
                 .flex_none()
-                .bg(rgb(0xcbd2d9));
+                .bg(rgb(palette.border));
             if enabled {
                 let touch_measured = measured.clone();
                 let touch =

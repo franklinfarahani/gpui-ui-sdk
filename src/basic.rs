@@ -104,11 +104,13 @@ fn mark_disabled(node: &mut gpui::accesskit::Node) {
 }
 
 fn pressable(
+    cx: &App,
     id: impl Into<ElementId>,
     label: SharedString,
     focus: Option<&FocusHandle>,
     disabled: bool,
 ) -> Stateful<Div> {
+    let palette = crate::theme::Palette::get(cx);
     let element = div()
         .id(id)
         .role(Role::Button)
@@ -121,18 +123,18 @@ fn pressable(
     let element = match focus {
         Some(focus) => element
             .track_focus(focus)
-            .focus(|style| style.border_color(rgb(0x22684f))),
+            .focus(|style| style.border_color(rgb(palette.accent))),
         None => element,
     };
     if disabled {
         element
             .a11y_synthetic_children(|tree| mark_disabled(tree.parent_node()))
             .aria_description("Unavailable")
-            .text_color(rgb(0x68726c))
+            .text_color(rgb(palette.muted))
     } else {
         element
             .cursor_pointer()
-            .hover(|style| style.bg(rgb(0xe1f1e9)))
+            .hover(|style| style.bg(rgb(palette.highlight)))
     }
 }
 
@@ -393,6 +395,7 @@ impl Render for Button {
             None => self.label.clone().into_any_element(),
         };
         let mut element = pressable(
+            cx,
             "button",
             self.label.clone(),
             (!self.disabled || self.focusable_when_disabled).then_some(&self.focus),
@@ -440,11 +443,15 @@ pub enum ToggleState {
 }
 
 impl ToggleState {
-    fn decorate(self, element: Stateful<Div>) -> Stateful<Div> {
+    fn decorate(self, palette: crate::theme::Palette, element: Stateful<Div>) -> Stateful<Div> {
         match self {
             Self::Off => element.aria_toggled(Toggled::False),
-            Self::On => element.aria_toggled(Toggled::True).bg(rgb(0xe1f1e9)),
-            Self::Mixed => element.aria_toggled(Toggled::Mixed).bg(rgb(0xe1f1e9)),
+            Self::On => element
+                .aria_toggled(Toggled::True)
+                .bg(rgb(palette.highlight)),
+            Self::Mixed => element
+                .aria_toggled(Toggled::Mixed)
+                .bg(rgb(palette.highlight)),
         }
     }
 }
@@ -558,12 +565,16 @@ impl Render for Toggle {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let element = self
             .state
-            .decorate(pressable(
-                "toggle",
-                self.label.clone(),
-                (!self.disabled || self.focusable_when_disabled).then_some(&self.focus),
-                self.disabled,
-            ))
+            .decorate(
+                crate::theme::Palette::get(cx),
+                pressable(
+                    cx,
+                    "toggle",
+                    self.label.clone(),
+                    (!self.disabled || self.focusable_when_disabled).then_some(&self.focus),
+                    self.disabled,
+                ),
+            )
             .child(self.label.clone());
         element.on_click(cx.listener(|this, source, window, cx| {
             if window.default_prevented() {
@@ -748,6 +759,7 @@ impl Group {
             None => item.label.clone().into_any_element(),
         };
         pressable(
+            cx,
             ("item", index),
             item.label.clone(),
             focusable.then_some(&self.handles[index].clone().tab_stop(stop)),
@@ -984,6 +996,7 @@ impl Render for ToggleGroup {
                 };
                 let element = state
                     .decorate(
+                        crate::theme::Palette::get(cx),
                         self.group
                             .item(index, true, stop == Some(index), window, cx),
                     )
@@ -1607,8 +1620,9 @@ impl Separator {
 }
 
 impl gpui::RenderOnce for Separator {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let element = div().id(self.id).bg(rgb(0xc3cdc6));
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
+        let element = div().id(self.id).bg(rgb(palette.border));
         let element = match self.orientation {
             gpui::Orientation::Horizontal => element.h(px(1.)).w_full(),
             gpui::Orientation::Vertical => element.w(px(1.)).self_stretch(),
@@ -1764,52 +1778,58 @@ impl Render for Collapsible {
         }
         let open = self.is_open();
         let disabled = self.disabled;
-        let trigger = pressable("trigger", self.label.clone(), Some(&self.focus), disabled)
-            .aria_expanded(open)
-            .child(self.label.clone())
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.modifiers.modified()
-                    || window.default_prevented()
-                    || !this.focus.is_focused(window)
-                {
-                    return;
-                }
-                match event.keystroke.key.as_str() {
-                    "enter" => {
-                        if !event.is_held {
-                            this.keyboard_press(KeyboardButton::Enter, window, cx);
-                        }
+        let trigger = pressable(
+            cx,
+            "trigger",
+            self.label.clone(),
+            Some(&self.focus),
+            disabled,
+        )
+        .aria_expanded(open)
+        .child(self.label.clone())
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.modifiers.modified()
+                || window.default_prevented()
+                || !this.focus.is_focused(window)
+            {
+                return;
+            }
+            match event.keystroke.key.as_str() {
+                "enter" => {
+                    if !event.is_held {
+                        this.keyboard_press(KeyboardButton::Enter, window, cx);
                     }
-                    "space" => {
-                        if !event.is_held {
-                            this.space_down = !this.disabled;
-                        }
-                    }
-                    _ => return,
                 }
+                "space" => {
+                    if !event.is_held {
+                        this.space_down = !this.disabled;
+                    }
+                }
+                _ => return,
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+        }))
+        .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
+            if event.keystroke.key != "space" || !this.focus.is_focused(window) {
+                return;
+            }
+            let pressed = std::mem::take(&mut this.space_down);
+            if pressed && !window.default_prevented() && !event.keystroke.modifiers.modified() {
+                this.keyboard_press(KeyboardButton::Space, window, cx);
                 window.prevent_default();
                 cx.stop_propagation();
-            }))
-            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
-                if event.keystroke.key != "space" || !this.focus.is_focused(window) {
-                    return;
-                }
-                let pressed = std::mem::take(&mut this.space_down);
-                if pressed && !window.default_prevented() && !event.keystroke.modifiers.modified() {
-                    this.keyboard_press(KeyboardButton::Space, window, cx);
-                    window.prevent_default();
-                    cx.stop_propagation();
-                }
-            }))
-            .on_click(cx.listener(|this, source, window, cx| {
-                if matches!(source, ClickEvent::Keyboard(_)) || window.default_prevented() {
-                    return;
-                }
-                cx.stop_propagation();
-                if !this.request_open(!this.is_open(), Some(source), cx) {
-                    window.prevent_default();
-                }
-            }));
+            }
+        }))
+        .on_click(cx.listener(|this, source, window, cx| {
+            if matches!(source, ClickEvent::Keyboard(_)) || window.default_prevented() {
+                return;
+            }
+            cx.stop_propagation();
+            if !this.request_open(!this.is_open(), Some(source), cx) {
+                window.prevent_default();
+            }
+        }));
         div()
             .id("collapsible")
             .role(Role::Group)
@@ -2115,6 +2135,7 @@ impl Render for Accordion {
                 let open = self.model.is_open(&item.key);
                 let disabled = self.trigger_disabled(index);
                 let trigger = pressable(
+                    cx,
                     ("trigger", index),
                     item.label.clone(),
                     Some(&self.handles[index]),
@@ -2397,6 +2418,7 @@ impl Pagination {
         source: PageChangeSource,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let palette = crate::theme::Palette::get(cx);
         let numbered = source == PageChangeSource::Page;
         let name = if numbered {
             format!("Page {text}").into()
@@ -2406,7 +2428,7 @@ impl Pagination {
         let is_current = numbered && target == Some(self.page());
         let focus = (source == PageChangeSource::Previous).then_some(&self.previous_focus);
         let disabled = self.disabled || target.is_none();
-        let element = pressable(id, name, focus, disabled)
+        let element = pressable(cx, id, name, focus, disabled)
             .focusable()
             .tab_index(0)
             .child(text);
@@ -2420,7 +2442,7 @@ impl Pagination {
                         mark_disabled(node);
                     }
                 })
-                .bg(rgb(0xe1f1e9))
+                .bg(rgb(palette.highlight))
         } else {
             element
         };
@@ -3071,8 +3093,9 @@ mod tests {
             after: FocusHandle,
         }
         impl Render for Host {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 div().child(self.toolbar.clone()).child(pressable(
+                    cx,
                     "after",
                     "After".into(),
                     Some(&self.after),

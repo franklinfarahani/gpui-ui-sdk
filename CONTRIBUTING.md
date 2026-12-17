@@ -31,6 +31,11 @@ reporting channel without disclosing the issue in public.
 4. Keep the pull request focused. Describe the before and after behavior, the
    checks you ran and any platform checks you could not perform.
 
+## Work on the documentation site
+
+Follow the [site setup and checks](apps/web/README.md) to work on the
+reference guides. The site runs independently of the Rust toolchain.
+
 ## Choose the right evidence
 
 - **Interactions.** Mount the control in a GPUI test window. Assert observable

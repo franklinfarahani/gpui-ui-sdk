@@ -1,0 +1,27 @@
+@import "tailwindcss";
+@import "fumadocs-ui/css/neutral.css";
+@import "fumadocs-ui/css/preset.css";
+
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+@theme {
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", monospace;
+  --color-fd-primary: #145fc0;
+  --color-fd-primary-foreground: #ffffff;
+}
+.dark {
+  color-scheme: dark;
+  --color-fd-primary: #70afff;
+  --color-fd-primary-foreground: #101010;
+}
+html {
+  color-scheme: light;
+  scrollbar-gutter: stable;
+}
+
+html > body[data-scroll-locked] {
+  margin-right: 0px !important;
+  --removed-body-scroll-bar-size: 0px !important;
+}

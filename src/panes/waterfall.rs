@@ -9,8 +9,9 @@ use gpui::{
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 use super::PaneContent;
 
@@ -692,6 +693,7 @@ impl Focusable for Waterfall {
 
 impl Render for Waterfall {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let keys: HashSet<_> = self
             .rows()
             .into_iter()
@@ -741,7 +743,7 @@ impl Render for Waterfall {
                     .top_0()
                     .bottom_0()
                     .border_l_1()
-                    .border_color(rgb(0xcbd2d9))
+                    .border_color(rgb(palette.border))
                     .pl_1()
                     .child(label),
             );
@@ -772,7 +774,7 @@ impl Render for Waterfall {
                             .clone()
                             .tab_stop(active_focus == &handles[column]),
                     )
-                    .focus_visible(|style| style.border_1().border_color(rgb(0x315d95)))
+                    .focus_visible(|style| style.border_1().border_color(rgb(palette.accent)))
             };
             let expanded = self.expanded.contains(&item.key);
             let branch = !item.children.is_empty();
@@ -839,7 +841,7 @@ impl Render for Waterfall {
                         .min_w(px(2.))
                         .rounded_sm()
                         .overflow_hidden()
-                        .bg(rgb(0x7196c8));
+                        .bg(rgb(palette.accent));
                     if let Some(content) = &item.bar {
                         bar = bar.child(content.render(window, cx));
                     }
@@ -881,7 +883,11 @@ impl Render for Waterfall {
                 element = element.aria_selected(true);
             }
             if selected || highlighted {
-                element = element.bg(rgb(if selected { 0xc5dbfa } else { 0xe1eafb }));
+                element = element.bg(rgb(if selected {
+                    palette.selection
+                } else {
+                    palette.highlight
+                }));
             }
             if branch {
                 let entity = cx.weak_entity();

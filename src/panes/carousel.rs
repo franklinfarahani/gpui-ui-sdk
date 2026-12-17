@@ -12,13 +12,8 @@ use gpui::{
     canvas, div, point, px, size,
 };
 use serde_json::{Value, json};
-use std::{
-    cell::Cell,
-    num::NonZeroUsize,
-    ops::Range,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, num::NonZeroUsize, ops::Range, rc::Rc, time::Duration};
+use web_time::Instant;
 
 /// A named slide that renders actual GPUI content.
 pub struct CarouselSlide {

@@ -1315,6 +1315,7 @@ impl TriggerMenu {
 
 impl Render for TriggerMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let argument = self.argument();
         let hint = self
             .command
@@ -1355,7 +1356,7 @@ impl Render for TriggerMenu {
                     div()
                         .id("trigger-menu-exit")
                         .p_1()
-                        .bg(rgb(0xffffff))
+                        .bg(rgb(palette.surface))
                         .rounded_md()
                         .shadow_lg()
                         .children(
@@ -1404,9 +1405,9 @@ impl Render for TriggerMenu {
                             .max_h(px(240.).min(window.viewport_size().height))
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
-                            .bg(rgb(0xffffff))
+                            .bg(rgb(palette.surface))
                             .border_1()
-                            .border_color(rgb(0xd3dcd7))
+                            .border_color(rgb(palette.border))
                             .rounded_md()
                             .shadow_lg()
                             .p_1()
@@ -1484,7 +1485,7 @@ impl Render for TriggerMenu {
                                     .items_center()
                                     .rounded_sm()
                                     .child(item.label.clone())
-                                    .when(active, |d| d.bg(rgb(0xe1f1e9)))
+                                    .when(active, |d| d.bg(rgb(palette.highlight)))
                                     .when(item.disabled, |d| {
                                         d.opacity(0.45).aria_description("Unavailable")
                                     })

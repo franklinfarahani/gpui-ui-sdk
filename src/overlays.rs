@@ -1174,6 +1174,7 @@ impl RenderOnce for PanelLayer {
 
 impl Render for Popup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let mounted = self
             .mounted
             .as_ref()
@@ -1244,8 +1245,8 @@ impl Render for Popup {
                 !matches!(self.presentation, Presentation::Custom(_)),
                 |panel| {
                     panel
-                        .bg(rgb(0xffffff))
-                        .text_color(rgb(0x212121))
+                        .bg(rgb(palette.surface))
+                        .text_color(rgb(palette.text))
                         .shadow_lg()
                 },
             )
@@ -1278,7 +1279,13 @@ impl Render for Popup {
                         .flex()
                         .justify_center()
                         .items_center()
-                        .child(div().w(px(32.)).h(px(4.)).rounded_full().bg(rgb(0x999999)))
+                        .child(
+                            div()
+                                .w(px(32.))
+                                .h(px(4.))
+                                .rounded_full()
+                                .bg(rgb(palette.muted)),
+                        )
                         .child(Self::drawer_touch_grip(cx))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1361,7 +1368,13 @@ impl Render for Popup {
             .inset_0()
             .opacity(opacity)
             .when(modality == Modality::Modal, |root| {
-                root.child(div().absolute().inset_0().bg(rgba(0x00000066)).occlude())
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(crate::theme::SCRIM))
+                        .occlude(),
+                )
             })
             .child(surface)
     }
@@ -2776,7 +2789,7 @@ impl Render for OverlayHost {
                             if backdrop {
                                 window.paint_quad(gpui::fill(
                                     bounds,
-                                    rgba(0x00000066).opacity(progress),
+                                    rgba(crate::theme::SCRIM).opacity(progress),
                                 ));
                             }
                             if let Some((bounds, paint)) = &surface {

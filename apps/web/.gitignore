@@ -1,0 +1,10 @@
+/node_modules/
+/.astro/
+/dist/
+/.wrangler/
+/test-results/
+/playwright-report/
+.env*
+.dev.vars*
+/public/wasm/
+/examples/fonts/

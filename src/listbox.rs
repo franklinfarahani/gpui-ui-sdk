@@ -12,7 +12,7 @@ use gpui::{
     AccessibleAction, App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Modifiers,
     Role, ScrollHandle, SharedString, Window, div, prelude::*, px, rgb,
 };
-use std::time::Instant;
+use web_time::Instant;
 
 /// The selected indices, in selection order, after a change.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -630,6 +630,7 @@ impl ListBox {
 
 impl Render for ListBox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if !self.virtual_focus && !self.is_disabled() {
             self.option_focus.sync(&self.items, self.skip_disabled, cx);
         }
@@ -669,11 +670,11 @@ impl Render for ListBox {
             .track_scroll(&self.scroll)
             .rounded_md()
             .border_1()
-            .border_color(rgb(0xd3dcd7))
-            .bg(rgb(0xffffff))
+            .border_color(rgb(palette.border))
+            .bg(rgb(palette.surface))
             .p_1()
             .text_sm()
-            .text_color(rgb(0x232824))
+            .text_color(rgb(palette.text))
             .on_key_down(cx.listener(Self::key_down))
             .when(self.listing.is_empty(), |list| {
                 list.child(
@@ -728,13 +729,13 @@ impl Render for ListBox {
                             .justify_between()
                             .rounded_sm()
                             .border_1()
-                            .border_color(rgb(0xffffff))
-                            .when(selected, |row| row.bg(rgb(0xe1f1e9)))
+                            .border_color(rgb(palette.surface))
+                            .when(selected, |row| row.bg(rgb(palette.highlight)))
                             .when(focused && self.current == Some(index), |row| {
                                 row.when(self.focus.is_focused(window), |row| {
                                     row.aria_active_descendant()
                                 })
-                                .border_color(rgb(0x22684f))
+                                .border_color(rgb(palette.accent))
                             })
                             .when(item.disabled, |row| {
                                 row.opacity(0.45).aria_description("Unavailable")
@@ -813,7 +814,7 @@ impl Render for ListBox {
                                     .id(("listbox-separator", index))
                                     .debug_selector(move || format!("listbox-separator-{index}"))
                                     .h(px(1.))
-                                    .bg(rgb(0xd4d4d4))
+                                    .bg(rgb(palette.border))
                             });
                         separator
                             .into_iter()

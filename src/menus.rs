@@ -18,8 +18,9 @@ use std::{
     future::Future,
     pin::Pin,
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 mod trigger;
 pub use trigger::*;
@@ -1375,6 +1376,7 @@ impl<const MODE: u8> MenuView<MODE> {
         inert: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let palette = crate::theme::Palette::get(cx);
         let id = match entry {
             PanelRow::Heading(label) => {
                 return div()
@@ -1390,7 +1392,7 @@ impl<const MODE: u8> MenuView<MODE> {
                     .when(!inert, |d| d.role(Role::Splitter))
                     .h(px(1.))
                     .my_1()
-                    .bg(rgb(0xd3dcd7))
+                    .bg(rgb(palette.border))
                     .into_any_element();
             }
             PanelRow::Item(id) => *id,
@@ -1453,7 +1455,7 @@ impl<const MODE: u8> MenuView<MODE> {
                             .child(shortcut.hint)
                     })
                     .when(active, |d| d.aria_active_descendant())
-                    .when(active || expanded, |d| d.bg(rgb(0xe1f1e9)))
+                    .when(active || expanded, |d| d.bg(rgb(palette.highlight)))
                     .when(submenu, |d| {
                         d.aria_expanded(expanded).child(if self.options.rtl {
                             "‹"
@@ -1670,6 +1672,7 @@ impl<const MODE: u8> MenuView<MODE> {
         exit: &NavigationExit,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let palette = crate::theme::Palette::get(cx);
         let vertical = self.options.orientation == Orientation::Vertical;
         let distance = exit.forward.map_or(0., |forward| {
             if forward != (!vertical && self.options.rtl) {
@@ -1681,9 +1684,9 @@ impl<const MODE: u8> MenuView<MODE> {
         let panel = div()
             .debug_selector(move || format!("navigation-exit-{root}"))
             .p_1()
-            .bg(rgb(0xffffff))
+            .bg(rgb(palette.surface))
             .border_1()
-            .border_color(rgb(0xd3dcd7))
+            .border_color(rgb(palette.border))
             .rounded_md()
             .shadow_lg()
             .w(exit.bounds.size.width)
@@ -1718,6 +1721,7 @@ impl<const MODE: u8> MenuView<MODE> {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let palette = crate::theme::Palette::get(cx);
         let bounds_id = self.panel_anchor(depth);
         let bounds = self
             .geometry
@@ -1762,9 +1766,9 @@ impl<const MODE: u8> MenuView<MODE> {
                     })
                     .occlude()
                     .p_1()
-                    .bg(rgb(0xffffff))
+                    .bg(rgb(palette.surface))
                     .border_1()
-                    .border_color(rgb(0xd3dcd7))
+                    .border_color(rgb(palette.border))
                     .rounded_md()
                     .shadow_lg()
                     .max_h(window.viewport_size().height - px(12.))
@@ -1830,6 +1834,7 @@ impl<const MODE: u8> MenuView<MODE> {
 
 impl<const MODE: u8> Render for MenuView<MODE> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let entity = cx.entity_id();
         if self.context_only && self.context_hold.is_none() {
             let view = cx.weak_entity();
@@ -1878,7 +1883,7 @@ impl<const MODE: u8> Render for MenuView<MODE> {
         } else {
             Vec::new()
         };
-        let menu_style = |d: gpui::Div| d.text_sm().text_color(rgb(0x232824));
+        let menu_style = |d: gpui::Div| d.text_sm().text_color(rgb(palette.text));
         let mut trigger = menu_style(div()).id("menus");
         if let Some(dialog) = dialog {
             // GPUI only reports active descendants of the focused container.
@@ -1980,7 +1985,7 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                             })
                             .when(
                                 expanded || (self.root == index && self.focus.is_focused(window)),
-                                |d| d.bg(rgb(0xe1f1e9)),
+                                |d| d.bg(rgb(palette.highlight)),
                             )
                             .when(section.disabled, |d| {
                                 d.opacity(0.45).aria_description("Unavailable")

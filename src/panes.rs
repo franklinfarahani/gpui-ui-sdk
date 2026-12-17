@@ -101,6 +101,7 @@ fn button<T: 'static>(
     cx: &Context<T>,
     activate: impl Fn(&mut T, &mut Context<T>) + 'static,
 ) -> Stateful<Div> {
+    let palette = crate::theme::Palette::get(cx);
     let activate = Rc::new(activate);
     let accessible = activate.clone();
     let entity = cx.weak_entity();
@@ -114,7 +115,7 @@ fn button<T: 'static>(
             .focusable()
             .tab_stop(true)
             .cursor_pointer()
-            .focus(|style| style.bg(gpui::rgb(0xdce8f6)))
+            .focus(|style| style.bg(gpui::rgb(palette.highlight)))
             .on_click(cx.listener(move |this, _, _, cx| activate(this, cx)))
             .on_a11y_action(Action::Click, move |_, _, cx| {
                 let _ = entity.update(cx, |this, cx| accessible(this, cx));

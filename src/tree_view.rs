@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Instant;
+use web_time::Instant;
 
 /// A labeled node in a native tree.
 pub type TreeItem = crate::collections::TreeNode<SharedString, SharedString>;
@@ -242,11 +242,12 @@ struct RowDrag {
 struct DragLabel(SharedString);
 
 impl Render for DragLabel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         div()
             .px_2()
             .rounded_sm()
-            .bg(rgb(0xe1f1e9))
+            .bg(rgb(palette.highlight))
             .child(self.0.clone())
     }
 }
@@ -1843,6 +1844,7 @@ impl Control for Tree {
 
 impl Render for Tree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if self.focus_out.is_none() {
             self.focus_out = Some(cx.on_focus_out(&self.focus, window, |this, _, _, cx| {
                 this.step_into = None;
@@ -2020,7 +2022,8 @@ impl Render for Tree {
                                 row.aria_toggled(accessible_check(state))
                             })
                             .when(active, |row| {
-                                row.aria_active_descendant().border_color(rgb(0x22684f))
+                                row.aria_active_descendant()
+                                    .border_color(rgb(palette.accent))
                             })
                             .flex()
                             .when(self.options.rtl, |row| row.flex_row_reverse())
@@ -2035,8 +2038,8 @@ impl Render for Tree {
                             .when(!self.options.rtl, |element| {
                                 element.pl(px(8. + row.depth as f32 * 24.))
                             })
-                            .when(selected, |row| row.bg(rgb(0xe1f1e9)))
-                            .when(moving, |row| row.bg(rgb(0xc8e6d8)))
+                            .when(selected, |row| row.bg(rgb(palette.highlight)))
+                            .when(moving, |row| row.bg(rgb(palette.selection)))
                             .when(disabled, |row| {
                                 row.opacity(0.45).aria_description("Unavailable")
                             })

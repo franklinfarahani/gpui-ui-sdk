@@ -1,3 +1,4 @@
+use crate::theme::Palette;
 use gpui::prelude::FluentBuilder;
 use std::{cell::Cell, rc::Rc};
 
@@ -297,6 +298,7 @@ impl EventEmitter<RequestedChange> for Slider {}
 
 impl Render for Slider {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::get(cx);
         if self.field_disabled && self.focus.is_focused(window) {
             window.blur(cx);
         }
@@ -317,7 +319,7 @@ impl Render for Slider {
         let focused = self.focus.is_focused(window);
         let direction = self.direction;
         let vertical = direction == TrackDirection::BottomToTop;
-        let accent = rgb(0x22684f);
+        let accent = rgb(palette.accent);
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let track_bounds = bounds.clone();
         let move_listener = cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
@@ -412,7 +414,7 @@ impl Render for Slider {
                         point(thumb_x, center.y),
                     )
                 };
-                window.paint_quad(fill(rail, rgb(0xdce4df)).corner_radii(px(2.0)));
+                window.paint_quad(fill(rail, rgb(palette.track)).corner_radii(px(2.0)));
                 window.paint_quad(fill(filled, accent).corner_radii(px(2.0)));
                 let thumb =
                     Bounds::new(thumb_center - point(px(6.), px(6.)), size(px(12.), px(12.)));
@@ -507,10 +509,14 @@ impl Render for Slider {
             .w_full()
             .flex()
             .flex_col()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x232824))
+            .bg(rgb(palette.surface))
+            .text_color(rgb(palette.text))
             .border_1()
-            .border_color(if focused { accent } else { rgb(0xffffff) })
+            .border_color(if focused {
+                accent
+            } else {
+                rgb(palette.surface)
+            })
             .rounded_md()
             .px_2()
             .child(

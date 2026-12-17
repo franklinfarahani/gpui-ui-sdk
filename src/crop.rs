@@ -930,9 +930,13 @@ fn paint_selection(
     outline(&mut shade, viewport, ImageCropperShape::Rectangle);
     outline(&mut shade, selection, options.shape);
     if let Ok(path) = shade.build() {
-        window.paint_path(path, rgba(0x00000099));
+        window.paint_path(path, rgba(crate::theme::media::MASK));
     }
-    let accent = if focus { rgb(0x70baff) } else { rgb(0xffffff) };
+    let accent = if focus {
+        rgb(crate::theme::media::FOCUS)
+    } else {
+        rgb(crate::theme::media::HANDLE)
+    };
     let mut stroke = PathBuilder::stroke(px(1.5));
     outline(&mut stroke, selection, options.shape);
     if let Ok(path) = stroke.build() {
@@ -957,7 +961,7 @@ fn paint_selection(
             grid.line_to(point(center.x + rx * extent, y));
         }
         if let Ok(path) = grid.build() {
-            window.paint_path(path, rgba(0xffffff80));
+            window.paint_path(path, rgba(crate::theme::media::GUIDE));
         }
     }
     if options.mode == ImageCropperMode::Box && !options.disabled {
@@ -975,9 +979,9 @@ fn paint_selection(
             window.paint_quad(fill(
                 bounds,
                 if active == Some(index) {
-                    rgb(0x70baff)
+                    rgb(crate::theme::media::FOCUS)
                 } else {
-                    rgb(0xffffff)
+                    rgb(crate::theme::media::HANDLE)
                 },
             ));
         }
@@ -1050,7 +1054,7 @@ impl Render for ImageCropper {
             .overflow_hidden()
             .w_full()
             .h(px(320.0))
-            .bg(rgb(0x202124))
+            .bg(rgb(crate::theme::media::CANVAS))
             .debug_selector(|| "image-cropper-viewport".to_owned())
             .track_focus(&self.focus.clone().tab_stop(enabled))
             .role(Role::Group)

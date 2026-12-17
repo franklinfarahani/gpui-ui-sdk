@@ -4,7 +4,8 @@ use gpui::{
     ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
     accesskit::Role, div, px,
 };
-use std::{collections::VecDeque, time::Instant};
+use std::collections::VecDeque;
+use web_time::Instant;
 
 /// Converts a content coordinate into a fractional index among sorted centers.
 pub fn picker_position(centers: &[f64], at: f64) -> f64 {

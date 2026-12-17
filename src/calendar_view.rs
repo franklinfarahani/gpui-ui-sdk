@@ -3,6 +3,7 @@ use crate::calendar::{
     grid_weeks, move_date,
 };
 use crate::kernel::{ChangeDetails, ChangeReason, ChangeSource, EventDetails, dispatch};
+use crate::theme::Palette;
 use crate::{Select, SelectionChanged, navigation::Item};
 use crate::{
     agent::{Control, State},
@@ -24,13 +25,6 @@ use gpui::{
 use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Rc};
 use time::{Date, Month, Weekday};
-
-const TEXT: u32 = 0x232824;
-const ACCENT: u32 = 0x22684f;
-const SOFT_ACCENT: u32 = 0xe1f1e9;
-const WHITE: u32 = 0xffffff;
-const MUTED: u32 = 0x68726c;
-const UNAVAILABLE: u32 = 0x777f79;
 
 const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
@@ -968,6 +962,7 @@ impl Calendar {
     }
 
     fn month_button(&self, previous: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::get(cx);
         let (id, label) = if previous {
             ("previous-month", self.options.previous_label.clone())
         } else {
@@ -991,9 +986,9 @@ impl Calendar {
             .border_1()
             .border_color(gpui::transparent_black())
             .text_color(rgb(if target.is_some() {
-                ACCENT
+                palette.accent
             } else {
-                UNAVAILABLE
+                palette.muted
             }))
             .child(symbol);
         let button = if let Some(target) = target {
@@ -1006,8 +1001,8 @@ impl Calendar {
             button
                 .focusable()
                 .tab_stop(true)
-                .focus(|style| style.border_color(rgb(ACCENT)))
-                .hover(|style| style.bg(rgb(SOFT_ACCENT)))
+                .focus(|style| style.border_color(rgb(palette.accent)))
+                .hover(|style| style.bg(rgb(palette.highlight)))
                 .cursor_pointer()
                 .on_click(
                     cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -1103,6 +1098,7 @@ impl Calendar {
         range: Option<(Date, Date)>,
         cx: &mut Context<Self>,
     ) -> CalendarPart {
+        let palette = Palette::get(cx);
         let state = self.day_state(date, range);
         let CalendarDayState {
             focusable,
@@ -1125,7 +1121,7 @@ impl Calendar {
             .rounded_md()
             .border_1()
             .border_color(if active {
-                rgb(ACCENT).into()
+                rgb(palette.accent).into()
             } else {
                 gpui::transparent_black()
             })
@@ -1156,15 +1152,17 @@ impl Calendar {
             day = day.aria_description(descriptions.join(", "));
         }
         if unavailable {
-            day = day.text_color(rgb(UNAVAILABLE));
+            day = day.text_color(rgb(palette.muted));
         } else if endpoint {
-            day = day.bg(rgb(ACCENT)).text_color(rgb(WHITE));
+            day = day
+                .bg(rgb(palette.accent))
+                .text_color(rgb(palette.on_accent));
         } else {
             if outside {
-                day = day.text_color(rgb(MUTED));
+                day = day.text_color(rgb(palette.muted));
             }
             if selected {
-                day = day.bg(rgb(SOFT_ACCENT));
+                day = day.bg(rgb(palette.highlight));
             }
         }
         if self.selection.anchor().is_some() && focusable {
@@ -1182,7 +1180,7 @@ impl Calendar {
         }
         if !unavailable && !read_only {
             if !endpoint {
-                day = day.hover(|style| style.bg(rgb(SOFT_ACCENT)));
+                day = day.hover(|style| style.bg(rgb(palette.highlight)));
             }
             day = day.cursor_pointer();
         }
@@ -1495,6 +1493,7 @@ impl Focusable for Calendar {
 
 impl Render for Calendar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::get(cx);
         let count = self
             .month_count()
             .min(month_index(Date::MAX) - self.first_month + 1);
@@ -1612,7 +1611,7 @@ impl Render for Calendar {
                                         || (self.options.weekday_name)(day),
                                         |names| names[offset as usize].clone().into(),
                                     ))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(palette.muted))
                                     .child(short.as_ref().map_or_else(
                                         || (self.options.weekday_label)(day),
                                         |names| names[offset as usize].clone().into(),
@@ -1643,14 +1642,14 @@ impl Render for Calendar {
             grid.aria_description("Unavailable")
         } else {
             grid.track_focus(&self.focus)
-                .focus(|style| style.border_color(rgb(ACCENT)))
+                .focus(|style| style.border_color(rgb(palette.accent)))
                 .on_key_down(cx.listener(Self::key_down))
         };
         div()
             .w(px(300. + 286. * (count - 1) as f32))
             .p(px(10.))
-            .bg(rgb(WHITE))
-            .text_color(rgb(TEXT))
+            .bg(rgb(palette.surface))
+            .text_color(rgb(palette.text))
             .text_sm()
             .child(header)
             .child(CalendarPart {

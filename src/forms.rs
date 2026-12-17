@@ -324,6 +324,7 @@ impl Field {
 
 impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let mut messages = self.custom_errors(cx);
         let quiet = std::mem::take(&mut self.quiet_next_render);
         let announce = self
@@ -372,7 +373,7 @@ impl Render for Field {
                         div()
                             .id(("error", index))
                             .when(announce, |element| element.role(Role::Alert))
-                            .text_color(rgb(0x9e2424))
+                            .text_color(rgb(palette.danger))
                             .child(message)
                     }),
             )

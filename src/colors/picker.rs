@@ -1007,6 +1007,7 @@ impl ColorPicker {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let palette = crate::theme::Palette::get(cx);
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let layout_bounds = bounds.clone();
         let color = self.color;
@@ -1072,14 +1073,14 @@ impl ColorPicker {
                 window.paint_quad(
                     fill(
                         Bounds::new(center - point(px(7.0), px(7.0)), size(px(14.0), px(14.0))),
-                        rgb(0x161616),
+                        rgb(crate::theme::media::HANDLE_OUTLINE),
                     )
                     .corner_radii(px(7.0)),
                 );
                 window.paint_quad(
                     fill(
                         Bounds::new(center - point(px(6.0), px(6.0)), size(px(12.0), px(12.0))),
-                        rgb(0xffffff),
+                        rgb(crate::theme::media::HANDLE),
                     )
                     .corner_radii(px(6.0)),
                 );
@@ -1111,9 +1112,9 @@ impl ColorPicker {
             .when(!self.is_disabled(), |element| element.track_focus(&focus))
             .border_1()
             .border_color(if focused {
-                rgb(0x2563eb)
+                rgb(palette.accent)
             } else {
-                rgb(0xb9bec7)
+                rgb(palette.border)
             })
             .on_key_down(
                 cx.listener(move |this, event, _, cx| this.surface_key(surface, event, cx)),
@@ -1221,6 +1222,7 @@ impl ColorPicker {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
+        let palette = crate::theme::Palette::get(cx);
         let focus = self.fields[index].clone();
         let focused = focus.is_focused(window);
         let mouse_focus = focus.clone();
@@ -1239,8 +1241,12 @@ impl ColorPicker {
             let end = draft.anchor.max(draft.caret);
             preview = preview
                 .child(text[..start].to_owned())
-                .child(div().bg(rgb(0xc4ddff)).child(text[start..end].to_owned()))
-                .child(div().w(px(1.0)).bg(rgb(0x2563eb)))
+                .child(
+                    div()
+                        .bg(rgb(palette.selection))
+                        .child(text[start..end].to_owned()),
+                )
+                .child(div().w(px(1.0)).bg(rgb(palette.accent)))
                 .child(text[end..].to_owned());
         } else {
             preview = preview.child(text.clone());
@@ -1257,9 +1263,9 @@ impl ColorPicker {
             .min_w(px(52.0))
             .border_1()
             .border_color(if focused {
-                rgb(0x2563eb)
+                rgb(palette.accent)
             } else {
-                rgb(0xb9bec7)
+                rgb(palette.border)
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -1333,12 +1339,15 @@ fn paint_color(color: Color) -> Hsla {
 }
 
 fn swatch_color_fill(color: Color) -> gpui::Div {
-    div().size_full().bg(rgb(0xffffff)).child(
-        div()
-            .size_full()
-            .bg(checkerboard(rgb(0xc7c7c7), 4.0))
-            .child(div().size_full().bg(paint_color(color))),
-    )
+    div()
+        .size_full()
+        .bg(rgb(crate::theme::media::HANDLE))
+        .child(
+            div()
+                .size_full()
+                .bg(checkerboard(rgb(crate::theme::media::CHECKER), 4.0))
+                .child(div().size_full().bg(paint_color(color))),
+        )
 }
 
 fn gradient(angle: f32, from: Hsla, to: Hsla) -> gpui::Background {
@@ -1371,8 +1380,11 @@ fn paint_track(
 ) {
     let alpha = channel.name == Alpha;
     if alpha {
-        window.paint_quad(fill(bounds, rgb(0xffffff)));
-        window.paint_quad(fill(bounds, checkerboard(rgb(0xc7c7c7), 4.0)));
+        window.paint_quad(fill(bounds, rgb(crate::theme::media::HANDLE)));
+        window.paint_quad(fill(
+            bounds,
+            checkerboard(rgb(crate::theme::media::CHECKER), 4.0),
+        ));
     }
     let segments = if channel.name == Hue {
         12
@@ -1561,6 +1573,7 @@ impl EventEmitter<ColorCommitted> for ColorPicker {}
 
 impl Render for ColorPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if self.is_disabled()
             && self
                 .focus
@@ -1606,11 +1619,11 @@ impl Render for ColorPicker {
             .role(Role::Image)
             .aria_label(describe_color(shown))
             .size(px(28.0))
-            .bg(rgb(0xffffff))
+            .bg(rgb(crate::theme::media::HANDLE))
             .child(
                 div()
                     .size_full()
-                    .bg(checkerboard(rgb(0xc7c7c7), 4.0))
+                    .bg(checkerboard(rgb(crate::theme::media::CHECKER), 4.0))
                     .child(div().size_full().bg(paint)),
             );
         let selected_color = |color: Option<Color>| {
@@ -1647,9 +1660,9 @@ impl Render for ColorPicker {
                 .size(px(26.0))
                 .border_2()
                 .border_color(if focus.is_focused(window) || selected {
-                    rgb(0x2563eb)
+                    rgb(palette.accent)
                 } else {
-                    rgb(0xb9bec7)
+                    rgb(palette.border)
                 })
                 .children(color.map(swatch_color_fill))
                 .on_key_down(cx.listener(move |this, event, window, cx| {
@@ -1699,8 +1712,8 @@ impl Render for ColorPicker {
             .w_full()
             .max_w(px(420.0))
             .p_2()
-            .bg(rgb(0xffffff))
-            .text_color(rgb(0x20232a))
+            .bg(rgb(palette.surface))
+            .text_color(rgb(palette.text))
             .text_sm()
             .child(area_row)
             .children(slider)
@@ -1718,7 +1731,7 @@ impl Render for ColorPicker {
                             .role(Role::Button)
                             .px_2()
                             .py_1()
-                            .bg(rgb(0xe8edf4))
+                            .bg(rgb(palette.track))
                             .child("Copy")
                             .when(!self.is_disabled(), |button| {
                                 button
@@ -1736,7 +1749,7 @@ impl Render for ColorPicker {
                             .role(Role::Button)
                             .px_2()
                             .py_1()
-                            .bg(rgb(0xe8edf4))
+                            .bg(rgb(palette.track))
                             .child("Paste")
                             .when(!self.locked(), |button| {
                                 button
@@ -1770,7 +1783,7 @@ impl Render for ColorPicker {
                         .aria_label("Pick screen color")
                         .px_2()
                         .py_1()
-                        .bg(rgb(0xe8edf4))
+                        .bg(rgb(palette.track))
                         .child(if pending {
                             "Picking…"
                         } else {

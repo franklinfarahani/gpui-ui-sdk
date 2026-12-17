@@ -1224,6 +1224,7 @@ impl Control for DatePicker {
 
 impl Render for DatePicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let trigger_bounds = self.trigger_bounds.clone();
         let open = self.is_open();
         let editable = self.editable();
@@ -1257,9 +1258,13 @@ impl Render for DatePicker {
                     .min_w(px(105.))
                     .px(px(5.))
                     .border_1()
-                    .border_color(rgb(if invalid { 0xb23030 } else { 0x89968f }))
+                    .border_color(rgb(if invalid {
+                        palette.danger
+                    } else {
+                        palette.muted
+                    }))
                     .rounded_sm()
-                    .focus(|style| style.border_color(rgb(0x22684f)));
+                    .focus(|style| style.border_color(rgb(palette.accent)));
                 if let Some(draft) = &self.drafts[index]
                     && self.inputs[index].is_focused(window)
                 {
@@ -1269,10 +1274,10 @@ impl Render for DatePicker {
                         .items_center()
                         .child(draft.text[..selection.start].to_owned())
                         .child(if selection.is_empty() {
-                            div().w(px(1.)).h(px(15.)).bg(rgb(0x22684f))
+                            div().w(px(1.)).h(px(15.)).bg(rgb(palette.accent))
                         } else {
                             div()
-                                .bg(rgb(0xe1f1e9))
+                                .bg(rgb(palette.highlight))
                                 .child(draft.text[selection.clone()].to_owned())
                         })
                         .child(draft.text[selection.end..].to_owned());
@@ -1320,7 +1325,7 @@ impl Render for DatePicker {
                     trigger
                         .track_focus(&self.trigger)
                         .tab_stop(true)
-                        .focus(|style| style.bg(rgb(0xe1f1e9)))
+                        .focus(|style| style.bg(rgb(palette.highlight)))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.trigger.focus(window, cx);
                             if this.is_open() {
@@ -1392,7 +1397,7 @@ impl Render for DatePicker {
                         button
                             .focusable()
                             .tab_stop(true)
-                            .focus(|style| style.bg(rgb(0xe1f1e9)))
+                            .focus(|style| style.bg(rgb(palette.highlight)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.publish(Some(value), DatePickerChangeReason::Preset, cx);
                                 if this.options.close_on_select {
@@ -1418,9 +1423,9 @@ impl Render for DatePicker {
                         }
                     }),
                 )
-                .bg(rgb(0xffffff))
+                .bg(rgb(palette.surface))
                 .border_1()
-                .border_color(rgb(0x89968f))
+                .border_color(rgb(palette.muted))
                 .rounded_md()
                 .child(calendar.clone())
                 .children(presets)
@@ -1431,7 +1436,7 @@ impl Render for DatePicker {
                         .role(Role::Button)
                         .focusable()
                         .tab_stop(true)
-                        .focus(|style| style.bg(rgb(0xe1f1e9)))
+                        .focus(|style| style.bg(rgb(palette.highlight)))
                         .child("Clear")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.publish(None, DatePickerChangeReason::Clear, cx);

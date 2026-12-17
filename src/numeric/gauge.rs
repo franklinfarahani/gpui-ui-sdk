@@ -85,7 +85,8 @@ impl Meter {
 }
 
 impl Render for Meter {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let (min, max) = self.range.bounds();
         let text = self.value_text();
         div()
@@ -113,12 +114,12 @@ impl Render for Meter {
                     .h(px(8.0))
                     .overflow_hidden()
                     .rounded_md()
-                    .bg(rgb(0xdce4df))
+                    .bg(rgb(palette.track))
                     .child(
                         div()
                             .h_full()
                             .w(relative(self.fraction() as f32))
-                            .bg(rgb(0x22684f)),
+                            .bg(rgb(palette.accent)),
                     ),
             )
     }
@@ -382,6 +383,7 @@ impl EventEmitter<RatingChanged> for Rating {}
 
 impl Render for Rating {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if self.is_disabled()
             && (self.root_focus.is_focused(window)
                 || self.focus.iter().any(|f| f.is_focused(window)))
@@ -418,7 +420,7 @@ impl Render for Rating {
                 .size(size)
                 .text_size(size)
                 .line_height(size)
-                .text_color(rgb(0xc4cbc6))
+                .text_color(rgb(palette.border))
                 .child("★")
                 .child(
                     div()
@@ -428,7 +430,7 @@ impl Render for Rating {
                         .h_full()
                         .w(size * fill)
                         .overflow_hidden()
-                        .text_color(rgb(0xb57818))
+                        .text_color(rgb(palette.warning))
                         .child(div().w(size).child("★")),
                 );
             if self.read_only {
@@ -485,7 +487,7 @@ impl Render for Rating {
                             cx.stop_propagation();
                         }));
                     if focus.is_focused(window) {
-                        radio = radio.border_1().border_color(rgb(0x22684f));
+                        radio = radio.border_1().border_color(rgb(palette.accent));
                     }
                     if self.preview_on_hover {
                         radio = radio.on_mouse_move(cx.listener(

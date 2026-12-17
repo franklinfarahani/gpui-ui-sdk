@@ -6,14 +6,15 @@ use crate::{
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, px, rgba,
+    Styled, Subscription, Window, div, px, rgb,
 };
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 /// A virtual row's stable identity and unmeasured size.
 #[derive(Clone, Debug)]
@@ -734,6 +735,7 @@ impl Focusable for VirtualList {
 
 impl Render for VirtualList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         use gpui::InteractiveElement;
 
         self.animate(window, cx);
@@ -755,7 +757,7 @@ impl Render for VirtualList {
                 ScrollAxis::Horizontal => row.left(start).top_0().bottom_0(),
             };
             let row = if found == Some(item.index) {
-                row.bg(rgba(0xffbf4766))
+                row.bg(rgb(palette.warning).opacity(0.4))
             } else {
                 row
             };

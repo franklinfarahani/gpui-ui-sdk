@@ -668,6 +668,7 @@ impl Focusable for OtpInput {
 
 impl Render for OtpInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let geometry = self.geometry.clone();
         let rtl = self.rtl;
         let mut slots: Vec<_> = self.slots().enumerate().collect();
@@ -745,8 +746,12 @@ impl Render for OtpInput {
                     .h(px(42.))
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if slot.active { 0x22684f } else { 0xd3dcd7 }))
-                    .when(slot.active, |div| div.bg(rgb(0xe7f2eb)))
+                    .border_color(rgb(if slot.active {
+                        palette.accent
+                    } else {
+                        palette.border
+                    }))
+                    .when(slot.active, |div| div.bg(rgb(palette.highlight)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {

@@ -10,7 +10,7 @@ use gpui::{
     accesskit::{Action, ActionData, Invalid, Node, Role},
     div, fill, point,
     prelude::*,
-    px, relative, rgba, size,
+    px, relative, rgb, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -791,6 +791,7 @@ struct EditorLayout {
 }
 
 fn shape(
+    palette: crate::theme::Palette,
     text: &str,
     width: Pixels,
     marked: Option<&Range<usize>>,
@@ -802,7 +803,7 @@ fn shape(
         len: text.len(),
         font: style.font(),
         color: if placeholder {
-            rgba(0x6b7280ff).into()
+            rgb(palette.muted).into()
         } else {
             style.color
         },
@@ -847,7 +848,12 @@ fn shape(
 }
 
 impl EditorLayout {
-    fn new(input: &Textarea, bounds: Bounds<Pixels>, window: &Window) -> Self {
+    fn new(
+        input: &Textarea,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        palette: crate::theme::Palette,
+    ) -> Self {
         let placeholder = input.value().is_empty() && !input.options.placeholder.is_empty();
         let text = if placeholder {
             input.options.placeholder.as_ref()
@@ -856,6 +862,7 @@ impl EditorLayout {
         };
         let line_height = window.line_height().max(px(1.));
         let lines = shape(
+            palette,
             text,
             (bounds.size.width - px(2.)).max(px(1.)),
             input.composition.as_ref().map(|state| &state.marked),
@@ -1050,12 +1057,14 @@ impl Element for TextSurface {
         let marked = input.composition.as_ref().map(|state| state.marked.clone());
         let text_style = window.text_style();
         let max_rows = options.max_rows.unwrap_or(usize::MAX).max(rows);
+        let palette = crate::theme::Palette::get(cx);
         let node = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.unwrap_or(match available.width {
                 AvailableSpace::Definite(width) => width,
                 _ => px(240.),
             });
             let lines = shape(
+                palette,
                 &text,
                 width - px(2.),
                 marked.as_ref(),
@@ -1087,7 +1096,7 @@ impl Element for TextSurface {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.0.read(cx);
-        let mut layout = EditorLayout::new(input, bounds, window);
+        let mut layout = EditorLayout::new(input, bounds, window, crate::theme::Palette::get(cx));
         if input.reveal_caret && !layout.placeholder {
             let top =
                 layout.caret_row(input.document.caret, input.upstream_caret) * layout.line_height;
@@ -1110,6 +1119,7 @@ impl Element for TextSurface {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let palette = crate::theme::Palette::get(cx);
         let Some(layout) = prepaint.take() else {
             return;
         };
@@ -1148,7 +1158,7 @@ impl Element for TextSurface {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             if focused && !selection.is_empty() {
                 for rect in layout.selection_rects(selection.clone(), upstream) {
-                    window.paint_quad(fill(rect, rgba(0x3578e54f)));
+                    window.paint_quad(fill(rect, rgb(palette.accent).opacity(0.3)));
                 }
             }
             let align = if layout.right_to_left {
@@ -1201,6 +1211,7 @@ fn set_accessible_state(node: &mut Node, state: TextareaState) {
 
 impl Render for Textarea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         self.window = Some(window.window_handle());
         if self.blur_subscription.is_none() {
             self.blur_subscription = Some(cx.on_blur(&self.focus, window, |input, window, cx| {
@@ -1217,11 +1228,11 @@ impl Render for Textarea {
             .px_2()
             .py_1()
             .border_color(if state.invalid {
-                rgba(0xbf2424ff)
+                rgb(palette.danger)
             } else if self.focus.is_focused(window) && !state.disabled {
-                rgba(0x3578e5ff)
+                rgb(palette.accent)
             } else {
-                rgba(0x808080a0)
+                rgb(palette.muted).opacity(0.63)
             })
             .role(Role::MultilineTextInput)
             .aria_label(self.options.label.clone())

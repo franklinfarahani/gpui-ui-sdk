@@ -304,6 +304,7 @@ impl EventEmitter<TimelineFocused> for Timeline {}
 
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if let Some(item) = self
             .items
             .iter()
@@ -345,7 +346,7 @@ impl Render for Timeline {
                     count,
                 };
                 let content = self.renderer.as_ref().map_or_else(
-                    || default_item(item, state).into_any_element(),
+                    || default_item(palette, item, state).into_any_element(),
                     |renderer| renderer(item, state, window, cx),
                 );
                 let description = item
@@ -384,17 +385,21 @@ impl Render for Timeline {
                     .on_key_down(cx.listener(move |this, event, window, cx| {
                         this.keydown(event, index, window, cx)
                     }))
-                    .focus_visible(|style| style.bg(rgb(0xe5f1fb)))
+                    .focus_visible(|style| style.bg(rgb(palette.highlight)))
                     .child(content)
             }))
     }
 }
 
-fn default_item(item: &TimelineItem, state: TimelineItemState) -> impl IntoElement {
+fn default_item(
+    palette: crate::theme::Palette,
+    item: &TimelineItem,
+    state: TimelineItemState,
+) -> impl IntoElement {
     let marker = match state.status {
-        Some(TimelineStatus::Complete) => rgb(0x237b52),
-        Some(TimelineStatus::Current) => rgb(0x245fb1),
-        _ => rgb(0x7a8490),
+        Some(TimelineStatus::Complete) => rgb(palette.success),
+        Some(TimelineStatus::Current) => rgb(palette.accent),
+        _ => rgb(palette.muted),
     };
     let last = state.index + 1 == state.count;
     let horizontal = state.orientation == TimelineOrientation::Horizontal;
@@ -414,7 +419,7 @@ fn default_item(item: &TimelineItem, state: TimelineItemState) -> impl IntoEleme
                     rail.child(
                         div()
                             .flex_1()
-                            .bg(rgb(0xb8c0c8))
+                            .bg(rgb(palette.border))
                             .when(horizontal, |line| line.h(px(1.)))
                             .when(!horizontal, |line| line.w(px(1.))),
                     )

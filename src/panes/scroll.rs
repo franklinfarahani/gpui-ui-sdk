@@ -483,6 +483,7 @@ impl ScrollArea {
     }
 
     fn scrollbar(&self, axis: PaneAxis, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let palette = crate::theme::Palette::get(cx);
         let track = self.tracks[usize::from(axis == PaneAxis::Vertical)].clone();
         let prepaint_track = track.clone();
         let start_track = track.clone();
@@ -542,7 +543,7 @@ impl ScrollArea {
                                 size(bounds.size.width - px(4.), length),
                             ),
                         };
-                        window.paint_quad(fill(thumb, rgb(0x76818c)).corner_radii(px(4.)));
+                        window.paint_quad(fill(thumb, rgb(palette.muted)).corner_radii(px(4.)));
                     }
                 }
             },
@@ -560,7 +561,7 @@ impl ScrollArea {
                     .clone()
                     .tab_stop(self.maximum(axis) >= EDGE_TOLERANCE),
             )
-            .focus(|style| style.bg(rgb(0xdce8f6)))
+            .focus(|style| style.bg(rgb(palette.highlight)))
             .role(Role::ScrollBar)
             .aria_label(format!("{} scrollbar", self.label))
             .aria_orientation(axis.orientation())

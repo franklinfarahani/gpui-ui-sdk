@@ -2589,6 +2589,7 @@ impl<K: 'static, O: 'static> Focusable for Search<K, O> {
 
 impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let viewport = window.viewport_size();
         let editable = self.editable();
         let popup_editor = self.popup_editor();
@@ -2616,7 +2617,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
                 .track_scroll(&self.scroll)
                 .p_1()
                 .border_1()
-                .border_color(rgb(0xd3dcd7))
+                .border_color(rgb(palette.border))
                 .rounded_md()
                 .children(rows.iter().enumerate().map(|(index, item)| {
                     let key = item.key.clone();
@@ -2642,7 +2643,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
                                     .role(Role::Splitter)
                                     .my_1()
                                     .h(px(1.))
-                                    .bg(rgb(0xd3dcd7)),
+                                    .bg(rgb(palette.border)),
                             )
                         })
                         .when_some(group.cloned(), |row, name| {
@@ -2651,7 +2652,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
                                     .id(("group", index))
                                     .role(Role::Heading)
                                     .px_2()
-                                    .text_color(rgb(0x55645b))
+                                    .text_color(rgb(palette.muted))
                                     .child(name),
                             )
                         })
@@ -2668,7 +2669,9 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
                                 .items_center()
                                 .gap_2()
                                 .rounded_sm()
-                                .when(active, |row| row.bg(rgb(0xe1f1e9)).aria_active_descendant())
+                                .when(active, |row| {
+                                    row.bg(rgb(palette.highlight)).aria_active_descendant()
+                                })
                                 .when(!enabled, |row| {
                                     row.opacity(0.5).aria_description("Unavailable")
                                 })
@@ -2743,7 +2746,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
                                 format!("Create {}", self.query.trim())
                             })
                             .when(self.create_highlighted || pending, |row| {
-                                row.bg(rgb(0xe1f1e9)).aria_active_descendant()
+                                row.bg(rgb(palette.highlight)).aria_active_descendant()
                             })
                             .when(pending, |row| row.aria_description("Creation in progress"))
                             .px_2()
@@ -2856,7 +2859,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
                     .aria_label(self.trigger_label.as_ref().unwrap_or(&self.label).clone())
                     .w(viewport.width)
                     .p_2()
-                    .bg(rgb(0xffffff))
+                    .bg(rgb(palette.surface))
             })
             .when_some(popup_input, |popup, editor| {
                 if sheet {
@@ -2901,7 +2904,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
                                         .id("sheet-backdrop")
                                         .absolute()
                                         .inset_0()
-                                        .bg(rgba(0x00000045))
+                                        .bg(rgba(crate::theme::SCRIM))
                                         .occlude()
                                         .on_mouse_down(
                                             MouseButton::Left,
@@ -2927,7 +2930,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
             .flex_col()
             .gap_1()
             .text_sm()
-            .text_color(rgb(0x232824))
+            .text_color(rgb(palette.text))
             .capture_key_down(cx.listener(Self::key_down))
             .when(!sheet, |view| {
                 view.on_mouse_down_out(
@@ -2966,7 +2969,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
                                                         .role(Role::Button)
                                                         .rounded_md()
                                                         .px_1()
-                                                        .bg(rgb(0xe1f1e9))
+                                                        .bg(rgb(palette.highlight))
                                                         .aria_label(format!("Remove {label}"))
                                                         .when(editable, |chip| {
                                                             chip.cursor_pointer().on_click(
@@ -3123,7 +3126,7 @@ mod tests {
                 ["s", "se", "set", "sett", "99"]
                     .into_iter()
                     .map(|query| {
-                        let started = std::time::Instant::now();
+                        let started = web_time::Instant::now();
                         let rows = command.visible_for(query);
                         let elapsed = started.elapsed();
                         assert!(!rows.is_empty());

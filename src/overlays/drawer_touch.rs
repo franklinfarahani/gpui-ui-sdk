@@ -7,7 +7,7 @@ use gpui::{
     App, Context, HitboxBehavior, IntoElement, Pixels, Point, Styled, TouchDragEvent, TouchPhase,
     Window, canvas, px,
 };
-use std::time::Instant;
+use web_time::Instant;
 
 pub(super) struct DrawerTouch {
     sheet: SheetMachine,

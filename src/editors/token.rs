@@ -8,9 +8,10 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use unicode_segmentation::UnicodeSegmentation;
+use web_time::Instant;
 
 const TOKEN_CHAR: char = '\u{fffc}';
 
@@ -1419,6 +1420,7 @@ impl Focusable for TokenInput {
 
 impl Render for TokenInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let value = self.value();
         let selection = self.selection();
         let focused = !self.disabled && self.focus.is_focused(window);
@@ -1443,13 +1445,13 @@ impl Render for TokenInput {
                             .items_center()
                             .h(px(28.))
                             .flex_none()
-                            .when(selected && focused, |div| div.bg(rgb(0xd7e9ff)))
+                            .when(selected && focused, |div| div.bg(rgb(palette.highlight)))
                             .when(composing, |div| {
-                                div.border_b_1().border_color(rgb(0x22684f))
+                                div.border_b_1().border_color(rgb(palette.accent))
                             })
                             .when(
                                 focused && selection.is_empty() && offset == self.head,
-                                |div| div.child(caret()),
+                                |div| div.child(caret(palette)),
                             )
                             .when(newline, |div| div.min_w(px(6.)).flex_grow(1.))
                             .child(
@@ -1497,9 +1499,9 @@ impl Render for TokenInput {
                         .px_1()
                         .rounded_sm()
                         .bg(rgb(if selected && focused {
-                            0xb5d5fb
+                            palette.selection
                         } else {
-                            0xe7f2eb
+                            palette.highlight
                         }))
                         .child(content)
                         .when(editable, |chip| {
@@ -1549,7 +1551,7 @@ impl Render for TokenInput {
                             .flex_none()
                             .when(
                                 focused && selection.is_empty() && offset == self.head,
-                                |div| div.child(caret()),
+                                |div| div.child(caret(palette)),
                             )
                             .child(chip)
                             .into_any_element(),
@@ -1567,7 +1569,7 @@ impl Render for TokenInput {
                 .h(px(28.))
                 .when(
                     focused && selection.is_empty() && self.head == offset,
-                    |div| div.child(caret()),
+                    |div| div.child(caret(palette)),
                 )
                 .into_any_element(),
         );
@@ -1594,7 +1596,11 @@ impl Render for TokenInput {
             .p_1()
             .border_1()
             .rounded_md()
-            .border_color(rgb(if focused { 0x22684f } else { 0xd3dcd7 }))
+            .border_color(rgb(if focused {
+                palette.accent
+            } else {
+                palette.border
+            }))
             .cursor_text()
             .when(!self.disabled, |div| div.track_focus(&focus).tab_stop(true))
             .role(Role::MultilineTextInput)
@@ -1651,7 +1657,7 @@ impl Render for TokenInput {
                         .absolute()
                         .top(px(8.))
                         .left(px(6.))
-                        .text_color(rgb(0x67736a))
+                        .text_color(rgb(palette.muted))
                         .child(self.placeholder.clone()),
                 )
             })
@@ -1672,14 +1678,14 @@ impl Render for TokenInput {
     }
 }
 
-fn caret() -> impl IntoElement {
+fn caret(palette: crate::theme::Palette) -> impl IntoElement {
     div()
         .absolute()
         .top(px(4.))
         .left(px(0.))
         .h(px(20.))
         .w(px(1.))
-        .bg(rgb(0x22684f))
+        .bg(rgb(palette.accent))
 }
 
 fn remove_pending_token(model: &mut Model, id: &str) {

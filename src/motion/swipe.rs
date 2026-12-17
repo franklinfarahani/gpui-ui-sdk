@@ -7,7 +7,8 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, TouchPhase, Window, accesskit,
     div, px,
 };
-use std::{rc::Rc, time::Instant};
+use std::rc::Rc;
+use web_time::Instant;
 
 const SLOP: f64 = 8.0;
 const FLICK: f64 = 0.3;

@@ -128,6 +128,7 @@ pub struct CropImageOptions {
     /// MIME type. Unsupported types fall back to PNG.
     pub mime_type: Option<String>,
     /// JPEG or WebP quality from zero to one. WebP is lossless when omitted.
+    /// The WebAssembly target supports only lossless WebP.
     pub quality: Option<f32>,
     /// Output width. With height alone, preserves the crop ratio.
     pub width: Option<u32>,
@@ -285,15 +286,19 @@ pub fn crop_image(
             .encode_image(&rgb)?;
         ("image/jpeg", "jpg")
     } else if options.mime_type.as_deref() == Some("image/webp") {
-        if let Some(quality) = options.quality.filter(|q| q.is_finite()) {
-            let encoder = webp::Encoder::from_rgba(output.as_raw(), width, height);
-            let encoded = encoder
-                .encode_simple(false, quality.clamp(0., 1.) * 100.)
-                .map_err(|_| invalid("WebP encoding failed"))?;
-            bytes.extend_from_slice(&encoded);
-        } else {
-            DynamicImage::ImageRgba8(output)
-                .write_to(&mut Cursor::new(&mut bytes), ImageFormat::WebP)?;
+        match options.quality.filter(|q| q.is_finite()) {
+            #[cfg(target_family = "wasm")]
+            Some(_) => return Err(invalid("Lossy WebP encoding is unavailable on WebAssembly")),
+            #[cfg(not(target_family = "wasm"))]
+            Some(quality) => {
+                let encoder = webp::Encoder::from_rgba(output.as_raw(), width, height);
+                let encoded = encoder
+                    .encode_simple(false, quality.clamp(0., 1.) * 100.)
+                    .map_err(|_| invalid("WebP encoding failed"))?;
+                bytes.extend_from_slice(&encoded);
+            }
+            None => DynamicImage::ImageRgba8(output)
+                .write_to(&mut Cursor::new(&mut bytes), ImageFormat::WebP)?,
         }
         ("image/webp", "webp")
     } else {

@@ -1,5 +1,6 @@
 use gpui::prelude::FluentBuilder;
-use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use web_time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
@@ -313,6 +314,7 @@ impl<T: 'static> EventEmitter<SpanAnnounced> for SpanEditor<T> {}
 
 impl<T: Clone + 'static> Render for SpanEditor<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let vertical = self.editor.options().axis == SpanAxis::Vertical;
         let rtl = self.editor.options().rtl;
         let shortcuts = if vertical {
@@ -487,7 +489,7 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
                     } else {
                         self.track_size
                     })
-                    .bg(rgb(0xeef1f4))
+                    .bg(rgb(palette.track))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
@@ -585,12 +587,16 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
                             .h(relative(
                                 if vertical { style.size } else { style.breadth } as f32
                             ))
-                            .bg(rgb(if active { 0x88c5ef } else { 0xc4e3fa }))
+                            .bg(rgb(if active {
+                                palette.selection
+                            } else {
+                                palette.highlight
+                            }))
                             .border_1()
-                            .border_color(rgb(0x38729a))
+                            .border_color(rgb(palette.accent))
                             .rounded_md()
                             .overflow_hidden()
-                            .focus_visible(|style| style.bg(rgb(0xa0d1f3)))
+                            .focus_visible(|style| style.bg(rgb(palette.selection)))
                             .cursor_move()
                             .on_mouse_down(
                                 MouseButton::Left,

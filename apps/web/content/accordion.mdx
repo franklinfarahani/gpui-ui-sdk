@@ -1,0 +1,20 @@
+---
+title: Accordion
+description: Open one meeting detail at a time, or collapse them all.
+---
+
+import Preview from "../src/components/Preview";
+
+## Try it
+
+Host starts open and shows Grace Hopper. Press <kbd>↓</kbd> and <kbd>Enter</kbd> to open Location. Host closes and Location shows Remote.
+
+<Preview example="accordion" />
+
+Press <kbd>Enter</kbd> again to close Location. The Recording button takes focus but stays disabled. Use <kbd>F6</kbd> to leave the live example.
+
+## Configure the panels
+
+Use `AccordionMode::Single { collapsible: true }` to allow all panels to close. Give each `AccordionItem` a stable key and use `set_open_items` to choose the initial panel.
+
+[View the Rust control](https://github.com/franklinfarahani/gpui-ui-sdk/blob/601c66df8975c76cd461500cf1dc9439b40ee0bf/src/basic.rs#L1843-L1960)

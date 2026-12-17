@@ -938,6 +938,7 @@ impl FormControl for FileInput {
 
 impl Render for FileInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if let Some((focus, index)) = self.removed_item.take()
             && focus.is_focused(window)
         {
@@ -987,7 +988,11 @@ impl Render for FileInput {
                     }))
                     .drag_over(move |style, paths: &ExternalPaths, _, _| {
                         let rejected = drag_rejected(paths.paths(), capacity, directory, &accept);
-                        style.bg(rgb(if rejected { 0xf9e2e2 } else { 0xe5ece8 }))
+                        style.bg(rgb(if rejected {
+                            palette.danger_surface
+                        } else {
+                            palette.track
+                        }))
                     })
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                         this.load_paths(paths.paths().to_vec(), FileChangeReason::Drop, cx);
@@ -1001,8 +1006,8 @@ impl Render for FileInput {
                     .border_1()
                     .rounded_md()
                     .p(px(8.))
-                    .border_color(rgb(0x999999))
-                    .focus_visible(|style| style.border_color(rgb(0x22684f)))
+                    .border_color(rgb(palette.muted))
+                    .focus_visible(|style| style.border_color(rgb(palette.accent)))
                     .when(self.options.required, |element| {
                         element.aria_description("Required")
                     })
@@ -1043,7 +1048,7 @@ impl Render for FileInput {
                                 .cursor_pointer()
                                 .border_1()
                                 .border_color(gpui::transparent_black())
-                                .focus_visible(|style| style.border_color(rgb(0x22684f)))
+                                .focus_visible(|style| style.border_color(rgb(palette.accent)))
                                 .on_key_down(cx.listener({
                                     let path = path.clone();
                                     move |this, event: &gpui::KeyDownEvent, window, cx| {

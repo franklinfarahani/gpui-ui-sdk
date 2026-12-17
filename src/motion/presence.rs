@@ -3,11 +3,8 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Pixels, Size, StatefulInteractiveElement,
     Styled, Task, Window, accesskit, div, px,
 };
-use std::{
-    cell::Cell,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::Cell, rc::Rc, time::Duration};
+use web_time::Instant;
 
 /// Easing and duration for the full span of a presence transition.
 #[derive(Clone, Copy)]

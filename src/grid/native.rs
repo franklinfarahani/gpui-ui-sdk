@@ -700,6 +700,7 @@ const CELL_MIN_WIDTH: f32 = 80.;
 
 impl Render for CellRangeGrid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if self.focus_watch.is_none() {
             let entity = cx.weak_entity();
             let focus_out = window.on_focus_out(&self.root_focus, cx, move |_, window, cx| {
@@ -804,10 +805,12 @@ impl Render for CellRangeGrid {
                                     .flex_none()
                                     .min_w(px(CELL_MIN_WIDTH))
                                     .p_1()
-                                    .focus(|style| style.bg(rgb(0xcde4ff)))
+                                    .focus(|style| style.bg(rgb(palette.selection)))
                                     .child(item.label.clone());
                                 if attrs.selected {
-                                    element = element.bg(rgb(0xe1eeff)).border_color(rgb(0x2563eb));
+                                    element = element
+                                        .bg(rgb(palette.highlight))
+                                        .border_color(rgb(palette.accent));
                                     for edge in &attrs.edges {
                                         element = match edge {
                                             CellRangeEdge::Top => element.border_t_1(),

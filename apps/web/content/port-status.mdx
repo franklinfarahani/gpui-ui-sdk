@@ -1,0 +1,22 @@
+---
+title: Port status
+description: This independent developer preview maps UI SDK controls to native Rust APIs. Each guide describes the specific interactions covered by tests.
+---
+
+## Reference revisions
+
+Compare [UI SDK at 21c25165](https://github.com/vercel-labs/ui/tree/21c25165af8272747d029c06a98a1269ea0db729) with [UI SDK for GPUI at 601c66d](https://github.com/franklinfarahani/gpui-ui-sdk/tree/601c66df8975c76cd461500cf1dc9439b40ee0bf).
+
+The [inventory](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/PORT.md) identifies Rust entry points. A link in the [test ledger](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/tests/behavior.tsv) may cover only one assertion in a longer scenario.
+
+## Platform checks
+
+The native gallery ran on Linux under WSL2. Touch, camera capture, native input methods and screen-reader announcements still need device checks. See the [known differences](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/PORT.md#known-differences).
+
+## Credits
+
+Vercel and UI SDK contributors designed the original behaviors. Zed Industries and its contributors build GPUI. The port’s maintainer used AI coding agents to write and review most of the code and tests.
+
+The browser examples ship with the port’s [license](/wasm/LICENSE.txt) and [attribution notices](/wasm/NOTICE.txt).
+
+[Apache License 2.0](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/LICENSE) · [Attribution and notices](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/NOTICE)

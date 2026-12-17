@@ -9,8 +9,9 @@ use gpui::{
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 mod agent;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "feedback")))]
@@ -933,6 +934,7 @@ where
 
 impl<K: 'static, P: Clone + 'static> Render for HoverOverlay<K, P> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let bounds = self.bounds.clone();
         let open = self.open;
         let id = cx.entity_id();
@@ -1070,8 +1072,16 @@ impl<K: 'static, P: Clone + 'static> Render for HoverOverlay<K, P> {
                                 .occlude()
                                 .rounded_md()
                                 .p_2()
-                                .bg(rgb(if tooltip { 0x222222 } else { 0xffffff }))
-                                .text_color(rgb(if tooltip { 0xffffff } else { 0x222222 }))
+                                .bg(rgb(if tooltip {
+                                    palette.text
+                                } else {
+                                    palette.surface
+                                }))
+                                .text_color(rgb(if tooltip {
+                                    palette.surface
+                                } else {
+                                    palette.text
+                                }))
                                 .shadow_md()
                                 .child((self.content)(self.payload.as_ref(), window, cx)),
                         ),
@@ -1187,6 +1197,7 @@ impl Progress {
 
 impl Render for Progress {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let state = self.state();
         let value_label = state.value.map(|_| (self.formatter)(state));
         let (offset, width) = if let Some(percent) = state.percent {
@@ -1219,7 +1230,7 @@ impl Render for Progress {
                     .child(self.label.clone())
                     .children(value_label),
             )
-            .child(progress_track(offset, width))
+            .child(progress_track(palette, offset, width))
     }
 }
 
@@ -1227,14 +1238,14 @@ fn finite(value: f64, fallback: f64) -> f64 {
     if value.is_finite() { value } else { fallback }
 }
 
-fn progress_track(offset: f32, width: f32) -> impl IntoElement {
+fn progress_track(palette: crate::theme::Palette, offset: f32, width: f32) -> impl IntoElement {
     div()
         .relative()
         .w_full()
         .h(px(4.))
         .rounded_md()
         .overflow_hidden()
-        .bg(rgb(0xe4e4e7))
+        .bg(rgb(palette.track))
         .child(
             div()
                 .id("progress-indicator")
@@ -1243,7 +1254,7 @@ fn progress_track(offset: f32, width: f32) -> impl IntoElement {
                 .left(gpui::relative(offset))
                 .w(gpui::relative(width))
                 .h_full()
-                .bg(rgb(0x2563eb)),
+                .bg(rgb(palette.accent)),
         )
 }
 
@@ -1525,7 +1536,7 @@ struct ToastItem {
     toast: Toast,
     remaining: Option<Duration>,
     lifetime: Option<Duration>,
-    countdown: Option<(std::time::Instant, Task<()>)>,
+    countdown: Option<(web_time::Instant, Task<()>)>,
     action: Option<Task<()>>,
     close_action: Option<ToastAction>,
     resolution: Option<Rc<()>>,
@@ -2333,6 +2344,7 @@ fn toast_touch_target(
 
 impl Render for Toaster {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         let now = cx.background_executor().now();
         let listener = cx.weak_entity();
         let expanded = self.expanded();
@@ -2401,8 +2413,8 @@ impl Render for Toaster {
                                 .right(inset)
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(0xe1e1e1))
-                                .bg(rgb(0xffffff))
+                                .border_color(rgb(palette.border))
+                                .bg(rgb(palette.surface))
                                 .shadow_md()
                         }))
                         .children(
@@ -2514,8 +2526,8 @@ impl Render for Toaster {
                                         .gap_1()
                                         .when(!collapsed, |d| d.p_3())
                                         .rounded_md()
-                                        .bg(rgb(0xffffff))
-                                        .text_color(rgb(0x222222))
+                                        .bg(rgb(palette.surface))
+                                        .text_color(rgb(palette.text))
                                         .shadow_md()
                                         .when(interactive, |d| {
                                             d.track_focus(&item.focus)
@@ -2556,7 +2568,7 @@ impl Render for Toaster {
                                         .child(item.toast.title.clone())
                                         .children(item.toast.description.clone())
                                         .when_some(progress.filter(|_| !collapsed), |d, progress| {
-                                            d.child(progress_track(0., progress))
+                                            d.child(progress_track(palette, 0., progress))
                                         })
                                         .when(pending, |d| {
                                             d.child(

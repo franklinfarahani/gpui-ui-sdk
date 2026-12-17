@@ -6,10 +6,8 @@ use gpui::{
     StatefulInteractiveElement, Subscription, Task, TouchDragEvent, TouchPhase, Window, accesskit,
     div,
 };
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{rc::Rc, time::Duration};
+use web_time::Instant;
 
 /// Native input that initiates a press.
 #[derive(Clone, Debug)]

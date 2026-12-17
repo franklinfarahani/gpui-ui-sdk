@@ -1340,6 +1340,7 @@ fn parse_clock(text: &str) -> Option<Time> {
 
 impl<const DATE: bool> Render for SegmentedInput<DATE> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         div()
             .id("segmented-date-time")
             .role(Role::Group)
@@ -1427,7 +1428,7 @@ impl<const DATE: bool> Render for SegmentedInput<DATE> {
                     segment = segment
                         .track_focus(&focus)
                         .tab_stop(true)
-                        .focus(|style| style.bg(rgb(0xe1f1e9)))
+                        .focus(|style| style.bg(rgb(palette.highlight)))
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             focus.focus(window, cx)
                         })

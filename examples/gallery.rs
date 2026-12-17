@@ -1,6 +1,6 @@
 use gpui::{
-    App, Bounds, Context, Entity, Focusable, FontWeight, KeyDownEvent, QuitMode, Role, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, Window, div, prelude::*, px,
+    rgb,
 };
 use gpui_ui_sdk::{
     Calendar, ChoiceGroup, ChoiceStyle, Select, Slider,
@@ -8,11 +8,11 @@ use gpui_ui_sdk::{
     calendar::{DateBounds, Selection},
     controls::{CheckState, Disclosure, Number},
     navigation::Item,
+    theme::Palette,
     time::{Date, Month},
-    widgets,
 };
 
-struct Gallery {
+pub(crate) struct Gallery {
     agent: Entity<Agent>,
     assignee: Entity<Select>,
     location: Entity<ChoiceGroup>,
@@ -23,8 +23,19 @@ struct Gallery {
     agenda: CheckState,
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn install_palette(window: &Window, cx: &mut App) {
+    cx.set_global(Palette::for_appearance(window.appearance()));
+    window
+        .observe_window_appearance(|window, cx| {
+            cx.set_global(Palette::for_appearance(window.appearance()));
+            cx.refresh_windows();
+        })
+        .detach();
+}
+
 impl Gallery {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let assignee = cx.new(|cx| {
             let mut items = [
                 "Ada Lovelace",
@@ -100,7 +111,8 @@ impl Gallery {
 }
 
 impl Render for Gallery {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::get(cx);
         let host = self
             .assignee
             .read(cx)
@@ -114,6 +126,9 @@ impl Render for Gallery {
             ["Remote", "In person", "Hybrid"][self.location.read(cx).selected().unwrap()];
         let minutes = self.duration.read(cx).value();
         let summary = format!("{date}   ·   {minutes} min   ·   {location}   ·   {host}");
+
+        #[cfg(target_family = "wasm")]
+        window.set_window_title(&summary);
 
         let (history, cursor) = self.agent.read(cx).history();
         let can_undo = history[..cursor]
@@ -134,11 +149,11 @@ impl Render for Gallery {
                     .px_3()
                     .py_2()
                     .rounded_md()
-                    .bg(rgb(0x22684f))
-                    .text_color(rgb(0xffffff))
+                    .bg(rgb(palette.accent))
+                    .text_color(rgb(palette.on_accent))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x184d39)))
-                    .focus(|s| s.bg(rgb(0x103d2e)))
+                    .hover(|s| s.bg(rgb(palette.accent_hover)))
+                    .focus(|s| s.bg(rgb(palette.accent_focus)))
                     .child("Apply team review preset")
                     .on_click(cx.listener(|this, _, _, cx| this.apply_preset(cx))),
             )
@@ -155,9 +170,9 @@ impl Render for Gallery {
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .text_color(rgb(0x184d39))
-                        .hover(|s| s.bg(rgb(0xe1f1e9)))
-                        .focus(|s| s.bg(rgb(0xdce4df)))
+                        .text_color(rgb(palette.on_highlight))
+                        .hover(|s| s.bg(rgb(palette.highlight)))
+                        .focus(|s| s.bg(rgb(palette.track)))
                         .child("Undo preset")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.agent
@@ -170,14 +185,15 @@ impl Render for Gallery {
             .flex()
             .flex_col()
             .gap_3()
-            .w(px(306.))
+            .w_full()
+            .max_w(px(306.))
             .flex_none()
-            .child(caption("Host"))
+            .child(caption(palette, "Host"))
             .child(self.assignee.clone())
-            .child(caption("Meeting format"))
+            .child(caption(palette, "Meeting format"))
             .child(self.location.clone())
             .child(self.duration.clone())
-            .child(widgets::switch(
+            .child(palette.switch(
                 "reminder",
                 "Send reminder",
                 self.reminders,
@@ -186,7 +202,7 @@ impl Render for Gallery {
                     cx.notify();
                 }),
             ))
-            .child(widgets::disclosure(
+            .child(palette.disclosure(
                 "details",
                 "More options",
                 self.details.open,
@@ -196,7 +212,7 @@ impl Render for Gallery {
                 }),
             ))
             .when(self.details.open, |d| {
-                d.child(widgets::checkbox(
+                d.child(palette.checkbox(
                     "agenda",
                     "Include agenda",
                     self.agenda,
@@ -209,12 +225,17 @@ impl Render for Gallery {
 
         div()
             .id("gallery")
+            .when(cfg!(target_family = "wasm"), |d| d.font_family("Geist"))
             .size_full()
             .overflow_scroll()
-            .bg(rgb(0xf3f6f3))
-            .text_color(rgb(0x232824))
+            .bg(rgb(palette.background))
+            .text_color(rgb(palette.text))
             .text_sm()
-            .p_6()
+            .when_else(
+                window.viewport_size().width < px(740.),
+                |d| d.p_2(),
+                |d| d.p_6(),
+            )
             .on_key_down(|event: &KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
                 let m = stroke.modifiers;
@@ -245,11 +266,15 @@ impl Render for Gallery {
                     )
                     .child(
                         div()
-                            .bg(rgb(0xffffff))
+                            .bg(rgb(palette.surface))
                             .border_1()
-                            .border_color(rgb(0xdce4df))
+                            .border_color(rgb(palette.track))
                             .rounded_xl()
-                            .p_5()
+                            .when_else(
+                                window.viewport_size().width < px(740.),
+                                |d| d.p_2(),
+                                |d| d.p_5(),
+                            )
                             .flex()
                             .flex_wrap()
                             .gap_6()
@@ -260,7 +285,7 @@ impl Render for Gallery {
                                     .flex()
                                     .flex_col()
                                     .gap_2()
-                                    .child(caption("Date"))
+                                    .child(caption(palette, "Date"))
                                     .child(self.date.clone()),
                             ),
                     )
@@ -268,8 +293,8 @@ impl Render for Gallery {
                         div()
                             .rounded_lg()
                             .p_4()
-                            .bg(rgb(0xe1f1e9))
-                            .text_color(rgb(0x184d39))
+                            .bg(rgb(palette.highlight))
+                            .text_color(rgb(palette.on_highlight))
                             .child(summary),
                     )
                     .child(preset),
@@ -277,11 +302,13 @@ impl Render for Gallery {
     }
 }
 
-fn caption(label: &'static str) -> gpui::Div {
-    div().text_sm().text_color(rgb(0x516159)).child(label)
+fn caption(palette: Palette, label: &'static str) -> gpui::Div {
+    div().text_sm().text_color(rgb(palette.muted)).child(label)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn main() {
+    use gpui::{Bounds, QuitMode, WindowBounds, WindowOptions, size};
     let smoke = std::env::args().any(|arg| arg == "--smoke-test");
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -293,6 +320,7 @@ fn main() {
                     ..Default::default()
                 },
                 move |window, cx| {
+                    install_palette(window, cx);
                     window.set_window_title("UI SDK for GPUI");
                     if smoke {
                         window.on_next_frame(|window, _| {

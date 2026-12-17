@@ -6,7 +6,7 @@ use crate::manipulation::{Connect, ConnectRole, Lasso, PartBounds, Pointer, Rect
 use gpui::{
     Bounds, Context, CursorStyle, Div, FocusHandle, InteractiveElement, Keystroke, MouseButton,
     Pixels, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Role, div, point, px,
-    rgb, rgba, size,
+    rgb, size,
 };
 use std::collections::BTreeMap;
 
@@ -388,6 +388,7 @@ impl CanvasView {
         transform: Viewport,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
+        let palette = crate::theme::Palette::get(cx);
         let Some(connect) = &self.manipulation.connect else {
             return Vec::new();
         };
@@ -421,11 +422,11 @@ impl CanvasView {
                     .h(px((rect.height * transform.zoom()) as f32))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(0x174677))
+                    .border_color(rgb(palette.on_highlight))
                     .bg(rgb(match connect.role(key) {
-                        Some(ConnectRole::Source | ConnectRole::Target) => 0x267dc4,
-                        Some(ConnectRole::Candidate) => 0xc1e2fa,
-                        None => 0xffffff,
+                        Some(ConnectRole::Source | ConnectRole::Target) => palette.accent,
+                        Some(ConnectRole::Candidate) => palette.selection,
+                        None => palette.surface,
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -489,6 +490,7 @@ fn as_rect(rect: ResizeBox) -> Rect {
 }
 
 pub(super) fn paint_previews(
+    palette: crate::theme::Palette,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     lasso: Option<Rect>,
@@ -500,10 +502,10 @@ pub(super) fn paint_previews(
             bounds.origin + point(px(rect.left as f32), px(rect.top as f32)),
             size(px(rect.width() as f32), px(rect.height() as f32)),
         );
-        window.paint_quad(gpui::fill(rect, rgba(0x267dc432)));
+        window.paint_quad(gpui::fill(rect, rgb(palette.accent).opacity(0.2)));
         window.paint_quad(gpui::outline(
             rect,
-            rgb(0x267dc4),
+            rgb(palette.accent),
             gpui::BorderStyle::default(),
         ));
     }
@@ -512,7 +514,7 @@ pub(super) fn paint_previews(
         path.move_to(bounds.origin + pixels(from));
         path.line_to(bounds.origin + pixels(to));
         if let Ok(path) = path.build() {
-            window.paint_path(path, rgb(0x267dc4));
+            window.paint_path(path, rgb(palette.accent));
         }
     }
 }

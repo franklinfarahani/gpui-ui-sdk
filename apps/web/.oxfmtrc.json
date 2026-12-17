@@ -1,0 +1,12 @@
+{
+  "ignorePatterns": [
+    ".astro/**",
+    "dist/**",
+    "public/wasm/**",
+    "examples/fonts/**",
+    ".wrangler/**",
+    "test-results/**",
+    "playwright-report/**",
+    "bun.lock"
+  ]
+}

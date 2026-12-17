@@ -1,0 +1,25 @@
+---
+title: Get started
+description: Run the native meeting scheduler in a GPUI window.
+---
+
+## Run the gallery
+
+Install Rust with rustup. The repository pins the toolchain. Linux needs X11 or Wayland and a Vulkan driver. Check the [desktop prerequisites](https://github.com/franklinfarahani/gpui-ui-sdk#run-the-desktop-example) for the Ubuntu packages.
+
+```sh
+git clone https://github.com/franklinfarahani/gpui-ui-sdk.git
+cd gpui-ui-sdk
+cargo run --locked --example gallery
+```
+
+The scheduler starts with Grace Hopper, a remote meeting and a 45-minute duration. Changes stay in memory.
+
+## Explore the controls
+
+- [Select](/) covers keyboard navigation, cancellation and focus.
+- [Accordion](/accordion/) demonstrates exclusive and collapsible panels in the browser.
+- [Slider](/slider/) shows how a manual edit survives undoing an agent preset.
+- [Typeahead](/create-typeahead/) explains how the picker matches names.
+
+Read [Use it in your app](https://github.com/franklinfarahani/gpui-ui-sdk#use-it-in-your-app) for a Rust integration example.

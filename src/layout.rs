@@ -1563,6 +1563,7 @@ impl gpui::Render for CanvasView {
         _: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         use gpui::{
             CursorStyle, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
             accesskit::Role, canvas, div, point, prelude::FluentBuilder, px, rgb,
@@ -1659,6 +1660,7 @@ impl gpui::Render for CanvasView {
                     }
                 });
                 canvas_manipulation::paint_previews(
+                    palette,
                     bounds,
                     window,
                     lasso_preview,
@@ -1673,7 +1675,7 @@ impl gpui::Render for CanvasView {
                     path.move_to(to_pixels(guide.start));
                     path.line_to(to_pixels(guide.end));
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(0x267dc4));
+                        window.paint_path(path, rgb(palette.accent));
                     }
                 }
             },
@@ -1864,8 +1866,14 @@ impl gpui::Render for CanvasView {
                 .w(px(width as f32))
                 .h(px(height as f32))
                 .border_1()
-                .border_color(rgb(if selected { 0x174677 } else { 0x267dc4 }))
-                .when(selected, |item| item.bg(gpui::rgba(0x267dc424)))
+                .border_color(rgb(if selected {
+                    palette.on_highlight
+                } else {
+                    palette.accent
+                }))
+                .when(selected, |item| {
+                    item.bg(gpui::rgb(palette.accent).opacity(0.14))
+                })
                 .child(body);
             if enabled {
                 for handle in BOX_EDGE_HANDLES {
@@ -1876,7 +1884,7 @@ impl gpui::Render for CanvasView {
                             .left(px(offset.x as f32))
                             .top(px(offset.y as f32))
                             .size(px(BOX_HANDLE_SIZE as f32))
-                            .bg(rgb(0x267dc4)),
+                            .bg(rgb(palette.accent)),
                     );
                 }
             }

@@ -363,6 +363,7 @@ impl CheckboxGroup {
         label: SharedString,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let palette = crate::theme::Palette::get(cx);
         let (focus, state, disabled) = index.map_or_else(
             || {
                 (
@@ -402,7 +403,7 @@ impl CheckboxGroup {
             .p(px(3.))
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus_visible(|style| style.border_color(rgb(0x22684f)))
+            .focus_visible(|style| style.border_color(rgb(palette.accent)))
             .when(disabled, |element| {
                 element.opacity(0.5).aria_description("Unavailable")
             })

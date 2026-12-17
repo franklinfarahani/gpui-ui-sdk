@@ -1121,6 +1121,7 @@ impl EventEmitter<NumberInputUpdate> for NumberInput {}
 
 impl Render for NumberInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = crate::theme::Palette::get(cx);
         if self.is_disabled() && self.focus.is_focused(window) {
             window.blur(cx);
         }
@@ -1259,7 +1260,11 @@ impl Render for NumberInput {
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .bg(rgb(if available { 0xdce4df } else { 0xf0f2f1 }))
+                .bg(rgb(if available {
+                    palette.track
+                } else {
+                    palette.background
+                }))
                 .child(symbol);
             if available || holding {
                 PressBinding::element(
