@@ -7,6 +7,7 @@
     ".wrangler/**",
     "test-results/**",
     "playwright-report/**",
-    "bun.lock"
+    "bun.lock",
+    "src/lib/api-map.json"
   ]
 }

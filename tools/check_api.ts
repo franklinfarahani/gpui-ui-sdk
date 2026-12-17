@@ -1,0 +1,247 @@
+// Compares the crate's public API with tools/api-map.json and prints coverage
+// per layer of the upstream import graph.
+//
+//   bun tools/check_api.ts                    report, fail on a regression against tools/api-baseline.json
+//   bun tools/check_api.ts --write-baseline   write the baseline from the current tree
+//   bun tools/check_api.ts --strict           fail on anything missing or unaccounted for
+//   bun tools/check_api.ts --list missing [--layer N] [--module NAME]
+//   bun tools/check_api.ts --list extra
+//   bun tools/check_api.ts --no-build         reuse target/doc/<crate>.json
+//   bun tools/check_api.ts --rustdoc FILE     read another rustdoc JSON, such as a fixture
+import { readFileSync, writeFileSync } from "node:fs"
+import { resolve } from "node:path"
+import type { Overrides, Row } from "./api-map/map"
+import { buildRustdoc, publicItems, readRustdoc, rustdocPath, type RustItem } from "./api-map/rust"
+
+const repo = resolve(import.meta.dir, "..")
+const args = Bun.argv.slice(2)
+const flag = (name: string) => args.includes(`--${name}`)
+const option = (name: string) => {
+  const at = args.indexOf(`--${name}`)
+  return at >= 0 ? args[at + 1] : undefined
+}
+
+const map = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8")) as { rows: Row[]; layers: { layer: number; modules: string[] }[] }
+const overrides = JSON.parse(readFileSync(resolve(import.meta.dir, "api-overrides.json"), "utf8")) as Overrides
+const baselinePath = resolve(import.meta.dir, "api-baseline.json")
+
+const json = readRustdoc(option("rustdoc") ?? (flag("no-build") ? rustdocPath(repo) : buildRustdoc(repo)))
+const rust = publicItems(json)
+
+const isMember = (item: RustItem) => item.owner !== undefined
+const tops = rust.filter((item) => !isMember(item))
+const topsByName = new Map<string, RustItem[]>()
+for (const item of tops) {
+  if (!topsByName.has(item.name)) topsByName.set(item.name, [])
+  topsByName.get(item.name)!.push(item)
+}
+const membersByOwner = new Map<number, RustItem[]>()
+for (const item of rust) {
+  if (item.ownerId === undefined) continue
+  if (!membersByOwner.has(item.ownerId)) membersByOwner.set(item.ownerId, [])
+  membersByOwner.get(item.ownerId)!.push(item)
+}
+const byId = new Map<number, RustItem>()
+for (const item of rust) if (!byId.has(item.id)) byId.set(item.id, item)
+
+type Status = "present" | "misplaced" | "missing" | "waived"
+type Result = { row: Row; status: Status; at?: string }
+
+const bare = (name: string) => name.replace(/^r#/, "")
+
+/** Definitions of a top-level item: inside its module first, anywhere else after. */
+function find(module: string, name: string, kinds: string[]) {
+  const candidates = (topsByName.get(bare(name)) ?? []).filter((item) => kinds.includes(item.kind))
+  if (!module) return { placed: candidates.filter((item) => !item.path.includes("::")), elsewhere: [] }
+  const placed = candidates.filter((item) => item.path.startsWith(`${module}::`))
+  return { placed, elsewhere: candidates.filter((item) => !placed.includes(item)) }
+}
+
+const accounted = new Set<number>()
+const results: Result[] = []
+const resolved = new Map<string, { placed: RustItem[]; elsewhere: RustItem[] }>()
+const lookup = (module: string, name: string, kinds: string[]) => {
+  const key = `${module}|${name}|${kinds}`
+  if (!resolved.has(key)) resolved.set(key, find(module, name, kinds))
+  return resolved.get(key)!
+}
+
+/** Where members of `owner` live: its own, and for an alias, those of what it names. */
+function memberPool(owner: RustItem) {
+  const pool: RustItem[] = [...(membersByOwner.get(owner.id) ?? [])]
+  if (owner.target) {
+    for (const member of membersByOwner.get(owner.target.id) ?? []) {
+      if (!member.spec || member.spec === owner.target.spec) pool.push(member)
+    }
+  }
+  return pool
+}
+
+const ownerKinds = ["struct", "type", "enum", "trait", "union"]
+for (const row of map.rows) {
+  if (row.waived) {
+    results.push({ row, status: "waived" })
+    continue
+  }
+  const { module, name, kinds, owners } = row.rust
+  if (!owners) {
+    const { placed, elsewhere } = lookup(module, name, kinds)
+    const found = placed[0] ?? elsewhere[0]
+    if (found) for (const item of [...placed, ...elsewhere]) accounted.add(item.id)
+    results.push({ row, status: placed.length ? "present" : elsewhere.length ? "misplaced" : "missing", at: found?.path })
+    continue
+  }
+  let status: Status = "missing"
+  let at: string | undefined
+  for (const ownerName of owners) {
+    const { placed, elsewhere } = lookup(module, ownerName, ownerKinds)
+    for (const [group, kind] of [[placed, "present"], [elsewhere, "misplaced"]] as const) {
+      for (const owner of group) {
+        const hit = memberPool(owner).find((member) => member.name === bare(name) && kinds.includes(member.kind))
+        if (!hit) continue
+        accounted.add(hit.id)
+        if (status === "missing" || (status === "misplaced" && kind === "present")) {
+          status = kind
+          at = hit.path
+        }
+      }
+    }
+  }
+  results.push({ row, status, at })
+}
+
+// An item that stands for an upstream item counts as accounted. So do the
+// owners of members that matched, since the member only exists there.
+for (const item of rust) if (item.ownerId !== undefined && accounted.has(item.id)) accounted.add(item.ownerId)
+
+// `*` matches one or more characters of one path segment.
+const additionPatterns = overrides.additions.map((rule) => ({
+  rule,
+  pattern: new RegExp(`^${rule.path.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^:]+")}(::|$)`),
+}))
+const addition = (path: string) => additionPatterns.find(({ pattern }) => pattern.test(path))?.rule
+const seenExtra = new Set<string>()
+const extras = rust.filter((item) => {
+  if (accounted.has(item.id) || addition(item.path)) return false
+  // Members of an unmapped type belong to it. Count the type once.
+  const owner = item.ownerId === undefined ? undefined : byId.get(item.ownerId)
+  if (owner && !accounted.has(owner.id) && !addition(owner.path)) return false
+  // One method name on several specs is one item.
+  if (seenExtra.has(item.path)) return false
+  seenExtra.add(item.path)
+  return true
+})
+
+const layerOf = new Map<number, Result[]>()
+for (const result of results) {
+  if (!layerOf.has(result.row.layer)) layerOf.set(result.row.layer, [])
+  layerOf.get(result.row.layer)!.push(result)
+}
+const count = (list: Result[], status: Status) => list.filter((entry) => entry.status === status).length
+const pad = (value: string | number, width: number) => String(value).padStart(width)
+
+const lines: string[] = []
+lines.push("layer  modules   present    total   misplaced  waived  coverage")
+let totalPresent = 0
+let totalRows = 0
+for (const { layer, modules } of map.layers) {
+  const list = layerOf.get(layer) ?? []
+  const present = count(list, "present")
+  const waived = count(list, "waived")
+  const total = list.length - waived
+  totalPresent += present
+  totalRows += total
+  lines.push(
+    `${pad(layer, 5)}  ${pad(modules.length, 7)}  ${pad(present, 8)}  ${pad(total, 7)}  ${pad(count(list, "misplaced"), 9)}  ${pad(waived, 6)}  ${pad(total ? ((present / total) * 100).toFixed(1) : "-", 7)}%`
+  )
+}
+lines.push(`all    ${pad(map.layers.reduce((sum, entry) => sum + entry.modules.length, 0), 7)}  ${pad(totalPresent, 8)}  ${pad(totalRows, 7)}`)
+
+const extraByModule = new Map<string, number>()
+for (const item of extras) {
+  const root = item.path.split("::")[0]
+  extraByModule.set(root, (extraByModule.get(root) ?? 0) + 1)
+}
+const extraMembers = extras.filter(isMember).length
+lines.push("")
+lines.push(`public Rust items with no upstream counterpart: ${extras.length} (${extras.length - extraMembers} items, ${extraMembers} members of mapped types)`)
+lines.push(`forced additions listed: ${overrides.additions.length}`)
+const topExtras = [...extraByModule].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 12)
+lines.push(`largest sources: ${topExtras.map(([module, n]) => `${module} ${n}`).join(", ")}`)
+
+if (flag("modules") || option("report")) {
+  const detail: string[] = ["layer  module                    present  total  misplaced"]
+  for (const { layer, modules } of map.layers) {
+    for (const module of modules) {
+      const list = (layerOf.get(layer) ?? []).filter((entry) => entry.row.module === module)
+      const waived = count(list, "waived")
+      detail.push(`${pad(layer, 5)}  ${module.padEnd(24)}  ${pad(count(list, "present"), 7)}  ${pad(list.length - waived, 5)}  ${pad(count(list, "misplaced"), 9)}`)
+    }
+  }
+  if (flag("modules")) lines.push("", ...detail)
+  if (option("report")) writeFileSync(resolve(option("report")!), [...detail, "", ...lines].join("\n") + "\n")
+}
+
+const present = results.filter((entry) => entry.status === "present").map((entry) => entry.row.id).sort()
+const extraPaths = extras.map((item) => item.path).sort()
+
+if (option("list")) {
+  const what = option("list")
+  const layer = option("layer")
+  const module = option("module")
+  if (what === "extra") {
+    for (const path of extraPaths) console.log(path)
+  } else {
+    for (const entry of results) {
+      if (entry.status !== (what === "misplaced" ? "misplaced" : "missing")) continue
+      if (layer !== undefined && entry.row.layer !== Number(layer)) continue
+      if (module && entry.row.module !== module) continue
+      const owner = entry.row.rust.owners ? `${entry.row.rust.owners.join("|")}::` : `${entry.row.rust.module}::`
+      console.log(`${entry.row.layer} ${entry.row.kind.padEnd(10)} ${owner}${entry.row.rust.name}${entry.at ? `  (at ${entry.at})` : ""}`)
+    }
+  }
+  process.exit(0)
+}
+
+console.log(lines.join("\n"))
+
+if (flag("write-baseline")) {
+  const baseline = {
+    schema: 1,
+    summary: { present: totalPresent, total: totalRows, extra: extraPaths.length },
+    present,
+    extra: extraPaths,
+  }
+  writeFileSync(baselinePath, JSON.stringify(baseline, null, 1) + "\n")
+  console.log(`\nWrote ${baselinePath}`)
+  process.exit(0)
+}
+
+let failed = false
+if (flag("strict")) {
+  const missing = results.filter((entry) => entry.status === "missing" || entry.status === "misplaced").length
+  if (missing || extras.length) {
+    console.log(`\nFAIL strict: ${missing} mapped items missing or misplaced, ${extras.length} items with no upstream counterpart`)
+    failed = true
+  }
+} else {
+  const baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as { present: string[]; extra: string[] }
+  const nowPresent = new Set(present)
+  const known = new Set(map.rows.map((row) => row.id))
+  const lost = baseline.present.filter((id) => known.has(id) && !nowPresent.has(id))
+  const knownExtra = new Set(baseline.extra)
+  const added = extraPaths.filter((path) => !knownExtra.has(path))
+  if (lost.length || added.length) {
+    failed = true
+    console.log("\nFAIL regression against tools/api-baseline.json")
+    for (const id of lost.slice(0, 40)) console.log(`  lost ${id}`)
+    if (lost.length > 40) console.log(`  ... ${lost.length - 40} more lost`)
+    for (const path of added.slice(0, 40)) console.log(`  new item with no upstream counterpart: ${path}`)
+    if (added.length > 40) console.log(`  ... ${added.length - 40} more new`)
+    console.log("Fix it, list a forced addition with its reason in tools/api-overrides.json, or rewrite the baseline with --write-baseline.")
+  } else {
+    const gained = present.length - baseline.present.length
+    console.log(`\nOK no regression against the baseline (${gained >= 0 ? "+" : ""}${gained} present)`)
+  }
+}
+process.exit(failed ? 1 : 0)

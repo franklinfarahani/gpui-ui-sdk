@@ -85,3 +85,15 @@ jobs:
           bun tools/date-lexicon.ts | diff - src/dates/lexicon.json
           bun tools/date-labels.ts | diff - src/dates/labels.json
           python3 tools/check_behavior.py "$UI" "$RUNNER_TEMP/tests.log"
+
+      - name: Install the TypeScript compiler that reads the reference API
+        run: bun install --frozen-lockfile
+        working-directory: apps/web
+
+      - name: Check the API name map and print coverage per layer
+        shell: bash
+        run: |
+          UI=.scratch/upstream
+          bun tools/api-map.ts "$UI" | diff - tools/api-map.json
+          bun tools/api-map.ts "$UI" --site | diff - apps/web/src/lib/api-map.json
+          bun tools/check_api.ts

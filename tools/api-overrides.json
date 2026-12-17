@@ -1,0 +1,91 @@
+{
+  "renames": [
+    {
+      "match": { "member": "loop" },
+      "to": "wrap",
+      "reason": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+    },
+    {
+      "match": { "member": "type" },
+      "to": "r#type",
+      "reason": "`type` is a Rust keyword, so the name keeps its spelling as a raw identifier"
+    },
+    {
+      "match": { "member": "match" },
+      "to": "r#match",
+      "reason": "`match` is a Rust keyword, so the name keeps its spelling as a raw identifier"
+    },
+    {
+      "match": { "member": "move" },
+      "to": "r#move",
+      "reason": "`move` is a Rust keyword, so the name keeps its spelling as a raw identifier"
+    },
+    {
+      "match": { "member": "box" },
+      "to": "r#box",
+      "reason": "`box` is a reserved Rust keyword, so the name keeps its spelling as a raw identifier"
+    },
+    {
+      "match": { "member": "ref" },
+      "to": "r#ref",
+      "reason": "`ref` is a Rust keyword, so the name keeps its spelling as a raw identifier"
+    },
+    {
+      "match": { "item": "ref" },
+      "to": "r#ref",
+      "reason": "`ref` is a Rust keyword, so the name keeps its spelling as a raw identifier"
+    }
+  ],
+  "waivers": [
+    {
+      "match": { "member": "itemToValue" },
+      "reason": "design.md forced adaptations: `ItemValue` on the value's type replaces it, since Rust can't read a field of an unknown type"
+    },
+    {
+      "match": { "member": "itemToLabel" },
+      "reason": "design.md forced adaptations: `ItemValue` on the value's type replaces it, since Rust can't read a field of an unknown type"
+    },
+    {
+      "match": { "member": "isItemEqualToValue" },
+      "reason": "design.md forced adaptations: `ItemValue` on the value's type replaces it, since Rust can't compare an unknown type"
+    }
+  ],
+  "additions": [
+    {
+      "path": "parts",
+      "reason": "The GPUI adapter. spec.md: core is ported once and one adapter is written for GPUI, beside React, Vue, Svelte, Solid, Web Components and Angular"
+    },
+    {
+      "path": "kernel::Scope",
+      "reason": "design.md forced adaptations: React context becomes a scope set in all three element passes"
+    },
+    {
+      "path": "*::*Part",
+      "reason": "The adapter's `PartSpec` marker for each slot: a part is `PartElement<Spec>`. design.md section 2"
+    },
+    {
+      "path": "select::ItemValue",
+      "reason": "design.md forced adaptations: itemToValue, itemToLabel and isItemEqualToValue become one trait on the value's type"
+    },
+    {
+      "path": "select::Multiple",
+      "reason": "design.md forced adaptations: `.multiple()` returns `Select<T, Multiple>`, since one Rust method has one type"
+    },
+    {
+      "path": "select::SelectMode",
+      "reason": "design.md forced adaptations: the trait `Select<T, Mode>` is generic over, for `Multiple` and single"
+    },
+    {
+      "path": "select::IntoSelected",
+      "reason": "design.md forced adaptations: lets one `value` setter take what the mode's selection type needs"
+    },
+    {
+      "path": "select::PopupGeometry",
+      "reason": "design.md forced adaptations: CSS variables become state passed to `with_state`, including `geometry`"
+    },
+    {
+      "path": "select::PopupPosition",
+      "reason": "design.md forced adaptations: CSS variables become state passed to `with_state`, including `geometry`"
+    }
+  ]
+}
