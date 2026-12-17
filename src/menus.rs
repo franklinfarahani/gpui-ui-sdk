@@ -1814,7 +1814,7 @@ impl<const MODE: u8> MenuView<MODE> {
         let placement = if let Some(position) = pointer {
             anchored().position(position)
         } else if depth == 0 && (MODE == 0 || self.options.orientation != Orientation::Vertical) {
-            crate::select::below_trigger(bounds)
+            crate::styled_select::below_trigger(bounds)
         } else if self.options.rtl {
             anchored()
                 .anchor(Anchor::TopRight)

@@ -1,0 +1,1350 @@
+use super::*;
+use crate::field::{Field, FieldLabel};
+use gpui::{
+    Context, FocusHandle, Modifiers, MouseButton, Point, Render, TestAppContext, VisualTestContext,
+    point, prelude::*, px,
+};
+use std::{cell::RefCell, time::Duration};
+
+type Build = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// A window whose content is what `build` returns, between two focus stops.
+struct Page {
+    build: Build,
+    before: FocusHandle,
+    after: FocusHandle,
+}
+
+impl Render for Page {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let stop = |name: &'static str, focus: &FocusHandle| {
+            div()
+                .id(name)
+                .debug_selector(move || name.into())
+                .size(px(10.))
+                .track_focus(&focus.clone().tab_stop(true))
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(stop("before", &self.before))
+            .child((self.build)(window, cx))
+            .child(stop("after", &self.after))
+    }
+}
+
+struct Mounted<'a> {
+    cx: &'a mut VisualTestContext,
+    select: SelectController,
+    before: FocusHandle,
+    after: FocusHandle,
+    log: Log,
+}
+
+type Log = Rc<RefCell<Vec<String>>>;
+
+fn mount_any<E: IntoElement>(
+    cx: &mut TestAppContext,
+    build: impl Fn(&Log) -> E + 'static,
+) -> (&mut VisualTestContext, FocusHandle, FocusHandle, Log) {
+    let log = Log::default();
+    let heard = log.clone();
+    let (page, cx) = cx.add_window_view(move |_, cx| Page {
+        build: Box::new(move |_, _| build(&heard).into_any_element()),
+        before: cx.focus_handle(),
+        after: cx.focus_handle(),
+    });
+    let (before, after) = page.read_with(cx, |page, _| (page.before.clone(), page.after.clone()));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (cx, before, after, log)
+}
+
+/// Mounts a select, and logs its changes as `value viewer item-press`.
+fn mount<E: IntoElement>(
+    cx: &mut TestAppContext,
+    build: impl Fn(Select) -> E + 'static,
+) -> Mounted<'_> {
+    let select = SelectController::new();
+    let controller = select.clone();
+    let (cx, before, after, log) = mount_any(cx, move |log| {
+        let (values, opens) = (log.clone(), log.clone());
+        build(
+            Select::new()
+                .placeholder("Select a role")
+                .controller(&controller)
+                .on_value_change(move |value, details, _, _| {
+                    let value = value.as_deref().unwrap_or("none");
+                    let entry = format!("value {value} {}", details.reason.as_str());
+                    values.borrow_mut().push(entry)
+                })
+                .on_open_change(move |open, details, _, _| {
+                    let entry = format!("open {open} {}", details.reason.as_str());
+                    opens.borrow_mut().push(entry)
+                }),
+        )
+    });
+    Mounted {
+        cx,
+        select,
+        before,
+        after,
+        log,
+    }
+}
+
+fn trigger() -> SelectTrigger {
+    SelectTrigger::new()
+        .w(px(120.))
+        .h(px(20.))
+        .child(SelectValue::new())
+}
+
+fn item(value: &'static str, label: &'static str) -> SelectItem {
+    SelectItem::new(value).h(px(20.)).child(label)
+}
+
+fn roles(select: Select) -> Select {
+    select.child(trigger()).child(
+        SelectContent::new()
+            .child(item("viewer", "Viewer"))
+            .child(item("commenter", "Commenter").disabled(true))
+            .child(item("editor", "Editor"))
+            .child(item("admin", "Admin")),
+    )
+}
+
+impl Mounted<'_> {
+    fn press(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.cx.run_until_parked();
+    }
+
+    fn focus_trigger(&mut self) {
+        let select = self.select.clone();
+        self.cx.update(|window, cx| select.focus(window, cx));
+        self.cx.run_until_parked();
+    }
+
+    fn at(&mut self, part: &'static str) -> Point<Pixels> {
+        let bounds = self.cx.debug_bounds(part);
+        bounds.unwrap_or_else(|| panic!("{part} shows")).center()
+    }
+
+    fn shows(&mut self, part: &'static str) -> bool {
+        self.cx.debug_bounds(part).is_some()
+    }
+
+    fn click(&mut self, part: &'static str) {
+        let at = self.at(part);
+        self.cx.simulate_click(at, Modifiers::default());
+        self.cx.run_until_parked();
+    }
+
+    fn highlighted(&self) -> Option<SharedString> {
+        self.select.0.instance().unwrap().state().highlighted
+    }
+
+    fn value(&self) -> Option<SharedString> {
+        self.select.value()
+    }
+
+    fn take_log(&self) -> Vec<String> {
+        self.log.take()
+    }
+
+    /// The accessibility properties of the focused element.
+    fn focused(&mut self) -> serde_json::Value {
+        let tree = self.tree();
+        let focus = tree["gpui_focus"].as_str().expect("something has focus");
+        tree["nodes"][focus].clone()
+    }
+
+    fn tree(&mut self) -> serde_json::Value {
+        self.cx.simulate_accessibility_activation();
+        self.cx.run_until_parked();
+        let tree = self
+            .cx
+            .update(|window, _| window.debug_a11y_tree_json().unwrap());
+        serde_json::from_str(&tree).unwrap()
+    }
+
+    fn trigger_is_focused(&mut self) -> bool {
+        self.focused()["aria"]["role"] == "ComboBox" || self.focused()["role"] == "ComboBox"
+    }
+}
+
+fn nodes<'a>(
+    tree: &'a serde_json::Value,
+    role: &'a str,
+) -> impl Iterator<Item = &'a serde_json::Value> {
+    let nodes = tree["nodes"].as_object().unwrap().values();
+    nodes.filter(move |node| node["aria"]["role"] == role || node["role"] == role)
+}
+
+// ---- Keyboard ----
+
+#[gpui::test]
+fn keys_open_the_list_on_the_selected_item_or_an_end(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| roles(select.default_value("editor")));
+    page.focus_trigger();
+    for (key, highlighted) in [
+        ("down", "editor"),
+        ("up", "editor"),
+        ("home", "viewer"),
+        ("end", "admin"),
+        ("enter", "editor"),
+        ("space", "editor"),
+    ] {
+        assert!(!page.shows("select-content"));
+        page.press(key);
+        assert!(page.select.is_open(), "{key}");
+        assert!(page.shows("select-content"), "{key}");
+        assert_eq!(page.highlighted().as_deref(), Some(highlighted), "{key}");
+        assert_eq!(page.take_log(), ["open true trigger-press"], "{key}");
+        page.press("escape");
+        assert_eq!(page.take_log(), ["open false escape-key"], "{key}");
+        assert!(page.trigger_is_focused(), "{key}");
+    }
+    assert_eq!(page.value().as_deref(), Some("editor"));
+}
+
+#[gpui::test]
+fn arrows_skip_disabled_items_and_wrap(cx: &mut TestAppContext) {
+    let mut page = mount(cx, roles);
+    page.focus_trigger();
+    page.press("down");
+    let mut seen = vec![page.highlighted().unwrap()];
+    for _ in 0..3 {
+        page.press("down");
+        seen.push(page.highlighted().unwrap());
+    }
+    assert_eq!(seen, ["viewer", "editor", "admin", "viewer"]);
+    page.press("up");
+    assert_eq!(page.highlighted().as_deref(), Some("admin"));
+    page.press("pageup");
+    assert_eq!(page.highlighted().as_deref(), Some("viewer"));
+    page.press("pagedown");
+    assert_eq!(page.highlighted().as_deref(), Some("admin"));
+}
+
+#[gpui::test]
+fn arrows_stop_at_the_ends_without_wrap(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| roles(select.wrap(false)));
+    page.focus_trigger();
+    page.press("end down");
+    page.press("down");
+    assert_eq!(page.highlighted().as_deref(), Some("admin"));
+    page.press("home up");
+    assert_eq!(page.highlighted().as_deref(), Some("viewer"));
+}
+
+#[gpui::test]
+fn enter_chooses_closes_and_returns_focus(cx: &mut TestAppContext) {
+    let mut page = mount(cx, roles);
+    page.focus_trigger();
+    page.press("down down");
+    assert_eq!(page.value(), None, "moving the highlight selects nothing");
+    page.take_log();
+    page.press("enter");
+    assert_eq!(page.value().as_deref(), Some("editor"));
+    assert_eq!(
+        page.take_log(),
+        ["value editor item-press", "open false item-press"]
+    );
+    assert!(page.trigger_is_focused());
+    assert_eq!(page.focused()["aria"]["value"], "Editor");
+    // The list closes the same way when the item was already selected.
+    page.press("enter enter");
+    assert_eq!(
+        page.take_log(),
+        ["open true trigger-press", "open false item-press"]
+    );
+}
+
+#[gpui::test]
+fn escape_closes_without_choosing_and_returns_focus(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| roles(select.default_value("viewer")));
+    page.focus_trigger();
+    page.press("down down escape");
+    assert_eq!(page.value().as_deref(), Some("viewer"));
+    assert_eq!(page.highlighted(), None);
+    assert!(page.trigger_is_focused());
+    assert!(!page.shows("select-content"));
+}
+
+#[gpui::test]
+fn tab_closes_the_list_and_moves_on_from_the_trigger(cx: &mut TestAppContext) {
+    let mut page = mount(cx, roles);
+    page.focus_trigger();
+    page.press("down tab");
+    assert_eq!(
+        page.take_log(),
+        ["open true trigger-press", "open false focus-out"]
+    );
+    let after = page.after.clone();
+    assert!(page.cx.update(|window, _| after.is_focused(window)));
+    page.focus_trigger();
+    page.press("down shift-tab");
+    let before = page.before.clone();
+    assert!(page.cx.update(|window, _| before.is_focused(window)));
+    assert_eq!(page.value(), None);
+}
+
+#[gpui::test]
+fn typing_moves_the_highlight_and_space_continues_a_search(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select.child(trigger()).child(
+            SelectContent::new()
+                .child(item("ada", "Ada"))
+                .child(item("york", "New York"))
+                .child(item("orleans", "New Orleans"))
+                .child(item("emilie", "Émilie")),
+        )
+    });
+    page.focus_trigger();
+    page.press("down n");
+    assert_eq!(page.highlighted().as_deref(), Some("york"));
+    page.press("e w space o");
+    assert_eq!(page.highlighted().as_deref(), Some("orleans"));
+    assert!(page.select.is_open(), "the space continued the search");
+    page.cx.executor().advance_clock(Duration::from_secs(2));
+    page.press("e");
+    assert_eq!(page.highlighted().as_deref(), Some("emilie"));
+    page.cx.executor().advance_clock(Duration::from_secs(2));
+    page.press("space");
+    assert_eq!(page.value().as_deref(), Some("emilie"));
+}
+
+#[gpui::test]
+fn typing_on_the_closed_trigger_selects(cx: &mut TestAppContext) {
+    let mut page = mount(cx, roles);
+    page.focus_trigger();
+    page.press("a");
+    assert_eq!(page.value().as_deref(), Some("admin"));
+    assert_eq!(page.take_log(), ["value admin list-navigation"]);
+    page.cx.executor().advance_clock(Duration::from_secs(2));
+    page.press("c");
+    assert_eq!(page.value().as_deref(), Some("admin"), "it is disabled");
+    assert!(!page.select.is_open());
+}
+
+#[gpui::test]
+fn typing_on_the_trigger_reads_data_items(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select
+            .items([
+                ListItem::new("fr", "France"),
+                ListItem::new("de", "Germany"),
+            ])
+            .child(trigger())
+            .child(SelectContent::new())
+    });
+    page.focus_trigger();
+    page.press("g");
+    assert_eq!(page.value().as_deref(), Some("de"));
+    page.press("down");
+    assert!(page.shows("select-item-fr") && page.shows("select-item-de"));
+}
+
+#[gpui::test]
+fn alt_up_chooses_and_a_held_enter_does_not(cx: &mut TestAppContext) {
+    let mut page = mount(cx, roles);
+    page.focus_trigger();
+    page.press("down down alt-up");
+    assert_eq!(page.value().as_deref(), Some("editor"));
+    assert!(!page.select.is_open());
+    page.press("down");
+    page.cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    assert!(page.select.is_open());
+}
+
+// ---- Pointer ----
+
+#[gpui::test]
+fn the_mouse_opens_on_press_and_chooses_on_click(cx: &mut TestAppContext) {
+    let mut page = mount(cx, roles);
+    let trigger = page.at("select-trigger");
+    page.cx
+        .simulate_mouse_down(trigger, MouseButton::Left, Modifiers::default());
+    page.cx.run_until_parked();
+    assert!(page.shows("select-content"), "opens before the release");
+    page.cx
+        .simulate_mouse_up(trigger, MouseButton::Left, Modifiers::default());
+    page.cx.run_until_parked();
+    assert!(page.select.is_open());
+
+    page.click("select-item-commenter");
+    assert!(page.select.is_open(), "a disabled item does nothing");
+    page.click("select-item-admin");
+    assert_eq!(page.value().as_deref(), Some("admin"));
+    assert_eq!(
+        page.take_log(),
+        [
+            "open true trigger-press",
+            "value admin item-press",
+            "open false item-press"
+        ]
+    );
+    assert!(page.trigger_is_focused());
+
+    page.click("select-trigger");
+    page.click("select-trigger");
+    assert_eq!(
+        page.take_log(),
+        ["open true trigger-press", "open false trigger-press"]
+    );
+}
+
+#[gpui::test]
+fn dragging_from_the_trigger_chooses_on_release(cx: &mut TestAppContext) {
+    let mut page = mount(cx, roles);
+    let trigger = page.at("select-trigger");
+    page.cx
+        .simulate_mouse_down(trigger, MouseButton::Left, Modifiers::default());
+    page.cx.run_until_parked();
+    let editor = page.at("select-item-editor");
+    page.cx
+        .simulate_mouse_move(editor, MouseButton::Left, Modifiers::default());
+    page.cx.run_until_parked();
+    assert_eq!(page.highlighted().as_deref(), Some("editor"));
+    page.cx
+        .simulate_mouse_up(editor, MouseButton::Left, Modifiers::default());
+    page.cx.run_until_parked();
+    assert_eq!(page.value().as_deref(), Some("editor"));
+    assert!(!page.select.is_open());
+}
+
+#[gpui::test]
+fn the_pointer_highlights_enabled_items(cx: &mut TestAppContext) {
+    let mut page = mount(cx, roles);
+    page.click("select-trigger");
+    for (part, highlighted) in [
+        ("select-item-editor", "editor"),
+        ("select-item-commenter", "editor"),
+        ("select-item-admin", "admin"),
+    ] {
+        let at = page.at(part);
+        page.cx.simulate_mouse_move(at, None, Modifiers::default());
+        page.cx.run_until_parked();
+        assert_eq!(page.highlighted().as_deref(), Some(highlighted));
+    }
+}
+
+fn beside_a_button(select: Select, log: &Log) -> impl IntoElement + use<> {
+    let log = log.clone();
+    div().child(roles(select)).child(
+        div()
+            .id("button")
+            .debug_selector(|| "button".into())
+            .mt(px(200.))
+            .size(px(20.))
+            .on_click(move |_, _, _| log.borrow_mut().push("button".into())),
+    )
+}
+
+#[gpui::test]
+fn an_outside_press_only_closes_the_list(cx: &mut TestAppContext) {
+    let presses = Log::default();
+    let heard = presses.clone();
+    let mut page = mount(cx, move |select| beside_a_button(select, &heard));
+    page.click("select-trigger");
+    page.click("button");
+    assert_eq!(
+        page.take_log(),
+        ["open true trigger-press", "open false outside-press"]
+    );
+    assert!(presses.borrow().is_empty());
+    assert!(page.trigger_is_focused());
+    page.click("button");
+    assert_eq!(presses.take(), ["button"]);
+}
+
+#[gpui::test]
+fn without_modal_an_outside_press_reaches_what_it_hits(cx: &mut TestAppContext) {
+    let presses = Log::default();
+    let heard = presses.clone();
+    let mut page = mount(cx, move |select| {
+        beside_a_button(select.modal(SelectModal::Off), &heard)
+    });
+    page.click("select-trigger");
+    page.click("button");
+    assert!(!page.select.is_open());
+    assert_eq!(presses.take(), ["button"]);
+}
+
+#[gpui::test]
+fn focus_moving_away_closes_the_list(cx: &mut TestAppContext) {
+    let mut page = mount(cx, roles);
+    page.click("select-trigger");
+    let after = page.after.clone();
+    page.cx.update(|window, cx| after.focus(window, cx));
+    page.cx.run_until_parked();
+    assert!(!page.select.is_open());
+    assert_eq!(page.take_log()[1], "open false focus-out");
+    assert!(page.cx.update(|window, _| page.after.is_focused(window)));
+}
+
+// ---- Options ----
+
+#[gpui::test]
+fn a_handler_can_cancel_and_changes_carry_their_event(cx: &mut TestAppContext) {
+    let select = SelectController::new();
+    let controller = select.clone();
+    let (cx, _, _, log) = mount_any(cx, move |log| {
+        let log = log.clone();
+        roles(
+            Select::new()
+                .controller(&controller)
+                .on_value_change(move |_, details, _, _| {
+                    let entry = format!("{} {:?}", details.reason.as_str(), details.source);
+                    log.borrow_mut().push(entry);
+                    details.cancel();
+                }),
+        )
+    });
+    cx.update(|window, cx| select.focus(window, cx));
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(select.value(), None);
+    assert!(!select.is_open(), "it closes even when the value stays");
+    cx.update(|window, cx| select.set_value(Some("admin".into()), window, cx));
+    assert_eq!(select.value(), None);
+    assert_eq!(
+        log.take(),
+        ["item-press Keyboard", "imperative Programmatic"]
+    );
+}
+
+#[gpui::test]
+fn a_controlled_value_changes_only_with_its_owner(cx: &mut TestAppContext) {
+    let owner = Rc::new(RefCell::new(Some(SharedString::from("viewer"))));
+    let read = owner.clone();
+    let mut page = mount(cx, move |select| roles(select.value(read.borrow().clone())));
+    page.focus_trigger();
+    page.press("down end enter");
+    assert_eq!(page.value().as_deref(), Some("viewer"));
+    assert!(page.take_log().contains(&"value admin item-press".into()));
+    owner.replace(Some("admin".into()));
+    page.cx.update(|window, _| window.refresh());
+    page.cx.run_until_parked();
+    assert_eq!(page.value().as_deref(), Some("admin"));
+    assert_eq!(page.focused()["aria"]["value"], "Admin");
+    owner.replace(None);
+    page.cx.update(|window, _| window.refresh());
+    page.cx.run_until_parked();
+    assert_eq!(page.value(), None);
+}
+
+#[gpui::test]
+fn a_controlled_list_opens_and_closes_with_its_owner(cx: &mut TestAppContext) {
+    let owner = Rc::new(std::cell::Cell::new(false));
+    let read = owner.clone();
+    let mut page = mount(cx, move |select| roles(select.open(read.get())));
+    page.click("select-trigger");
+    assert_eq!(page.take_log(), ["open true trigger-press"]);
+    assert!(!page.shows("select-content"));
+    owner.set(true);
+    page.cx.update(|window, _| window.refresh());
+    page.cx.run_until_parked();
+    assert!(page.shows("select-content"));
+    assert_eq!(page.highlighted().as_deref(), Some("viewer"));
+    page.press("escape");
+    assert!(page.shows("select-content"), "the owner kept it open");
+    owner.set(false);
+    page.cx.update(|window, _| window.refresh());
+    page.cx.run_until_parked();
+    assert!(!page.shows("select-content"));
+    assert!(page.trigger_is_focused());
+}
+
+#[gpui::test]
+fn a_list_can_start_open(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        roles(select.default_open(true).default_value("admin"))
+    });
+    assert!(page.shows("select-content"));
+    assert_eq!(page.highlighted().as_deref(), Some("admin"));
+    page.press("escape");
+    assert!(!page.shows("select-content"));
+}
+
+#[gpui::test]
+fn disabled_and_read_only_selects_keep_their_value(cx: &mut TestAppContext) {
+    for disabled in [true, false] {
+        let mut page = mount(cx, move |select| {
+            let select = select
+                .default_value("viewer")
+                .disabled(disabled)
+                .read_only(!disabled);
+            div().child(roles(select))
+        });
+        page.click("select-trigger");
+        assert_eq!(page.select.is_open(), !disabled, "read-only still opens");
+        if !disabled {
+            page.click("select-item-admin");
+        }
+        let select = page.select.clone();
+        page.cx.update(|window, cx| select.clear(window, cx));
+        assert_eq!(page.value().as_deref(), Some("viewer"));
+    }
+}
+
+#[gpui::test]
+fn multiple_toggles_items_and_stays_open(cx: &mut TestAppContext) {
+    let select = SelectController::<SharedString, Multiple>::new();
+    let controller = select.clone();
+    let (cx, ..) = mount_any(cx, move |_| {
+        Select::new()
+            .multiple()
+            .default_value(["viewer"])
+            .controller(&controller)
+            .child(trigger())
+            .child(
+                SelectContent::new()
+                    .child(SelectSelectAll::new().h(px(20.)).child("All"))
+                    .child(item("viewer", "Viewer"))
+                    .child(item("commenter", "Commenter").disabled(true))
+                    .child(item("editor", "Editor")),
+            )
+    });
+    cx.update(|window, cx| select.focus(window, cx));
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(select.value(), ["viewer", "editor"]);
+    cx.simulate_keystrokes("up space");
+    assert_eq!(select.value(), ["editor"]);
+    assert!(select.is_open());
+    cx.simulate_keystrokes("up enter");
+    assert_eq!(select.value(), ["editor", "viewer"]);
+    cx.simulate_keystrokes("enter");
+    assert!(select.value().is_empty());
+}
+
+#[gpui::test]
+fn clear_selects_nothing_and_focuses_the_trigger(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        let clear = SelectClear::new().absolute().top(px(5.)).right(px(5.));
+        roles(select.default_value("viewer"))
+            .w(px(120.))
+            .relative()
+            .child(clear.size(px(10.)))
+    });
+    page.click("select-clear");
+    assert_eq!(page.take_log(), ["value none clear-press"]);
+    assert!(!page.select.is_open(), "the trigger under it heard nothing");
+    assert!(!page.shows("select-clear"));
+    assert!(page.trigger_is_focused());
+}
+
+#[gpui::test]
+fn reset_returns_to_the_default_value(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| roles(select.default_value("viewer")));
+    page.focus_trigger();
+    page.press("down end enter");
+    page.take_log();
+    let select = page.select.clone();
+    page.cx.update(|window, cx| select.reset(window, cx));
+    assert_eq!(page.value().as_deref(), Some("viewer"));
+    assert_eq!(page.take_log(), ["value viewer reset"]);
+}
+
+#[gpui::test]
+async fn open_resolves_with_why_the_list_closed(cx: &mut TestAppContext) {
+    let mut page = mount(cx, roles);
+    let select = page.select.clone();
+    let closed = page.cx.update(|window, cx| select.open(window, cx));
+    page.cx.run_until_parked();
+    assert!(page.shows("select-content"));
+    page.press("escape");
+    assert_eq!(
+        closed.await,
+        (ChangeReason::EscapeKey, ChangeSource::Keyboard)
+    );
+}
+
+#[gpui::test]
+fn values_can_be_any_type(cx: &mut TestAppContext) {
+    #[derive(Clone, Debug, PartialEq)]
+    struct Person {
+        id: u32,
+        name: &'static str,
+    }
+    impl ItemValue for Person {
+        fn key(&self) -> SharedString {
+            self.id.to_string().into()
+        }
+        fn label(&self) -> Option<SharedString> {
+            Some(self.name.into())
+        }
+    }
+    let people = [
+        Person { id: 1, name: "Ada" },
+        Person {
+            id: 2,
+            name: "Grace",
+        },
+    ];
+    let select = SelectController::<Person>::new();
+    let controller = select.clone();
+    let listed = people.clone();
+    let (cx, ..) = mount_any(cx, move |_| {
+        Select::of::<Person>()
+            .default_value(listed[0].clone())
+            .controller(&controller)
+            .child(trigger())
+            .child(
+                SelectContent::new().children(
+                    listed
+                        .iter()
+                        .map(|person| SelectItem::new(person.clone()).child(person.name)),
+                ),
+            )
+    });
+    assert_eq!(select.value().as_ref(), Some(&people[0]));
+    cx.update(|window, cx| select.focus(window, cx));
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(select.value().as_ref(), Some(&people[1]));
+}
+
+// ---- Composition ----
+
+/// The app's own component, which knows nothing about the select around it.
+#[derive(IntoElement)]
+struct Mine;
+impl RenderOnce for Mine {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div().child(div().child(trigger()))
+    }
+}
+
+#[gpui::test]
+fn parts_work_in_any_order_with_other_elements_between(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select
+            .child(
+                SelectContent::new()
+                    .child(div().h(px(5.)).child("Pick one"))
+                    .child(
+                        div().child(div().child(item("editor", "Editor"))).child(
+                            SelectGroup::new()
+                                .child(item("viewer", "Viewer"))
+                                .child(SelectGroupLabel::new().child("Readers")),
+                        ),
+                    ),
+            )
+            .child(div().h(px(30.)).child("Unrelated"))
+            .child(div().child(Mine))
+    });
+    page.focus_trigger();
+    page.press("down");
+    let (trigger, content) = (
+        page.cx.debug_bounds("select-trigger").unwrap(),
+        page.cx.debug_bounds("select-content").unwrap(),
+    );
+    assert!(content.top() >= trigger.bottom(), "it opens by its trigger");
+    assert_eq!(page.highlighted().as_deref(), Some("editor"));
+    page.press("down");
+    assert_eq!(page.highlighted().as_deref(), Some("viewer"));
+    let tree = page.tree();
+    assert!(nodes(&tree, "Group").any(|group| group["aria"]["label"] == "Readers"));
+    page.press("enter");
+    assert_eq!(page.value().as_deref(), Some("viewer"));
+    assert_eq!(page.focused()["aria"]["value"], "Viewer");
+}
+
+#[gpui::test]
+fn each_select_has_its_own_parts(cx: &mut TestAppContext) {
+    let selects = [0, 1].map(|_| SelectController::new());
+    let controllers = selects.clone();
+    let (cx, ..) = mount_any(cx, move |_| {
+        div().children(controllers.iter().enumerate().map(|(index, controller)| {
+            roles(Select::new().id(("role", index)).controller(controller))
+        }))
+    });
+    cx.update(|window, cx| selects[1].focus(window, cx));
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(selects[0].value(), None);
+    assert_eq!(selects[1].value().as_deref(), Some("viewer"));
+}
+
+#[gpui::test]
+fn a_part_renders_as_the_apps_own_element(cx: &mut TestAppContext) {
+    let mut page =
+        mount(cx, |select| {
+            select
+                .child(SelectTrigger::new().child(SelectValue::new()).render(
+                    |props, state, _, _| {
+                        let name = if state.open { "mine-open" } else { "mine" };
+                        props
+                            .apply(div().size(px(200.)))
+                            .child(div().size(px(5.)).debug_selector(move || name.into()))
+                    },
+                ))
+                .child(SelectContent::new().child(item("viewer", "Viewer")))
+        });
+    page.click("mine");
+    assert!(page.shows("mine-open"));
+    page.press("enter");
+    assert_eq!(page.value().as_deref(), Some("viewer"));
+    assert!(page.shows("mine"));
+}
+
+#[gpui::test]
+fn parts_restyle_by_their_state(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select
+            .default_value("viewer")
+            .child(trigger())
+            .child(
+                SelectContent::new().children(["viewer", "editor"].map(|value| {
+                    item(value, value)
+                        .with_state(|item, state| {
+                            item.when(state.highlighted, |item| item.h(px(33.)))
+                        })
+                        .child(
+                            SelectItemIndicator::new().child(
+                                div()
+                                    .debug_selector(move || format!("check-{value}"))
+                                    .size(px(2.)),
+                            ),
+                        )
+                })),
+            )
+    });
+    page.focus_trigger();
+    page.press("down");
+    let height = |page: &mut Mounted, part| page.cx.debug_bounds(part).unwrap().size.height;
+    assert_eq!(height(&mut page, "select-item-viewer"), px(33.));
+    assert_eq!(height(&mut page, "select-item-editor"), px(20.));
+    assert!(page.shows("check-viewer") && !page.shows("check-editor"));
+    page.press("down");
+    assert_eq!(height(&mut page, "select-item-viewer"), px(20.));
+    assert_eq!(height(&mut page, "select-item-editor"), px(33.));
+}
+
+#[gpui::test]
+fn the_list_sees_its_anchors_size_and_scrolls_to_the_highlight(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select.child(trigger()).child(
+            SelectContent::new()
+                .with_state(|content, state| {
+                    content
+                        .w(state.geometry.anchor.width)
+                        .max_h(px(60.))
+                        .overflow_y_scroll()
+                })
+                .children((0..20).map(|index| {
+                    SelectItem::new(index.to_string())
+                        .flex_none()
+                        .h(px(20.))
+                        .child(index.to_string())
+                })),
+        )
+    });
+    page.focus_trigger();
+    page.press("end");
+    let content = page.cx.debug_bounds("select-content").unwrap();
+    assert_eq!(
+        (content.size.width, content.size.height),
+        (px(120.), px(60.))
+    );
+    let last = page.cx.debug_bounds("select-item-19").unwrap();
+    assert!(last.top() >= content.top() && last.bottom() <= content.bottom());
+}
+
+// ---- Names and accessibility ----
+
+#[gpui::test]
+fn a_fields_label_names_the_select_and_focuses_it(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        Field::new()
+            .child(FieldLabel::new().child("Role"))
+            .child(roles(select))
+    });
+    assert_eq!(page.take_log(), Vec::<String>::new());
+    page.click("field-label");
+    assert!(page.trigger_is_focused());
+    assert!(!page.select.is_open());
+    let trigger = page.focused();
+    assert_eq!(trigger["aria"]["label"], "Role");
+    assert_eq!(trigger["aria"]["placeholder"], "Select a role");
+    assert_eq!(trigger["aria"]["expanded"], false);
+    page.press("down down");
+    let tree = page.tree();
+    let list = nodes(&tree, "ListBox").next().expect("the list is there");
+    assert_eq!(list["aria"]["label"], "Role");
+    let options: Vec<_> = nodes(&tree, "ListBoxOption").collect();
+    assert_eq!(options.len(), 4);
+    let focused = page.focused();
+    assert_eq!(focused["aria"]["label"], "Editor");
+    assert_eq!(focused["aria"]["selected"], false);
+    assert_eq!(focused["aria"]["position_in_set"], 3);
+    assert_eq!(focused["aria"]["size_of_set"], 4);
+}
+
+#[gpui::test]
+fn a_field_disables_its_select(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        Field::new()
+            .disabled(true)
+            .child(FieldLabel::new().child("Role"))
+            .child(roles(select))
+    });
+    page.click("select-trigger");
+    assert!(!page.select.is_open());
+    let tree = page.tree();
+    let trigger = nodes(&tree, "ComboBox").next().unwrap();
+    assert_eq!(trigger["aria"]["description"], "Unavailable");
+}
+
+#[gpui::test]
+fn a_selects_own_label_names_it(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        roles(select.child(SelectLabel::new().child("Role")))
+    });
+    page.click("select-label");
+    assert!(page.trigger_is_focused());
+    assert_eq!(page.focused()["aria"]["label"], "Role");
+}
+
+#[gpui::test]
+fn the_closed_trigger_learns_labels_from_its_items(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| roles(select.default_value("editor")));
+    page.focus_trigger();
+    assert_eq!(page.focused()["aria"]["value"], "Editor");
+    assert!(!page.shows("select-item-editor"), "the items stay hidden");
+}
+
+// ---- Focus ----
+
+#[gpui::test]
+fn virtual_focus_keeps_focus_on_the_trigger(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| roles(select.virtual_focus(true)));
+    page.focus_trigger();
+    page.press("down down");
+    assert_eq!(page.highlighted().as_deref(), Some("editor"));
+    assert!(page.trigger_is_focused());
+    page.press("escape");
+    assert_eq!(page.value(), None);
+    page.press("down end enter");
+    assert_eq!(page.value().as_deref(), Some("admin"));
+    assert!(page.trigger_is_focused());
+    page.press("down tab");
+    let after = page.after.clone();
+    assert!(page.cx.update(|window, _| after.is_focused(window)));
+    assert!(!page.select.is_open());
+}
+
+#[gpui::test]
+fn initial_and_final_focus_go_where_they_are_told(cx: &mut TestAppContext) {
+    let target = cx.update(|cx| cx.focus_handle());
+    let handle = target.clone();
+    let mut page = mount(cx, move |select| {
+        div().child(div().size(px(5.)).track_focus(&handle)).child(
+            select.child(trigger()).child(
+                SelectContent::new()
+                    .initial_focus(SelectInitialFocus::None)
+                    .final_focus(SelectFinalFocus::Handle(handle.clone()))
+                    .child(item("viewer", "Viewer")),
+            ),
+        )
+    });
+    page.click("select-trigger");
+    assert!(page.select.is_open());
+    assert!(page.trigger_is_focused());
+    page.click("select-item-viewer");
+    assert!(page.cx.update(|window, _| target.is_focused(window)));
+}
+
+// ---- Long lists ----
+
+#[gpui::test]
+fn reaching_the_end_asks_for_each_page_once(cx: &mut TestAppContext) {
+    let pages = Rc::new(std::cell::Cell::new(1usize));
+    let shown = pages.clone();
+    let loads = Rc::new(std::cell::Cell::new(0));
+    let asked = loads.clone();
+    let mut page = mount(cx, move |select| {
+        let asked = asked.clone();
+        select
+            .on_load_more(move |_, _| asked.set(asked.get() + 1))
+            .child(trigger())
+            .child(
+                SelectContent::new().children(
+                    (0..shown.get() * 3)
+                        .map(|index| SelectItem::new(index.to_string()).child(index.to_string())),
+                ),
+            )
+    });
+    page.focus_trigger();
+    page.press("down end");
+    page.press("home end");
+    assert_eq!(loads.get(), 1);
+    pages.set(2);
+    page.cx.update(|window, _| window.refresh());
+    page.cx.run_until_parked();
+    page.press("end");
+    assert_eq!(loads.get(), 2);
+    assert_eq!(page.highlighted().as_deref(), Some("5"));
+}
+
+#[gpui::test]
+fn the_selected_item_can_open_over_the_trigger(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        div().pt(px(150.)).child(
+            select.default_value("2").child(trigger()).child(
+                SelectContent::new()
+                    .align_item_with_trigger(true)
+                    .children(["0", "1", "2", "3"].map(|value| item(value, value))),
+            ),
+        )
+    });
+    page.focus_trigger();
+    page.press("down");
+    assert_eq!(page.at("select-item-2").y, page.at("select-trigger").y);
+    page.press("down");
+    let moved = page.at("select-item-3").y - page.at("select-item-2").y;
+    assert_eq!(moved, px(20.), "the list stays where it opened");
+    assert_eq!(page.at("select-item-2").y, page.at("select-trigger").y);
+}
+
+#[gpui::test]
+fn scroll_arrows_show_where_the_list_can_scroll_and_scroll_it(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select.child(trigger()).child(
+            SelectContent::new()
+                .child(SelectScrollUpArrow::new().h(px(10.)).flex_none())
+                .child(
+                    SelectList::new()
+                        .max_h(px(60.))
+                        .overflow_y_scroll()
+                        .children((0..20).map(|index| {
+                            SelectItem::new(index.to_string())
+                                .w(px(50.))
+                                .h(px(20.))
+                                .flex_none()
+                        })),
+                )
+                .child(SelectScrollDownArrow::new().h(px(10.)).flex_none()),
+        )
+    });
+    page.click("select-trigger");
+    assert!(page.shows("select-scroll-down-arrow"));
+    assert!(!page.shows("select-scroll-up-arrow"));
+    let scrolled = |page: &mut Mounted| page.at("select-item-5").y - page.at("select-list").y;
+    let before = scrolled(&mut page);
+    let down = page.at("select-scroll-down-arrow");
+    page.cx
+        .simulate_mouse_move(down, None, Modifiers::default());
+    page.cx.run_until_parked();
+    assert!(scrolled(&mut page) < before);
+    page.cx
+        .simulate_mouse_move(point(px(500.), px(500.)), None, Modifiers::default());
+    page.cx.run_until_parked();
+    assert!(page.shows("select-scroll-up-arrow"));
+}
+
+#[gpui::test]
+fn the_trigger_shows_the_selected_items_icon(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select
+            .default_value("left")
+            .child(
+                SelectTrigger::new()
+                    .child(SelectValueIcon::new())
+                    .child(SelectValue::new()),
+            )
+            .child(
+                SelectContent::new().children(["left", "right"].map(|value| {
+                    SelectItem::new(value)
+                        .child(SelectItemIcon::new(move || {
+                            div()
+                                .size(px(4.))
+                                .debug_selector(move || format!("icon-{value}"))
+                        }))
+                        .child(SelectItemText::new().child(value))
+                })),
+            )
+    });
+    assert!(page.shows("icon-left") && !page.shows("icon-right"));
+    page.focus_trigger();
+    page.press("down end enter");
+    assert!(page.shows("icon-right") && !page.shows("icon-left"));
+    assert_eq!(page.focused()["aria"]["value"], "right");
+}
+
+// ---- Search ----
+
+fn searchable(select: Select) -> Select {
+    select.child(trigger()).child(
+        SelectContent::new()
+            .w(px(120.))
+            .child(
+                SelectInput::new("Search cities")
+                    .placeholder("Search")
+                    .h(px(20.)),
+            )
+            .child(SelectEmpty::new().child("No cities found."))
+            .child(SelectStatus::new().with_state(|status, state| {
+                let said = format!("count-{}", state.count);
+                status.child(div().size(px(1.)).debug_selector(move || said))
+            }))
+            .child(
+                SelectList::new()
+                    .child(
+                        SelectGroup::new()
+                            .child(item("paris", "Paris").disabled(true))
+                            .child(item("parma", "Parma")),
+                    )
+                    .child(SelectSeparator::new().h(px(1.)))
+                    .child(item("zurich", "Zürich"))
+                    .child(
+                        SelectItem::new("york")
+                            .child(SelectItemText::new().with_state(|text, state| {
+                                let matched = state.matched;
+                                text.child(
+                                    div()
+                                        .size(px(1.))
+                                        .debug_selector(move || format!("matched-{matched}")),
+                                )
+                            }))
+                            .label("New York"),
+                    ),
+            ),
+    )
+}
+
+#[gpui::test]
+fn the_search_field_narrows_the_list_and_keeps_focus(cx: &mut TestAppContext) {
+    let queries = Log::default();
+    let heard = queries.clone();
+    let mut page = mount(cx, move |select| {
+        let heard = heard.clone();
+        searchable(select.on_query_change(move |query, details, _, _| {
+            let entry = format!("{query:?} {}", details.reason.as_str());
+            heard.borrow_mut().push(entry);
+        }))
+    });
+    page.focus_trigger();
+    page.press("down");
+    assert_eq!(page.focused()["aria"]["label"], "Search cities");
+    assert_eq!(page.highlighted().as_deref(), Some("parma"));
+    assert!(page.shows("count-4") && page.shows("select-separator"));
+    page.press("z u");
+    assert_eq!(page.focused()["aria"]["label"], "Search cities");
+    assert_eq!(page.highlighted().as_deref(), Some("zurich"));
+    assert!(page.shows("count-1"));
+    for gone in ["select-item-parma", "select-separator", "select-group"] {
+        assert!(!page.shows(gone), "{gone}");
+    }
+    page.press("x");
+    assert!(page.shows("select-empty") && page.shows("count-0"));
+    assert_eq!(page.highlighted(), None);
+    page.press("enter");
+    assert!(page.select.is_open(), "there is nothing to choose");
+    page.press("backspace enter");
+    assert_eq!(page.value().as_deref(), Some("zurich"));
+    assert!(page.trigger_is_focused());
+    assert_eq!(
+        queries.take(),
+        [
+            "\"z\" input-change",
+            "\"zu\" input-change",
+            "\"zux\" input-change",
+            "\"zu\" input-change",
+            "\"\" item-press"
+        ]
+    );
+    page.press("down");
+    assert!(page.shows("count-4"), "it opens with an empty search");
+    assert_eq!(page.highlighted().as_deref(), Some("zurich"));
+}
+
+#[gpui::test]
+fn tab_leaves_the_search_field_for_the_page(cx: &mut TestAppContext) {
+    let mut page = mount(cx, searchable);
+    page.focus_trigger();
+    page.press("down tab");
+    let after = page.after.clone();
+    assert!(page.cx.update(|window, _| after.is_focused(window)));
+    page.focus_trigger();
+    page.press("down shift-tab");
+    let before = page.before.clone();
+    assert!(page.cx.update(|window, _| before.is_focused(window)));
+}
+
+#[gpui::test]
+fn a_controlled_search_follows_its_owner(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| searchable(select.query("par")));
+    page.focus_trigger();
+    page.press("down");
+    assert!(page.shows("count-2"));
+    page.press("x");
+    assert!(page.shows("count-2"));
+    assert_eq!(page.focused()["aria"]["value"], "par");
+}
+
+#[gpui::test]
+fn empty_items_show_until_someone_searches(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select
+            .items(["Chile", "China", "Japan"].map(|name| ListItem::new(name, name)))
+            .empty_items([ListEntry::Group {
+                label: "Popular".into(),
+                items: vec![ListItem::new("Japan", "Japan")],
+            }])
+            .child(trigger())
+            .child(
+                SelectContent::new()
+                    .w(px(120.))
+                    .child(SelectInput::new("Search"))
+                    .child(SelectList::new()),
+            )
+    });
+    page.focus_trigger();
+    page.press("down");
+    assert!(page.shows("select-item-Japan") && page.shows("select-group-label"));
+    assert!(!page.shows("select-item-Chile"));
+    page.press("c h");
+    assert!(page.shows("select-item-Chile") && page.shows("select-item-China"));
+    assert!(!page.shows("select-item-Japan"));
+}
+
+#[gpui::test]
+fn a_list_can_render_only_the_items_in_view(cx: &mut TestAppContext) {
+    let scroll = gpui::UniformListScrollHandle::new();
+    let heard = scroll.clone();
+    let names: Vec<SharedString> = (0..1000).map(|n| format!("Item {n}").into()).collect();
+    let mut page = mount(cx, move |select| {
+        let (scroll, heard, rows) = (scroll.clone(), heard.clone(), names.clone());
+        select
+            .items(
+                names
+                    .iter()
+                    .map(|name| ListItem::new(name.clone(), name.clone())),
+            )
+            .on_highlight(move |_, at, _, _| {
+                if let Some(index) = at.index {
+                    heard.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+                }
+            })
+            .child(trigger())
+            .child(
+                SelectContent::new().w(px(120.)).child(
+                    gpui::uniform_list("rows", rows.len(), move |range, _, _| {
+                        range
+                            .map(|index| {
+                                SelectItem::new(rows[index].clone())
+                                    .index(index)
+                                    .h(px(20.))
+                                    .child(rows[index].clone())
+                            })
+                            .collect()
+                    })
+                    .h(px(100.))
+                    .track_scroll(&scroll),
+                ),
+            )
+    });
+    page.focus_trigger();
+    page.press("down up");
+    assert_eq!(page.highlighted().as_deref(), Some("Item 999"));
+    assert!(page.shows("select-item-Item 999") && !page.shows("select-item-Item 0"));
+    let option = page.focused();
+    assert_eq!(option["aria"]["position_in_set"], 1000);
+    assert_eq!(option["aria"]["size_of_set"], 1000);
+    let at = page.at("select-content");
+    page.cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(5000.))),
+        ..Default::default()
+    });
+    page.cx.run_until_parked();
+    assert!(!page.shows("select-item-Item 999"), "it scrolled out");
+    assert_eq!(page.highlighted().as_deref(), Some("Item 999"));
+    page.press("up enter");
+    assert_eq!(page.value().as_deref(), Some("Item 998"));
+    page.press("I t e m space 5 0");
+    assert_eq!(page.value().as_deref(), Some("Item 50"));
+}
+
+#[gpui::test]
+fn an_items_text_can_come_from_its_label(cx: &mut TestAppContext) {
+    let mut page = mount(cx, searchable);
+    page.focus_trigger();
+    page.press("down y o");
+    assert!(page.shows("matched-true"));
+    page.press("enter");
+    assert_eq!(page.focused()["aria"]["value"], "New York");
+}
+
+// ---- In a dialog ----
+
+#[gpui::test]
+fn in_a_dialog_tab_stays_inside_and_escape_closes_one_at_a_time(cx: &mut TestAppContext) {
+    use crate::overlays::{Dialog, Modality, OverlayHost};
+
+    for modality in [Modality::Modal, Modality::NonModal] {
+        for search in [false, true] {
+            let select = SelectController::new();
+            let controller = select.clone();
+            let (host, cx) = cx.add_window_view(OverlayHost::empty);
+            cx.update(|window, _| window.activate_window());
+            cx.update(|window, cx| {
+                host.update(cx, |host, cx| {
+                    let dialog = Dialog::build("Editor", move |_, _| {
+                        let select = Select::new().controller(&controller);
+                        let select = if search {
+                            searchable(select)
+                        } else {
+                            roles(select)
+                        };
+                        select.into_any_element()
+                    });
+                    host.open(dialog.modality(modality), window, cx);
+                })
+            });
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            let on_trigger = |cx: &mut VisualTestContext| {
+                let select = select.0.instance().unwrap();
+                cx.update(|window, cx| select.focus_of("trigger", "", cx).is_focused(window))
+            };
+            cx.update(|window, cx| select.focus(window, cx));
+            for key in ["tab", "shift-tab"] {
+                cx.simulate_keystrokes("down");
+                cx.run_until_parked();
+                assert!(select.is_open());
+                cx.simulate_keystrokes(key);
+                cx.run_until_parked();
+                assert!(!select.is_open());
+                assert!(on_trigger(cx), "{modality:?} search {search} {key}");
+            }
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            let item = if search {
+                "select-item-zurich"
+            } else {
+                "select-item-admin"
+            };
+            let item = cx.debug_bounds(item).unwrap().center();
+            cx.simulate_click(item, Modifiers::default());
+            assert!(select.value().is_some(), "a press in the list is inside");
+            cx.simulate_keystrokes("down escape");
+            cx.run_until_parked();
+            assert!(!select.is_open() && on_trigger(cx));
+            assert!(host.read_with(cx, |host, _| host.top()).is_some());
+            cx.simulate_keystrokes("escape");
+            assert!(host.read_with(cx, |host, _| host.top()).is_none());
+        }
+    }
+}

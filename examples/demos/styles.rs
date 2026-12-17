@@ -1,0 +1,371 @@
+//! The look of the demos, in place of upstream's `examples/styles` and
+//! `select.css`. The SDK's parts have no style, so a demo passes each one
+//! through a function here: `SelectTrigger::new().map(styles::trigger)`.
+
+use gpui::{
+    App, BoxShadow, Div, Rgba, Window, div, hsla,
+    prelude::{FluentBuilder, *},
+    px, rgb, svg,
+};
+use gpui_ui_sdk::{
+    field::{Field, FieldLabel},
+    select::*,
+    theme::Palette,
+};
+use std::cell::Cell;
+
+/// The colors in `tokens.css`.
+#[derive(Clone, Copy)]
+pub struct Colors {
+    pub ink: Rgba,
+    pub paper: Rgba,
+    surface_1: Rgba,
+    surface_2: Rgba,
+    line: Rgba,
+    line_faint: Rgba,
+    line_disabled: Rgba,
+    tint: Rgba,
+    muted: Rgba,
+}
+
+thread_local!(static DARK: Cell<bool> = const { Cell::new(false) });
+
+/// Picks light or dark for the rest of the frame, as the page around the demo
+/// does. Style functions have no `cx`, as CSS has none.
+pub fn begin_frame(cx: &App) {
+    DARK.set(Palette::get(cx).background & 0xff < 0x80);
+}
+
+pub fn colors() -> Colors {
+    let pick = |light, dark| rgb(if DARK.get() { dark } else { light });
+    Colors {
+        ink: pick(0x171717, 0xdedcd7),
+        paper: pick(0xffffff, 0x141413),
+        surface_1: pick(0xffffff, 0x1a1a19),
+        surface_2: pick(0xffffff, 0x212120),
+        line: pick(0xa2a2a0, 0x6f6e6b),
+        line_faint: pick(0xe2e2e0, 0x3a3937),
+        line_disabled: pick(0xa8a8a6, 0x5f5e5b),
+        tint: pick(0xf4f4f3, 0x262625),
+        muted: pick(0x6f6f6c, 0x9a9893),
+    }
+}
+
+// CSS blurs by half the radius it is given, and GPUI by all of it.
+fn shadow(y: f32, blur: f32, spread: f32, alpha: f32) -> BoxShadow {
+    BoxShadow::new(px(0.), px(y), hsla(0., 0., 0.09, alpha))
+        .blur_radius(px(blur / 2.))
+        .spread_radius(px(spread))
+}
+
+/// A Lucide icon, in the color of the text around it.
+#[derive(IntoElement)]
+pub struct Icon(&'static str, f32);
+
+impl RenderOnce for Icon {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let data = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="{}"/></svg>"#,
+            self.0
+        );
+        svg()
+            .data(data.as_bytes())
+            .flex_none()
+            .size(px(self.1))
+            .text_color(window.text_style().color)
+    }
+}
+
+pub fn check_icon() -> Icon {
+    Icon("M20 6 9 17l-5-5", 14.)
+}
+pub fn minus_icon() -> Icon {
+    Icon("M5 12h14", 14.)
+}
+pub fn x_icon() -> Icon {
+    Icon("M18 6 6 18M6 6l12 12", 14.)
+}
+pub fn chevron_down_icon() -> Icon {
+    Icon("m6 9 6 6 6-6", 16.)
+}
+pub fn chevron_up_icon() -> Icon {
+    Icon("m18 15-6-6-6 6", 16.)
+}
+pub fn text_align_start_icon() -> Icon {
+    Icon("M21 5H3M15 12H3M17 19H3", 14.)
+}
+pub fn text_align_center_icon() -> Icon {
+    Icon("M21 5H3M17 12H7M19 19H5", 14.)
+}
+pub fn text_align_end_icon() -> Icon {
+    Icon("M21 5H3M21 12H9M21 19H7", 14.)
+}
+
+pub fn stack() -> Div {
+    div().w_full().flex().flex_col().gap_3()
+}
+
+pub fn row() -> Div {
+    div().flex().items_center().gap_2()
+}
+
+pub fn hint() -> Div {
+    div().text_size(px(13.)).text_color(colors().muted)
+}
+
+pub fn field(field: Field) -> Field {
+    field.w_full().flex().flex_col().gap_2()
+}
+
+pub fn field_label(label: FieldLabel) -> FieldLabel {
+    label
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .with_state(|label, state| {
+            label.when(state.disabled, |label| {
+                label.text_color(colors().line_disabled)
+            })
+        })
+}
+
+pub fn trigger(trigger: SelectTrigger) -> SelectTrigger {
+    let c = colors();
+    trigger
+        .h(px(34.))
+        .w_full()
+        .min_w(px(192.))
+        .pl(px(9.))
+        .pr(px(7.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .rounded(px(8.))
+        .border_1()
+        .bg(c.surface_1)
+        .focus_visible(|style| {
+            let halo =
+                BoxShadow::new(px(0.), px(0.), c.ink.opacity(0.22).into()).spread_radius(px(3.));
+            style.shadow(vec![halo])
+        })
+        .with_state(move |trigger, state| {
+            if state.disabled {
+                trigger
+                    .border_color(c.line_faint)
+                    .text_color(c.line_disabled)
+            } else if state.read_only {
+                trigger.border_color(c.line)
+            } else {
+                trigger
+                    .border_color(c.ink)
+                    .shadow(vec![shadow(2., 3., -1., 0.16)])
+                    .hover(|style| style.bg(c.tint))
+            }
+        })
+}
+
+/// The chevron at the trigger's end.
+pub fn trigger_icon() -> Div {
+    div().text_color(colors().muted).child(chevron_down_icon())
+}
+
+pub fn value(value: SelectValue) -> SelectValue {
+    value
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .with_state(|value, state| {
+            value.when(state.placeholder && !state.disabled, |value| {
+                value.text_color(colors().muted)
+            })
+        })
+}
+
+pub fn value_icon(icon: SelectValueIcon) -> SelectValueIcon {
+    icon.text_color(colors().muted)
+}
+
+fn surface(content: SelectContent) -> SelectContent {
+    let c = colors();
+    content
+        .p(px(4.))
+        .flex()
+        .flex_col()
+        .rounded(px(12.))
+        .border_1()
+        .border_color(c.line)
+        .bg(c.surface_2)
+        .text_color(c.ink)
+        .shadow(vec![shadow(2., 4., -1., 0.06), shadow(9., 22., -6., 0.16)])
+        .scroll_padding(px(32.))
+        .with_state(|content, state| {
+            content
+                .min_w(state.geometry.anchor.width.max(px(160.)))
+                .max_h(state.geometry.available.height.min(px(320.)))
+        })
+}
+
+/// A popup that scrolls.
+pub fn content(content: SelectContent) -> SelectContent {
+    surface(content).overflow_y_scroll()
+}
+
+/// A popup around a `SelectList`, which scrolls instead.
+pub fn content_with_list(content: SelectContent) -> SelectContent {
+    surface(content).gap_1().overflow_hidden()
+}
+
+pub fn list(list: SelectList) -> SelectList {
+    list.min_h_0().flex().flex_col().overflow_y_scroll()
+}
+
+pub fn input(input: SelectInput) -> SelectInput {
+    let c = colors();
+    input
+        .flex_none()
+        .h(px(34.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .border_1()
+        .border_color(c.ink)
+        .bg(c.surface_1)
+}
+
+fn option<P: Styled + FluentBuilder>(option: P, highlighted: bool, disabled: bool) -> P {
+    let c = colors();
+    let option = option
+        .relative()
+        .flex_none()
+        .min_h(px(32.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .py(px(5.))
+        .pl(px(9.))
+        .pr(px(29.))
+        .rounded(px(7.))
+        .border_1();
+    match (highlighted, disabled) {
+        (false, _) => option.border_color(gpui::transparent_black()),
+        (true, true) => option.border_color(c.line),
+        (true, false) => option.border_color(c.ink).bg(c.tint),
+    }
+    .when_some(disabled.then_some(c.line_disabled), |option, color| {
+        option.text_color(color)
+    })
+}
+
+pub fn item(item: SelectItem) -> SelectItem {
+    item.mt(px(1.))
+        .with_state(|item, state| option(item, state.highlighted, state.disabled))
+}
+
+pub fn select_all(all: SelectSelectAll) -> SelectSelectAll {
+    all.with_state(|all, state| option(all, state.highlighted, state.disabled))
+}
+
+pub fn item_indicator(indicator: SelectItemIndicator) -> SelectItemIndicator {
+    indicator.absolute().right(px(9.))
+}
+
+/// The select-all option's check or dash, where an item has its indicator.
+pub fn select_all_icon(icon: Icon) -> Div {
+    div().absolute().right(px(9.)).child(icon)
+}
+
+pub fn item_icon(icon: SelectItemIcon) -> SelectItemIcon {
+    icon.with_state(|icon, state| {
+        icon.when(!state.highlighted, |icon| icon.text_color(colors().muted))
+    })
+}
+
+/// Shows the text that matched the search stronger than the rest.
+pub fn item_text(text: SelectItemText) -> SelectItemText {
+    text.flex().with_state(|text, state| {
+        let c = colors();
+        text.when(state.matched && !state.highlighted, |text| {
+            text.text_color(c.muted)
+        })
+        .children(state.segments.iter().map(|(segment, matched)| {
+            div()
+                .when(*matched, |d| {
+                    d.text_color(c.ink).font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                .child(segment.clone())
+        }))
+    })
+}
+
+pub fn group(group: SelectGroup) -> SelectGroup {
+    group.flex_none().flex().flex_col()
+}
+
+pub fn group_label(label: SelectGroupLabel) -> SelectGroupLabel {
+    label
+        .pt_2()
+        .px(px(10.))
+        .pb_1()
+        .text_size(px(10.))
+        .line_height(px(14.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(colors().line)
+}
+
+pub fn separator(separator: SelectSeparator) -> SelectSeparator {
+    separator
+        .flex_none()
+        .h(px(1.))
+        .my_1()
+        .mx(px(-4.))
+        .bg(colors().line_faint)
+}
+
+pub fn empty(empty: SelectEmpty) -> SelectEmpty {
+    empty
+        .px_2()
+        .py_3()
+        .flex()
+        .justify_center()
+        .text_size(px(13.))
+        .text_color(colors().muted)
+}
+
+pub fn status(status: SelectStatus) -> SelectStatus {
+    status
+        .px(px(10.))
+        .py(px(6.))
+        .text_size(px(13.))
+        .text_color(colors().muted)
+}
+
+pub fn clear(clear: SelectClear) -> SelectClear {
+    let c = colors();
+    clear
+        .absolute()
+        .right(px(32.))
+        .top(px(5.))
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .text_color(c.muted)
+        .hover(|style| style.bg(c.tint).text_color(c.ink))
+}
+
+pub fn scroll_up_arrow(arrow: SelectScrollUpArrow) -> SelectScrollUpArrow {
+    arrow
+        .flex_none()
+        .flex()
+        .justify_center()
+        .text_color(colors().muted)
+}
+
+pub fn scroll_down_arrow(arrow: SelectScrollDownArrow) -> SelectScrollDownArrow {
+    arrow
+        .flex_none()
+        .flex()
+        .justify_center()
+        .text_color(colors().muted)
+}

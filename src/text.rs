@@ -242,6 +242,7 @@ pub struct TextField<const PASSWORD: bool> {
     controlled: bool,
     value_change: Option<TextChangeHandler>,
     clear_button: bool,
+    bare: bool,
     disabled: bool,
     form_disabled: bool,
     read_only: bool,
@@ -285,6 +286,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             controlled: false,
             value_change: None,
             clear_button: false,
+            bare: false,
             disabled: false,
             form_disabled: false,
             read_only: false,
@@ -304,6 +306,17 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         self.edit.collapse(self.edit.text.len());
         self.validate();
         self
+    }
+
+    /// Draws only the text and caret, in the surrounding text color. A headless
+    /// part around the field has the styles.
+    pub(crate) fn bare(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
+    pub(crate) fn focus(&self) -> &FocusHandle {
+        &self.focus
     }
 
     /// Whether the native input method is editing marked text.
@@ -1159,6 +1172,8 @@ impl<const PASSWORD: bool> EntityInputHandler for TextField<PASSWORD> {
 }
 
 struct Geometry {
+    // The text color, which GPUI no longer has when it paints a deferred element.
+    ink: gpui::Hsla,
     line: ShapedLine,
     bounds: Bounds<Pixels>,
     scroll: Pixels,
@@ -1270,7 +1285,9 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         };
         let run = TextRun {
             len: display.len(),
-            color: if empty {
+            color: if empty && input.bare {
+                style.color.opacity(0.5)
+            } else if empty {
                 rgb(palette.muted).into()
             } else {
                 style.color
@@ -1332,6 +1349,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
                 .min((line.width - width).max(px(0.)))
         };
         Some(Geometry {
+            ink: style.color,
             line,
             bounds,
             scroll,
@@ -1353,6 +1371,11 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         let palette = crate::theme::Palette::get(cx);
         let geometry = state.take().expect("text was shaped during prepaint");
         let input = self.0.read(cx);
+        let accent = if input.bare {
+            geometry.ink
+        } else {
+            rgb(palette.accent).into()
+        };
         let focus = input.focus.clone();
         if !input.disabled() {
             window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
@@ -1376,12 +1399,12 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
             if focused && !selection.is_empty() {
                 window.paint_quad(fill(
                     geometry.rectangle(selection.clone()),
-                    rgb(palette.accent).opacity(0.3),
+                    accent.opacity(0.3),
                 ));
             }
             let _ = geometry.line.paint(
                 point(bounds.left() - geometry.scroll, bounds.top()),
-                window.line_height(),
+                bounds.size.height,
                 TextAlign::Left,
                 None,
                 window,
@@ -1390,7 +1413,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
             if focused && selection.is_empty() {
                 let mut cursor = geometry.rectangle(caret..caret);
                 cursor.size.width = px(1.5);
-                window.paint_quad(fill(cursor, rgb(palette.accent)));
+                window.paint_quad(fill(cursor, accent));
             }
         });
         self.0.update(cx, |input, _| {
@@ -1408,8 +1431,7 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
             .id("text-editor")
             .flex_1()
             .min_w_0()
-            .px_2()
-            .py_1()
+            .when(!self.bare, |editor| editor.px_2().py_1())
             .role(if self.masked() {
                 Role::PasswordInput
             } else {
@@ -1434,6 +1456,10 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
             editor = editor.aria_description("Unavailable");
         } else if self.read_only {
             editor = editor.aria_description("Read only");
+        }
+
+        if self.bare {
+            return editor.w_full().into_any_element();
         }
 
         let toggle = if self.revealed {
@@ -1520,6 +1546,7 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                     .text_color(rgb(palette.danger))
                     .child(message)
             }))
+            .into_any_element()
     }
 }
 

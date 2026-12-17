@@ -3,7 +3,7 @@ use crate::{
     forms::{Field, Form, FormEntries, FormValue},
     listbox::{ListBox, ListChanged},
     navigation::SelectionMode,
-    select::{PickerOption, Select, SelectInitialFocus, SelectionChanged},
+    styled_select::{PickerOption, Select, SelectInitialFocus, SelectionChanged},
     text::TextInput,
 };
 use gpui::{EntityInputHandler, VisualTestContext};

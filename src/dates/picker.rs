@@ -10,7 +10,7 @@ use crate::{
         parse_agent_selection, selection_entries, selection_value,
     },
     forms::{FormControl, FormValue, Violation},
-    select::popup,
+    styled_select::popup,
 };
 use gpui::{
     AnyWindowHandle, App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,

@@ -1,9 +1,7 @@
 use super::*;
 use gpui::{
-    App, AppContext, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, KeyUpEvent, Keystroke, ParentElement, Render, StatefulInteractiveElement,
-    TestAppContext, Window,
-    accesskit::{Role, Toggled},
+    App, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Render,
+    TestAppContext, Window, accesskit::Role,
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -376,90 +374,96 @@ fn undo_groups_edits_and_discards_redo_on_new_edit() {
 }
 
 struct Toggle {
-    model: PrimitiveInstance<(), State, Key>,
+    context: PrimitiveContext<Self>,
     value: Change<State, Key, bool>,
-    focus: FocusHandle,
 }
 
-#[derive(Debug)]
-struct ToggleCommit(bool, ChangeSource);
+type Commits = Rc<RefCell<Vec<(bool, ChangeSource)>>>;
 
-impl EventEmitter<ToggleCommit> for Toggle {}
+impl Primitive for Toggle {
+    const NAME: &'static str = "toggle";
+    const LIVE: &'static [Key] = &[Key::Position];
+    type Options = Commits;
+    type State = State;
+    type Key = Key;
 
-impl Toggle {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let model = Primitive::new(|_| store().get(), |_, _, _| {}, vec![Key::Position]).create(());
-        let value = change(model.store().clone());
-        Self {
-            model,
-            value,
-            focus: cx.focus_handle(),
-        }
+    fn state(_: &Commits) -> State {
+        store().get()
     }
 
-    fn press(
-        &mut self,
-        interaction: EventDetails<ChangeReason, ClickEvent>,
-        cx: &mut Context<Self>,
-    ) {
+    fn setup(context: &PrimitiveContext<Self>) -> Self {
+        Self {
+            context: context.clone(),
+            value: change(context.store().clone()),
+        }
+    }
+}
+
+impl Toggle {
+    fn press(&self, press: Press<'_>, cx: &mut App) {
         let proposed = !self.value.get();
+        let interaction = EventDetails {
+            reason: ChangeReason::Press,
+            event: press.event.cloned(),
+            source: press.source,
+        };
         if self.value.request(proposed, interaction.clone(), |_, _| {}) {
             self.value
                 .commit_value(&proposed, interaction, |value, details| {
-                    cx.emit(ToggleCommit(*value, details.source))
+                    self.context
+                        .options()
+                        .borrow_mut()
+                        .push((*value, details.source));
                 });
-            cx.notify();
+            self.context.notify(cx);
         }
     }
 }
 
-impl Focusable for Toggle {
+struct ToggleView(Rc<Instance<Toggle>>);
+
+impl Focusable for ToggleView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+        let parts = self.0.context().parts();
+        parts.first("root").unwrap().focus().clone()
     }
 }
 
-impl Render for Toggle {
+impl Render for ToggleView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = Slot::new(
-            Role::CheckBox,
-            |_, _| true,
-            |state: &State, _: &()| state.checked,
-        );
-        let root = root
-            .part("test-toggle", &self.model.store().get(), &())
-            .unwrap();
-        let press = cx.listener(
-            |this, details: &EventDetails<ChangeReason, ClickEvent>, _, cx| {
-                this.press(details.clone(), cx);
-            },
-        );
-        root.press_element(
-            &self.focus,
-            ChangeReason::Press,
-            move |details, window, cx| press(&details, window, cx),
-        )
-        .aria_label("Show details")
-        .aria_toggled(if *root.state() {
-            Toggled::True
-        } else {
-            Toggled::False
+        let slot = Slot::new("root", |state: &State, _: &PartContext<Toggle, ()>| {
+            state.checked
         })
-        .child("Show details")
+        .role(Role::CheckBox)
+        .focusable(|_, _| super::Focusable::Tab)
+        .attrs(|state, _| Attrs {
+            label: Some("Show details".into()),
+            toggled: Some(state.checked.into()),
+            ..Attrs::default()
+        })
+        .press(|part, press, _, cx| part.instance.press(press, cx));
+        self.0.context().attach(cx.entity_id());
+        self.0.context().parts().begin_frame();
+        let part = PartContext {
+            instance: self.0.clone(),
+            props: Rc::new(()),
+            handle: self.0.context().parts().join("root", &"".into(), cx),
+            around: Scope::default(),
+        };
+        let part = slot.part(&part).unwrap();
+        let (_, props) = part.into_props(None, vec!["Show details".into_any_element()]);
+        props.apply(gpui::div())
     }
 }
 
 #[gpui::test]
 fn renderer_activates_a_part_and_emits_a_typed_commit(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| Toggle::new(cx));
-    let events = Rc::new(RefCell::new(Vec::new()));
-    let _subscription = cx.update(|window, cx| {
-        view.read(cx).focus_handle(cx).focus(window, cx);
+    let events = Commits::default();
+    let (view, cx) = cx.add_window_view({
         let events = events.clone();
-        cx.subscribe(&view, move |_, event: &ToggleCommit, _| {
-            events.borrow_mut().push((event.0, event.1));
-        })
+        |_, _| ToggleView(Rc::new(Instance::new(events)))
     });
+    cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
     cx.simulate_accessibility_activation();
     cx.simulate_keystrokes("enter");
     cx.simulate_event(KeyUpEvent {
@@ -471,62 +475,67 @@ fn renderer_activates_a_part_and_emits_a_typed_commit(cx: &mut TestAppContext) {
         .unwrap();
     assert!(tree.contains("CheckBox"), "{tree}");
     assert!(tree.contains("Show details"), "{tree}");
-    assert!(view.read_with(cx, |toggle, _| toggle.value.get()));
+    assert!(view.read_with(cx, |toggle, _| toggle.0.value.get()));
 }
 
-#[gpui::test]
-fn controller_follows_replacement_and_release(cx: &mut TestAppContext) {
-    let controller = Controller::<u8>::default();
+/// Holds one number, for tests of what every primitive shares.
+struct Number(PrimitiveContext<Self>);
+
+impl Primitive for Number {
+    const NAME: &'static str = "number";
+    type Options = u8;
+    type State = u8;
+    type Key = ();
+
+    fn state(options: &u8) -> u8 {
+        *options
+    }
+
+    fn setup(context: &PrimitiveContext<Self>) -> Self {
+        Self(context.clone())
+    }
+
+    fn sync(&self, _: &u8, context: &PrimitiveContext<Self>) {
+        let next = *context.options();
+        context
+            .store()
+            .update(vec![()], true, |state| *state = next);
+    }
+}
+
+#[test]
+fn controller_follows_replacement_and_release() {
+    let controller = Controller::<Number>::default();
     let calls = Rc::new(RefCell::new(0));
     let _subscription = controller.subscribe({
         let calls = calls.clone();
         move || *calls.borrow_mut() += 1
     });
-    let second = cx.update(|cx| {
-        assert_eq!(controller.read(cx, |value| *value), None);
-        assert_eq!(
-            controller.update(cx, |_, _| panic!("unattached controller called")),
-            None::<()>
-        );
-        let first = cx.new(|_| 1);
-        let second = cx.new(|_| 2);
-        controller.attach(&first, cx);
-        controller.attach(&second, cx);
-        controller.detach(&first);
-        assert_eq!(controller.read(cx, |value| *value), Some(2));
-        controller.update(cx, |value, cx| {
-            *value = 3;
-            cx.notify();
-        });
-        second
-    });
+    let read = || controller.instance().map(|number| number.store().get());
+    assert_eq!(read(), None);
+    let first = Rc::new(Instance::new(1));
+    let second = Rc::new(Instance::new(2));
+    controller.attach(&first);
+    controller.attach(&second);
+    controller.detach(&first);
+    assert_eq!(read(), Some(2));
+    first.0.store().update(vec![()], false, |state| *state = 9);
+    second.0.store().update(vec![()], false, |state| *state = 3);
+    assert_eq!(read(), Some(3));
     assert_eq!(*calls.borrow(), 3);
-    drop(second);
-    cx.update(|cx| {
-        assert_eq!(controller.read(cx, |value| *value), None);
-        assert_eq!(
-            controller.update(cx, |_, _| panic!("released controller called")),
-            None::<()>
-        );
-    });
+    controller.detach(&second);
+    assert!(!controller.is_attached());
     assert_eq!(*calls.borrow(), 4);
+    controller.attach(&first);
+    drop(first);
+    assert_eq!(read(), None);
 }
 
 #[test]
 fn primitive_destroy_releases_effects_once_and_ignores_later_options() {
-    let mut model = Primitive::new(
-        |value: &bool| State {
-            checked: *value,
-            live_position: 0,
-        },
-        |_, value, store| {
-            store.update(vec![Key::Checked], true, |state| state.checked = *value);
-        },
-        vec![],
-    )
-    .create(false);
+    let model = Instance::<Number>::new(0);
     let log = Rc::new(RefCell::new(Vec::new()));
-    model.when_kept({
+    model.context().when_kept({
         let log = log.clone();
         move || {
             log.borrow_mut().push("start");
@@ -534,9 +543,9 @@ fn primitive_destroy_releases_effects_once_and_ignores_later_options() {
             Some(move || log.borrow_mut().push("stop"))
         }
     });
-    model.on_destroy({
+    model.context().on_destroy({
         let log = log.clone();
-        let change = change(model.store().clone());
+        let change = change(store());
         move || {
             log.borrow_mut().push("destroy");
             change.commit(details(), |_, _| panic!("destruction committed an edit"));
@@ -552,18 +561,18 @@ fn primitive_destroy_releases_effects_once_and_ignores_later_options() {
     model.destroy();
     model.destroy();
     model.keep();
-    model.set_options(true);
-    assert!(!model.store().get().checked);
-    assert!(!model.options());
+    model.set_options(1);
+    assert_eq!(model.store().get(), 0);
+    assert_eq!(*model.options(), 0);
     drop(model);
     assert_eq!(*log.borrow(), ["start", "stop", "start", "stop", "destroy"]);
 }
 
 #[test]
 fn primitive_drop_releases_kept_work() {
-    let mut model = Primitive::new(|_: &()| (), |_, _, _| {}, Vec::<()>::new()).create(());
+    let model = Instance::<Number>::new(0);
     let work = Rc::new(());
-    model.when_kept({
+    model.context().when_kept({
         let work = Rc::downgrade(&work);
         move || {
             let held = work.upgrade().unwrap();
@@ -760,7 +769,6 @@ fn input_history_sync_sees_entries_appended_to_the_same_list() {
 
 #[test]
 fn nested_primitives_keep_their_own_lifecycles() {
-    let primitive = Primitive::new(|_: &()| (), |_, _, _| {}, Vec::<()>::new());
     let log = Rc::new(RefCell::new(Vec::new()));
     let effect = |start, stop| {
         let log = log.clone();
@@ -770,17 +778,20 @@ fn nested_primitives_keep_their_own_lifecycles() {
             Some(move || log.borrow_mut().push(stop))
         }
     };
-    let mut outer = primitive.create(());
-    outer.when_kept(effect("outer start", "outer stop"));
-    let mut inner = primitive.create(());
-    inner.when_kept(effect("inner start", "inner stop"));
-    let inner = Rc::new(RefCell::new(inner));
+    let outer = Instance::<Number>::new(0);
+    outer
+        .context()
+        .when_kept(effect("outer start", "outer stop"));
+    let inner = Rc::new(Instance::<Number>::new(0));
+    inner
+        .context()
+        .when_kept(effect("inner start", "inner stop"));
     outer.keep_child(inner.clone());
 
     assert!(log.borrow().is_empty());
     outer.keep();
     assert_eq!(*log.borrow(), ["outer start", "inner start"]);
-    inner.borrow_mut().destroy();
+    inner.destroy();
     assert_eq!(*log.borrow(), ["outer start", "inner start", "inner stop"]);
     outer.release();
     outer.keep();
@@ -836,15 +847,31 @@ fn component_writes_reach_keyed_parts_before_the_original_write_fans_out() {
 
 #[test]
 fn controlled_list_updates_keep_unchanged_identity_and_deliver_edited_data() {
+    type Items = Rc<Vec<(&'static str, bool)>>;
+    struct List;
+    impl Primitive for List {
+        const NAME: &'static str = "list";
+        type Options = Items;
+        type State = Items;
+        type Key = ();
+
+        fn state(items: &Items) -> Items {
+            items.clone()
+        }
+
+        fn setup(_: &PrimitiveContext<Self>) -> Self {
+            Self
+        }
+
+        fn sync(&self, _: &Items, context: &PrimitiveContext<Self>) {
+            let next = (*context.options()).clone();
+            context
+                .store()
+                .update(vec![()], true, |state| *state = next);
+        }
+    }
     let mut items = Rc::new(vec![("Alpha", false), ("Beta", false)]);
-    let primitive = Primitive::new(
-        |items: &Rc<Vec<(&str, bool)>>| items.clone(),
-        |_, next, store| {
-            store.update(vec![()], true, |state| *state = next.clone());
-        },
-        vec![],
-    );
-    let mut model = primitive.create(items.clone());
+    let model = Instance::<List>::new(items.clone());
     model.set_options(items.clone());
     assert!(Rc::ptr_eq(&model.store().get(), &items));
 

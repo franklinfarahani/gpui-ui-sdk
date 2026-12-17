@@ -3,7 +3,7 @@
 use crate::forms::{FormControl, FormValue, Violation};
 use crate::kernel::{ChangeDetails, ChangeReason, ChangeSource};
 use crate::navigation::{GridFocus, Item, NavigationKey, Selection, SelectionMode, Typeahead};
-use crate::select::{
+use crate::styled_select::{
     OptionFocus, OptionGroup, OptionMetadata, PickerChangeHandler, PickerFilter, PickerInput,
     PickerInteraction, RestoredKeys, Select, approved, click_source, interaction, list_arrow,
     list_destination, separator_before, valid_groups,
@@ -185,7 +185,7 @@ impl ListBox {
     /// Replaces options, retaining selections by key even if their labels change.
     pub fn set_options(
         &mut self,
-        options: Vec<crate::select::PickerOption>,
+        options: Vec<crate::styled_select::PickerOption>,
         cx: &mut Context<Self>,
     ) {
         let (items, metadata) = OptionMetadata::split(options);
@@ -195,7 +195,7 @@ impl ListBox {
     /// Replaces the options and their application values, retaining selections by key.
     pub fn set_valued_options(
         &mut self,
-        options: Vec<crate::select::ValuedPickerOption>,
+        options: Vec<crate::styled_select::ValuedPickerOption>,
         cx: &mut Context<Self>,
     ) {
         let (items, metadata) = OptionMetadata::split_valued(options);
@@ -983,7 +983,7 @@ mod tests {
 
     #[gpui::test]
     fn listbox_keeps_new_values_and_revises_searchable_labels_only(cx: &mut TestAppContext) {
-        use crate::select::{PickerOption, ValuedPickerOption};
+        use crate::styled_select::{PickerOption, ValuedPickerOption};
         let view = cx.new(|cx| ListBox::new("Places", vec![], SelectionMode::Single, cx));
         view.update(cx, |list, cx| {
             list.set_items(vec![Item::new("Rome")], cx);
@@ -1064,7 +1064,7 @@ mod tests {
     fn mounted_keyed_list_recovers_focus_and_routes_input_to_reordered_rows(
         cx: &mut TestAppContext,
     ) {
-        use crate::select::PickerOption;
+        use crate::styled_select::PickerOption;
 
         let gone = PickerOption::new("gone", "Archived");
         let next = PickerOption::new("next", "Team North");
@@ -1589,7 +1589,7 @@ mod tests {
     #[gpui::test]
     fn agent_selects_multiple_listbox_object_values_by_key_and_label(cx: &mut TestAppContext) {
         use crate::agent::{Access, Agent, Step};
-        use crate::select::{PickerOption, ValuedPickerOption};
+        use crate::styled_select::{PickerOption, ValuedPickerOption};
         use serde_json::json;
 
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -1658,10 +1658,10 @@ mod tests {
         view.update(cx, |list, cx| {
             let set_option =
                 |list: &mut ListBox, label, keyword: &str, version, cx: &mut Context<ListBox>| {
-                    let mut option = crate::select::PickerOption::new("missing", label);
+                    let mut option = crate::styled_select::PickerOption::new("missing", label);
                     option.keywords = vec![keyword.into()];
                     list.set_valued_options(
-                        vec![crate::select::ValuedPickerOption::new(
+                        vec![crate::styled_select::ValuedPickerOption::new(
                             option,
                             serde_json::json!({"id": "missing", "version": version}),
                         )],

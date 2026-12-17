@@ -338,6 +338,32 @@ impl Cause {
     }
 }
 
+/// The GPUI event behind an interaction.
+#[derive(Clone, Debug)]
+pub enum InputEvent {
+    /// A key went down.
+    Key(gpui::KeyDownEvent),
+    /// A click or a tap.
+    Click(gpui::ClickEvent),
+    /// A mouse button went down.
+    MouseDown(gpui::MouseDownEvent),
+    /// A mouse button went up.
+    MouseUp(gpui::MouseUpEvent),
+    /// The pointer moved.
+    MouseMove(gpui::MouseMoveEvent),
+}
+
+impl InputEvent {
+    /// What made the event.
+    pub fn source(&self) -> ChangeSource {
+        match self {
+            Self::Key(_) | Self::Click(gpui::ClickEvent::Keyboard(_)) => ChangeSource::Keyboard,
+            Self::Click(gpui::ClickEvent::Touch(_)) => ChangeSource::Touch,
+            _ => ChangeSource::Mouse,
+        }
+    }
+}
+
 /// Provenance shared by change and commit listeners.
 #[derive(Clone, Debug)]
 pub struct EventDetails<R, E = ()> {
@@ -369,6 +395,15 @@ impl<R, E> ChangeDetails<R, E> {
     /// Whether the callback vetoed the proposal.
     pub fn canceled(&self) -> bool {
         self.canceled
+    }
+}
+
+// `details.reason` reads as it does upstream.
+impl<R, E> std::ops::Deref for ChangeDetails<R, E> {
+    type Target = EventDetails<R, E>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.interaction
     }
 }
 

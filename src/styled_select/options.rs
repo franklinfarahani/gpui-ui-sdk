@@ -385,7 +385,7 @@ impl OptionFocus {
     }
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "select")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "styled_select")))]
 mod tests {
     use super::*;
 

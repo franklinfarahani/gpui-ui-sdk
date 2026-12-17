@@ -276,7 +276,7 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
                             return;
                         }
                         cx.stop_propagation();
-                        this.activate(next(this.checked()), crate::select::click_source(event), cx);
+                        this.activate(next(this.checked()), crate::styled_select::click_source(event), cx);
                     }))
             })
     }

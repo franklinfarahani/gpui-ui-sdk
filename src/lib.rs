@@ -29,6 +29,7 @@ pub mod dates;
 pub mod dnd;
 pub mod editors;
 pub mod feedback;
+pub mod field;
 pub mod forms;
 pub mod grid;
 pub mod inputs;
@@ -42,10 +43,12 @@ pub mod navigation;
 pub mod numeric;
 pub mod overlays;
 pub mod panes;
+pub mod parts;
 pub mod platform;
 pub mod position;
 pub mod scroll;
 pub mod search;
+pub mod select;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod text;
@@ -56,19 +59,20 @@ pub mod widgets;
 
 mod calendar_view;
 mod choice;
+mod foundation;
 mod listbox;
-mod select;
 mod slider;
+mod styled_select;
 
 pub use calendar_view::{Calendar, CalendarOptions, DateChanged};
 pub use choice::{ChoiceChanged, ChoiceGroup, ChoiceStyle};
 pub use listbox::{ListBox, ListChanged};
-pub use select::{
+pub use slider::{Slider, ValueChanged, ValueCommitted};
+pub use styled_select::{
     OptionGroup, PickerFilter, PickerInput, PickerOption, Select, SelectInitialFocus,
     SelectLoadMore, SelectQueryChanged, SelectValuesChanged, SelectionChanged, ValuedPickerOption,
     popup,
 };
-pub use slider::{Slider, ValueChanged, ValueCommitted};
 pub use time;
 
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};

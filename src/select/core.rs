@@ -1,0 +1,1229 @@
+//! Select without elements: options, state, API and slots. Values and opening
+//! live here, keys and the pointer in `input.rs`, and parts in `slots.rs`.
+
+use crate::{
+    foundation::{
+        list::{ListData, Listing, Row, Step, Value, data_rows, step},
+        popup::{PopupGeometry, PopupLayout, PopupPosition},
+    },
+    kernel::{
+        Cause, Change, ChangeDetails, ChangeReason, ChangeSource, EventDetails, InputEvent,
+        Instance, PartHandle, Press, Primitive, PrimitiveContext,
+    },
+    navigation::Typeahead,
+    position::compute_arrow,
+    search::{MatchMode, match_ranges, match_segments},
+    text::TextInput,
+};
+use futures_channel::oneshot::{Receiver, Sender, channel};
+use gpui::{
+    AnyElement, App, Bounds, Entity, FocusHandle, Pixels, Point, SharedString, Size, Subscription,
+    Window, point, px,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+    time::Duration,
+};
+
+/// Why and how a select's value, list or search text wants to change.
+pub type SelectDetails = ChangeDetails<ChangeReason, InputEvent>;
+pub(crate) type Interaction = EventDetails<ChangeReason, InputEvent>;
+
+pub(super) type OnChange<T> = Rc<dyn Fn(&T, &mut SelectDetails, &mut Window, &mut App)>;
+pub(super) type IconRender = Rc<dyn Fn() -> AnyElement>;
+
+/// Whether results are loading or failed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum AsyncOptionsStatus {
+    /// Results are shown.
+    #[default]
+    Idle,
+    /// Results are on their way.
+    Loading,
+    /// The last load failed.
+    Error,
+}
+
+/// How a `SelectInput` narrows the list.
+#[derive(Clone, Default)]
+pub enum SelectFilter {
+    /// The label contains the text.
+    #[default]
+    Contains,
+    /// The label starts with the text.
+    StartsWith,
+    /// A function of the label and the text.
+    Custom(Matches),
+    /// Every item stays, for results a server already filtered.
+    Off,
+}
+
+/// What an outside press does while the list is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SelectModal {
+    /// It only closes the list.
+    #[default]
+    Pointer,
+    /// It only closes the list, and the rest of the window ignores the pointer.
+    Full,
+    /// It closes the list and reaches what it hit.
+    Off,
+}
+
+/// Where focus goes when the list opens.
+#[derive(Clone, Debug, Default)]
+pub enum SelectInitialFocus {
+    /// The selected item, or the search field when there is one.
+    #[default]
+    Auto,
+    /// The list itself.
+    Content,
+    /// Nowhere. It stays where it is.
+    None,
+    /// A specific element.
+    Handle(FocusHandle),
+}
+
+/// Where focus goes when the list closes while focus is inside it.
+#[derive(Clone, Debug, Default)]
+pub enum SelectFinalFocus {
+    /// Back to the trigger.
+    #[default]
+    Trigger,
+    /// Nowhere.
+    None,
+    /// A specific element.
+    Handle(FocusHandle),
+}
+
+/// Where the highlight is among the items, for a list that renders only some.
+#[derive(Clone, Debug)]
+pub struct SelectHighlight {
+    /// The item's index among the visible items.
+    pub index: Option<usize>,
+    /// The event that moved it.
+    pub event: Option<InputEvent>,
+}
+
+/// A dismissal that `dismissible(false)` refused.
+pub type SelectDismissAttempt = EventDetails<ChangeReason, InputEvent>;
+
+type OnHighlight = Rc<dyn Fn(Option<&Value>, SelectHighlight, &mut Window, &mut App)>;
+type OnComplete = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+type OnLoadMore = Rc<dyn Fn(&mut Window, &mut App)>;
+type Matches = Rc<dyn Fn(&str, &str) -> bool>;
+type OnDismissAttempt = Rc<dyn Fn(&SelectDismissAttempt, &mut Window, &mut App)>;
+
+/// What a `Field` around the select passes down.
+#[derive(Clone, Default)]
+pub(crate) struct FieldProps {
+    pub label: Option<SharedString>,
+    pub disabled: bool,
+    pub invalid: bool,
+}
+
+/// The select's options. `Select` takes each as a method.
+#[derive(Clone)]
+pub struct SelectOptions {
+    pub(super) value: Option<Vec<Value>>,
+    pub(super) default_value: Vec<Value>,
+    pub(super) on_value_change: Option<OnChange<Vec<Value>>>,
+    pub(super) open: Option<bool>,
+    pub(super) default_open: bool,
+    pub(super) on_open_change: Option<OnChange<bool>>,
+    pub(super) on_open_change_complete: Option<OnComplete>,
+    pub(super) query: Option<SharedString>,
+    pub(super) default_query: SharedString,
+    pub(super) on_query_change: Option<OnChange<SharedString>>,
+    pub(super) filter: SelectFilter,
+    pub(super) multiple: bool,
+    pub(super) items: Option<ListData>,
+    pub(super) empty_items: Option<ListData>,
+    pub(super) status: AsyncOptionsStatus,
+    pub(super) on_load_more: Option<OnLoadMore>,
+    pub(super) placeholder: Option<SharedString>,
+    pub(super) on_highlight: Option<OnHighlight>,
+    pub(super) wrap: bool,
+    pub(super) virtual_focus: bool,
+    pub(super) modal: SelectModal,
+    pub(super) disabled: bool,
+    pub(super) read_only: bool,
+    pub(super) required: bool,
+    pub(super) dismissible: bool,
+    pub(super) on_dismiss_attempt: Option<OnDismissAttempt>,
+    pub(super) field: FieldProps,
+}
+
+impl Default for SelectOptions {
+    fn default() -> Self {
+        Self {
+            value: None,
+            default_value: Vec::new(),
+            on_value_change: None,
+            open: None,
+            default_open: false,
+            on_open_change: None,
+            on_open_change_complete: None,
+            query: None,
+            default_query: SharedString::default(),
+            on_query_change: None,
+            filter: SelectFilter::default(),
+            multiple: false,
+            items: None,
+            empty_items: None,
+            status: AsyncOptionsStatus::default(),
+            on_load_more: None,
+            placeholder: None,
+            on_highlight: None,
+            wrap: true,
+            virtual_focus: false,
+            modal: SelectModal::default(),
+            disabled: false,
+            read_only: false,
+            required: false,
+            dismissible: true,
+            on_dismiss_attempt: None,
+            field: FieldProps::default(),
+        }
+    }
+}
+
+/// What a select's parts show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectState {
+    pub(super) value: Vec<Value>,
+    pub(super) open: bool,
+    pub(super) query: SharedString,
+    pub(super) highlighted: Option<SharedString>,
+    // Labels the list taught, which stay once their items leave.
+    pub(super) labels: Rc<BTreeMap<SharedString, SharedString>>,
+}
+
+/// Names the fields of [`SelectState`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SelectKey {
+    /// The selected values.
+    Value,
+    /// Whether the list is open.
+    Open,
+    /// The search text.
+    Query,
+    /// The highlighted item.
+    Highlighted,
+    /// The labels learned from items.
+    Labels,
+}
+
+/// Which item takes the highlight once the list opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum InitialHighlight {
+    Selected,
+    First,
+    Last,
+}
+
+pub(super) struct Closing {
+    pub how: Interaction,
+    pub return_focus: bool,
+}
+
+/// What the content part was last given, which opening and closing read.
+#[derive(Clone, Default)]
+pub struct SelectContentProps {
+    pub(super) at: PopupPosition,
+    pub(super) align_item_with_trigger: bool,
+    pub(super) initial_focus: SelectInitialFocus,
+    pub(super) final_focus: SelectFinalFocus,
+    pub(super) keep_mounted: bool,
+    pub(super) scroll_padding: Pixels,
+}
+
+/// The text field behind the search part.
+pub(super) struct SearchField {
+    pub input: Entity<TextInput>,
+    pub _changes: Subscription,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TriggerPress {
+    pub at: Duration,
+    pub position: Point<Pixels>,
+}
+
+/// The select's API, which its slots and controller call.
+pub struct SelectApi {
+    pub(super) context: PrimitiveContext<Self>,
+    value: Change<SelectState, SelectKey, Vec<Value>>,
+    open: Change<SelectState, SelectKey, bool>,
+    query: Change<SelectState, SelectKey, SharedString>,
+    pub(super) listing: Listing,
+    pub(super) layout: Rc<PopupLayout>,
+    pub(super) content: RefCell<SelectContentProps>,
+    pub(super) typeahead: RefCell<Typeahead>,
+    pub(super) press: Cell<Option<TriggerPress>>,
+    pub(super) pointer: Cell<Option<Point<Pixels>>>,
+    pub(super) label: RefCell<Option<SharedString>>,
+    pub(super) groups: RefCell<HashMap<SharedString, SharedString>>,
+    pub(super) icons: RefCell<HashMap<SharedString, IconRender>>,
+    // What each item says, and which items each group has, searched or not.
+    pub(super) texts: RefCell<HashMap<SharedString, SharedString>>,
+    pub(super) members: RefCell<HashMap<SharedString, BTreeMap<SharedString, SharedString>>>,
+    pub(super) near_trigger: Cell<bool>,
+    pub(super) shows_icon: Cell<bool>,
+    pub(super) field: RefCell<Option<SearchField>>,
+    touched: Cell<bool>,
+    pub(super) focus_out: RefCell<Option<Subscription>>,
+    started: Cell<Option<web_time::Instant>>,
+    pending: Cell<Option<InitialHighlight>>,
+    closing: RefCell<Option<Closing>>,
+    settled_open: Cell<bool>,
+    ready: Cell<bool>,
+    reveal: Cell<bool>,
+    // The list's height and scroll offset when it last revealed the highlight.
+    revealed: Cell<Option<(Pixels, Pixels)>>,
+    ends: Cell<(bool, bool)>,
+    item_offset: Cell<Option<Pixels>>,
+    loaded: Cell<Option<usize>>,
+    scrolling: Cell<bool>,
+    results: RefCell<Vec<Sender<Interaction>>>,
+}
+
+impl Primitive for SelectApi {
+    const NAME: &'static str = "select";
+    const LIVE: &'static [SelectKey] = &[SelectKey::Highlighted];
+    type Options = SelectOptions;
+    type State = SelectState;
+    type Key = SelectKey;
+
+    fn state(options: &SelectOptions) -> SelectState {
+        SelectState {
+            value: options
+                .value
+                .clone()
+                .unwrap_or_else(|| options.default_value.clone()),
+            open: options.open.unwrap_or(options.default_open),
+            query: options
+                .query
+                .clone()
+                .unwrap_or_else(|| options.default_query.clone()),
+            highlighted: None,
+            labels: Rc::default(),
+        }
+    }
+
+    fn setup(context: &PrimitiveContext<Self>) -> Self {
+        let store = context.store();
+        let api = Self {
+            context: context.clone(),
+            value: Change::new(
+                store.clone(),
+                SelectKey::Value,
+                |state| &state.value,
+                |state, value| state.value = value,
+            ),
+            open: Change::new(
+                store.clone(),
+                SelectKey::Open,
+                |state| &state.open,
+                |state, open| state.open = open,
+            ),
+            query: Change::new(
+                store.clone(),
+                SelectKey::Query,
+                |state| &state.query,
+                |state, query| state.query = query,
+            ),
+            listing: Listing::default(),
+            layout: Rc::default(),
+            content: RefCell::default(),
+            typeahead: RefCell::default(),
+            press: Cell::default(),
+            pointer: Cell::default(),
+            label: RefCell::default(),
+            groups: RefCell::default(),
+            icons: RefCell::default(),
+            texts: RefCell::default(),
+            members: RefCell::default(),
+            near_trigger: Cell::default(),
+            shows_icon: Cell::default(),
+            field: RefCell::default(),
+            touched: Cell::default(),
+            focus_out: RefCell::default(),
+            started: Cell::default(),
+            pending: Cell::default(),
+            closing: RefCell::default(),
+            settled_open: Cell::default(),
+            ready: Cell::default(),
+            reveal: Cell::default(),
+            revealed: Cell::default(),
+            ends: Cell::default(),
+            item_offset: Cell::default(),
+            loaded: Cell::default(),
+            scrolling: Cell::default(),
+            results: RefCell::default(),
+        };
+        api.sync_controlled();
+        api
+    }
+
+    fn sync(&self, _: &SelectOptions, _: &PrimitiveContext<Self>) {
+        self.sync_controlled();
+    }
+}
+
+/// An interaction with the source its reason and event give it.
+pub(super) fn how(reason: ChangeReason, event: Option<InputEvent>) -> Interaction {
+    let source = reason.source(event.as_ref().map(InputEvent::source), Cause::default());
+    Interaction {
+        reason,
+        event,
+        source,
+    }
+}
+
+impl SelectApi {
+    fn sync_controlled(&self) {
+        let options = self.options();
+        self.value.sync(options.value.clone());
+        self.open.sync(options.open);
+        self.query.sync(options.query.clone());
+    }
+
+    pub(super) fn options(&self) -> Rc<SelectOptions> {
+        self.context.options()
+    }
+
+    pub(super) fn state(&self) -> SelectState {
+        self.context.store().get()
+    }
+
+    /// Whether the list is open.
+    pub fn is_open(&self) -> bool {
+        self.open.get()
+    }
+
+    /// The selected values, in the order they were selected.
+    pub fn value(&self) -> Vec<Value> {
+        self.value.get()
+    }
+
+    /// The text in the search field.
+    pub fn query(&self) -> SharedString {
+        self.query.get()
+    }
+
+    pub(super) fn is_disabled(&self) -> bool {
+        let options = self.options();
+        options.disabled || options.field.disabled
+    }
+
+    pub(super) fn is_locked(&self) -> bool {
+        self.is_disabled() || self.options().read_only
+    }
+
+    pub(super) fn is_virtual(&self) -> bool {
+        self.is_searchable() || self.options().virtual_focus
+    }
+
+    /// Whether the list has a search field.
+    pub(super) fn is_searchable(&self) -> bool {
+        self.context.parts().first("input").is_some()
+    }
+
+    // Time since the first call, on the clock tests can move.
+    pub(super) fn now(&self, cx: &App) -> Duration {
+        let now = cx.background_executor().now();
+        let started = self.started.get().unwrap_or(now);
+        self.started.set(Some(started));
+        now.saturating_duration_since(started)
+    }
+
+    pub(super) fn focus_of(&self, slot: &'static str, key: &str, cx: &mut App) -> FocusHandle {
+        let key = SharedString::from(key.to_owned());
+        self.context.parts().ensure(slot, &key, cx).focus().clone()
+    }
+
+    fn focus_of_row(&self, key: &str, cx: &mut App) -> FocusHandle {
+        self.focus_of(row_slot(key), key, cx)
+    }
+
+    // ---- The list ----
+
+    /// The options in the list: those that rendered, or the data when none has.
+    pub(super) fn rows(&self) -> Vec<Row> {
+        let rows = self.listing.rows();
+        let unknown = rows.is_empty() && !self.listing.is_fresh();
+        match self.shown_items() {
+            Some(items) if unknown || renders_some(&rows) => {
+                let mut rows = data_rows(&items);
+                rows.retain(|row| self.matches(&row.label));
+                rows
+            }
+            _ => rows,
+        }
+    }
+
+    /// Whether an item passes the search.
+    pub(super) fn matches(&self, label: &str) -> bool {
+        if !self.is_searching() {
+            return true;
+        }
+        let query = self.query();
+        let query = query.trim();
+        match &self.options().filter {
+            SelectFilter::Off => true,
+            SelectFilter::Contains => crate::fold(label).contains(&crate::fold(query)),
+            SelectFilter::StartsWith => crate::fold(label).starts_with(&crate::fold(query)),
+            SelectFilter::Custom(matches) => matches(label, query),
+        }
+    }
+
+    /// Whether text in the search field narrows the list.
+    pub(super) fn is_searching(&self) -> bool {
+        self.is_searchable() && self.is_open() && !self.query().trim().is_empty()
+    }
+
+    /// The data items to show: `empty_items` until someone searches.
+    pub(super) fn shown_items(&self) -> Option<ListData> {
+        let options = self.options();
+        let empty = options.empty_items.clone();
+        empty
+            .filter(|_| self.is_searchable() && !self.is_searching())
+            .or_else(|| options.items.clone())
+    }
+
+    /// Whether a group has an item that passes the search.
+    pub(super) fn group_matches(&self, group: &str) -> bool {
+        self.members
+            .borrow()
+            .get(group)
+            .is_none_or(|items| items.values().any(|label| self.matches(label)))
+    }
+
+    /// A label in runs that match the search and runs that don't.
+    pub(super) fn segments(&self, label: SharedString) -> Vec<(SharedString, bool)> {
+        if !self.is_searching() {
+            return vec![(label, false)];
+        }
+        let ranges = match_ranges(&label, self.query().trim(), MatchMode::Contains);
+        match_segments(&label, &ranges)
+            .into_iter()
+            .map(|segment| (SharedString::from(segment.text.to_owned()), segment.matched))
+            .collect()
+    }
+
+    /// How many items the data has, for items that render only in part.
+    pub(super) fn data_len(&self) -> Option<usize> {
+        self.options()
+            .items
+            .as_ref()
+            .map(|items| data_rows(items).len())
+    }
+
+    pub(super) fn label_of(&self, value: &Value) -> Option<SharedString> {
+        self.listing
+            .label(value.key())
+            .or_else(|| self.state().labels.get(value.key()).cloned())
+            .or_else(|| {
+                let items = self.options().items.clone()?;
+                let rows = data_rows(&items);
+                Some(rows.into_iter().find(|row| row.key == *value.key())?.label)
+            })
+            .or_else(|| value.label().cloned())
+    }
+
+    /// Each selected value's label. A value whose label isn't known yet shows its key.
+    pub(super) fn labels(&self) -> Vec<SharedString> {
+        let value = self.value();
+        value
+            .iter()
+            .map(|value| self.label_of(value).unwrap_or_else(|| value.key().clone()))
+            .collect()
+    }
+
+    /// Whether the closed list has to lay out out of sight, for a label only its
+    /// items know, or for typing on the trigger to find them.
+    pub(super) fn needs_list(&self) -> bool {
+        let options = self.options();
+        if self.content.borrow().keep_mounted {
+            return true;
+        }
+        if options.items.is_none() && !self.is_disabled() && self.near_trigger.get() {
+            return true;
+        }
+        let icons = self.icons.borrow();
+        self.value().iter().any(|value| {
+            self.label_of(value).is_none()
+                || (self.shows_icon.get() && !icons.contains_key(value.key()))
+        })
+    }
+
+    fn remember(&self, rows: &[Row]) -> bool {
+        let value = self.value();
+        let learned: Vec<_> = rows
+            .iter()
+            .filter(|row| !row.label.is_empty() && value.contains(&row.value))
+            .collect();
+        self.context
+            .store()
+            .update(vec![SelectKey::Labels], false, |state| {
+                if learned
+                    .iter()
+                    .any(|row| state.labels.get(&row.key) != Some(&row.label))
+                {
+                    let labels = Rc::make_mut(&mut state.labels);
+                    labels.extend(
+                        learned
+                            .iter()
+                            .map(|row| (row.key.clone(), row.label.clone())),
+                    );
+                }
+            })
+    }
+
+    /// Runs after a frame in which the list laid out, with every option and its
+    /// bounds known. `shown` is false when it laid out closed, out of sight.
+    pub(super) fn laid_out(&self, shown: bool, window: &mut Window, cx: &mut App) {
+        let rows = self.rows();
+        let mut changed = self.listing.changed() | self.remember(&rows);
+        if shown && self.is_open() {
+            let first_frame = !self.ready.get();
+            if let Some(initial) = self.pending.take() {
+                self.highlight_initial(initial, &rows, window, cx);
+            } else {
+                self.keep_highlight(&rows, window, cx);
+            }
+            if first_frame {
+                changed = true;
+                self.measure_item();
+            }
+            let scroller = self.scroller();
+            let scroll = scroller.as_ref().map(|scroller| scroller.scroll());
+            let view = scroll.map(|scroll| (scroll.bounds().size.height, scroll.offset().y));
+            // Scroll arrows appear once the list has scrolled, and take room from it.
+            if self.reveal.take() || self.revealed.get() != view && self.reveals_at(view) {
+                changed |= self.reveal_highlighted();
+                self.revealed
+                    .set(scroll.map(|scroll| (scroll.bounds().size.height, scroll.offset().y)));
+            }
+            let ends = (self.can_scroll(false), self.can_scroll(true));
+            changed |= self.ends.replace(ends) != ends;
+            self.ready.set(true);
+            if first_frame && let Some(complete) = &self.options().on_open_change_complete {
+                complete(true, window, cx);
+            }
+            self.load_more(None, &rows, window, cx);
+        }
+        if changed {
+            self.context.notify(cx);
+        }
+    }
+
+    /// Whether the list is where it belongs, with its highlight in view.
+    pub(super) fn is_ready(&self) -> bool {
+        self.ready.get()
+    }
+
+    fn highlight_initial(
+        &self,
+        initial: InitialHighlight,
+        rows: &[Row],
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let value = self.value();
+        let mut items = rows.iter().filter(|row| !row.disabled && !row.pinned);
+        let target = match initial {
+            InitialHighlight::Selected => items
+                .clone()
+                .find(|row| value.contains(&row.value))
+                .or_else(|| items.next()),
+            InitialHighlight::First => items.next(),
+            InitialHighlight::Last => items.next_back(),
+        };
+        let auto = matches!(
+            self.content.borrow().initial_focus,
+            SelectInitialFocus::Auto
+        );
+        self.set_highlight(target, rows, None, auto, window, cx);
+        self.reveal.set(true);
+        // On a phone, focusing the field would cover the list with a keyboard.
+        if auto && !self.touched.get() && !self.options().virtual_focus {
+            self.focus_field(window, cx);
+        }
+    }
+
+    fn focus_field(&self, window: &mut Window, cx: &mut App) {
+        if self.is_searchable()
+            && let Some(field) = &*self.field.borrow()
+        {
+            let focus = field.input.read(cx).focus().clone();
+            focus.focus(window, cx);
+        }
+    }
+
+    // An option that left takes its focus with it.
+    fn keep_highlight(&self, rows: &[Row], window: &mut Window, cx: &mut App) {
+        let Some(key) = self.state().highlighted else {
+            return;
+        };
+        if self.context.parts().get(row_slot(&key), &key).is_some() || !self.listing.is_fresh() {
+            return;
+        }
+        let had_focus = self.focus_of_row(&key, cx).is_focused(window);
+        // It scrolled out of a list that renders only some options, so it keeps
+        // the highlight. Keys need focus on something that rendered.
+        if rows.iter().any(|row| row.key == key) {
+            if had_focus {
+                self.focus_of("content", "", cx).focus(window, cx);
+            }
+            return;
+        }
+        let first = rows
+            .iter()
+            .find(|row| !row.disabled && !row.pinned)
+            .filter(|_| self.is_searchable());
+        self.set_highlight(first, rows, None, false, window, cx);
+        if had_focus {
+            self.focus_of("content", "", cx).focus(window, cx);
+        }
+    }
+
+    /// Moves the highlight, and focus with it unless focus stays on the trigger
+    /// or in the search field.
+    pub(super) fn highlight(
+        &self,
+        row: &Row,
+        event: Option<InputEvent>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let rows = self.rows();
+        if !matches!(event, Some(InputEvent::MouseMove(_))) {
+            self.reveal.set(true);
+        }
+        self.set_highlight(Some(row), &rows, event, true, window, cx);
+        self.load_more(Some(row), &rows, window, cx);
+        self.context.notify(cx);
+    }
+
+    fn set_highlight(
+        &self,
+        row: Option<&Row>,
+        rows: &[Row],
+        event: Option<InputEvent>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let key = row.map(|row| row.key.clone());
+        let changed = self
+            .context
+            .store()
+            .update(vec![SelectKey::Highlighted], false, |state| {
+                state.highlighted = key
+            });
+        if let Some(row) = row.filter(|_| focus && !self.is_virtual()) {
+            self.focus_of_row(&row.key, cx).focus(window, cx);
+        }
+        if changed && let Some(heard) = &self.options().on_highlight {
+            let index = row.and_then(|row| {
+                row.index
+                    .or_else(|| rows.iter().position(|other| other.key == row.key))
+            });
+            heard(
+                row.map(|row| &row.value),
+                SelectHighlight { index, event },
+                window,
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn move_highlight(
+        &self,
+        to: Step,
+        event: InputEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let rows = self.rows();
+        let from = self.state().highlighted;
+        if let Some(index) = step(&rows, from.as_deref(), to, self.options().wrap) {
+            self.highlight(&rows[index], Some(event), window, cx);
+        }
+    }
+
+    // The scrolling part is the list when there is one, and the content otherwise.
+    pub(super) fn scroller(&self) -> Option<Rc<PartHandle>> {
+        let parts = self.context.parts();
+        parts.first("list").or_else(|| parts.first("content"))
+    }
+
+    // Whether the list is still where the last reveal left it.
+    fn reveals_at(&self, view: Option<(Pixels, Pixels)>) -> bool {
+        matches!((self.revealed.get(), view), (Some(old), Some(new)) if old.1 == new.1)
+    }
+
+    fn reveal_highlighted(&self) -> bool {
+        let Some(key) = self.state().highlighted else {
+            return false;
+        };
+        let item = self.context.parts().get(row_slot(&key), &key);
+        let (Some(scroller), Some(item)) = (self.scroller(), item.and_then(|item| item.bounds()))
+        else {
+            return false;
+        };
+        let view = scroller.scroll().bounds();
+        let padding = self.content.borrow().scroll_padding;
+        let (top, bottom) = (view.top() + padding, view.bottom() - padding);
+        let shift = if item.top() < top {
+            top - item.top()
+        } else if item.bottom() > bottom {
+            bottom - item.bottom()
+        } else {
+            return false;
+        };
+        self.scroll_by(shift)
+    }
+
+    /// Scrolls the list by a distance, within its ends.
+    pub(super) fn scroll_by(&self, shift: Pixels) -> bool {
+        let Some(scroller) = self.scroller() else {
+            return false;
+        };
+        let scroll = scroller.scroll();
+        let offset = scroll.offset();
+        let y = (offset.y + shift)
+            .max(-scroll.max_offset().y.abs())
+            .min(px(0.));
+        scroll.set_offset(point(offset.x, y));
+        y != offset.y
+    }
+
+    /// Asks for the next page once per page, or again after a failure.
+    fn load_more(&self, reached: Option<&Row>, rows: &[Row], window: &mut Window, cx: &mut App) {
+        let options = self.options();
+        let Some(load) = &options.on_load_more else {
+            return;
+        };
+        let at_end = match (reached, rows.last()) {
+            (Some(reached), Some(last)) => reached.key == last.key,
+            (None, Some(_)) => self.scroller().is_some_and(|scroller| {
+                let scroll = scroller.scroll();
+                let end = scroll.max_offset().y.abs();
+                end > px(0.) && -scroll.offset().y >= end - px(1.)
+            }),
+            _ => false,
+        };
+        let asked =
+            self.loaded.get() == Some(rows.len()) && options.status != AsyncOptionsStatus::Error;
+        if at_end && !asked && options.status != AsyncOptionsStatus::Loading {
+            self.loaded.set(Some(rows.len()));
+            load(window, cx);
+        }
+    }
+
+    // ---- The value ----
+
+    /// Proposes a value. Returns false when nothing changed or it was canceled.
+    pub(super) fn set_value(
+        &self,
+        value: Vec<Value>,
+        how: Interaction,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if self.is_locked() && how.reason != ChangeReason::Reset {
+            return false;
+        }
+        let callback = self.options().on_value_change.clone();
+        let changed = self.value.request(value, how, |value, details| {
+            if let Some(callback) = callback {
+                callback(value, details, window, cx)
+            }
+        });
+        if changed {
+            self.remember(&self.rows());
+            self.context.notify(cx);
+        }
+        changed
+    }
+
+    /// Chooses an item: selects it and closes, or toggles it with `multiple`.
+    pub(super) fn choose(&self, key: &str, how: Interaction, window: &mut Window, cx: &mut App) {
+        if self.is_locked() {
+            return;
+        }
+        if let Some(covered) = key.strip_prefix(SELECT_ALL) {
+            return self.toggle_all(covered, how, window, cx);
+        }
+        let rows = self.rows();
+        let Some(row) = rows.iter().find(|row| row.key == key && !row.disabled) else {
+            return;
+        };
+        if self.options().multiple {
+            let mut value = self.value();
+            if value.contains(&row.value) {
+                value.retain(|other| *other != row.value);
+            } else {
+                value.push(row.value.clone());
+            }
+            self.set_value(value, how, window, cx);
+        } else {
+            self.set_value(vec![row.value.clone()], how.clone(), window, cx);
+            self.hide(how, true, window, cx);
+        }
+    }
+
+    /// The options a select-all covers: every one that matches and can be
+    /// chosen, in its group or in the whole list.
+    pub(super) fn covered(&self, group: &str, mut rows: Vec<Row>) -> Vec<Row> {
+        rows.retain(|row| {
+            !row.disabled
+                && !row.pinned
+                && (group.is_empty() || row.group.as_deref() == Some(group))
+        });
+        rows
+    }
+
+    fn toggle_all(&self, group: &str, how: Interaction, window: &mut Window, cx: &mut App) {
+        let covered = self.covered(group, self.rows());
+        let mut value = self.value();
+        if covered.iter().all(|row| value.contains(&row.value)) {
+            value.retain(|value| !covered.iter().any(|row| row.value == *value));
+        } else {
+            for row in covered {
+                if !value.contains(&row.value) {
+                    value.push(row.value);
+                }
+            }
+        }
+        self.set_value(value, how, window, cx);
+    }
+
+    /// Focuses the trigger, so focus has somewhere to be once the button
+    /// leaves, then selects nothing.
+    pub(super) fn clear_press(&self, press: Press<'_>, window: &mut Window, cx: &mut App) {
+        self.focus(window, cx);
+        let event = press.event.cloned().map(InputEvent::Click);
+        let mut how = how(ChangeReason::ClearPress, event);
+        how.source = press.source;
+        self.set_value(Vec::new(), how, window, cx);
+    }
+
+    /// Returns the value to what it was at first, unless the app controls it.
+    pub fn reset(&self, window: &mut Window, cx: &mut App) {
+        let options = self.options();
+        if options.value.is_none() {
+            let how = how(ChangeReason::Reset, None);
+            self.set_value(options.default_value.clone(), how, window, cx);
+        }
+    }
+
+    // ---- The search ----
+
+    /// Changes the search text and highlights the first match.
+    pub(super) fn set_query(
+        &self,
+        query: SharedString,
+        how: Interaction,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let callback = self.options().on_query_change.clone();
+        let changed = self.query.request(query, how, |query, details| {
+            if let Some(callback) = callback {
+                callback(query, details, window, cx)
+            }
+        });
+        if changed {
+            if self.is_open() {
+                // The matches are known once the list lays out with the text.
+                self.pending.set(Some(InitialHighlight::First));
+            }
+            self.context.notify(cx);
+        }
+        changed
+    }
+
+    // ---- Opening and closing ----
+
+    pub(super) fn show(
+        &self,
+        highlight: InitialHighlight,
+        how: Interaction,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if self.is_disabled() || self.is_open() {
+            return false;
+        }
+        self.pending.set(Some(highlight));
+        self.touched.set(how.source == ChangeSource::Touch);
+        self.request_open(true, how, window, cx)
+    }
+
+    pub(super) fn hide(
+        &self,
+        how: Interaction,
+        return_focus: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let options = self.options();
+        if how.reason.is_dismissal() && !options.dismissible {
+            let tried = !matches!(
+                how.reason,
+                ChangeReason::FocusOut | ChangeReason::WindowBlur
+            );
+            if tried && let Some(attempt) = &options.on_dismiss_attempt {
+                attempt(&how, window, cx);
+            }
+            return false;
+        }
+        self.closing.replace(Some(Closing {
+            how: how.clone(),
+            return_focus,
+        }));
+        self.request_open(false, how, window, cx)
+    }
+
+    fn request_open(
+        &self,
+        open: bool,
+        how: Interaction,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let callback = self.options().on_open_change.clone();
+        let changed = self.open.request(open, how, |open, details| {
+            if let Some(callback) = callback {
+                callback(open, details, window, cx)
+            }
+        });
+        self.settle(window, cx);
+        self.context.notify(cx);
+        changed
+    }
+
+    /// Runs what opening and closing do once the state says so. A controlled
+    /// select gets there when its owner's value arrives.
+    pub(super) fn settle(&self, window: &mut Window, cx: &mut App) {
+        let open = self.is_open();
+        if self.settled_open.replace(open) == open {
+            return;
+        }
+        if open {
+            self.opened(window, cx);
+        } else {
+            self.closed(window, cx);
+        }
+    }
+
+    pub(super) fn needs_settling(&self) -> bool {
+        self.settled_open.get() != self.is_open()
+    }
+
+    fn opened(&self, window: &mut Window, cx: &mut App) {
+        self.ready.set(false);
+        self.revealed.set(None);
+        self.item_offset.set(None);
+        self.loaded.set(None);
+        self.layout.reset();
+        self.pointer.set(None);
+        self.typeahead.borrow_mut().reset();
+        if self.pending.get().is_none() {
+            self.pending.set(Some(InitialHighlight::Selected));
+        }
+        let initial = self.content.borrow().initial_focus.clone();
+        match initial {
+            SelectInitialFocus::None => {}
+            SelectInitialFocus::Handle(focus) => focus.focus(window, cx),
+            SelectInitialFocus::Auto if self.options().virtual_focus => {
+                self.focus_of("trigger", "", cx).focus(window, cx)
+            }
+            _ => self.focus_of("content", "", cx).focus(window, cx),
+        }
+    }
+
+    fn closed(&self, window: &mut Window, cx: &mut App) {
+        let closing = self.closing.take().unwrap_or_else(|| Closing {
+            how: how(ChangeReason::Imperative, None),
+            return_focus: true,
+        });
+        self.pending.set(None);
+        self.focus_out.take();
+        self.field.take();
+        self.typeahead.borrow_mut().reset();
+        self.context
+            .store()
+            .update(vec![SelectKey::Highlighted], false, |state| {
+                state.highlighted = None
+            });
+        let content = self.focus_of("content", "", cx);
+        let inside = content.contains_focused(window, cx)
+            || window
+                .focused(cx)
+                .is_some_and(|focus| self.context.parts().own(&focus));
+        if closing.return_focus && inside {
+            let focus = self.content.borrow().final_focus.clone();
+            match focus {
+                SelectFinalFocus::Trigger => self.focus(window, cx),
+                SelectFinalFocus::None => {}
+                SelectFinalFocus::Handle(focus) => focus.focus(window, cx),
+            }
+        }
+        for waiter in self.results.take() {
+            let _ = waiter.send(closing.how.clone());
+        }
+        if let Some(complete) = &self.options().on_open_change_complete {
+            complete(false, window, cx);
+        }
+        if !self.query().is_empty() {
+            self.set_query(SharedString::default(), closing.how, window, cx);
+        }
+    }
+
+    /// Moves focus to the trigger.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.focus_of("trigger", "", cx).focus(window, cx);
+    }
+
+    /// Hears the next close.
+    pub(super) fn wait(&self) -> Receiver<Interaction> {
+        let (send, receive) = channel();
+        self.results.borrow_mut().push(send);
+        receive
+    }
+
+    /// Closes the list when focus moves to something outside it.
+    pub(super) fn focus_left(&self, window: &mut Window, cx: &mut App) {
+        let outside = window
+            .focused(cx)
+            .is_some_and(|focus| !self.context.parts().own(&focus));
+        let content = self.focus_of("content", "", cx);
+        if self.is_open()
+            && outside
+            && window.is_window_active()
+            && !content.contains_focused(window, cx)
+        {
+            self.hide(how(ChangeReason::FocusOut, None), false, window, cx);
+        }
+    }
+
+    // ---- Placement ----
+
+    pub(super) fn geometry(&self) -> PopupGeometry {
+        self.layout.geometry.get()
+    }
+
+    /// Where an arrow of a size sits along the list's edge.
+    pub(super) fn arrow_offset(&self, arrow: Size<Pixels>) -> Pixels {
+        let trigger = self.context.parts().first("trigger");
+        let (Some(anchor), Some(popup)) = (
+            trigger.and_then(|trigger| trigger.bounds()),
+            self.layout.bounds.get(),
+        ) else {
+            return px(0.);
+        };
+        let padding = self.content.borrow().at.arrow_padding;
+        compute_arrow(anchor, popup, arrow, self.geometry().side, padding).offset
+    }
+
+    /// Whether the list can scroll down, or up.
+    pub(super) fn can_scroll(&self, down: bool) -> bool {
+        self.scroller().is_some_and(|scroller| {
+            let scroll = scroller.scroll();
+            let offset = -scroll.offset().y;
+            if down {
+                scroll.max_offset().y.abs() - offset > px(1.)
+            } else {
+                offset > px(1.)
+            }
+        })
+    }
+
+    // Measured once per open, so scrolling the list doesn't move it.
+    fn measure_item(&self) {
+        let value = self.value();
+        let item = value
+            .first()
+            .and_then(|value| self.context.parts().get("item", value.key()))
+            .and_then(|item| item.bounds());
+        if let (Some(item), Some(content)) = (item, self.layout.bounds.get()) {
+            self.item_offset.set(Some(item.center().y - content.top()));
+        }
+    }
+
+    /// The top that puts the selected item over the trigger, when it fits.
+    pub(super) fn aligned_top(&self, window: &Window) -> Option<Pixels> {
+        if !self.content.borrow().align_item_with_trigger {
+            return None;
+        }
+        let trigger: Bounds<Pixels> = self.context.parts().first("trigger")?.bounds()?;
+        let content = self.layout.bounds.get()?;
+        let top = trigger.center().y - self.item_offset.get()?;
+        let fits =
+            top >= px(8.) && top + content.size.height <= window.viewport_size().height - px(8.);
+        fits.then_some(top)
+    }
+}
+
+/// Scrolls the list on every frame while the pointer is over the arrow.
+pub(super) fn scroll_while_over<const DOWN: bool>(
+    select: &Rc<Instance<SelectApi>>,
+    arrow: &Rc<PartHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !select.scrolling.replace(true) {
+        scroll_frame::<DOWN>(select.clone(), arrow.clone(), window, cx);
+    }
+}
+
+fn scroll_frame<const DOWN: bool>(
+    select: Rc<Instance<SelectApi>>,
+    arrow: Rc<PartHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let over = arrow
+        .bounds()
+        .is_some_and(|bounds| bounds.contains(&window.mouse_position()));
+    let shift = if DOWN {
+        px(-SCROLL_STEP)
+    } else {
+        px(SCROLL_STEP)
+    };
+    if !select.is_open() || !over || !select.scroll_by(shift) {
+        select.scrolling.set(false);
+        return;
+    }
+    select.context.notify(cx);
+    window.on_next_frame(move |window, cx| scroll_frame::<DOWN>(select, arrow, window, cx));
+}
+
+// How far the list scrolls in a frame while the pointer rests on a scroll arrow.
+const SCROLL_STEP: f32 = 8.;
+
+// Whether the list says where each of its options is, since it leaves some out.
+fn renders_some(rows: &[Row]) -> bool {
+    rows.iter().any(|row| row.index.is_some())
+}
+
+fn row_slot(key: &str) -> &'static str {
+    if key.starts_with(SELECT_ALL) {
+        "select-all"
+    } else {
+        "item"
+    }
+}
+
+/// What the key of a select-all option starts with. No value's key does.
+pub(super) const SELECT_ALL: &str = "\u{e000}";

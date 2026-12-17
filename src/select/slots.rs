@@ -1,0 +1,759 @@
+//! A select's parts: their roles, accessibility, state and events.
+
+use super::core::{
+    AsyncOptionsStatus, SELECT_ALL, SearchField, SelectApi, SelectContentProps, SelectState, how,
+};
+use crate::{
+    foundation::{
+        list::{ListData, Row, Value, join_labels},
+        popup::PopupGeometry,
+    },
+    kernel::{Attrs, ChangeReason, Focusable, PartContext, Scope, Slot},
+    text::TextInput,
+};
+use gpui::{App, AppContext, Pixels, SharedString, Toggled, Window, accesskit::Role};
+use std::rc::Rc;
+
+type Part<Props> = PartContext<SelectApi, Props>;
+
+/// The item around a part, such as its indicator.
+pub(super) struct AroundItem {
+    pub key: SharedString,
+    pub value: Value,
+    pub labeled: bool,
+}
+
+/// The group around a part.
+pub(super) struct AroundGroup(pub SharedString);
+
+/// What [`SelectTrigger`](super::SelectTrigger) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectTriggerState {
+    /// Whether the list is open.
+    pub open: bool,
+    /// Whether the select is disabled, by itself or by a field.
+    pub disabled: bool,
+    /// Whether the select keeps its value but refuses changes.
+    pub read_only: bool,
+    /// Whether a value must be selected before its form submits.
+    pub required: bool,
+    /// Whether nothing is selected, so the placeholder shows.
+    pub placeholder: bool,
+    /// Whether a field around the select says its value is invalid.
+    pub invalid: bool,
+}
+
+/// The trigger's props.
+#[derive(Default)]
+pub struct SelectTriggerProps {
+    pub(super) disabled: bool,
+}
+
+fn unavailable(api: &SelectApi) -> Option<SharedString> {
+    let options = api.options();
+    if api.is_disabled() {
+        Some("Unavailable".into())
+    } else if options.read_only {
+        Some("Read only".into())
+    } else if options.required {
+        Some("Required".into())
+    } else {
+        None
+    }
+}
+
+fn name(api: &SelectApi) -> Option<SharedString> {
+    let label = api.label.borrow().clone();
+    label.or_else(|| api.options().field.label.clone())
+}
+
+pub(super) fn trigger() -> Slot<SelectApi, SelectTriggerProps, SelectTriggerState> {
+    Slot::new(
+        "trigger",
+        |state: &SelectState, part: &Part<SelectTriggerProps>| SelectTriggerState {
+            open: state.open,
+            disabled: part.instance.is_disabled() || part.props.disabled,
+            read_only: part.instance.options().read_only,
+            required: part.instance.options().required,
+            placeholder: state.value.is_empty(),
+            invalid: part.instance.options().field.invalid,
+        },
+    )
+    .role(Role::ComboBox)
+    .focusable(|_, part| {
+        if part.instance.is_disabled() || part.props.disabled {
+            Focusable::No
+        } else {
+            Focusable::Tab
+        }
+    })
+    .attrs(|state, part| {
+        let api = &part.instance;
+        let options = api.options();
+        let labels = api.labels();
+        Attrs {
+            label: name(api),
+            description: unavailable(api),
+            value: (!labels.is_empty()).then(|| join_labels(&labels, None, |_| "".into())),
+            placeholder: options.placeholder.clone().filter(|_| labels.is_empty()),
+            expanded: Some(state.open),
+            ..Attrs::default()
+        }
+    })
+    .on_key_down(|part, event, window, cx| {
+        if !part.props.disabled {
+            part.instance.trigger_key(event, window, cx);
+        }
+    })
+    .on_mouse_down(|part, event, window, cx| {
+        if !part.props.disabled {
+            part.instance.trigger_down(event, window, cx);
+        }
+    })
+    .on_mouse_move(|part, _, _, cx| {
+        // The list's labels are ready by the time someone types on the trigger.
+        if !part.instance.near_trigger.replace(true) {
+            part.instance.context.notify(cx);
+        }
+    })
+    .press(|part, press, window, cx| {
+        if !part.props.disabled {
+            part.instance.trigger_press(press, window, cx);
+        }
+    })
+}
+
+/// Whether a part's select is disabled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectLabelState {
+    /// Whether the select is disabled.
+    pub disabled: bool,
+}
+
+pub(super) fn label() -> Slot<SelectApi, (), SelectLabelState> {
+    Slot::new("label", |_, part: &Part<()>| SelectLabelState {
+        disabled: part.instance.is_disabled(),
+    })
+    .role(Role::Label)
+    // Pressing the label focuses the trigger without opening the list.
+    .on_mouse_down(|part, _, window, cx| {
+        if !part.instance.is_disabled() {
+            window.prevent_default();
+            part.instance.focus(window, cx);
+        }
+    })
+}
+
+type MoreLabel = Rc<dyn Fn(usize) -> SharedString>;
+
+/// The value's props.
+#[derive(Default)]
+pub struct SelectValueProps {
+    pub(super) placeholder: Option<SharedString>,
+    pub(super) max_labels: Option<usize>,
+    pub(super) more_label: Option<MoreLabel>,
+}
+
+/// What [`SelectValue`](super::SelectValue) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectValueState {
+    /// The selected values.
+    pub value: Vec<Value>,
+    /// The selected item's label, or the labels joined with commas. Empty for none.
+    pub label: SharedString,
+    /// Each selected item's label, in the order they were selected.
+    pub labels: Vec<SharedString>,
+    /// Whether nothing is selected, so the placeholder shows.
+    pub placeholder: bool,
+    /// Whether the select is disabled.
+    pub disabled: bool,
+}
+
+pub(super) fn value() -> Slot<SelectApi, SelectValueProps, SelectValueState> {
+    Slot::new(
+        "value",
+        |state: &SelectState, part: &Part<SelectValueProps>| {
+            let labels = part.instance.labels();
+            let more = |count| match &part.props.more_label {
+                Some(more) => more(count),
+                None => format!("{count} more").into(),
+            };
+            SelectValueState {
+                value: state.value.clone(),
+                label: join_labels(&labels, part.props.max_labels, more),
+                placeholder: labels.is_empty(),
+                labels,
+                disabled: part.instance.is_disabled(),
+            }
+        },
+    )
+}
+
+/// What [`SelectContent`](super::SelectContent) shows.
+#[derive(Clone)]
+pub struct SelectContentState {
+    /// Whether the list is open.
+    pub open: bool,
+    /// Whether several items can be selected.
+    pub multiple: bool,
+    /// The data items, for rendering a virtualized list yourself.
+    pub items: Option<ListData>,
+    /// Whether results are loading or failed.
+    pub status: AsyncOptionsStatus,
+    /// The trigger's size and the room around it.
+    pub geometry: PopupGeometry,
+}
+
+fn content_state<Props>(open: bool, part: &Part<Props>) -> SelectContentState {
+    let options = part.instance.options();
+    SelectContentState {
+        open,
+        multiple: options.multiple,
+        items: part.instance.shown_items(),
+        status: options.status,
+        geometry: part.instance.geometry(),
+    }
+}
+
+pub(super) fn content() -> Slot<SelectApi, SelectContentProps, SelectContentState> {
+    Slot::new(
+        "content",
+        |state: &SelectState, part: &Part<SelectContentProps>| content_state(state.open, part),
+    )
+    .role(Role::ListBox)
+    .attrs(|_, part| Attrs {
+        label: name(&part.instance),
+        ..Attrs::default()
+    })
+    .focusable(|_, _| Focusable::Programmatic)
+    .scrolls()
+    .occludes()
+    .on_key_down(|part, event, window, cx| {
+        if !part.instance.is_searchable() {
+            part.instance.list_key(event, window, cx);
+        }
+    })
+    .capture_key_down(|part, event, window, cx| {
+        if part.instance.is_searchable() {
+            part.instance.list_key(event, window, cx);
+        }
+    })
+    .on_mouse_down_out(|part, event, window, cx| part.instance.outside_down(event, window, cx))
+}
+
+pub(super) fn list() -> Slot<SelectApi, (), SelectContentState> {
+    Slot::new("list", |state: &SelectState, part: &Part<()>| {
+        content_state(state.open, part)
+    })
+    .scrolls()
+}
+
+/// The search field's props.
+#[derive(Default)]
+pub struct SelectInputProps {
+    pub(super) placeholder: SharedString,
+    pub(super) label: SharedString,
+}
+
+/// What [`SelectInput`](super::SelectInput) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectInputState {
+    /// The search text.
+    pub query: SharedString,
+}
+
+pub(super) fn input() -> Slot<SelectApi, SelectInputProps, SelectInputState> {
+    Slot::new(
+        "input",
+        |state: &SelectState, _: &Part<SelectInputProps>| SelectInputState {
+            query: state.query.clone(),
+        },
+    )
+}
+
+/// Makes the text field the first time, and keeps its text and the search the same.
+pub(super) fn join_input(part: &Part<SelectInputProps>, window: &mut Window, cx: &mut App) {
+    let api = &part.instance;
+    if api.field.borrow().is_none() {
+        let props = part.props.clone();
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(props.label.clone(), window, cx).bare();
+            input.set_placeholder(props.placeholder.clone(), cx);
+            input
+        });
+        let select = Rc::downgrade(api);
+        let changes = window.observe(&input, cx, move |input, window, cx| {
+            let Some(select) = select.upgrade() else {
+                return;
+            };
+            let text = SharedString::from(input.read(cx).value().to_owned());
+            if text != select.query() {
+                let how = how(ChangeReason::InputChange, None);
+                select.set_query(text, how, window, cx);
+                select.context.notify(cx);
+            }
+        });
+        api.field.replace(Some(SearchField {
+            input,
+            _changes: changes,
+        }));
+    }
+    // The text goes back when a change was canceled, or an owner has another.
+    let input = api.field.borrow().as_ref().map(|field| field.input.clone());
+    if let Some(input) = input {
+        let query = api.query();
+        if !input.read(cx).is_composing() && input.read(cx).value() != query.as_ref() {
+            input.update(cx, |input, cx| input.set_value(query.to_string(), cx));
+        }
+    }
+}
+
+/// An item's props.
+pub struct SelectItemProps {
+    pub(super) value: Value,
+    pub(super) label: Option<SharedString>,
+    pub(super) disabled: bool,
+    pub(super) index: Option<usize>,
+}
+
+/// What [`SelectItem`](super::SelectItem) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectItemState {
+    /// Whether the item has keyboard focus or is under the pointer.
+    pub highlighted: bool,
+    /// Whether it is selected.
+    pub selected: bool,
+    /// Whether it can't be highlighted or chosen.
+    pub disabled: bool,
+}
+
+/// Puts an item in the list, unless the search leaves it out.
+pub(super) fn join_item(part: &Part<SelectItemProps>, text: SharedString) {
+    let api = &part.instance;
+    let props = &part.props;
+    let key = props.value.key();
+    let label = props
+        .label
+        .clone()
+        .or_else(|| (!text.is_empty()).then_some(text))
+        .or_else(|| api.texts.borrow().get(key).cloned())
+        .unwrap_or_default();
+    let group = part
+        .around
+        .find::<AroundGroup>()
+        .map(|group| group.0.clone());
+    if let Some(group) = &group {
+        api.members
+            .borrow_mut()
+            .entry(group.clone())
+            .or_default()
+            .insert(key.clone(), label.clone());
+    }
+    if api.matches(&label) {
+        api.listing.join(Row {
+            key: key.clone(),
+            value: props.value.clone(),
+            label,
+            disabled: props.disabled,
+            group,
+            index: props.index,
+            pinned: false,
+        });
+    }
+}
+
+pub(super) fn item() -> Slot<SelectApi, SelectItemProps, SelectItemState> {
+    Slot::new(
+        "item",
+        |state: &SelectState, part: &Part<SelectItemProps>| SelectItemState {
+            highlighted: state.highlighted.as_ref() == Some(part.props.value.key()),
+            selected: state.value.contains(&part.props.value),
+            disabled: part.props.disabled,
+        },
+    )
+    .role(Role::ListBoxOption)
+    .present(|_, part| {
+        part.instance
+            .listing
+            .place(part.props.value.key())
+            .is_some()
+    })
+    .focusable(|_, _| Focusable::Programmatic)
+    .attrs(|state, part| {
+        let api = &part.instance;
+        let key = part.props.value.key();
+        let (place, count) = match part.props.index {
+            Some(index) => (Some(index), api.data_len()),
+            None => (api.listing.place(key), Some(api.listing.settled_len())),
+        };
+        Attrs {
+            label: api.listing.label(key),
+            description: part.props.disabled.then(|| "Unavailable".into()),
+            selected: Some(state.value.contains(&part.props.value)),
+            position_in_set: place.map(|place| place + 1),
+            size_of_set: count.filter(|count| *count > 0),
+            active_descendant: api.is_virtual() && state.highlighted.as_ref() == Some(key),
+            ..Attrs::default()
+        }
+    })
+    .on_mouse_move(|part, event, window, cx| {
+        let key = part.props.value.key();
+        part.instance.hover(key, event, window, cx)
+    })
+    .on_mouse_down(|part, _, window, _| {
+        part.instance.press.set(None);
+        // A press keeps focus on the trigger or in the search field, and on the
+        // highlighted item when this one is disabled.
+        if part.instance.is_virtual() || part.props.disabled {
+            window.prevent_default();
+        }
+    })
+    .on_mouse_up(|part, event, window, cx| {
+        let key = part.props.value.key();
+        part.instance.release_over(key, event, window, cx)
+    })
+    .press(|part, press, window, cx| {
+        let key = part.props.value.key();
+        part.instance.item_press(key, press, window, cx)
+    })
+}
+
+/// Whether the item around a part is highlighted or selected.
+fn around_item<Props>(part: &Part<Props>) -> Rc<AroundItem> {
+    part.around
+        .find::<AroundItem>()
+        .expect("the part needs a SelectItem around it")
+}
+
+/// The indicator's props.
+#[derive(Default)]
+pub struct SelectItemIndicatorProps {
+    pub(super) keep_mounted: bool,
+}
+
+/// What [`SelectItemIndicator`](super::SelectItemIndicator) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectItemIndicatorState {
+    /// Whether the item is selected.
+    pub selected: bool,
+}
+
+pub(super) fn item_indicator() -> Slot<SelectApi, SelectItemIndicatorProps, SelectItemIndicatorState>
+{
+    Slot::new(
+        "item-indicator",
+        |state: &SelectState, part: &Part<SelectItemIndicatorProps>| SelectItemIndicatorState {
+            selected: state.value.contains(&around_item(part).value),
+        },
+    )
+    .present(|state, part| {
+        part.props.keep_mounted || state.value.contains(&around_item(part).value)
+    })
+}
+
+/// What [`SelectItemText`](super::SelectItemText) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectItemTextState {
+    /// The text, in runs that match the search and runs that don't.
+    pub segments: Vec<(SharedString, bool)>,
+    /// Whether a run matches.
+    pub matched: bool,
+    /// Whether the item is highlighted.
+    pub highlighted: bool,
+}
+
+/// Registers the text as the item's label, unless the item has its own.
+pub(super) fn name_item(part: &Part<()>, text: SharedString) {
+    let item = around_item(part);
+    if item.labeled || text.is_empty() {
+        return;
+    }
+    let api = &part.instance;
+    api.listing.relabel(&item.key, text.clone());
+    api.texts.borrow_mut().insert(item.key.clone(), text);
+}
+
+pub(super) fn item_text() -> Slot<SelectApi, (), SelectItemTextState> {
+    Slot::new("item-text", |state: &SelectState, part: &Part<()>| {
+        let key = &around_item(part).key;
+        let text = part.instance.texts.borrow().get(key).cloned();
+        let text = text.or_else(|| part.instance.listing.label(key));
+        let segments = part.instance.segments(text.unwrap_or_default());
+        SelectItemTextState {
+            matched: segments.iter().any(|(_, matched)| *matched),
+            segments,
+            highlighted: state.highlighted.as_ref() == Some(key),
+        }
+    })
+}
+
+/// What the icon parts show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectIconState {
+    /// Whether the icon points along the text, so it flips in right-to-left text.
+    pub mirror: bool,
+    /// Whether the item around it is highlighted.
+    pub highlighted: bool,
+}
+
+/// An icon part's props.
+#[derive(Default)]
+pub struct SelectItemIconProps {
+    pub(super) icon: Option<super::core::IconRender>,
+    pub(super) mirror: bool,
+}
+
+pub(super) fn item_icon() -> Slot<SelectApi, SelectItemIconProps, SelectIconState> {
+    Slot::new(
+        "item-icon",
+        |state: &SelectState, part: &Part<SelectItemIconProps>| SelectIconState {
+            mirror: part.props.mirror,
+            highlighted: state.highlighted.as_ref() == Some(&around_item(part).key),
+        },
+    )
+}
+
+pub(super) fn value_icon() -> Slot<SelectApi, (), SelectIconState> {
+    Slot::new("value-icon", |_, _: &Part<()>| SelectIconState {
+        mirror: false,
+        highlighted: false,
+    })
+    .present(|state, part| {
+        state
+            .value
+            .first()
+            .is_some_and(|value| part.instance.icons.borrow().contains_key(value.key()))
+    })
+}
+
+pub(super) fn group() -> Slot<SelectApi, (), ()> {
+    Slot::new("group", |_, _: &Part<()>| ())
+        .role(Role::Group)
+        .present(|_, part| part.instance.group_matches(part.handle.key()))
+        .attrs(|_, part| Attrs {
+            label: part
+                .instance
+                .groups
+                .borrow()
+                .get(part.handle.key())
+                .cloned(),
+            ..Attrs::default()
+        })
+}
+
+pub(super) fn group_label() -> Slot<SelectApi, (), ()> {
+    Slot::new("group-label", |_, _: &Part<()>| ())
+}
+
+pub(super) fn separator() -> Slot<SelectApi, (), ()> {
+    // Nothing separates results, so a search hides it.
+    Slot::new("separator", |_, _: &Part<()>| ()).present(|_, part| !part.instance.is_searching())
+}
+
+/// What [`SelectEmpty`](super::SelectEmpty) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectEmptyState {
+    /// Whether results are loading or failed.
+    pub status: AsyncOptionsStatus,
+    /// The search text.
+    pub query: SharedString,
+}
+
+pub(super) fn empty() -> Slot<SelectApi, (), SelectEmptyState> {
+    Slot::new("empty", |state: &SelectState, part: &Part<()>| {
+        SelectEmptyState {
+            status: part.instance.options().status,
+            query: state.query.clone(),
+        }
+    })
+    .role(Role::Status)
+    .present(|_, part| {
+        part.instance.listing.settled_len() == 0
+            && part.instance.options().status != AsyncOptionsStatus::Loading
+    })
+}
+
+/// What [`SelectStatus`](super::SelectStatus) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectStatusState {
+    /// Whether results are loading or failed.
+    pub status: AsyncOptionsStatus,
+    /// How many items match.
+    pub count: usize,
+}
+
+pub(super) fn status() -> Slot<SelectApi, (), SelectStatusState> {
+    Slot::new("status", |_, part: &Part<()>| SelectStatusState {
+        status: part.instance.options().status,
+        count: part.instance.listing.settled_len(),
+    })
+    .role(Role::Status)
+}
+
+/// The clear button's props.
+#[derive(Default)]
+pub struct SelectClearProps {
+    pub(super) keep_mounted: bool,
+}
+
+/// What [`SelectClear`](super::SelectClear) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectClearState {
+    /// Whether the value can't be cleared.
+    pub disabled: bool,
+}
+
+pub(super) fn clear() -> Slot<SelectApi, SelectClearProps, SelectClearState> {
+    Slot::new("clear", |_, part: &Part<SelectClearProps>| {
+        SelectClearState {
+            disabled: part.instance.is_locked(),
+        }
+    })
+    .role(Role::Button)
+    .present(|state, part| {
+        part.props.keep_mounted || (!state.value.is_empty() && !part.instance.is_locked())
+    })
+    .focusable(|_, part| {
+        if part.instance.is_disabled() {
+            Focusable::No
+        } else {
+            Focusable::Tab
+        }
+    })
+    // It often sits over the trigger, which would hear the press too.
+    .occludes()
+    .press(|part, press, window, cx| part.instance.clear_press(press, window, cx))
+}
+
+/// What [`SelectArrow`](super::SelectArrow) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectArrowState {
+    /// Whether the list is open.
+    pub open: bool,
+    /// Which side of the trigger the list is on, and the room there.
+    pub geometry: PopupGeometry,
+    /// The arrow's place along the list's edge.
+    pub offset: Pixels,
+}
+
+pub(super) fn arrow() -> Slot<SelectApi, (), SelectArrowState> {
+    Slot::new("arrow", |state: &SelectState, part: &Part<()>| {
+        SelectArrowState {
+            open: state.open,
+            geometry: part.instance.geometry(),
+            offset: part
+                .instance
+                .arrow_offset(part.handle.bounds().unwrap_or_default().size),
+        }
+    })
+}
+
+/// What [`SelectSelectAll`](super::SelectSelectAll) shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectSelectAllState {
+    /// Whether every item it covers is selected.
+    pub checked: bool,
+    /// Whether only some are.
+    pub indeterminate: bool,
+    /// Whether it has keyboard focus or is under the pointer.
+    pub highlighted: bool,
+    /// Whether it covers nothing that can be chosen.
+    pub disabled: bool,
+}
+
+pub(super) fn select_all_key(around: &Scope) -> SharedString {
+    let group = around.find::<AroundGroup>();
+    let group = group.as_ref().map_or("", |group| group.0.as_ref());
+    format!("{SELECT_ALL}{group}").into()
+}
+
+/// Puts the option in the list, where arrows and typing find it.
+pub(super) fn join_select_all(part: &Part<()>, text: SharedString) {
+    if part.instance.options().multiple {
+        let key = part.handle.key().clone();
+        part.instance.listing.join(Row {
+            value: key.clone().into(),
+            key,
+            label: text,
+            disabled: false,
+            group: None,
+            index: None,
+            pinned: true,
+        });
+    }
+}
+
+fn select_all_state(part: &Part<()>) -> SelectSelectAllState {
+    let key = part.handle.key().clone();
+    // The items it covers come after it, so this frame doesn't know them yet.
+    let rows = part.instance.listing.settled();
+    let covered = part.instance.covered(&key[SELECT_ALL.len()..], rows);
+    let state = part.instance.state();
+    let selected = covered
+        .iter()
+        .filter(|row| state.value.contains(&row.value))
+        .count();
+    SelectSelectAllState {
+        checked: selected > 0 && selected == covered.len(),
+        indeterminate: selected > 0 && selected < covered.len(),
+        highlighted: state.highlighted.as_ref() == Some(&key),
+        disabled: covered.is_empty() || part.instance.is_locked(),
+    }
+}
+
+pub(super) fn select_all() -> Slot<SelectApi, (), SelectSelectAllState> {
+    Slot::new("select-all", |_, part: &Part<()>| select_all_state(part))
+        .role(Role::ListBoxOption)
+        .present(|_, part| part.instance.options().multiple)
+        .focusable(|_, _| Focusable::Programmatic)
+        .attrs(|_, part| {
+            let state = select_all_state(part);
+            Attrs {
+                label: part.instance.listing.label(part.handle.key()),
+                selected: Some(state.checked),
+                toggled: Some(if state.indeterminate {
+                    Toggled::Mixed
+                } else {
+                    state.checked.into()
+                }),
+                active_descendant: part.instance.is_virtual() && state.highlighted,
+                ..Attrs::default()
+            }
+        })
+        .on_mouse_move(|part, event, window, cx| {
+            part.instance.hover(part.handle.key(), event, window, cx)
+        })
+        .on_mouse_down(|part, _, window, _| {
+            part.instance.press.set(None);
+            if part.instance.is_virtual() {
+                window.prevent_default();
+            }
+        })
+        .press(|part, press, window, cx| {
+            part.instance
+                .item_press(part.handle.key(), press, window, cx)
+        })
+}
+
+/// What the scroll arrows show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectScrollArrowState {
+    /// Whether the list can scroll that way.
+    pub visible: bool,
+}
+
+pub(super) fn scroll_arrow<const DOWN: bool>() -> Slot<SelectApi, (), SelectScrollArrowState> {
+    let name = if DOWN {
+        "scroll-down-arrow"
+    } else {
+        "scroll-up-arrow"
+    };
+    Slot::new(name, |_, part: &Part<()>| SelectScrollArrowState {
+        visible: part.instance.can_scroll(DOWN),
+    })
+    .present(|_, part| part.instance.can_scroll(DOWN))
+    // The list scrolls while the pointer rests on the arrow.
+    .on_mouse_move(|part, _, window, cx| {
+        super::core::scroll_while_over::<DOWN>(&part.instance, &part.handle, window, cx)
+    })
+}

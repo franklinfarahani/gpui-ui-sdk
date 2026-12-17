@@ -1,0 +1,560 @@
+use gpui::{
+    AccessibleAction, AnyElement, App, Bounds, ClickEvent, ElementId, FocusHandle,
+    InteractiveElement, Interactivity, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement, Toggled, Window, accesskit::Role,
+};
+use std::{
+    cell::{Cell, RefCell},
+    cmp::Reverse,
+    collections::HashMap,
+    rc::Rc,
+};
+
+use super::{ChangeSource, Instance, Primitive, Scope};
+
+/// The parts of one instance, in the order they laid out in the current frame.
+#[derive(Default)]
+pub struct Parts {
+    elements: RefCell<HashMap<(&'static str, SharedString), Rc<PartHandle>>>,
+    frame: Cell<u64>,
+    joined: Cell<usize>,
+}
+
+/// What the API needs of a part's element: focus, scrolling and where it is.
+pub struct PartHandle {
+    key: SharedString,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    bounds: Cell<Option<Bounds<Pixels>>>,
+    made: Cell<u64>,
+    frame: Cell<Option<u64>>,
+    order: Cell<usize>,
+}
+
+impl PartHandle {
+    /// The part's key, which tells items of one slot apart.
+    pub fn key(&self) -> &SharedString {
+        &self.key
+    }
+
+    /// The part's keyboard focus.
+    pub fn focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    /// The part's scroll position, for a part that scrolls.
+    pub fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    /// Window bounds from the last time the part laid out.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bounds.get()
+    }
+
+    pub(crate) fn measure(&self, bounds: Bounds<Pixels>) -> bool {
+        self.bounds.replace(Some(bounds)) != Some(bounds)
+    }
+}
+
+impl Parts {
+    /// Starts a frame. Parts that skipped the previous frame are forgotten.
+    pub fn begin_frame(&self) {
+        let last = self.frame.get();
+        self.elements
+            .borrow_mut()
+            .retain(|_, part| part.frame.get() == Some(last) || part.made.get() == last);
+        self.frame.set(last + 1);
+        self.joined.set(0);
+    }
+
+    /// The part, made ahead of its first frame when it hasn't rendered yet, so
+    /// that focus can go to it.
+    pub fn ensure(&self, slot: &'static str, key: &SharedString, cx: &mut App) -> Rc<PartHandle> {
+        self.elements
+            .borrow_mut()
+            .entry((slot, key.clone()))
+            .or_insert_with(|| {
+                Rc::new(PartHandle {
+                    key: key.clone(),
+                    focus: cx.focus_handle(),
+                    scroll: ScrollHandle::new(),
+                    bounds: Cell::new(None),
+                    made: Cell::new(self.frame.get()),
+                    frame: Cell::new(None),
+                    order: Cell::new(0),
+                })
+            })
+            .clone()
+    }
+
+    /// Adds the part to the current frame, after those that joined before it.
+    /// Parts without a key are numbered, so a second separator is `separator-2`.
+    /// The same key twice is the same part, since a list lays out one of its
+    /// rows twice to measure it.
+    pub fn join(&self, slot: &'static str, key: &SharedString, cx: &mut App) -> Rc<PartHandle> {
+        let mut part = self.ensure(slot, key, cx);
+        let mut copy = 1;
+        while key.is_empty() && part.frame.get() == Some(self.frame.get()) {
+            copy += 1;
+            part = self.ensure(slot, &copy.to_string().into(), cx);
+        }
+        part.frame.set(Some(self.frame.get()));
+        part.order.set(self.joined.replace(self.joined.get() + 1));
+        part
+    }
+
+    /// The part, if it rendered in the current frame.
+    pub fn get(&self, slot: &'static str, key: &str) -> Option<Rc<PartHandle>> {
+        let part = self
+            .elements
+            .borrow()
+            .get(&(slot, SharedString::from(key.to_owned())))?
+            .clone();
+        (part.frame.get() == Some(self.frame.get())).then_some(part)
+    }
+
+    /// Whether a focus handle belongs to one of the parts.
+    pub fn own(&self, focus: &FocusHandle) -> bool {
+        self.elements
+            .borrow()
+            .values()
+            .any(|part| part.focus == *focus)
+    }
+
+    /// The first part of a slot in the current frame, or in the last one while
+    /// none has joined yet. A part can read one that comes after it.
+    pub fn first(&self, slot: &'static str) -> Option<Rc<PartHandle>> {
+        let recent = self.frame.get().saturating_sub(1);
+        self.elements
+            .borrow()
+            .iter()
+            .filter(|((name, _), part)| *name == slot && part.frame.get() >= Some(recent))
+            .map(|(_, part)| part)
+            .max_by_key(|part| (part.frame.get(), Reverse(part.order.get())))
+            .cloned()
+    }
+}
+
+/// A part's accessibility properties, as plain data.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Attrs {
+    /// The accessible name.
+    pub label: Option<SharedString>,
+    /// A longer explanation, after the name.
+    pub description: Option<SharedString>,
+    /// The current value as text.
+    pub value: Option<SharedString>,
+    /// What shows while there is no value.
+    pub placeholder: Option<SharedString>,
+    /// Whether the popup or section it controls is open.
+    pub expanded: Option<bool>,
+    /// Whether it is selected.
+    pub selected: Option<bool>,
+    /// Whether it is checked.
+    pub toggled: Option<Toggled>,
+    /// Its place among its siblings, from 1.
+    pub position_in_set: Option<usize>,
+    /// How many siblings there are.
+    pub size_of_set: Option<usize>,
+    /// Whether it is the active item of an ancestor that has focus.
+    pub active_descendant: bool,
+}
+
+/// Everything a slot's functions can read about one part.
+pub struct PartContext<P: Primitive, Props> {
+    /// The instance the part belongs to.
+    pub instance: Rc<Instance<P>>,
+    /// The part's own props.
+    pub props: Rc<Props>,
+    /// The part's focus and bounds.
+    pub handle: Rc<PartHandle>,
+    /// What the elements around the part provide, such as the item it is in.
+    pub around: Scope,
+}
+
+impl<P: Primitive, Props> Clone for PartContext<P, Props> {
+    fn clone(&self) -> Self {
+        Self {
+            instance: self.instance.clone(),
+            props: self.props.clone(),
+            handle: self.handle.clone(),
+            around: self.around.clone(),
+        }
+    }
+}
+
+/// A press on a part: a click, a tap, or an assistive technology's activation.
+pub struct Press<'a> {
+    /// The GPUI event, or `None` from assistive technology.
+    pub event: Option<&'a ClickEvent>,
+    /// How the press was made.
+    pub source: ChangeSource,
+}
+
+/// Whether a part takes keyboard focus.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Focusable {
+    /// It never takes focus.
+    No,
+    /// It takes focus from the component, and Tab skips it.
+    Programmatic,
+    /// Tab reaches it.
+    Tab,
+}
+
+type Read<P, Props, V> = fn(&<P as Primitive>::State, &PartContext<P, Props>) -> V;
+type Handler<P, Props, E> = fn(&PartContext<P, Props>, &E, &mut Window, &mut App);
+type OnPress<P, Props> = fn(&PartContext<P, Props>, Press<'_>, &mut Window, &mut App);
+type Activate = Box<dyn FnMut(&mut Window, &mut App)>;
+
+enum On<P: Primitive, Props> {
+    KeyDown(Handler<P, Props, KeyDownEvent>),
+    CaptureKeyDown(Handler<P, Props, KeyDownEvent>),
+    MouseDown(Handler<P, Props, MouseDownEvent>),
+    MouseUp(Handler<P, Props, MouseUpEvent>),
+    MouseUpOut(Handler<P, Props, MouseUpEvent>),
+    MouseMove(Handler<P, Props, MouseMoveEvent>),
+    MouseDownOut(Handler<P, Props, MouseDownEvent>),
+}
+
+/// One part of a component: its role, accessibility, state and events. It has
+/// no styles and no element. An adapter renders it.
+pub struct Slot<P: Primitive, Props, V> {
+    name: &'static str,
+    role: Option<Role>,
+    state: Read<P, Props, V>,
+    present: Read<P, Props, bool>,
+    attrs: Read<P, Props, Attrs>,
+    focusable: Read<P, Props, Focusable>,
+    scrolls: bool,
+    occludes: bool,
+    on: Vec<On<P, Props>>,
+    press: Option<OnPress<P, Props>>,
+}
+
+macro_rules! events {
+    ($($(#[$doc:meta])* $name:ident => $variant:ident($event:ty);)*) => {
+        $($(#[$doc])*
+        pub fn $name(mut self, handler: Handler<P, Props, $event>) -> Self {
+            self.on.push(On::$variant(handler));
+            self
+        })*
+    };
+}
+
+impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
+    /// Names a part and reads the state that its styles and children see.
+    pub fn new(name: &'static str, state: Read<P, Props, V>) -> Self {
+        Self {
+            name,
+            role: None,
+            state,
+            present: |_, _| true,
+            attrs: |_, _| Attrs::default(),
+            focusable: |_, _| Focusable::No,
+            scrolls: false,
+            occludes: false,
+            on: Vec::new(),
+            press: None,
+        }
+    }
+
+    /// The part's accessibility role. Without one, GPUI gives it no node.
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = Some(role);
+        self
+    }
+
+    /// Whether the part's element exists.
+    pub fn present(mut self, present: Read<P, Props, bool>) -> Self {
+        self.present = present;
+        self
+    }
+
+    /// The part's accessibility properties.
+    pub fn attrs(mut self, attrs: Read<P, Props, Attrs>) -> Self {
+        self.attrs = attrs;
+        self
+    }
+
+    /// Whether the part takes keyboard focus.
+    pub fn focusable(mut self, focusable: Read<P, Props, Focusable>) -> Self {
+        self.focusable = focusable;
+        self
+    }
+
+    /// Lets the API read and set the part's scroll position.
+    pub fn scrolls(mut self) -> Self {
+        self.scrolls = true;
+        self
+    }
+
+    /// Keeps what is behind the part from hearing the pointer.
+    pub fn occludes(mut self) -> Self {
+        self.occludes = true;
+        self
+    }
+
+    /// Handles a click, a tap, and an assistive technology's activation.
+    pub fn press(
+        mut self,
+        press: fn(&PartContext<P, Props>, Press<'_>, &mut Window, &mut App),
+    ) -> Self {
+        self.press = Some(press);
+        self
+    }
+
+    events! {
+        /// Handles a key while the part or something inside it has focus. Skipped
+        /// when the app's own handler called `prevent_default`.
+        on_key_down => KeyDown(KeyDownEvent);
+        /// Handles a key before anything inside the part sees it.
+        capture_key_down => CaptureKeyDown(KeyDownEvent);
+        /// Handles the primary mouse button going down on the part.
+        on_mouse_down => MouseDown(MouseDownEvent);
+        /// Handles the primary mouse button going up on the part.
+        on_mouse_up => MouseUp(MouseUpEvent);
+        /// Handles the primary mouse button going up outside the part.
+        on_mouse_up_out => MouseUpOut(MouseUpEvent);
+        /// Handles the pointer moving over the part.
+        on_mouse_move => MouseMove(MouseMoveEvent);
+        /// Handles the mouse going down outside the part.
+        on_mouse_down_out => MouseDownOut(MouseDownEvent);
+    }
+
+    /// The part's name within the component.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// Resolves the slot for one part. `None` when the part isn't present.
+    pub fn part(&self, context: &PartContext<P, Props>) -> Option<Part<V>> {
+        let state = context.instance.store().get();
+        (self.present)(&state, context).then(|| {
+            let focus = match (self.focusable)(&state, context) {
+                Focusable::No => None,
+                focusable => Some((context.handle.focus.clone(), focusable == Focusable::Tab)),
+            };
+            Part {
+                name: part_name::<P>(self.name, &context.handle.key),
+                role: self.role,
+                attrs: (self.attrs)(&state, context),
+                state: (self.state)(&state, context),
+                focus,
+                scroll: self.scrolls.then(|| context.handle.scroll.clone()),
+                handlers: self.handlers(context),
+                a11y_press: self.press.map(|press| {
+                    let context = context.clone();
+                    Box::new(move |window: &mut Window, cx: &mut App| {
+                        let source = ChangeSource::Virtual;
+                        press(
+                            &context,
+                            Press {
+                                event: None,
+                                source,
+                            },
+                            window,
+                            cx,
+                        )
+                    }) as Activate
+                }),
+            }
+        })
+    }
+
+    fn handlers(&self, context: &PartContext<P, Props>) -> Vec<Attach> {
+        let mut attach: Vec<Attach> = Vec::new();
+        if self.occludes {
+            attach.push(Box::new(|i| i.occlude_mouse()));
+        }
+        for on in &self.on {
+            let context = context.clone();
+            attach.push(match *on {
+                On::KeyDown(run) => Box::new(move |i| {
+                    i.on_key_down(move |event, window, cx| {
+                        if !window.default_prevented() {
+                            run(&context, event, window, cx)
+                        }
+                    })
+                }),
+                On::CaptureKeyDown(run) => Box::new(move |i| {
+                    i.capture_key_down(move |event, window, cx| run(&context, event, window, cx))
+                }),
+                On::MouseDown(run) => Box::new(move |i| {
+                    i.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                        run(&context, event, window, cx)
+                    })
+                }),
+                On::MouseUp(run) => Box::new(move |i| {
+                    i.on_mouse_up(MouseButton::Left, move |event, window, cx| {
+                        run(&context, event, window, cx)
+                    })
+                }),
+                On::MouseUpOut(run) => Box::new(move |i| {
+                    i.on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
+                        run(&context, event, window, cx)
+                    })
+                }),
+                On::MouseMove(run) => Box::new(move |i| {
+                    i.on_mouse_move(move |event, window, cx| run(&context, event, window, cx))
+                }),
+                On::MouseDownOut(run) => Box::new(move |i| {
+                    i.on_mouse_down_out(move |event, window, cx| run(&context, event, window, cx))
+                }),
+            });
+        }
+        if let Some(press) = self.press {
+            let context = context.clone();
+            attach.push(Box::new(move |i| {
+                i.on_click(move |event, window, cx| {
+                    let source = match event {
+                        ClickEvent::Mouse(_) => ChangeSource::Mouse,
+                        ClickEvent::Touch(_) => ChangeSource::Touch,
+                        ClickEvent::Keyboard(_) => ChangeSource::Keyboard,
+                    };
+                    let event = Some(event);
+                    press(&context, Press { event, source }, window, cx)
+                })
+            }));
+        }
+        attach
+    }
+}
+
+/// `select-trigger`, or `select-item-viewer` for a part with a key.
+fn part_name<P: Primitive>(slot: &str, key: &str) -> SharedString {
+    if key.is_empty() {
+        format!("{}-{slot}", P::NAME).into()
+    } else {
+        format!("{}-{slot}-{key}", P::NAME).into()
+    }
+}
+
+type Attach = Box<dyn FnOnce(&mut Interactivity)>;
+
+/// One part of this frame: its state, and the props its element takes.
+pub struct Part<V> {
+    name: SharedString,
+    role: Option<Role>,
+    attrs: Attrs,
+    state: V,
+    focus: Option<(FocusHandle, bool)>,
+    scroll: Option<ScrollHandle>,
+    handlers: Vec<Attach>,
+    a11y_press: Option<Activate>,
+}
+
+impl<V> Part<V> {
+    /// The state that styles and children see.
+    pub fn state(&self) -> &V {
+        &self.state
+    }
+
+    /// The part's accessibility properties.
+    pub fn attrs(&self) -> &Attrs {
+        &self.attrs
+    }
+
+    /// Splits the part into its state and the props for its element.
+    pub fn into_props(self, id: Option<ElementId>, children: Vec<AnyElement>) -> (V, PartProps) {
+        let props = PartProps {
+            id: id.unwrap_or_else(|| ElementId::Name(self.name.clone())),
+            name: self.name,
+            role: self.role,
+            attrs: self.attrs,
+            focus: self.focus,
+            scroll: self.scroll,
+            handlers: self.handlers,
+            a11y_press: self.a11y_press,
+            children,
+        };
+        (self.state, props)
+    }
+}
+
+/// What a part puts on its element: identity, role, accessibility, focus,
+/// events and children. A `render` function applies it to the app's element.
+#[must_use = "a part does nothing until its props are applied to an element"]
+pub struct PartProps {
+    id: ElementId,
+    name: SharedString,
+    role: Option<Role>,
+    attrs: Attrs,
+    focus: Option<(FocusHandle, bool)>,
+    scroll: Option<ScrollHandle>,
+    handlers: Vec<Attach>,
+    a11y_press: Option<Activate>,
+    children: Vec<AnyElement>,
+}
+
+impl PartProps {
+    /// The part's accessibility properties, to read or replace.
+    pub fn attrs_mut(&mut self) -> &mut Attrs {
+        &mut self.attrs
+    }
+
+    /// Takes the children, to place them elsewhere in the app's element.
+    pub fn take_children(&mut self) -> Vec<AnyElement> {
+        std::mem::take(&mut self.children)
+    }
+
+    /// Makes `element` this part.
+    pub fn apply<E: InteractiveElement + ParentElement>(self, mut element: E) -> Stateful<E>
+    where
+        Stateful<E>: StatefulInteractiveElement + ParentElement,
+    {
+        for attach in self.handlers {
+            attach(element.interactivity());
+        }
+        if let Some((focus, tab_stop)) = self.focus {
+            element = element.track_focus(&focus.tab_stop(tab_stop));
+        }
+        let name = self.name;
+        let mut element = element.debug_selector(|| name.to_string()).id(self.id);
+        if let Some(scroll) = &self.scroll {
+            element = element.track_scroll(scroll);
+        }
+        if let Some(role) = self.role {
+            element = element.role(role);
+        }
+        if let Some(mut press) = self.a11y_press {
+            element = element.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                press(window, cx)
+            });
+        }
+        let attrs = self.attrs;
+        if let Some(label) = attrs.label {
+            element = element.aria_label(label);
+        }
+        if let Some(description) = attrs.description {
+            element = element.aria_description(description);
+        }
+        if let Some(value) = attrs.value {
+            element = element.aria_value(value);
+        }
+        if let Some(placeholder) = attrs.placeholder {
+            element = element.aria_placeholder(placeholder);
+        }
+        if let Some(expanded) = attrs.expanded {
+            element = element.aria_expanded(expanded);
+        }
+        if let Some(selected) = attrs.selected {
+            element = element.aria_selected(selected);
+        }
+        if let Some(toggled) = attrs.toggled {
+            element = element.aria_toggled(toggled);
+        }
+        if let Some(position) = attrs.position_in_set {
+            element = element.aria_position_in_set(position);
+        }
+        if let Some(size) = attrs.size_of_set {
+            element = element.aria_size_of_set(size);
+        }
+        if attrs.active_descendant {
+            element = element.aria_active_descendant();
+        }
+        element.children(self.children)
+    }
+}

@@ -1119,43 +1119,40 @@ impl DialogPanels {
         host.read(cx).dialog_panels.borrow().upgrade()
     }
 
+    /// Moves focus on from a trigger whose panel is closing, inside a dialog
+    /// or on a plain page.
     pub(crate) fn tab_from_trigger(
         panel: &FocusHandle,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(host) = window.root::<OverlayHost>().flatten() else {
-            return;
-        };
-        host.update(cx, |host, cx| {
-            // The closing panel still occupies the rendered frame. Skip to
-            // its last stop going forward, or walk back over its controls.
-            let mut first_skipped = None;
-            loop {
-                host.tab(event, window, cx);
-                if !window.default_prevented() {
-                    if event.keystroke.modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
-                }
-                if !panel.contains_focused(window, cx) {
-                    break;
-                }
-                if !event.keystroke.modifiers.shift {
-                    panel.focus(window, cx);
-                }
-                let focused = window.focused(cx);
-                if focused == first_skipped {
-                    break;
-                }
-                first_skipped = first_skipped.or(focused);
+        let host = window.root::<OverlayHost>().flatten();
+        // The closing panel still occupies the rendered frame, so walk over its
+        // controls.
+        let mut first_skipped = None;
+        loop {
+            if let Some(host) = &host {
+                host.update(cx, |host, cx| host.tab(event, window, cx));
             }
-            window.prevent_default();
-            cx.stop_propagation();
-        });
+            if !window.default_prevented() {
+                if event.keystroke.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }
+            if !panel.contains_focused(window, cx) {
+                break;
+            }
+            let focused = window.focused(cx);
+            if focused == first_skipped {
+                break;
+            }
+            first_skipped = first_skipped.or(focused);
+        }
+        window.prevent_default();
+        cx.stop_propagation();
     }
 
     pub(crate) fn push(&self, panel: impl IntoElement) {

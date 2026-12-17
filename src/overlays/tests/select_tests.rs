@@ -1,7 +1,7 @@
 use super::*;
 #[cfg(debug_assertions)]
-use crate::select::SelectionChanged;
-use crate::{navigation::Item, select::Select};
+use crate::styled_select::SelectionChanged;
+use crate::{navigation::Item, styled_select::Select};
 use gpui::VisualTestContext;
 #[cfg(debug_assertions)]
 use gpui::{ScrollDelta, ScrollSource, TouchPhase};
@@ -193,7 +193,7 @@ fn only_searchable_select_wraps_to_its_trigger_when_search_closes(cx: &mut TestA
         let picker = cx.update(|window, cx| {
             cx.new(|cx| {
                 let mut picker = fruit(window, cx)
-                    .with_popup_focus(crate::select::SelectInitialFocus::Option(1), None);
+                    .with_popup_focus(crate::styled_select::SelectInitialFocus::Option(1), None);
                 picker.enable_search("Search fruit", true, window, cx);
                 picker
             })
@@ -286,7 +286,7 @@ fn dialog_tabs_from_search_and_select_all_follow_the_trigger_after_filtering(
     picker.update(cx, |s, cx| {
         s.show_select_all(true, cx);
         s.set_groups(
-            vec![crate::select::OptionGroup {
+            vec![crate::styled_select::OptionGroup {
                 label: "Seasonal".into(),
                 items: 0..2,
             }],
