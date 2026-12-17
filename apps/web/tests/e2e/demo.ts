@@ -53,6 +53,11 @@ export function start(example) {
       draw();
     }
   });
+  textarea.addEventListener("keydown", (event) => {
+    if (event.key !== "Tab") return;
+    event.preventDefault();
+    window.previewLeave(event.shiftKey);
+  });
   window.previewReady(() => {});
   window.previewLog("started " + example);
 }

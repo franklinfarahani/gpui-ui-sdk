@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 const pinned = "21c25165af8272747d029c06a98a1269ea0db729";
 const blob = new RegExp(
-  "^https://github\\.com/[\\w-]+/[\\w-]+/blob/[0-9a-f]{40}/src/select\\.rs#L\\d+-L\\d+$",
+  "^https://github\\.com/[\\w-]+/[\\w-]+/blob/[0-9a-f]{40}/src/select\\.rs#L\\d+$",
 );
 
 async function hydrated(page: Page, path: string) {
@@ -18,44 +18,60 @@ async function search(page: Page, query: string) {
   return input;
 }
 
-test("Select leads with the example and links every claim to its source", async ({ page }) => {
-  // With the module blocked the demo keeps its native capture.
-  await page.route("**/*.wasm", (route) => route.abort());
+test("Select is the upstream page: same sections in the same order, no extras", async ({
+  page,
+}) => {
   await hydrated(page, "/components/select/");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Select");
-  const question = page.getByRole("heading", { name: "Does Escape keep my selection?" });
-  await expect(question).toBeVisible();
-  const capture = page.getByRole("img", { name: /Letter list open/ });
-  await expect(capture).toBeVisible();
-  await expect
-    .poll(() => capture.evaluate((img) => (img as HTMLImageElement).naturalWidth))
-    .toBeGreaterThan(0);
-
-  const rows = page.getByRole("table").filter({ hasText: "UI SDK expects" }).locator("tbody tr");
-  await expect(rows).toHaveCount(3);
-  const expected = [
-    ["Escape", "L69-L80"],
-    ["Enter", "L55-L67"],
-    ["Tab", "L82-L91"],
+  const main = page.getByRole("main");
+  const headings = await main.locator("h2").allTextContents();
+  const upstream = [
+    "Installation",
+    "Composition",
+    "Usage",
+    "Items as Data",
+    "Groups",
+    "Icons",
+    "Typeahead",
+    "Disabled",
+    "Clear Button",
+    "Multiple",
+    "Select All",
+    "Search with Groups",
+    "Async Search",
+    "Object Values",
+    "Virtualized",
+    "Align Item with Trigger",
+    "Scrollable",
+    "Invalid",
+    "Forms",
+    "Presentation",
+    "Controlled",
+    "Controller",
+    "Positioning",
+    "Modal",
+    "Focus",
+    "Container",
+    "Animation",
+    "Custom Rendering",
+    "Styling",
+    "Data Attributes",
+    "API Reference",
+    "Accessibility",
   ];
-  for (const [index, [name, lines]] of expected.entries()) {
-    const row = rows.nth(index);
-    await expect(row.getByRole("rowheader").or(row.locator("td").first())).toHaveText(name);
-    const upstream = await row.locator("td").nth(1).getByRole("link").getAttribute("href");
-    expect(upstream).toBe(
-      `https://github.com/vercel-labs/ui/blob/${pinned}/packages/core/test/select-virtual-focus.test.ts#${lines}`,
-    );
-    const rust = await row.locator("td").nth(2).getByRole("link").first().getAttribute("href");
-    expect(rust).toMatch(blob);
-  }
-  // The starting condition of the focus test is named next to its result.
-  await expect(rows.first()).toContainText("the trigger gets focus back");
-  await expect(page.getByRole("main")).toContainText("starts with focus on the popup content");
-  await expect(page.getByRole("main")).toContainText("virtualFocus: true");
-  await expect(page.getByRole("main")).toContainText("cargo run --locked --example select");
-  await expect(
-    page.locator("[data-demo]").getByRole("link", { name: "examples/select.rs", exact: true }),
-  ).toHaveAttribute("href", /\/blob\/[0-9a-f]{40}\/examples\/select\.rs$/);
+  expect(headings.map((text) => upstream.find((name) => text.startsWith(name)))).toEqual(upstream);
+  for (const gone of ["Does Escape keep my selection?", "What the tests check", "Focus model"])
+    await expect(main.getByRole("heading", { name: gone })).toHaveCount(0);
+  await expect(main).not.toContainText("Alpha");
+  await expect(page.getByRole("img")).toHaveCount(0);
+  // A caption is upstream's.
+  await expect(main.locator("figcaption").first()).toHaveText(
+    "Open Role and choose Editor. The list closes and the trigger shows your choice.",
+  );
+  // The tables come from the Rust source, each row linked to its line.
+  const row = main.locator('dl[aria-label="SelectTrigger"] a').first();
+  await expect(row).toHaveAttribute("href", blob);
+  await expect(main.locator('dl[aria-label="SelectItemState"]')).toContainText("highlighted");
 });
 
 test("the built revision shows on Port status and matches the links", async ({ page }) => {
@@ -109,7 +125,7 @@ test("search converges UI SDK and Rust names on one page", async ({ page }) => {
 
 test("a deep link opens the requested section in a fresh context", async ({ browser, baseURL }) => {
   for (const [path, heading] of [
-    ["/components/select/#focus-after-escape", "Focus after Escape"],
+    ["/components/select/#clear-button", "Clear Button"],
     ["/examples/#select", "Select"],
     ["/agent/#undo-only-the-agent", "Undo only the agent"],
   ]) {
@@ -150,19 +166,23 @@ test("inventory rows link to the guides that now exist", async ({ page }) => {
 
 test("Markdown exports include native evidence, source links and snippets", async ({ request }) => {
   const select = await (await request.get("/components/select.md")).text();
-  expect(select).toContain("Alpha selected");
-  expect(select).not.toContain("<Source");
-  expect(select).not.toContain("<Snippet");
-  expect(select).not.toContain("<Upstream");
+  expect(select).toContain("Open Role and choose Editor.");
+  for (const tag of [
+    "<Source",
+    "<Snippet",
+    "<Upstream",
+    "<Demo",
+    "<Methods",
+    "<Fields",
+    "<Specs",
+    "<Reasons",
+  ])
+    expect(select).not.toContain(tag);
   expect(select).toMatch(
-    /\]\(https:\/\/github\.com\/[\w-]+\/[\w-]+\/blob\/[0-9a-f]{40}\/src\/select\.rs#L\d+-L\d+\)/,
+    /\]\(https:\/\/github\.com\/[\w-]+\/[\w-]+\/blob\/[0-9a-f]{40}\/src\/select\.rs#L\d+\)/,
   );
-  expect(select).toContain(
-    `blob/${pinned}/packages/core/test/select-virtual-focus.test.ts#L69-L80`,
-  );
-  expect(select).toContain("```rust\npub(crate) fn new");
-  expect(select).toContain("cargo run --locked --example select");
-  expect(select).not.toContain("<Demo");
+  expect(select).toContain("Select::new()");
+  expect(select).toContain("cargo run --locked --example demos -- select/demo");
   const agent = await (await request.get("/agent.md")).text();
   expect(agent).toContain("agent.undo_source(Source::Agent, cx)");
   expect(agent).toContain("pub enum Access");
@@ -235,10 +255,15 @@ test("the demo frame shows the Rust file verbatim, its command and a Reset", asy
   await root.getByRole("tab", { name: "Code" }).click();
   await expect(root.getByRole("tab", { name: "Code" })).toHaveAttribute("aria-selected", "true");
   const shown = await root.locator("[data-panel=code] pre").evaluate((pre) => pre.textContent);
-  const file = readFileSync(new URL("../../../../examples/select.rs", import.meta.url), "utf8");
+  const file = readFileSync(
+    new URL("../../../../examples/demos/select/demo.rs", import.meta.url),
+    "utf8",
+  );
   expect(shown?.trim()).toBe(file.trim());
   await expect(root.getByRole("button", { name: "Copy" })).toBeVisible();
+  await expect(root.locator("[data-panel=code]")).toContainText(
+    "cargo run --locked --example demos -- select/demo",
+  );
   await root.getByRole("tab", { name: "Preview" }).click();
   await expect(root.getByRole("button", { name: "Reset" })).toBeVisible();
-  await expect(root).toContainText("cargo run --locked --example select");
 });

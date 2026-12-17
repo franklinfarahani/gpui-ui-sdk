@@ -9,6 +9,30 @@ export function demoFile(id: string) {
   return `examples/demos/${id.replaceAll("-", "_")}.rs`;
 }
 
+// Upstream's `min-height` per demo, in rem, from examples/components/select/select.css at the
+// pinned revision. Every other Select demo is 20rem.
+const minHeights: Record<string, number> = {
+  "select/controlled": 24,
+  "select/modal": 24,
+  "select/align-item": 24,
+  "select/groups": 31,
+  "select/scrollable": 31,
+  "select/typeahead": 31,
+  "select/search-groups": 31,
+  "select/searchable": 31,
+  "select/async-search": 31,
+  "select/virtualized": 31,
+  "select/controller": 31,
+  "select/disabled": 31,
+  "select/form": 31,
+  "select/positioning": 30,
+};
+
+/** The height of a demo's frame in pixels, from upstream's minimum height for it. */
+export function demoHeight(id: string) {
+  return (minHeights[id] ?? 20) * 16;
+}
+
 /** The desktop command that runs a demo. */
 export function demoCommand(id: string) {
   return `cargo run --locked --example demos -- ${id}`;

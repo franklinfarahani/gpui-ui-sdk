@@ -4,7 +4,6 @@ description: How popups close, what a host can refuse and who handles Tab.
 ---
 
 import Demo from "@/components/Demo";
-import SelectCapture from "@/components/SelectCapture";
 import Snippet from "@/components/Snippet";
 import Source from "@/components/Source";
 
@@ -13,16 +12,11 @@ import Source from "@/components/Source";
 Select is a popup. Open it, press <kbd>↓</kbd> twice, then press <kbd>Esc</kbd> to dismiss it without choosing. Press <kbd>Tab</kbd> instead to close it and move focus past the trigger.
 
 <Demo
-  name="select"
-  file="examples/select.rs"
-  command="cargo run --locked --example select"
-  height={372}
-  title="GPUI Select example"
->
-  <SelectCapture />
-</Demo>
+  name="select/demo"
+  caption="Open Role, press the arrow keys, then Escape. Tab closes the list and moves on."
+/>
 
-The [Select guide](/components/select/) pairs each key with its UI SDK test and Rust test. This page covers the popup rules behind them.
+The [Select guide](/components/select/) lists the tests behind each key. This page covers the popup rules behind them.
 
 ## Why a popup closed
 
@@ -59,7 +53,7 @@ A hover card can take focus. In <Source file="src/feedback.rs" item="fn keyboard
 
 ## Tab
 
-Select lets focus continue past its trigger. <Source file="src/select.rs" item="fn tab_closes_the_popup_and_moves_focus_past_the_trigger">The test</Source> opens it, presses Tab, then checks that the list is closed and the next tab stop has focus. In <Source file="src/menus.rs" item="fn menu_preset_tab_closes_the_panel">the menu test</Source>, Tab and Shift+Tab with an item highlighted move focus to the next and previous stops without choosing an item. Dialogs trap Tab instead, as shown above.
+Select lets focus continue past its trigger. <Source file="src/select/tests.rs" item="fn tab_closes_the_list_and_moves_on_from_the_trigger">The test</Source> opens it, presses Tab, then checks that the list is closed and the next tab stop has focus. In <Source file="src/menus.rs" item="fn menu_preset_tab_closes_the_panel">the menu test</Source>, Tab and Shift+Tab with an item highlighted move focus to the next and previous stops without choosing an item. Dialogs trap Tab instead, as shown above.
 
 ## In your app
 

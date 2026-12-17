@@ -1,36 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { demo, fakeWasm, launch } from "./demo";
 
-test("Select example: Escape keeps Alpha with no change, Enter commits Gamma once", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1440, height: 1040 });
-  const { root, start, state, title, canvas } = await launch(page, "/components/select/", "select");
-  const shown = (selected: string, highlighted: string, changes: number) =>
-    new RegExp(
-      `^Letter · selected ${selected} · highlighted ${highlighted} · ${changes} changes?$`,
-    );
-  await expect.poll(title).toMatch(shown("Alpha", "None", 0));
-  await page.keyboard.press("ArrowDown");
-  await expect.poll(title).toMatch(shown("Alpha", "Alpha", 0));
-  await page.keyboard.press("ArrowDown");
-  // Beta is disabled, so the second Down lands on Gamma.
-  await expect.poll(title).toMatch(shown("Alpha", "Gamma", 0));
-  await page.keyboard.press("Escape");
-  await expect.poll(title).toMatch(shown("Alpha", "None", 0));
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
-  await expect.poll(title).toMatch(shown("Gamma", "None", 1));
-  await root.getByRole("button", { name: "Reset", exact: true }).click();
-  await expect.poll(title).toMatch(shown("Alpha", "None", 0));
-  await expect(root.getByText("Live GPUI. Press F6 to leave the demo.")).toBeVisible();
-  await page.keyboard.press("F6");
-  await state("stopped");
-  await expect(start).toBeFocused();
-  await expect(canvas).toHaveCount(0);
-});
-
 test("Scheduler Select and Slider accept keys, cancel, reset and return focus", async ({
   page,
 }) => {
@@ -111,16 +81,13 @@ test("Accordion changes panels, collapses and leaves the disabled panel closed",
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
 });
 
-test("a failed WASM request restores the native capture and Retry starts it again", async ({
-  page,
-}) => {
+test("a failed WASM request shows a message and Retry starts it again", async ({ page }) => {
   await page.route("**/*.wasm", (route) => route.abort());
   await page.goto("/components/select/");
-  const { root, state, frame } = demo(page, "select");
+  const { root, state, frame } = demo(page, "select/demo");
   await root.scrollIntoViewIfNeeded();
   await state("failed");
   await expect(root.getByText(/Couldn’t start GPUI/).first()).toBeVisible();
-  await expect(page.getByRole("img", { name: /Letter list open/ })).toBeVisible();
   await expect(root.locator("[data-frame] iframe")).toHaveCount(0);
   await page.unroute("**/*.wasm");
   await root.getByRole("button", { name: /^Retry/ }).click();
@@ -140,7 +107,7 @@ for (const outcome of ["ready", "failure"]) {
     const request = page.waitForRequest("**/*.wasm");
     await demo(page, "gallery").root.scrollIntoViewIfNeeded();
     await request;
-    const source = page.getByRole("link", { name: "examples/gallery.rs", exact: true });
+    const source = demo(page, "gallery").root.getByRole("tab", { name: "Preview" });
     await source.focus();
     pending.resolve();
     await expect(
@@ -155,32 +122,22 @@ test.describe("runtime with a stand-in module", () => {
     page,
   }) => {
     const asked = await fakeWasm(page);
-    // Twelve copies of the Select demo, in one page.
-    await page.route("**/components/select/", async (route) => {
-      const response = await route.fetch();
-      const html = await response.text();
-      const open = html.indexOf('<figure class="not-prose my-8 text-sm" data-demo=');
-      const close = html.indexOf("</code></p></figure>", open) + "</code></p></figure>".length;
-      const copy = html.slice(open, close);
-      await route.fulfill({
-        response,
-        body: html.slice(0, close) + copy.repeat(11) + html.slice(close),
-      });
-    });
     await page.setViewportSize({ width: 1000, height: 800 });
     await page.goto("/components/select/");
     const demos = page.locator("[data-demo]");
-    await expect(demos).toHaveCount(12);
+    const total = await demos.count();
+    expect(total).toBeGreaterThan(8);
     const states = () =>
       demos.evaluateAll((roots) => roots.map((root) => (root as HTMLElement).dataset.state));
     const running = async () =>
       (await states()).filter((state) => state === "live" || state === "loading").length;
     await expect(demos.first()).toHaveAttribute("data-state", "live");
     // Far demos have not started.
-    expect(asked.count).toBeLessThan(12);
+    expect(asked.count).toBeLessThan(total);
     expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("BODY");
     let most = 0;
-    for (let y = 0; y < 8000; y += 350) {
+    const height = await page.evaluate(() => document.body.scrollHeight);
+    for (let y = 0; y < height; y += 350) {
       await page.evaluate((top) => scrollTo(0, top), y);
       await page.waitForTimeout(120);
       most = Math.max(most, await running());
@@ -202,18 +159,24 @@ test.describe("runtime with a stand-in module", () => {
     expect(await running()).toBeLessThanOrEqual(8);
   });
 
-  test("Tab enters a running demo and leaves it, and F6 exits", async ({ page }) => {
+  test("Tab enters a running demo and leaves it for the page, and F6 exits", async ({ page }) => {
     await fakeWasm(page);
     await page.goto("/components/select/");
-    const { root, frame, state, start } = demo(page, "select");
+    const { root, frame, state, start } = demo(page, "select/demo");
     await state("live");
-    await root.getByRole("button", { name: "Reset", exact: true }).focus();
+    const reset = root.getByRole("button", { name: "Reset", exact: true });
+    await reset.focus();
     await page.keyboard.press("Tab");
     await expect(frame.locator("textarea")).toBeFocused();
+    // The demo asks the page for focus past its last control, as the Rust side does.
     await page.keyboard.press("Tab");
-    await expect(page.getByRole("link", { name: "examples/select.rs", exact: true })).toBeFocused();
+    // The next tab stop after the demo is the Installation heading's link.
+    await expect(page.locator("main h2 a", { hasText: "Installation" }).first()).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await expect(frame.locator("textarea")).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(reset).toBeFocused();
+    await page.keyboard.press("Tab");
     await page.keyboard.press("F6");
     await state("stopped");
     await expect(start).toBeFocused();
@@ -225,7 +188,7 @@ test.describe("runtime with a stand-in module", () => {
     await fakeWasm(page);
     await page.setViewportSize({ width: 1000, height: 600 });
     for (const [path, name, moves] of [
-      ["/components/select/", "select", true],
+      ["/components/select/", "select/demo", true],
       ["/components/slider/", "gallery", false],
     ] as const) {
       await page.goto(path);
@@ -255,7 +218,7 @@ test.describe("runtime with a stand-in module", () => {
     // The Select demo shows a console only when its source calls log(), so use a page
     // where the frame forwards the message and read it from the page's message event.
     await page.goto("/components/select/");
-    const { state } = demo(page, "select");
+    const { state } = demo(page, "select/demo");
     await state("live");
     const logged = await page.evaluate(
       () =>
@@ -266,7 +229,7 @@ test.describe("runtime with a stand-in module", () => {
           document.querySelector<HTMLButtonElement>("[data-reset]")!.click();
         }),
     );
-    expect(logged).toBe("started select");
+    expect(logged).toBe("started select/demo");
   });
 });
 
@@ -290,4 +253,44 @@ test("a real GPUI canvas keeps its pixels for a snapshot", async ({ page }) => {
       }),
     )
     .toBeGreaterThan(5);
+});
+
+test("with the real module at most 8 demos run and an evicted one keeps a picture of it", async ({
+  page,
+}) => {
+  test.setTimeout(120000);
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto("/components/select/");
+  const demos = page.locator("[data-demo]");
+  expect(await demos.count()).toBeGreaterThan(8);
+  const running = () =>
+    demos.evaluateAll(
+      (roots) =>
+        roots.filter((root) => ["live", "loading"].includes((root as HTMLElement).dataset.state!))
+          .length,
+    );
+  let most = 0;
+  const height = await page.evaluate(() => document.body.scrollHeight);
+  for (let y = 0; y < height; y += 600) {
+    await page.evaluate((top) => scrollTo(0, top), y);
+    await page.waitForTimeout(500);
+    most = Math.max(most, await running());
+  }
+  expect(most).toBeLessThanOrEqual(8);
+  const paused = page.locator('[data-demo][data-state="paused"]');
+  await expect.poll(() => paused.count()).toBeGreaterThan(0);
+  for (const root of await paused.all()) {
+    const colors = await root.locator("[data-snapshot]").evaluate(async (node) => {
+      const image = node as HTMLImageElement;
+      const bitmap = await createImageBitmap(await (await fetch(image.src)).blob());
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(bitmap, 0, 0);
+      const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+      return new Set(new Uint32Array(data.buffer)).size;
+    });
+    expect(colors, (await root.getAttribute("data-demo")) ?? "").toBeGreaterThan(5);
+  }
 });

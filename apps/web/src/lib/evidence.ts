@@ -49,6 +49,24 @@ function read(file: string) {
   return text;
 }
 
+/** True when a public repository file exists. A demo's slot fills in when its file does. */
+export function exists(file: string) {
+  if (/^(\/|.*\.\.)/.test(file) || /^(docs|\.scratch)\//.test(file))
+    throw new Error(`Source file "${file}" must be a public path inside the repository`);
+  return existsSync(resolve(root, file));
+}
+
+/** A link to one line of `file` at the built revision. */
+export function lineUrl(file: string, line: number) {
+  read(file);
+  return `${repository}/blob/${rustRevision}/${file}#L${line}`;
+}
+
+/** The text of a public repository file, which warns when it differs from the built revision. */
+export function sourceOf(file: string) {
+  return read(file);
+}
+
 /**
  * Finds `item` in `file` and links its lines at the built revision. `line` narrows the
  * result to the one line of the item that contains that text. Without `item`, the

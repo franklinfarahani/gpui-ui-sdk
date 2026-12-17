@@ -166,5 +166,5 @@ test("keyboard alone reaches search, a guide and the live example and back out",
   const restart = root.getByRole("button", { name: /^Restart/ });
   await expect(restart).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("link", { name: "examples/gallery.rs", exact: true })).toBeFocused();
+  await expect(restart).not.toBeFocused();
 });

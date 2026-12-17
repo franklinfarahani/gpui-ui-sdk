@@ -60,6 +60,9 @@
       // The Rust demos call this for what upstream writes to the console.
       window.previewLog = (message) =>
         parent.postMessage({ type: "gpui-log", message: String(message) }, location.origin);
+      // Tab from the last control, or Shift+Tab from the first, asks the page to take focus.
+      window.previewLeave = (backwards) =>
+        parent.postMessage({ type: "gpui-leave", backwards: !!backwards }, location.origin);
       window.previewReady = (update) => {
         if (root) {
           const observer = new MutationObserver(() => update(...theme()));

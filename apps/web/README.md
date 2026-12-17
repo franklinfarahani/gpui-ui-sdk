@@ -20,9 +20,8 @@ bun run dev
 
 Open the local URL printed by Astro. Each demo starts as it nears the viewport.
 Use **Reset** to start over. Press **F6** or choose **Exit** to leave a demo, and
-**Restart** to run it again. The Select screenshots are native captures. Every
-demo shows its desktop command, and the [Examples](content/examples.mdx) page
-lists the runnable examples.
+**Restart** to run it again. The Code tab of every demo shows its desktop command,
+and the [Examples](content/examples.mdx) page lists the runnable examples.
 
 Both `dev` and `build` compile the preview. After a Rust change, run
 `bun run build:wasm` and restart the example. Astro watches site edits.
@@ -42,7 +41,7 @@ Code tabs, the caption, the Rust file shown whole through the lookup below, a li
 to it and the desktop command. A demo name such as `select/search-groups` means
 the file `examples/demos/select/search_groups.rs` and the command
 `cargo run --locked --example demos -- select/search-groups`. Older examples pass
-`file`, `item` and `command` instead. A missing file fails the build. A console
+`file`, `item` and `command` instead. A console
 panel appears when the file calls `log(...)`. The Rust side reaches it through the
 JavaScript global `previewLog(string)`, which [preview.astro](src/pages/preview.astro)
 forwards to the page.
@@ -55,7 +54,10 @@ stops and leaves a snapshot of its canvas. The focused demo never stops. The rul
 the pure function [`plan`](src/lib/demo-plan.ts). Before it starts, a demo shows a
 placeholder of the same height, so nothing shifts. Without JavaScript the caption,
 code and command remain. A failed start shows a message and **Retry**. Tab enters a
-demo and leaves it where GPUI lets it, and **F6** always exits. A wheel over a
+demo. When Tab runs past its last control, or Shift+Tab past its first, the Rust
+side calls the JavaScript global `previewLeave(backwards: boolean)`, which
+[preview.astro](src/pages/preview.astro) forwards to the page, and the page moves
+focus to the next or previous tab stop outside the demo. **F6** always exits. A wheel over a
 demo scrolls the page when the demo doesn’t scroll itself, which
 [`forwardWheel`](src/lib/wheel.ts) detects by comparing samples of the canvas.
 
@@ -102,6 +104,15 @@ internal `href` or `src` that doesn’t resolve, a `#fragment` with no matching
 `id`, a private path (`/home/`, `.scratch`) and a link to Markdown under the
 root `docs/`. It prints each problem with its page.
 
+### Demos that wait for a file
+
+A guide may ask for a demo whose Rust file doesn’t exist yet. The page then shows an
+empty frame of the demo’s height and its caption, and the frame fills in when
+`examples/demos/<component>/<name>.rs` lands. A production build refuses that and lists
+every missing file. To build anyway, set `ALLOW_MISSING_DEMOS=1`, as in
+`ALLOW_MISSING_DEMOS=1 bun run astro build`. The check is the
+[`demo-files`](astro.config.mjs) integration, which reads [demo-refs.ts](src/lib/demo-refs.ts).
+
 ## Add a guide
 
 A guide adapts the matching UI SDK page. The pages follow the upstream
@@ -118,11 +129,17 @@ slug, such as `select`. [Select](content/components/select.mdx) is the model.
 2. Write one `<Demo name="component/demo-name" caption="..." height={N} />` per
    upstream demo, with the upstream name and caption. Its file is
    `examples/demos/<component>/<demo_name>.rs`, one self-contained file that
-   `cargo run --locked --example demos -- component/demo-name` runs. Set `height`
-   to the frame height in pixels, and `narrowHeight` when a narrow page needs more.
-   Put a static capture inside the tag when there is one. A missing file fails the build.
+   `cargo run --locked --example demos -- component/demo-name` runs. The frame height
+   comes from upstream’s `min-height` for the demo, kept in [demos.ts](src/lib/demos.ts).
+   Set `height` to override it, and `narrowHeight` when a narrow page needs more.
 3. Replace React code and props tables with Rust that compiles and the Rust API.
-   Check every claim against the code, and link it with `Source` or `Snippet`.
+   The API tables come from the source: `<Methods file="src/select.rs" of="Select" />`
+   lists a type’s public methods, `<Fields file=… name="SelectTriggerState" />` a struct’s
+   fields, `<Variants … />` an enum’s, `<Reasons names={[…]} />` change reasons and
+   `<Specs file="src/select/tests.rs" />` the tests of a file, each with its doc comment
+   and a link to the line. All come from [Api.tsx](src/components/Api.tsx). `<Snippet file
+   doctest />` shows the first code block of a file’s `//!` docs, which `cargo test --doc`
+   compiles. Check every other claim against the code, and link it with `Source` or `Snippet`.
    Link the UI SDK assertion it matches with `Upstream`. Never paste a commit
    hash into a guide. A unit test rejects it.
 4. Start sections with `##` so Fumadocs can generate the table of contents. Add

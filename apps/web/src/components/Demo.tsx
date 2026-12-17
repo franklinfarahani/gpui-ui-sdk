@@ -1,8 +1,8 @@
 import { asMarkdown } from "fumadocs-core/server";
 import { CodeBlock, Pre } from "fumadocs-ui/components/codeblock";
 import type { CSSProperties, ReactNode } from "react";
-import { demoCommand, demoFile, demoTitle, logsOutput } from "@/lib/demos";
-import { locate } from "@/lib/evidence";
+import { demoCommand, demoFile, demoHeight, demoTitle, logsOutput } from "@/lib/demos";
+import { exists, locate } from "@/lib/evidence";
 import { highlightRust } from "@/lib/highlight";
 
 export interface DemoProps {
@@ -33,7 +33,7 @@ export interface DemoProps {
 export default function Demo({
   name,
   caption,
-  height = 320,
+  height = demoHeight(name),
   narrowHeight,
   file = demoFile(name),
   item,
@@ -41,6 +41,24 @@ export default function Demo({
   title = demoTitle(name),
   children,
 }: DemoProps) {
+  // The slot fills in when the Rust file lands. A production build refuses an empty one.
+  if (!exists(file))
+    return asMarkdown() ? (
+      caption && <p>{caption}</p>
+    ) : (
+      <figure className="not-prose my-8 text-sm" data-demo-slot={name}>
+        <div
+          aria-hidden
+          className="rounded-xl border bg-fd-card"
+          style={{ height: `${height}px` }}
+        />
+        {caption && (
+          <figcaption className="mt-3 px-1 leading-relaxed text-balance text-fd-muted-foreground">
+            {caption}
+          </figcaption>
+        )}
+      </figure>
+    );
   const found = locate(file, item);
   if (asMarkdown())
     return (
@@ -94,6 +112,7 @@ export default function Demo({
             <button
               type="button"
               data-exit
+              aria-keyshortcuts="F6"
               hidden
               className="cursor-pointer rounded-md px-2 py-1 text-fd-muted-foreground hover:text-fd-foreground"
             >
@@ -150,11 +169,7 @@ export default function Demo({
             />
             <div data-frame className="absolute inset-0 empty:pointer-events-none"></div>
           </div>
-          <p
-            data-status
-            className="border-t px-3 py-1.5 text-xs text-fd-muted-foreground"
-            aria-live="polite"
-          >
+          <p data-status className="sr-only" aria-live="polite">
             Rust · WebAssembly
           </p>
           {logs && (
@@ -189,20 +204,20 @@ export default function Demo({
               <Pre>{props.children}</Pre>
             </CodeBlock>
           ))}
+          <p className="border-t px-3 py-1.5 text-xs text-fd-muted-foreground">
+            <a href={found.url} className="text-fd-primary hover:underline">
+              <span className="font-mono">{found.label}</span>
+            </a>
+            {" · Desktop: "}
+            <code>{command}</code>
+          </p>
         </div>
       </div>
       {caption && (
-        <figcaption className="mt-3 px-1 leading-relaxed text-fd-muted-foreground">
+        <figcaption className="mt-3 px-1 leading-relaxed text-balance text-fd-muted-foreground">
           {caption}
         </figcaption>
       )}
-      <p className="mt-2 px-1 text-xs text-fd-muted-foreground">
-        <a href={found.url} className="text-fd-primary hover:underline">
-          <span className="font-mono">{found.label}</span>
-        </a>
-        {" · Desktop: "}
-        <code>{command}</code>
-      </p>
     </figure>
   );
 }

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { expect, test } from "bun:test";
 import { demoCommand, demoFile, demoTitle, logsOutput } from "../../src/lib/demos";
 import { demoScrolled, isBlank, sameFrame } from "../../src/lib/canvas-probe";
+import { demoReferences } from "../../src/lib/demo-refs";
 import { mdxPages, content } from "./pages";
 
 const repo = resolve(import.meta.dir, "../../../..");
@@ -37,20 +38,44 @@ test("canvas probes tell blank, same and scrolled frames apart", () => {
   expect(demoScrolled(undefined, [1])).toBe(false);
 });
 
-test("every Demo in the guides has a Rust file and an unambiguous source", () => {
+test("every Demo in the guides is well formed and every explicit file exists", () => {
   let count = 0;
   for (const page of mdxPages()) {
     const text = readFileSync(new URL(page, content), "utf8");
-    for (const [, attributes] of text.matchAll(/<Demo\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g)) {
-      const name = /\bname="([^"]*)"/.exec(attributes)?.[1];
-      expect(name, `${page}: Demo needs a name`).toBeTruthy();
-      const file = /\bfile="([^"]*)"/.exec(attributes)?.[1] ?? demoFile(name!);
-      expect(existsSync(resolve(repo, file)), `${page}: ${file}`).toBe(true);
+    // A demo named for upstream may wait for its Rust file. A written-out file may not.
+    for (const ref of demoReferences(page, text)) {
+      if (ref.explicit)
+        expect(existsSync(resolve(repo, ref.file)), `${page}: ${ref.file}`).toBe(true);
       count++;
     }
-    expect(text.match(/<Demo\b/g)?.length ?? 0, page).toBe(
-      [...text.matchAll(/<Demo\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g)].length,
-    );
+    expect(text.match(/<Demo\b/g)?.length ?? 0, page).toBe(demoReferences(page, text).length);
   }
   expect(count).toBeGreaterThanOrEqual(5);
+});
+
+test("the Select page asks for every upstream demo, in order", () => {
+  const names = demoReferences(
+    "select.mdx",
+    readFileSync(new URL("components/select.mdx", content), "utf8"),
+  ).map((ref) => ref.name.replace("select/", ""));
+  expect(names).toEqual([
+    "demo",
+    "data",
+    "groups",
+    "icons",
+    "typeahead",
+    "disabled",
+    "clearable",
+    "multiple",
+    "select-all",
+    "search-groups",
+    "async-search",
+    "object-values",
+    "virtualized",
+    "align-item",
+    "scrollable",
+    "invalid",
+    "form",
+    "presentation",
+  ]);
 });

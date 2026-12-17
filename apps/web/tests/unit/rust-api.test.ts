@@ -1,0 +1,130 @@
+import { expect, test } from "bun:test";
+import { doctest, fields, kebab, methods, sentence, tests, variants } from "../../src/lib/rust-api";
+
+const source = `//! Intro.
+//!
+//! \`\`\`
+//! # use gpui::prelude::*;
+//! # fn select() -> impl IntoElement {
+//! Select::new()
+//! # }
+//! \`\`\`
+
+/// What a part shows.
+#[derive(Clone)]
+pub struct State {
+    /// Whether it is open.
+    pub open: bool,
+    /// Hidden from the table.
+    pub(crate) secret: u8,
+    /// The handler, with a comma, in a type.
+    pub on: Option<Rc<dyn Fn(&str, u8) -> bool>>,
+    private: u8,
+}
+
+/// Why.
+pub enum Reason {
+    /// A press.
+    Press,
+    /// Items in a group.
+    Group { label: String, items: Vec<u8>, },
+    /// A payload.
+    Item(u8),
+}
+
+pub struct Root<T>(T);
+
+impl<T: 'static> Root<T> {
+    /// Makes one. A \`}\` in a string "}" doesn't matter.
+    pub fn new(self, id: impl Into<Id>) -> Self {
+        let _ = "}";
+        self
+    }
+
+    fn hidden(&self) {}
+
+    /// Reads it.
+    #[must_use]
+    pub fn read<U>(&self, window: &mut Window) -> Option<U>
+    where
+        U: Clone,
+    {
+        None
+    }
+}
+
+impl Root<Other> {
+    /// Another impl of the same type.
+    pub fn more(self) -> Self { self }
+}
+
+impl Trait for Root<u8> {
+    pub fn not_listed(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    #[gpui::test]
+    fn a_thing_works(cx: &mut TestAppContext) {}
+
+    #[test]
+    fn plain_test() {}
+
+    fn helper() {}
+}
+`;
+
+test("fields lists public fields with docs and skips the rest", () => {
+  expect(fields(source, "State")).toEqual([
+    { name: "open", type: "bool", doc: "Whether it is open.", line: 14 },
+    {
+      name: "on",
+      type: "Option<Rc<dyn Fn(&str, u8) -> bool>>",
+      doc: "The handler, with a comma, in a type.",
+      line: 18,
+    },
+  ]);
+  expect(() => fields(source, "Missing")).toThrow("No struct Missing");
+});
+
+test("variants list names and payloads", () => {
+  expect(variants(source, "Reason").map(({ name, type, doc }) => [name, type, doc])).toEqual([
+    ["Press", "", "A press."],
+    ["Group", "{ label: String, items: Vec<u8> }", "Items in a group."],
+    ["Item", "(u8)", "A payload."],
+  ]);
+});
+
+test("methods collects public methods of every inherent impl of a type", () => {
+  const found = methods(source, "Root");
+  expect(found.map((m) => m.name)).toEqual(["new", "read", "more"]);
+  expect(found[0]).toMatchObject({
+    type: "(id: impl Into<Id>)",
+    returns: "Self",
+    doc: 'Makes one. A `}` in a string "}" doesn\'t matter.',
+  });
+  expect(found[1]).toMatchObject({
+    type: "(window: &mut Window)",
+    returns: "Option<U>",
+    doc: "Reads it.",
+  });
+  expect(methods(source, "Nothing")).toEqual([]);
+});
+
+test("tests finds test functions", () => {
+  expect(tests(source).map((t) => t.name)).toEqual(["a_thing_works", "plain_test"]);
+});
+
+test("doctest shows the hidden lines of the first doc code block", () => {
+  expect(doctest(source)).toEqual({
+    line: 4,
+    text: "use gpui::prelude::*;\nfn select() -> impl IntoElement {\nSelect::new()\n}",
+  });
+  expect(() => doctest("fn main() {}")).toThrow("no `//!` doc code block");
+});
+
+test("names read as sentences and as reasons", () => {
+  expect(sentence("arrows_skip_disabled_items")).toBe("Arrows skip disabled items");
+  expect(kebab("ItemPress")).toBe("item-press");
+  expect(kebab("Press")).toBe("press");
+});

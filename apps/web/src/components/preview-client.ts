@@ -138,6 +138,19 @@ class Demo {
       this.frame?.contentDocument?.querySelector("textarea")?.focus({ preventScroll: true });
   }
 
+  /**
+   * Tab ran past the demo's last control, or Shift+Tab past its first. Focus goes to the
+   * page's next or previous tab stop, as it would from a page without a canvas. The demo
+   * keeps running.
+   */
+  leave(backwards: boolean) {
+    const frame = this.frame;
+    if (!frame) return;
+    const target = tabStopBeside(frame, this.el.host, backwards);
+    if (target) target.focus();
+    else (document.activeElement as HTMLElement | null)?.blur();
+  }
+
   /** The reader left the demo. It stays stopped until they press Restart. */
   stop() {
     this.release("stopped", "Stopped. Press Restart to run it again.");
@@ -189,6 +202,34 @@ class Demo {
     clearTimeout(this.timer);
     this.frame?.remove();
   }
+}
+
+const tabStops = [
+  "a[href]",
+  "button",
+  "input",
+  "select",
+  "textarea",
+  "summary",
+  "iframe",
+  "[tabindex]",
+  "[contenteditable=true]",
+].join(",");
+
+/** The tab stop of the page after `frame`, or before it, leaving out everything inside `host`. */
+function tabStopBeside(frame: HTMLElement, host: HTMLElement, backwards: boolean) {
+  const stops = [...document.querySelectorAll<HTMLElement>(tabStops)].filter(
+    (element) =>
+      element.tabIndex >= 0 &&
+      !host.contains(element) &&
+      !element.matches(":disabled") &&
+      !element.closest("[hidden], [inert]") &&
+      element.getClientRects().length > 0 &&
+      getComputedStyle(element).visibility !== "hidden",
+  );
+  const before = (element: HTMLElement) =>
+    !!(element.compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING);
+  return backwards ? stops.filter(before).at(-1) : stops.find((element) => !before(element));
 }
 
 /** Reads the canvas in the frame's own animation frame, before it is cleared. */
@@ -347,6 +388,7 @@ class Page {
     else if (data === "gpui-exit") demo.stop();
     else if (data === "gpui-error") demo.fail();
     else if (data?.type === "gpui-log" && typeof data.message === "string") demo.log(data.message);
+    else if (data?.type === "gpui-leave") demo.leave(data.backwards === true);
   }
 
   dispose() {

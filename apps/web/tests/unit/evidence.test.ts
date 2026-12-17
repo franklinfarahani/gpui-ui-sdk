@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { doctest } from "../../src/lib/rust-api";
 import { content, mdxPages } from "./pages";
 
 // The revision is read once, so set it before the module loads.
@@ -10,9 +11,9 @@ const pages = mdxPages();
 
 test("GITHUB_SHA sets the revision in every link", () => {
   expect(rustRevision).toBe("0123456789abcdef0123456789abcdef01234567");
-  const found = locate("src/select.rs", "fn keyboard_open_and_navigation_commit_only_on_enter");
+  const found = locate("src/select/tests.rs", "fn enter_chooses_closes_and_returns_focus");
   expect(found.url).toMatch(
-    /^https:\/\/github\.com\/[\w-]+\/[\w-]+\/blob\/0123456789abcdef0123456789abcdef01234567\/src\/select\.rs#L\d+-L\d+$/,
+    /^https:\/\/github\.com\/[\w-]+\/[\w-]+\/blob\/0123456789abcdef0123456789abcdef01234567\/src\/select\/tests\.rs#L\d+-L\d+$/,
   );
   expect(found.text).toContain("#[gpui::test]");
 });
@@ -46,15 +47,22 @@ test("private, missing and unmatched references throw", () => {
 });
 
 test("every Source and Snippet in the guides resolves", () => {
-  const tag = /<(Source|Snippet)((?:\s+\w+="[^"]*")*)\s*\/?>/g;
+  const tag = /<(Source|Snippet)((?:\s+\w+(?:="[^"]*")?)*)\s*\/?>/g;
   let count = 0;
   for (const page of pages) {
     const text = readFileSync(new URL(page, content), "utf8");
     for (const [, name, attributes] of text.matchAll(tag)) {
       const props = Object.fromEntries(
-        [...attributes.matchAll(/(\w+)="([^"]*)"/g)].map(([, key, value]) => [key, value]),
+        [...attributes.matchAll(/(\w+)(?:="([^"]*)")?/g)].map(([, key, value]) => [
+          key,
+          value ?? "",
+        ]),
       );
-      expect(() => locate(props.file, props.item, props.line), `${page}: <${name}>`).not.toThrow();
+      const resolves = () =>
+        props.doctest !== undefined
+          ? doctest(readFileSync(new URL(`../../../../${props.file}`, import.meta.url), "utf8"))
+          : locate(props.file, props.item, props.line);
+      expect(resolves, `${page}: <${name}>`).not.toThrow();
       count++;
     }
     // A tag the pattern missed would skip its check.

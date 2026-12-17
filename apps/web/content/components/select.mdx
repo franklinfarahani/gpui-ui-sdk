@@ -1,77 +1,560 @@
 ---
 title: Select
-description: Try the Rust Select control, then compare it with UI SDK's pinned tests.
+description: Choose one value or several from a popup list.
 ---
 
+import { Fields, Methods, Reasons, Specs, Variants } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
-import SelectCapture from "@/components/SelectCapture";
 import Snippet from "@/components/Snippet";
-import Source from "@/components/Source";
 import Upstream from "@/components/Upstream";
 
-An independent Rust port of Vercel’s UI SDK for GPUI. This is a developer preview. It compares UI SDK at <Revision of="upstream" /> with this port at <Revision of="port" />. See [Get started](/getting-started/) and the [repository](https://github.com/franklinfarahani/gpui-ui-sdk).
+A port of the <Upstream path="apps/docs/content/docs/react/components/select.mdx">UI SDK Select page</Upstream> at <Revision of="upstream" /> for GPUI. It is an independent developer preview.
 
-## Does Escape keep my selection?
-
-Alpha starts selected and Beta is disabled. Run the Rust control and read its values on screen.
+Use a Select when someone needs to choose from a set of options. It handles opening the list, keyboard navigation, selection, and the value submitted with a form. You provide the parts and styles.
 
 <Demo
-  name="select"
-  file="examples/select.rs"
-  command="cargo run --locked --example select"
-  height={372}
-  title="GPUI Select example"
->
-  <SelectCapture />
-</Demo>
+  name="select/demo"
+  caption="Open Role and choose Editor. The list closes and the trigger shows your choice."
+/>
 
-1. Click the demo or press <kbd>Tab</kbd> to it. The demo starts as it nears the viewport and takes focus only when you do. The Letter control has focus.
-2. Press <kbd>↓</kbd> twice. The list opens on Alpha, then Gamma is highlighted. Beta is skipped because it is disabled. Selected still reads Alpha.
-3. Press <kbd>Esc</kbd>. The list closes. Selected reads Alpha and Change events reads 0.
-4. Press <kbd>↓</kbd> twice, then <kbd>Enter</kbd>. Selected reads Gamma and Change events reads 1.
+## Installation
 
-Use **Reset** to start over and <kbd>F6</kbd> to leave the example.
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
 
-## What the tests check
+## Composition
 
-Each row links the UI SDK assertion and the GPUI test that covers the same interaction. A row says what a test asserts. It does not say the whole control is equivalent.
+Use the following composition to build a `Select`:
 
-| Interaction | UI SDK expects                                                                                                                               | What the GPUI test checks                                                                                                                                                                                                                                                                                                                              |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Escape      | <Upstream path="packages/core/test/select-virtual-focus.test.ts" lines="69-80">Close, keep Alpha and keep focus on the trigger.</Upstream>   | <Source file="src/select.rs" item="fn keyboard_open_and_navigation_commit_only_on_enter">This test</Source> checks that the list closes, Alpha stays selected and no change event arrives. <Source file="examples/select.rs" item="fn escape_keeps_alpha_and_enter_commits_gamma">The example’s test</Source> checks that the trigger gets focus back. |
-| Enter       | <Upstream path="packages/core/test/select-virtual-focus.test.ts" lines="55-67">Choose Gamma, close and keep focus on the trigger.</Upstream> | <Source file="src/select.rs" item="fn keyboard_open_and_navigation_commit_only_on_enter">The same test</Source> checks that the list closes, the highlight clears, Gamma is selected, the trigger has focus and exactly one change event arrives.                                                                                                      |
-| Tab         | <Upstream path="packages/core/test/select-virtual-focus.test.ts" lines="82-91">Close the list and move focus on from the trigger.</Upstream> | <Source file="src/select.rs" item="fn tab_closes_the_popup_and_moves_focus_past_the_trigger">This test</Source> opens the list with Enter, presses Tab, then checks that the list is closed and the next tab stop has focus. Shift+Tab checks the previous stop. It does not check the selected value.                                                 |
+```text
+Select
+├── SelectLabel
+├── SelectTrigger
+│   └── SelectValue
+└── SelectContent
+    ├── SelectItem
+    └── SelectItem
+```
 
-The arrow keys in step 2 follow the same pairing. <Upstream path="packages/core/test/select-virtual-focus.test.ts" lines="36-53">UI SDK checks</Upstream> that the highlight skips disabled Beta. The Rust test above asserts that two Down presses highlight Gamma.
+Start with a label, a trigger, and a list of items. `SelectValue` shows the selected item's label inside the trigger. `SelectLabel` names the trigger; inside a Field, use its `FieldLabel` instead, as the examples do.
 
-### Focus after Escape
+## Usage
 
-<Source file="examples/select.rs" item="fn escape_keeps_alpha_and_enter_commits_gamma">
-  The example’s test
-</Source>
-presses Escape while Gamma is highlighted and checks that focus returns to the trigger.
-<Source file="src/select.rs" item="fn explicit_trigger_and_content_focus_and_escape">
-  A separate test
-</Source>
-starts with focus on the popup content instead. Escape closes the list and the trigger gets focus
-back.
+Import the parts and put them together:
 
-### Focus model
+<Snippet file="src/select.rs" doctest />
 
-The pinned UI SDK tests set `virtualFocus: true`. Focus stays on the trigger while the highlight moves, and the trigger points at the highlighted item. The Rust test runs in the default mode instead. It asserts that focus moves to the highlighted option. The example's Focus row reads `list` while the list is open.
+## Items as Data
 
-So the two tests begin from different focus states. Compare the outcomes they share: closed, value kept or chosen, and change events. Rust has a mode that keeps focus on the trigger, <Source file="src/select.rs" item="enum SelectInitialFocus"><code>SelectInitialFocus::Trigger</code></Source>. The separate test above opens the list in that mode and checks that the trigger keeps focus. No linked test asserts the arrow key, Escape or Enter outcomes in it.
+Pass a list to `items` when your options come from data. `ListItem::new(value, label)` takes the value and the label separately; pass the same text twice when they match.
 
-## In your app
+```rust
+Select::new().items([ListItem::new("Free", "Free"), ListItem::new("Pro", "Pro")])
+Select::new().items([ListItem::new("pro", "Pro plan")])
+```
 
-<Snippet file="examples/select.rs" item="fn new" />
+These are option examples; add the label and trigger shown above. `items` can also include groups and separators, as `ListEntry` values:
 
-Keep the Select entity between renders and subscribe to `SelectValuesChanged` for committed choices. Highlighting never emits it.
+<Snippet file="examples/demos/select/data.rs" item="fn plans" />
 
-Host responsibilities:
+The select can render bare items from this data. To style them, keep `items` on `Select` and render `SelectItem` parts inside `SelectContent`, as the example does. Keeping the data on the root also makes labels available before the list opens.
 
-- **Tab.** While the list is open, Select closes it and moves focus past the trigger. When it is closed, Select leaves Tab unhandled, so your window must move focus. <Source file="src/select.rs" item="fn key_down">The key handler</Source> shows both cases. The gallery's <Source file="examples/gallery.rs" item="fn tab_and_space_operate_controlled_widgets">mounted test</Source> tabs through closed controls.
-- **Colors.** Install a `Palette` for the window's appearance, as the <Source file="examples/gallery.rs" item="fn install_palette">gallery does</Source>.
+<Demo
+  name="select/data"
+  caption="Open Plan to see the options, separator, and Contact sales group. Education is disabled; choose Enterprise to update the value."
+/>
 
-See also [Selection](/behaviors/create-selection/), [Popup dismissal](/behaviors/create-popup/) and [Typeahead](/behaviors/create-typeahead/).
+Items can change while the list is open. Navigation follows the new order, and selection and highlight stay with their values while those items remain. Removing the highlighted item clears the highlight.
+
+## Groups
+
+Put related items inside `SelectGroup` and name each group with `SelectGroupLabel`. `SelectSeparator` adds a visual break without becoming an option.
+
+<Demo
+  name="select/groups"
+  caption="Open Font and choose from Sans serif, Serif or Monospace. Each group has a label that screen readers announce."
+/>
+
+## Icons
+
+`SelectItemIcon` keeps an icon separate from the item's text, so it doesn't affect its accessible name, typeahead, or search. Add `SelectValueIcon` to the trigger to show the selected item's icon there too.
+
+```rust
+SelectTrigger::new()
+    .child(SelectValueIcon::new())
+    .child(SelectValue::new())
+```
+
+The full example marks directional icons with `mirror`, so they flip in right-to-left layouts. Items containing only an icon still need an `aria_label`.
+
+<Demo
+  name="select/icons"
+  caption="Choose Center or End. Both the label and the icon in the trigger update to match the selected item."
+/>
+
+## Typeahead
+
+With the trigger focused and closed, typing selects the next matching option without opening the list. With the list open, typing moves the highlight; Enter chooses the highlighted item.
+
+Set an item's `label` when its content includes extra text that shouldn't be matched. Here, country names match typing; calling codes don't.
+
+<Demo
+  name="select/typeahead"
+  caption="Focus Country and type “sw” to select Sweden without opening the list. Open it and type “g” to highlight Germany, then press Enter."
+/>
+
+## Disabled
+
+A disabled select can't be focused or changed and doesn't submit a value. A read-only select stays focusable and submits its value, but can't change. Keyboard navigation skips disabled items, and they can't be chosen.
+
+<Demo
+  name="select/disabled"
+  caption="Billing country is disabled and Shipping from is read-only. Open Shipping to and press the arrow keys: the highlight skips Denmark, which can't be chosen."
+/>
+
+## Clear Button
+
+`placeholder` appears while nothing is selected. Add `SelectClear` to return to that state. Clearing sets a single value to `None`, or multiple values to an empty list, and returns focus to the trigger.
+
+Keep the clear button beside the trigger. `keep_mounted` lets it stay laid out when there is nothing to clear.
+
+<Demo
+  name="select/clearable"
+  caption="Press the clear button. The trigger shows Unassigned, focus returns to it, and the console logs null. Choose someone to bring the button back."
+/>
+
+## Multiple
+
+Call `multiple` to select more than one value. The value becomes a list, and choosing an item toggles it while keeping the list open.
+
+```rust
+Select::new().multiple().default_value(["en", "ja"])
+```
+
+`SelectValue`'s state exposes the selected `labels` to `with_state`. Use them to summarize a long selection, as this example does.
+
+<Demo
+  name="select/multiple"
+  caption="Choose several languages, then choose one again to remove it. The list stays open, and the console logs the array."
+/>
+
+## Select All
+
+Add `SelectSelectAll` to select or clear every enabled item. It shows a mixed state when only some are selected. Inside a `SelectGroup`, it applies to that group.
+
+`SelectValue::new().max_labels(2)` shows up to two labels and summarizes the remaining values. `more_label` lets you write that summary.
+
+<Demo
+  name="select/select-all"
+  caption="Open Regions and press Select all. Press it again to clear the selection, then choose one region to see the mixed state."
+/>
+
+## Search with Groups
+
+Add `SelectInput` inside `SelectContent` to filter the options. Put the items in `SelectList`, so the search field stays outside the scrollable list. `SelectEmpty` shows when nothing matches.
+
+```rust
+SelectContent::new()
+    .child(SelectInput::new("Search countries"))
+    .child(SelectEmpty::new().child("No countries found."))
+    .child(SelectList::new() /* Items go here. */)
+```
+
+Groups with no matching items hide automatically. `SelectItemText` can highlight the matching text; this example uses its `segments` to bold the matches. Closing the popup clears the search.
+
+<Demo
+  name="select/search-groups"
+  caption="Open Country and type “ja”. Only Asia Pacific and Japan remain. Try “zz” to see the empty message, then clear the search to show every country."
+/>
+
+Arrow keys move the highlight while focus stays in the search field. To show recent choices before a search, pass `empty_items` alongside `items`.
+
+## Async Search
+
+Use `filter(SelectFilter::Off)` when the server already filters your options. Connect `query` and `on_query_change` to your loader, and pass its items and `status` to `Select`.
+
+This example replaces the previous request whenever the query changes and loads another page through `on_load_more`. `SelectStatus` shows loading and result counts.
+
+<Demo
+  name="select/async-search"
+  caption="Open Country and type “an”. Results arrive after a short delay. Clear the search and move or scroll to the last result to load another page."
+/>
+
+## Object Values
+
+A value can be any type. Tell Select how to identify and display it by implementing `ItemValue`. Two values are the same item when their keys match, so a copy of an item's value selects it.
+
+| Method  | What It Does                                              |
+| ------- | --------------------------------------------------------- |
+| `key`   | Returns the string used to identify and submit the value. |
+| `label` | Returns the text shown in the trigger. It is optional.    |
+
+<Snippet file="examples/demos/select/object_values.rs" item="impl ItemValue for Member" />
+
+<Demo
+  name="select/object-values"
+  caption="Inès starts selected even though the initial value is a copy of her item. Choose another assignee; the console logs the ID the form submits."
+/>
+
+## Virtualized
+
+For a large list, pass every option through `items` and render only the visible rows. `on_highlight` tells your virtualizer which row to bring into view. Give each rendered item its full-list `index` so the accessibility attributes describe its position correctly.
+
+The example includes its own small row-windowing helpers. You can use the same props with a virtualizer of your choice.
+
+<Demo
+  name="select/virtualized"
+  caption="Open Item and press End to reach Item 10000, then Home to return to the beginning. Scroll through the list; only nearby rows render."
+/>
+
+## Align Item with Trigger
+
+Call `align_item_with_trigger` on `SelectContent` to place the selected item over the trigger. It falls back to normal popup placement when opened by touch or when there isn't enough room.
+
+<Demo
+  name="select/align-item"
+  caption="Open Priority: Medium sits over the trigger. Close it, uncheck Align item with trigger, and open it again to compare placement."
+/>
+
+## Scrollable
+
+Limit the content's height and allow vertical scrolling. `geometry.available` in the content's state tells you how much room the popup has; the highlighted item scrolls into view as you move with the keyboard.
+
+For a mouse, put `SelectScrollUpArrow` and `SelectScrollDownArrow` around the items in `SelectList`. Resting the pointer on one scrolls the list that way, and each hides while the list can't scroll further, so short lists never show them.
+
+<Demo
+  name="select/scrollable"
+  caption="Open Time zone and rest the pointer on the arrow at the bottom, or move down with the arrow keys. The list scrolls, and the arrow at the top appears."
+/>
+
+## Invalid
+
+Inside a Field, the field's label names the trigger, its description and errors describe it, and its `name` is used for submission. After invalid submission, the trigger's state has `invalid` set.
+
+<Demo
+  name="select/invalid"
+  caption="Press Continue without choosing a shipping method to show the error. Choose one and continue; the console logs the submitted value."
+/>
+
+## Forms
+
+Set `name` to include a select in form submission. `required` blocks submission until something is selected; resetting the form restores `default_value`. Multiple values submit as separate entries under the same name.
+
+The example also uses `auto_complete` for autofill and `form` to associate the Frequency select with a form it sits outside.
+
+<Demo
+  name="select/form"
+  caption="Choose a country and some topics, change Frequency, then press Save; the console logs all three fields. Reset restores the initial choices."
+/>
+
+## Presentation
+
+Use `presentation(SelectPresentation::Sheet)` to open the options in a bottom sheet, or `Auto` to use a sheet on small touch screens. Choosing an item still selects it and closes the single-select list.
+
+The content's state includes `presentation`. Use it to give sheet items more space, and include safe-area padding at the bottom.
+
+<Demo
+  name="select/presentation"
+  caption="Open Status to show the bottom sheet. Choose an option to close it, or drag down to dismiss it without changing the value."
+/>
+
+A sheet makes the window behind it inert unless `modal(SelectModal::Off)`.
+
+## Controlled
+
+Use `value` with `on_value_change` to own the selection, and `open` with `on_open_change` to own the popup state. A single value is `Option<T>`; with `multiple`, it is `Vec<T>`. Both callbacks receive the requested value first and change details second. Call `details.cancel()` to refuse a change.
+
+The [reason tables](#reasons) list Select's reasons, including `item-press`, `list-navigation`, and `clear-press`.
+
+## Controller
+
+`SelectController::new()` can open, read, or change the select from outside its view. Pass it to the select with `controller`. See the [Select controller reference](#controller-1) for its methods.
+
+## Positioning
+
+Use `side`, `align`, and offsets to place the popup. `SelectArrow` follows the side it lands on.
+
+## Modal
+
+By default, pressing outside closes the list without activating the element behind it. `modal(SelectModal::Full)` also makes the rest of the window ignore the pointer. `modal(SelectModal::Off)` allows outside presses through. See [Popup dismissal](/behaviors/create-popup/).
+
+## Focus
+
+When the list opens, focus goes to the selected item, or to the search field when there is one. Set `initial_focus` on `SelectContent` to choose where focus starts, and `final_focus` to choose where it goes when the list closes.
+
+Here the list itself takes focus when it opens, and closing the list moves focus to a `FocusHandle` of your own:
+
+```rust
+SelectContent::new()
+    .initial_focus(SelectInitialFocus::Content)
+    .final_focus(SelectFinalFocus::Handle(quantity.clone()))
+```
+
+## Container
+
+The popup draws in the window's top layer. There is no container to choose.
+
+## Animation
+
+`on_open_change_complete` runs once the list has finished opening or closing. Use `keep_mounted` when your animation needs the closed content to stay laid out, out of sight.
+
+## Custom Rendering
+
+Use `render` to choose a part's element, or `with_state` to customize its children or styles by state. Select's part states are listed under [State](#state).
+
+## Styling
+
+Use `highlighted` for the active item, `selected` for chosen items, and `placeholder` on the trigger and value while nothing is selected. A part passes them to `with_state`, which styles it and adds children by its state.
+
+`geometry.anchor` matches the trigger's size, and `geometry.available` says how much room the popup has. Use them to size the content.
+
+### SelectContent [#styling-selectcontent]
+
+<Fields file="src/foundation/popup.rs" name="PopupGeometry" />
+
+## Data Attributes
+
+GPUI elements have no data attributes. A part's state fields, listed under [State](#state), take their place.
+
+## API Reference
+
+### Select
+
+<Methods
+  file="src/select.rs"
+  of="Select"
+  skip={[
+    "on_value_change",
+    "on_open_change",
+    "on_open_change_complete",
+    "on_highlight",
+    "on_query_change",
+    "on_load_more",
+    "on_dismiss_attempt",
+  ]}
+/>
+
+### SelectTrigger
+
+<Methods file="src/select.rs" of="SelectTrigger" />
+
+### SelectValue
+
+<Methods file="src/select.rs" of="SelectValue" />
+
+### SelectContent
+
+<Methods file="src/select.rs" of="SelectContent" />
+
+### SelectItem
+
+<Methods file="src/select.rs" of="SelectItem" />
+
+### SelectItemIndicator
+
+<Methods file="src/select.rs" of="SelectItemIndicator" />
+
+### SelectItemIcon
+
+<Methods file="src/select.rs" of="SelectItemIcon" />
+
+`SelectValueIcon` takes no props of its own, and no children.
+
+### SelectClear
+
+<Methods file="src/select.rs" of="SelectClear" />
+
+### SelectInput, SelectEmpty, SelectStatus, SelectItemText and SelectSelectAll
+
+`SelectInput` takes its accessible label and a `placeholder`. The others take no props of their own. A `SelectInput` turns searching on, `SelectItemText` marks what the search matched in its item's text, and `SelectSelectAll` covers its group's items, or every item outside a group.
+
+<Methods file="src/select.rs" of="SelectInput" />
+
+### Items as Data
+
+Each item in `items`. Groups are `ListEntry::Group { label, items }` and separators `ListEntry::Separator`.
+
+<Fields file="src/foundation/list.rs" name="ListItem" />
+
+<Variants file="src/foundation/list.rs" name="ListEntry" />
+
+### State
+
+What `with_state` receives, per part.
+
+`SelectTrigger`:
+
+<Fields file="src/select/slots.rs" name="SelectTriggerState" />
+
+`SelectValue`:
+
+<Fields file="src/select/slots.rs" name="SelectValueState" />
+
+`SelectContent` and `SelectList`:
+
+<Fields file="src/select/slots.rs" name="SelectContentState" />
+
+`SelectItem`:
+
+<Fields file="src/select/slots.rs" name="SelectItemState" />
+
+`SelectItemIndicator`:
+
+<Fields file="src/select/slots.rs" name="SelectItemIndicatorState" />
+
+`SelectItemIcon` and `SelectValueIcon`:
+
+<Fields file="src/select/slots.rs" name="SelectIconState" />
+
+`SelectClear`:
+
+<Fields file="src/select/slots.rs" name="SelectClearState" />
+
+`SelectArrow`:
+
+<Fields file="src/select/slots.rs" name="SelectArrowState" />
+
+`SelectInput`:
+
+<Fields file="src/select/slots.rs" name="SelectInputState" />
+
+`SelectItemText`:
+
+<Fields file="src/select/slots.rs" name="SelectItemTextState" />
+
+`SelectSelectAll`:
+
+<Fields file="src/select/slots.rs" name="SelectSelectAllState" />
+
+`SelectEmpty`:
+
+<Fields file="src/select/slots.rs" name="SelectEmptyState" />
+
+`SelectStatus`:
+
+<Fields file="src/select/slots.rs" name="SelectStatusState" />
+
+### Reasons
+
+`details.reason` says why the value changed:
+
+<Reasons
+  label="Value change reasons"
+  names={["item-press", "list-navigation", "clear-press", "reset", "restore", "imperative"]}
+/>
+
+And why the list opened or closed:
+
+<Reasons
+  label="Open change reasons"
+  names={[
+    "trigger-press",
+    "item-press",
+    "outside-press",
+    "escape-key",
+    "close-press",
+    "focus-out",
+    "window-blur",
+    "back",
+    "swipe",
+    "anchor-hidden",
+    "imperative",
+  ]}
+/>
+
+With `dismissible` false, the refused dismissals `on_dismiss_attempt` reports:
+
+<Reasons label="Dismiss reasons" names={["escape-key", "outside-press", "back", "swipe"]} />
+
+And why the search text changed:
+
+<Reasons
+  label="Query change reasons"
+  names={[
+    "input-change",
+    "item-press",
+    "trigger-press",
+    "outside-press",
+    "escape-key",
+    "close-press",
+    "focus-out",
+    "window-blur",
+    "back",
+    "swipe",
+    "imperative",
+  ]}
+/>
+
+### Controller
+
+Create one with `SelectController::<Value, Multiple>::new()` and pass it as `controller`.
+
+Every method that changes the select takes the window and the app context.
+
+<Methods file="src/select.rs" of="SelectController" />
+
+### Events
+
+Callbacks get the new state first, then the details, then the window and the app context.
+
+<Methods file="src/select.rs" of="Select" prefix="on_" label="Events" />
+
+## Accessibility
+
+The select follows the [WAI-ARIA select-only combobox pattern](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/examples/combobox-select-only/). The trigger has the combobox role and the popup is a listbox. If you don't need a visible label, give `SelectTrigger` an `aria_label` instead.
+
+### Keyboard
+
+Arrow keys move through the open list; Home and End reach its first and last items. Call `wrap(false)` to stop arrow keys at either end.
+
+Call `virtual_focus(true)` to keep focus on the trigger while the list is open, as on a native select: arrow keys, Home, End and typing move the highlight, and Tab closes the list and moves on. A search field in the list still takes focus.
+
+### Tested Behavior
+
+Every line below is an automated test.
+
+<Specs
+  file="src/select/tests.rs"
+  except={[
+    "the_selected_item_can_open_over_the_trigger",
+    "scroll_arrows_show_where_the_list_can_scroll_and_scroll_it",
+    "the_trigger_shows_the_selected_items_icon",
+    "reaching_the_end_asks_for_each_page_once",
+    "a_list_can_render_only_the_items_in_view",
+    "an_items_text_can_come_from_its_label",
+    "the_search_field_narrows_the_list_and_keeps_focus",
+    "tab_leaves_the_search_field_for_the_page",
+    "a_controlled_search_follows_its_owner",
+    "empty_items_show_until_someone_searches",
+  ]}
+/>
+
+Also tested:
+
+<Specs
+  file="src/select/tests.rs"
+  only={[
+    "the_selected_item_can_open_over_the_trigger",
+    "scroll_arrows_show_where_the_list_can_scroll_and_scroll_it",
+    "the_trigger_shows_the_selected_items_icon",
+    "reaching_the_end_asks_for_each_page_once",
+    "a_list_can_render_only_the_items_in_view",
+    "an_items_text_can_come_from_its_label",
+  ]}
+/>
+
+Searching, with a search field in the list:
+
+<Specs
+  file="src/select/tests.rs"
+  only={[
+    "the_search_field_narrows_the_list_and_keeps_focus",
+    "tab_leaves_the_search_field_for_the_page",
+    "a_controlled_search_follows_its_owner",
+    "empty_items_show_until_someone_searches",
+  ]}
+/>

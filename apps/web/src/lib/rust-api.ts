@@ -29,7 +29,12 @@ function docAbove(source: string, masked: Masked, at: number) {
     const [start, end] = masked.docs[i];
     if (end > before) continue;
     if (!attributes.test(masked.text.slice(end, before))) break;
-    lines.unshift(source.slice(start, end).replace(/^\/\/\/ ?/, "").trim());
+    lines.unshift(
+      source
+        .slice(start, end)
+        .replace(/^\/\/\/ ?/, "")
+        .trim(),
+    );
     before = start;
   }
   return lines.join(" ").replace(/\s+/g, " ").trim();
@@ -52,9 +57,11 @@ function chunks(text: string, base: number) {
   for (let i = 0; i <= text.length; i++) {
     const c = text[i];
     if ("([{<".includes(c ?? "")) depth++;
-    else if (")]}".includes(c ?? "") || (c === ">" && text[i - 1] !== "-" && text[i - 1] !== "=")) depth--;
+    else if (")]}".includes(c ?? "") || (c === ">" && text[i - 1] !== "-" && text[i - 1] !== "="))
+      depth--;
     if (i === text.length || (c === "," && depth === 0)) {
-      if (text.slice(start, i).trim()) out.push({ text: text.slice(start, i), start: base + start });
+      if (text.slice(start, i).trim())
+        out.push({ text: text.slice(start, i), start: base + start });
       start = i + 1;
     }
   }
@@ -87,7 +94,7 @@ export function fields(source: string, name: string): Entry[] {
     return [
       {
         name: match[1],
-        type: match[2].replace(/\s+/g, " "),
+        type: match[2].replace(/\s+/g, " ").replace(/,\s*([})\]])/g, " $1"),
         doc: docAbove(source, masked, at),
         line: lineOf(source, at),
       },
@@ -107,7 +114,7 @@ export function variants(source: string, name: string): Entry[] {
     return [
       {
         name: match[1],
-        type: match[2].replace(/\s+/g, " "),
+        type: match[2].replace(/\s+/g, " ").replace(/,\s*([})\]])/g, " $1"),
         doc: docAbove(source, masked, at),
         line: lineOf(source, at),
       },
@@ -194,9 +201,11 @@ export function methods(source: string, name: string): (Entry & { returns: strin
 /** The test functions of a file, in order. A test is a function marked `#[test]` or `#[gpui::test]`. */
 export function tests(source: string): { name: string; line: number }[] {
   const { text } = mask(source);
-  return [...text.matchAll(/#\[(?:gpui::)?test(?:\([^\]]*\))?\]\s*(?:#\[[^\]]*\]\s*)*(?:async\s+)?fn\s+(\w+)/g)].map(
-    (match) => ({ name: match[1], line: lineOf(source, match.index) }),
-  );
+  return [
+    ...text.matchAll(
+      /#\[(?:gpui::)?test(?:\([^\]]*\))?\]\s*(?:#\[[^\]]*\]\s*)*(?:async\s+)?fn\s+(\w+)/g,
+    ),
+  ].map((match) => ({ name: match[1], line: lineOf(source, match.index) }));
 }
 
 /** `an_arrow_key_moves` as "An arrow key moves". */
@@ -208,4 +217,29 @@ export function sentence(snake: string) {
 /** `ChangeReason::ItemPress` as `item-press`. */
 export function kebab(pascal: string) {
   return pascal.replace(/(?<!^)([A-Z])/g, "-$1").toLowerCase();
+}
+
+/**
+ * The first code block of a file's `//!` docs, which rustdoc compiles as a test, with its
+ * hidden `# ` lines shown. `line` is where the block starts.
+ */
+export function doctest(source: string): { text: string; line: number } {
+  const lines = source.split("\n");
+  let start = -1;
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const doc = /^\/\/! ?(.*)$/.exec(lines[i]);
+    if (!doc) {
+      if (start >= 0) throw new Error("The file's first doc code block never ends");
+      if (i > 0 && /^\/\/!/.test(lines[i - 1])) break;
+      continue;
+    }
+    if (doc[1].startsWith("```")) {
+      if (start < 0) start = i + 1;
+      else return { text: out.join("\n"), line: start + 1 };
+    } else if (start >= 0) {
+      out.push(doc[1].replace(/^#( |$)/, ""));
+    }
+  }
+  throw new Error("The file has no `//!` doc code block");
 }

@@ -149,10 +149,10 @@ test("a line is found only when exactly one line in the item has the text", () =
 });
 
 test("finds items in the real Select tests", async () => {
-  const source = await Bun.file(new URL("../../../../src/select.rs", import.meta.url)).text();
-  const [start, end] = range(source, "fn keyboard_open_and_navigation_commit_only_on_enter");
+  const source = await Bun.file(new URL("../../../../src/select/tests.rs", import.meta.url)).text();
+  const [start, end] = range(source, "fn enter_chooses_closes_and_returns_focus");
   const body = source.split("\n").slice(start - 1, end);
   expect(body[0].trim()).toBe("#[gpui::test]");
-  expect(body.at(-1)).toBe("    }");
-  expect(body.join("\n")).toContain("assert_eq!(*changes.borrow(), [vec![2]]);");
+  expect(body.at(-1)).toBe("}");
+  expect(body.join("\n")).toContain('assert_eq!(page.value().as_deref(), Some("editor"));');
 });
