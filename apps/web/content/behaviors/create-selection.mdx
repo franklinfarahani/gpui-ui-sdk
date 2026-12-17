@@ -1,0 +1,42 @@
+---
+title: Selection
+description: Track chosen items apart from the highlight, in single or multiple mode, with Shift ranges.
+---
+
+import Snippet from "@/components/Snippet";
+import Source from "@/components/Source";
+
+## Highlight is not choice
+
+Moving the highlight does not choose an item. In the [Select example](/components/select/), press <kbd>↓</kbd> twice and compare Highlighted with Selected. Selected changes only when you press Enter.
+
+`Select` keeps its chosen indices in a `Selection`. You can use `Selection` on its own for a custom list.
+
+<Snippet file="src/navigation.rs" item="struct Selection" />
+
+The caller owns item ordering. Reset the selection and anchor when indices change identity after you reorder or replace the collection.
+
+## Single and multiple mode
+
+<Snippet file="src/navigation.rs" item="enum SelectionMode" />
+
+In single mode, choosing a new item replaces the old one, and toggling the chosen item clears it. Disabled items are ignored. <Source file="src/navigation.rs" item="fn single_selection_replaces_or_clears_and_ignores_disabled_items">The test</Source> checks that a toggle on a disabled item changes nothing, a Shift range in single mode chooses only its end, toggle-all does nothing, and toggling the chosen item empties the selection.
+
+## Shift ranges
+
+Multiple mode keeps an anchor. A Shift range selects the enabled items between the anchor and the target. An additive range keeps the selection from before the range and replaces only the previous range. <Source file="src/navigation.rs" item="fn multiple_selection_ranges_replace_the_previous_range_and_keep_the_base">The test</Source> walks a six-item list whose fourth item is disabled. Ranges skip the disabled item, shrink when the target moves back, and keep the base when additive.
+
+## Select all
+
+<Source
+  file="src/navigation.rs"
+  item="fn select_all_toggles_enabled_items_and_preserves_selected_disabled_items"
+>
+  This test
+</Source>
+checks that select all and toggle-all act on enabled items only. A disabled item that was already
+selected keeps its selection.
+
+## In your app
+
+Hold the `Selection` next to your item list. Call `choose` to select one item, `toggle` for Ctrl-click or Ctrl-Space and `extend` for a Shift range. Read `selected` for the chosen indices in selection order. The inventory maps UI SDK's `create-selection` to `navigation::Selection`. These tests cover the logic and not pointer or key routing in a list view. Check the control you use for that.

@@ -1,79 +1,369 @@
-// The GPUI web platform owns its document and event loop. Replacing the
-// entire frame releases both, including when Astro swaps the current guide.
-function setup(root: HTMLElement) {
-  const run = root.querySelector<HTMLButtonElement>("[data-run]")!;
-  const reset = root.querySelector<HTMLButtonElement>("[data-reset]")!;
-  const exit = root.querySelector<HTMLButtonElement>("[data-exit]")!;
-  const status = root.querySelector<HTMLElement>("[data-status]")!;
-  const capture = root.querySelector<HTMLElement>("[data-capture]")!;
-  const host = root.querySelector<HTMLElement>("[data-frame]")!;
-  const accordion = root.dataset.preview === "accordion";
-  const idle = "Rust · WebAssembly";
-  let timer: number;
-  let frame: HTMLIFrameElement | undefined;
+import { isBlank, sample } from "@/lib/canvas-probe";
+import { distanceFromViewport, nearMargin, plan, type DemoView } from "@/lib/demo-plan";
 
-  function stop(message: string) {
-    const active = document.activeElement;
-    const restoreFocus = active === frame || active === exit || active === reset;
-    clearTimeout(timer);
-    frame?.remove();
-    frame = undefined;
-    capture.hidden = run.hidden = false;
-    reset.hidden = exit.hidden = true;
-    status.textContent = message;
-    if (restoreFocus) run.focus({ preventScroll: true });
-  }
+// The GPUI web platform owns its document and event loop, so each demo runs in its own
+// frame. Removing the frame releases both. A demo starts near the viewport, and at most
+// `maxLive` run on a page. See `plan` for which ones.
 
-  function fail() {
-    stop("Couldn’t start GPUI. Check WebGPU or WebGL 2 support, then try again.");
-  }
+type Phase = "idle" | "loading" | "live" | "paused" | "stopped" | "failed";
 
-  function start() {
-    clearTimeout(timer);
-    frame = document.createElement("iframe");
-    frame.title = accordion ? "GPUI meeting details" : "GPUI meeting scheduler";
-    frame.className =
-      "w-full border rounded-lg " + (accordion ? "h-52" : "h-[940px] @min-[680px]:h-[580px]");
-    frame.src = "/preview/?example=" + root.dataset.preview;
-    status.textContent = "Loading GPUI…";
-    exit.hidden = false;
-    capture.hidden = run.hidden = reset.hidden = true;
-    host.replaceChildren(frame);
-    exit.focus({ preventScroll: true });
-    timer = window.setTimeout(fail, 30000);
-  }
+const idle = "Rust · WebAssembly. Starts when it scrolls into view.";
 
-  function receive(event: MessageEvent) {
-    if (!frame || event.origin !== location.origin || event.source !== frame.contentWindow) return;
-    if (event.data === "gpui-ready") {
-      clearTimeout(timer);
-      reset.hidden = false;
-      status.textContent = "Live GPUI · F6 to exit";
-      // GPUI receives keystrokes through its input mirror. Leave focus alone
-      // if the reader moved on while the module was loading.
-      if (document.activeElement === exit) {
-        frame.contentDocument?.querySelector("textarea")?.focus({ preventScroll: true });
-      }
-    } else if (event.data === "gpui-exit") stop(idle);
-    else if (event.data === "gpui-error") fail();
-  }
-
-  run.hidden = false;
-  status.textContent = idle;
-  run.onclick = reset.onclick = start;
-  exit.onclick = () => stop(idle);
-  window.addEventListener("message", receive);
-  document.addEventListener(
-    "astro:before-swap",
-    () => {
-      clearTimeout(timer);
-      window.removeEventListener("message", receive);
-      frame?.remove();
-    },
-    { once: true },
-  );
+function pick<T extends Element>(root: Element, selector: string) {
+  return root.querySelector<T>(selector)!;
 }
 
+class Demo {
+  readonly id: string;
+  readonly title: string;
+  phase: Phase = "idle";
+  near = false;
+  hovered = false;
+  frame?: HTMLIFrameElement;
+  private timer = 0;
+  private readonly el;
+
+  constructor(readonly root: HTMLElement) {
+    this.id = root.dataset.demo!;
+    this.title = root.dataset.title ?? this.id;
+    this.el = {
+      start: pick<HTMLButtonElement>(root, "[data-start]"),
+      exit: pick<HTMLButtonElement>(root, "[data-exit]"),
+      reset: pick<HTMLButtonElement>(root, "[data-reset]"),
+      status: pick<HTMLElement>(root, "[data-status]"),
+      message: pick<HTMLElement>(root, "[data-message]"),
+      placeholder: pick<HTMLElement>(root, "[data-placeholder]"),
+      snapshot: pick<HTMLImageElement>(root, "[data-snapshot]"),
+      host: pick<HTMLElement>(root, "[data-frame]"),
+      console: root.querySelector<HTMLElement>("[data-console]"),
+    };
+    this.el.start.hidden = false;
+    this.el.status.textContent = idle;
+    this.render();
+  }
+
+  get running() {
+    return this.phase === "loading" || this.phase === "live";
+  }
+
+  get focused() {
+    return this.root.contains(document.activeElement);
+  }
+
+  /** Nothing restarts a demo the reader left or one that failed, except the Start button. */
+  get wanted() {
+    return (
+      this.phase !== "stopped" &&
+      this.phase !== "failed" &&
+      (this.near || this.hovered || this.focused)
+    );
+  }
+
+  view(key: string): DemoView {
+    const { top, bottom } = this.root.getBoundingClientRect();
+    return {
+      key,
+      live: this.running,
+      wanted: this.wanted,
+      focused: this.focused && this.running,
+      distance: distanceFromViewport(top, bottom, innerHeight),
+    };
+  }
+
+  private get hasControlFocus() {
+    const active = document.activeElement;
+    return (
+      !!active &&
+      (active === this.frame ||
+        active === this.el.start ||
+        active === this.el.exit ||
+        active === this.el.reset)
+    );
+  }
+
+  private render(message = "") {
+    const { el, phase } = this;
+    this.root.dataset.state = phase;
+    const showFrame = phase === "loading" || phase === "live";
+    const showSnapshot = (phase === "paused" || phase === "loading") && !!el.snapshot.src;
+    el.placeholder.hidden = showFrame || showSnapshot;
+    el.snapshot.hidden = !showSnapshot;
+    el.message.textContent = message;
+    el.start.hidden = showFrame;
+    el.start.textContent =
+      phase === "failed"
+        ? "Retry"
+        : phase === "stopped" || phase === "paused"
+          ? "Restart"
+          : "Start";
+    el.start.setAttribute("aria-label", `${el.start.textContent} ${this.title}`);
+    this.syncControls();
+  }
+
+  /** Reset and Exit show while a demo runs and the Preview tab is open. */
+  syncControls() {
+    const preview = this.root.dataset.tab !== "code";
+    this.el.exit.hidden = !(preview && this.running);
+    this.el.reset.hidden = !(preview && this.phase === "live");
+  }
+
+  start() {
+    if (this.running) return;
+    const refocus = this.hasControlFocus;
+    clearTimeout(this.timer);
+    this.log(undefined);
+    const frame = document.createElement("iframe");
+    frame.title = this.title;
+    frame.className = "block size-full border-0";
+    frame.src = "/preview/?" + new URLSearchParams({ example: this.id });
+    this.frame = frame;
+    this.phase = "loading";
+    this.el.status.textContent = "Loading GPUI…";
+    this.render();
+    this.el.host.replaceChildren(frame);
+    if (refocus) this.el.exit.focus({ preventScroll: true });
+    this.timer = window.setTimeout(() => this.fail(), 30000);
+  }
+
+  ready() {
+    if (this.phase !== "loading") return;
+    clearTimeout(this.timer);
+    this.phase = "live";
+    this.el.snapshot.removeAttribute("src");
+    this.el.status.textContent = "Live GPUI. Press F6 to leave the demo.";
+    this.render();
+    // GPUI receives keystrokes through its input mirror. Leave focus alone if the
+    // reader moved on while the module loaded.
+    if (document.activeElement === this.el.exit)
+      this.frame?.contentDocument?.querySelector("textarea")?.focus({ preventScroll: true });
+  }
+
+  /** The reader left the demo. It stays stopped until they press Restart. */
+  stop() {
+    this.release("stopped", "Stopped. Press Restart to run it again.");
+  }
+
+  fail() {
+    this.release("failed", "Couldn’t start GPUI. Check WebGPU or WebGL 2 support, then try again.");
+  }
+
+  private release(phase: Phase, message: string) {
+    const refocus = this.hasControlFocus;
+    clearTimeout(this.timer);
+    this.frame?.remove();
+    this.frame = undefined;
+    this.phase = phase;
+    this.el.snapshot.removeAttribute("src");
+    this.el.status.textContent = phase === "failed" ? idle : message;
+    this.render(phase === "failed" ? message : "");
+    if (refocus) this.el.start.focus({ preventScroll: true });
+  }
+
+  /** Frees the frame and keeps a picture of the canvas, if the browser lets us read it. */
+  async evict() {
+    const frame = this.frame;
+    if (!frame || this.phase !== "live") return;
+    this.phase = "paused";
+    const picture = await snapshot(frame);
+    if (this.frame !== frame) return;
+    frame.remove();
+    this.frame = undefined;
+    clearTimeout(this.timer);
+    if (picture) this.el.snapshot.src = picture;
+    this.el.status.textContent = "Paused to save memory. It restarts from its initial state.";
+    this.render();
+  }
+
+  log(message?: string) {
+    const list = this.el.console;
+    if (!list) return;
+    if (message === undefined) return void list.replaceChildren();
+    const row = document.createElement("div");
+    row.className = "flex h-6 items-center border-b border-fd-border/60";
+    row.textContent = message;
+    list.append(row);
+    list.scrollTo({ top: list.scrollHeight });
+  }
+
+  dispose() {
+    clearTimeout(this.timer);
+    this.frame?.remove();
+  }
+}
+
+/** Reads the canvas in the frame's own animation frame, before it is cleared. */
+function snapshot(frame: HTMLIFrameElement) {
+  return new Promise<string | undefined>((resolve) => {
+    const canvas = frame.contentDocument?.querySelector("canvas");
+    const win = frame.contentWindow;
+    if (!canvas || !win) return resolve(undefined);
+    const timer = setTimeout(() => resolve(undefined), 250);
+    win.requestAnimationFrame(() => {
+      clearTimeout(timer);
+      try {
+        const pixels = sample(canvas);
+        resolve(!pixels || isBlank(pixels) ? undefined : canvas.toDataURL("image/webp", 0.8));
+      } catch {
+        resolve(undefined);
+      }
+    });
+  });
+}
+
+class Page {
+  private readonly demos: Demo[];
+  private readonly stop = new AbortController();
+  private readonly observer: IntersectionObserver;
+
+  constructor(roots: HTMLElement[]) {
+    this.demos = roots.map((root) => new Demo(root));
+    const { signal } = this.stop;
+    this.observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) this.of(entry.target)!.near = entry.isIntersecting;
+        this.reconcile();
+      },
+      { rootMargin: `${nearMargin}px 0px` },
+    );
+    for (const demo of this.demos) {
+      this.observer.observe(demo.root);
+      this.wire(demo, signal);
+    }
+    window.addEventListener("message", (event) => this.receive(event), { signal });
+  }
+
+  private of(element: Element) {
+    return this.demos.find((demo) => demo.root === element);
+  }
+
+  private wire(demo: Demo, signal: AbortSignal) {
+    const { root } = demo;
+    const on = <K extends keyof HTMLElementEventMap>(
+      type: K,
+      listener: (event: HTMLElementEventMap[K]) => void,
+    ) => root.addEventListener(type, listener, { signal });
+    on("pointerenter", () => {
+      demo.hovered = true;
+      this.reconcile();
+    });
+    on("pointerleave", () => (demo.hovered = false));
+    on("focusin", () => this.reconcile());
+    on("keydown", (event) => {
+      if (event.key === "F6" && demo.running) {
+        event.preventDefault();
+        demo.stop();
+      }
+    });
+    root.querySelector("[data-start]")!.addEventListener(
+      "click",
+      () => {
+        demo.phase = "idle";
+        this.reconcile(demo);
+      },
+      { signal },
+    );
+    root.querySelector("[data-exit]")!.addEventListener("click", () => demo.stop(), { signal });
+    root.querySelector("[data-reset]")!.addEventListener(
+      "click",
+      () => {
+        demo.dispose();
+        demo.phase = "idle";
+        demo.start();
+      },
+      { signal },
+    );
+    this.tabs(demo, signal);
+  }
+
+  private tabs(demo: Demo, signal: AbortSignal) {
+    const { root } = demo;
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+    const copy = root.querySelector<HTMLButtonElement>("[data-copy]")!;
+    const show = (name: string, focus = false) => {
+      root.dataset.tab = name;
+      for (const tab of tabs) {
+        const selected = tab.dataset.tab === name;
+        tab.setAttribute("aria-selected", String(selected));
+        tab.tabIndex = selected ? 0 : -1;
+        if (selected && focus) tab.focus();
+      }
+      copy.hidden = name !== "code";
+      demo.syncControls();
+    };
+    show("preview");
+    for (const tab of tabs) {
+      tab.addEventListener("click", () => show(tab.dataset.tab!), { signal });
+      tab.addEventListener(
+        "keydown",
+        (event) => {
+          const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+          if (step === undefined && event.key !== "Home" && event.key !== "End") return;
+          event.preventDefault();
+          const index =
+            event.key === "Home"
+              ? 0
+              : event.key === "End"
+                ? tabs.length - 1
+                : tabs.indexOf(tab) + step!;
+          show(tabs[(index + tabs.length) % tabs.length].dataset.tab!, true);
+        },
+        { signal },
+      );
+    }
+    copy.addEventListener(
+      "click",
+      async () => {
+        const text = root.querySelector("[data-panel=code] pre")?.textContent ?? "";
+        try {
+          await navigator.clipboard.writeText(text);
+          copy.textContent = "Copied";
+        } catch {
+          copy.textContent = "Copy failed";
+        }
+        setTimeout(() => (copy.textContent = "Copy"), 1500);
+      },
+      { signal },
+    );
+  }
+
+  /** Applies `plan`. `forced` starts that demo whatever its distance, for the Start button. */
+  reconcile(forced?: Demo) {
+    const keys = this.demos.map((_, index) => String(index));
+    const views = this.demos.map((demo, index) => {
+      const view = demo.view(keys[index]);
+      return demo === forced ? { ...view, wanted: true, focused: true, distance: 0 } : view;
+    });
+    const { start, evict } = plan(views);
+    for (const key of evict) void this.demos[Number(key)].evict();
+    for (const key of start) this.demos[Number(key)].start();
+  }
+
+  private receive(event: MessageEvent) {
+    if (event.origin !== location.origin) return;
+    const demo = this.demos.find((d) => d.frame && d.frame.contentWindow === event.source);
+    if (!demo) return;
+    const data = event.data;
+    if (data === "gpui-ready") demo.ready();
+    else if (data === "gpui-exit") demo.stop();
+    else if (data === "gpui-error") demo.fail();
+    else if (data?.type === "gpui-log" && typeof data.message === "string") demo.log(data.message);
+  }
+
+  dispose() {
+    this.stop.abort();
+    this.observer.disconnect();
+    for (const demo of this.demos) demo.dispose();
+  }
+}
+
+let current: Page | undefined;
+
 document.addEventListener("astro:page-load", () => {
-  document.querySelectorAll<HTMLElement>("[data-preview]").forEach(setup);
+  current?.dispose();
+  const roots = [...document.querySelectorAll<HTMLElement>("[data-demo]")];
+  current = roots.length ? new Page(roots) : undefined;
+});
+document.addEventListener("astro:before-swap", () => {
+  current?.dispose();
+  current = undefined;
 });

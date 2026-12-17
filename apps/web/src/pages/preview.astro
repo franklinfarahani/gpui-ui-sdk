@@ -12,6 +12,15 @@
         margin: 0;
         overflow: hidden;
       }
+      /* Focus sits in GPUI's input mirror, which the page can't style. Show a ring on the frame. */
+      body:has(textarea:focus)::after {
+        content: "";
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+      }
     </style>
   </head>
   <!-- GPUI focuses its hidden input as soon as it creates the window. -->
@@ -48,6 +57,9 @@
           token("--color-fd-primary-foreground"),
         ];
       }
+      // The Rust demos call this for what upstream writes to the console.
+      window.previewLog = (message) =>
+        parent.postMessage({ type: "gpui-log", message: String(message) }, location.origin);
       window.previewReady = (update) => {
         if (root) {
           const observer = new MutationObserver(() => update(...theme()));
@@ -55,13 +67,30 @@
           window.addEventListener("pagehide", () => observer.disconnect(), { once: true });
           queueMicrotask(() => update(...theme()));
         }
+        // GPUI's input mirror has no name of its own. Use the frame's title.
+        for (const input of document.querySelectorAll("textarea:not([aria-label])"))
+          input.setAttribute("aria-label", window.frameElement?.title || "GPUI demo");
         document.body.inert = false;
         if (!window.frameElement) document.querySelector("textarea")?.focus();
         notify("gpui-ready");
       };
+      // WebGL clears its buffer after each frame. Keep it so the page can take
+      // a snapshot before it stops this demo.
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, options) {
+        return getContext.call(
+          this,
+          type,
+          type === "webgl2" ? { ...options, preserveDrawingBuffer: true } : options,
+        );
+      };
       const { default: init, start } = await import("/wasm/preview.js");
       await init();
       start(new URLSearchParams(location.search).get("example") ?? "gallery", ...theme());
+    </script>
+    <script>
+      import { forwardWheel } from "@/lib/wheel";
+      forwardWheel(window);
     </script>
   </body>
 </html>

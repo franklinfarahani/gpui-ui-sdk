@@ -22,8 +22,7 @@ await mkdir(out, { recursive: true });
 await mkdir("examples/fonts", { recursive: true });
 await copyFile("../../LICENSE", `${out}/LICENSE.txt`);
 await copyFile("../../NOTICE", `${out}/NOTICE.txt`);
-await copyFile("../../examples/gallery.rs", `${out}/gallery.rs.txt`);
-await copyFile("examples/src/lib.rs", `${out}/accordion.rs.txt`);
+
 // GPUI shapes its own text. Reuse the site's WOFF2 subset as a TrueType font.
 for (const [name, pkg, file] of [
   ["Geist", "@fontsource-variable/geist", "geist-latin-wght-normal"],

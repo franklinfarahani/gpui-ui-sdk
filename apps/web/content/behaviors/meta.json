@@ -1,0 +1,12 @@
+{
+  "title": "Behaviors",
+  "defaultOpen": true,
+  "pages": [
+    "---Focus and Keys---",
+    "create-typeahead",
+    "---Selection---",
+    "create-selection",
+    "---Popups and Layers---",
+    "create-popup"
+  ]
+}

@@ -28,3 +28,22 @@ export function aliases({ slug, symbol }: Entry) {
   const camel = slug.replace(/-([a-z])/g, (_, char: string) => char.toUpperCase());
   return [...new Set([slug, camel, symbol])];
 }
+
+const acronyms: Record<string, string> = { otp: "OTP" };
+
+/** `alert-dialog` as `Alert Dialog`. */
+export function titleOf(slug: string) {
+  return slug
+    .split("-")
+    .map((word) => acronyms[word] ?? word[0].toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+/** The path of a guide for an inventory entry, when the guide exists. */
+export function guidePath(group: string, slug: string) {
+  return group === "Components"
+    ? `/components/${slug}`
+    : group === "Behaviors"
+      ? `/behaviors/${slug}`
+      : `/${slug}`;
+}

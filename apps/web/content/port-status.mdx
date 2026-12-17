@@ -3,15 +3,33 @@ title: Port status
 description: This independent developer preview maps UI SDK controls to native Rust APIs. Each guide describes the specific interactions covered by tests.
 ---
 
+import Revision from "@/components/Revision";
+
 ## Reference revisions
 
-Compare [UI SDK at 21c25165](https://github.com/vercel-labs/ui/tree/21c25165af8272747d029c06a98a1269ea0db729) with [UI SDK for GPUI at 601c66d](https://github.com/franklinfarahani/gpui-ui-sdk/tree/601c66df8975c76cd461500cf1dc9439b40ee0bf).
+Compare UI SDK at <Revision of="upstream" /> with UI SDK for GPUI at <Revision of="port" />. UI SDK stays pinned to one revision. The port revision is the commit this site was built from. Links to Rust source and tests on every page use that revision.
 
 The [inventory](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/PORT.md) identifies Rust entry points. A link in the [test ledger](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/tests/behavior.tsv) may cover only one assertion in a longer scenario.
 
+## How to read the evidence
+
+- **Tested interaction.** A Rust test asserts the outcome. The page links the test and says what it asserts, as in [Select](/components/select/).
+- **Mapped API.** The [inventory](/inventory/) names the Rust entry point for a UI SDK name. It makes no claim about behavior.
+- **Pending device check.** The next section lists what no simulated test can establish.
+
+A passing test supports its own assertions. No page claims that a whole control is equivalent.
+
 ## Platform checks
 
-The native gallery ran on Linux under WSL2. Touch, camera capture, native input methods and screen-reader announcements still need device checks. See the [known differences](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/PORT.md#known-differences).
+The native gallery ran on Linux under WSL2. Touch, camera capture, native input methods and screen-reader announcements still need device checks. A browser run can't establish those either. The live examples are browser results. Native captures are labeled as such. See the [known differences](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/PORT.md#known-differences).
+
+## Tested browsers
+
+The site's browser tests pass in headless Chromium and Firefox on Linux under WSL2. They run the Select, scheduler and Accordion examples. Safari, touch hardware and hardware graphics are untested. Screen readers can't read the GPUI canvas, so each guide gives the steps and expected results as text.
+
+## Attribution
+
+These guides are adapted from the UI SDK documentation, Copyright Vercel, Inc. and UI SDK contributors, licensed under the Apache License 2.0 at <Revision of="upstream" />. The headings, demo names and captions follow the originals, and the text and code are changed for Rust and GPUI. This site isn't affiliated with or endorsed by Vercel. See [`NOTICE`](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/NOTICE) for the full notices.
 
 ## Credits
 

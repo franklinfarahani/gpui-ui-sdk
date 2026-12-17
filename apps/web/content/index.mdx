@@ -1,35 +1,37 @@
 ---
-title: Select
-description: Choose a single host. Moving the highlight leaves the current choice intact until you press Enter.
+title: Introduction
+description: Use UI SDK's components and behaviors from Rust, with keyboard, focus and screen reader support built in.
 ---
 
-import Gallery from "../src/components/Gallery";
-import Preview from "../src/components/Preview";
+UI SDK for GPUI is an independent Rust port of [UI SDK](https://github.com/vercel-labs/ui). It gives you components such as Select, Accordion and Slider, built on UI SDK's behaviors. They handle interactions, focus and accessibility. You put them together in your GPUI app and color them with a `Palette`.
 
-## Choosing a host
+This is a developer preview. These guides are adapted from the UI SDK documentation. See [Port status](/port-status/) for the attribution and the revisions compared.
 
-In the [meeting scheduler](/getting-started/), focus Host. Grace Hopper starts selected.
+## Run a Demo
 
-<Preview example="gallery">
-  <Gallery />
-</Preview>
+Each guide embeds its demos. A demo starts as it nears the viewport. The Code tab shows its Rust file whole, and the line under it gives the command that runs the same file in a native window:
 
-Use <kbd>F6</kbd> to exit the live example.
+```sh
+git clone https://github.com/franklinfarahani/gpui-ui-sdk.git
+cd gpui-ui-sdk
+cargo run --locked --example gallery
+```
 
-| Key                | Result                                             |
-| ------------------ | -------------------------------------------------- |
-| <kbd>↓</kbd> twice | Open the list and move past the disabled option.   |
-| <kbd>Esc</kbd>     | Close the list and keep Grace Hopper.              |
-| <kbd>Enter</kbd>   | Choose the highlighted host when the list is open. |
+## Set It Up Yourself
 
-[View the Rust source](https://github.com/franklinfarahani/gpui-ui-sdk/blob/601c66df8975c76cd461500cf1dc9439b40ee0bf/examples/gallery.rs#L28-L39)
+<Cards>
+  <Card
+    title="Get started"
+    href="/getting-started/"
+    description="Run the native meeting scheduler in a GPUI window."
+  />
+  <Card
+    title="Select"
+    href="/components/select/"
+    description="The first full guide, with a live demo and tests."
+  />
+</Cards>
 
-## Focus after Escape
+## Explore the Components
 
-[UI SDK’s keyboard test](https://github.com/vercel-labs/ui/blob/21c25165af8272747d029c06a98a1269ea0db729/packages/core/test/select-virtual-focus.test.ts#L69-L80) checks that Escape closes the popup, preserves the choice and leaves focus on the trigger.
-
-The [GPUI keyboard test](https://github.com/franklinfarahani/gpui-ui-sdk/blob/601c66df8975c76cd461500cf1dc9439b40ee0bf/src/select.rs#L3162-L3204) checks closure, the previous value and the absence of a change event. A [separate test](https://github.com/franklinfarahani/gpui-ui-sdk/blob/601c66df8975c76cd461500cf1dc9439b40ee0bf/src/select.rs#L2479-L2511) checks focus returning to the trigger when the popup content had focus.
-
-## In your app
-
-Keep the Select entity between renders. The host handles Tab and Shift+Tab when the control leaves them unhandled. See [Typeahead](/create-typeahead/) for matching options by typing.
+The [component grid](/components/) lists every UI SDK component. The [behavior guides](/behaviors/create-selection/) cover the logic under them, and [Agents](/agent/) shows how an agent can operate a finished interface.

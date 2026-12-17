@@ -1,0 +1,77 @@
+---
+title: Select
+description: Try the Rust Select control, then compare it with UI SDK's pinned tests.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import SelectCapture from "@/components/SelectCapture";
+import Snippet from "@/components/Snippet";
+import Source from "@/components/Source";
+import Upstream from "@/components/Upstream";
+
+An independent Rust port of Vercel’s UI SDK for GPUI. This is a developer preview. It compares UI SDK at <Revision of="upstream" /> with this port at <Revision of="port" />. See [Get started](/getting-started/) and the [repository](https://github.com/franklinfarahani/gpui-ui-sdk).
+
+## Does Escape keep my selection?
+
+Alpha starts selected and Beta is disabled. Run the Rust control and read its values on screen.
+
+<Demo
+  name="select"
+  file="examples/select.rs"
+  command="cargo run --locked --example select"
+  height={372}
+  title="GPUI Select example"
+>
+  <SelectCapture />
+</Demo>
+
+1. Click the demo or press <kbd>Tab</kbd> to it. The demo starts as it nears the viewport and takes focus only when you do. The Letter control has focus.
+2. Press <kbd>↓</kbd> twice. The list opens on Alpha, then Gamma is highlighted. Beta is skipped because it is disabled. Selected still reads Alpha.
+3. Press <kbd>Esc</kbd>. The list closes. Selected reads Alpha and Change events reads 0.
+4. Press <kbd>↓</kbd> twice, then <kbd>Enter</kbd>. Selected reads Gamma and Change events reads 1.
+
+Use **Reset** to start over and <kbd>F6</kbd> to leave the example.
+
+## What the tests check
+
+Each row links the UI SDK assertion and the GPUI test that covers the same interaction. A row says what a test asserts. It does not say the whole control is equivalent.
+
+| Interaction | UI SDK expects                                                                                                                               | What the GPUI test checks                                                                                                                                                                                                                                                                                                                              |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Escape      | <Upstream path="packages/core/test/select-virtual-focus.test.ts" lines="69-80">Close, keep Alpha and keep focus on the trigger.</Upstream>   | <Source file="src/select.rs" item="fn keyboard_open_and_navigation_commit_only_on_enter">This test</Source> checks that the list closes, Alpha stays selected and no change event arrives. <Source file="examples/select.rs" item="fn escape_keeps_alpha_and_enter_commits_gamma">The example’s test</Source> checks that the trigger gets focus back. |
+| Enter       | <Upstream path="packages/core/test/select-virtual-focus.test.ts" lines="55-67">Choose Gamma, close and keep focus on the trigger.</Upstream> | <Source file="src/select.rs" item="fn keyboard_open_and_navigation_commit_only_on_enter">The same test</Source> checks that the list closes, the highlight clears, Gamma is selected, the trigger has focus and exactly one change event arrives.                                                                                                      |
+| Tab         | <Upstream path="packages/core/test/select-virtual-focus.test.ts" lines="82-91">Close the list and move focus on from the trigger.</Upstream> | <Source file="src/select.rs" item="fn tab_closes_the_popup_and_moves_focus_past_the_trigger">This test</Source> opens the list with Enter, presses Tab, then checks that the list is closed and the next tab stop has focus. Shift+Tab checks the previous stop. It does not check the selected value.                                                 |
+
+The arrow keys in step 2 follow the same pairing. <Upstream path="packages/core/test/select-virtual-focus.test.ts" lines="36-53">UI SDK checks</Upstream> that the highlight skips disabled Beta. The Rust test above asserts that two Down presses highlight Gamma.
+
+### Focus after Escape
+
+<Source file="examples/select.rs" item="fn escape_keeps_alpha_and_enter_commits_gamma">
+  The example’s test
+</Source>
+presses Escape while Gamma is highlighted and checks that focus returns to the trigger.
+<Source file="src/select.rs" item="fn explicit_trigger_and_content_focus_and_escape">
+  A separate test
+</Source>
+starts with focus on the popup content instead. Escape closes the list and the trigger gets focus
+back.
+
+### Focus model
+
+The pinned UI SDK tests set `virtualFocus: true`. Focus stays on the trigger while the highlight moves, and the trigger points at the highlighted item. The Rust test runs in the default mode instead. It asserts that focus moves to the highlighted option. The example's Focus row reads `list` while the list is open.
+
+So the two tests begin from different focus states. Compare the outcomes they share: closed, value kept or chosen, and change events. Rust has a mode that keeps focus on the trigger, <Source file="src/select.rs" item="enum SelectInitialFocus"><code>SelectInitialFocus::Trigger</code></Source>. The separate test above opens the list in that mode and checks that the trigger keeps focus. No linked test asserts the arrow key, Escape or Enter outcomes in it.
+
+## In your app
+
+<Snippet file="examples/select.rs" item="fn new" />
+
+Keep the Select entity between renders and subscribe to `SelectValuesChanged` for committed choices. Highlighting never emits it.
+
+Host responsibilities:
+
+- **Tab.** While the list is open, Select closes it and moves focus past the trigger. When it is closed, Select leaves Tab unhandled, so your window must move focus. <Source file="src/select.rs" item="fn key_down">The key handler</Source> shows both cases. The gallery's <Source file="examples/gallery.rs" item="fn tab_and_space_operate_controlled_widgets">mounted test</Source> tabs through closed controls.
+- **Colors.** Install a `Palette` for the window's appearance, as the <Source file="examples/gallery.rs" item="fn install_palette">gallery does</Source>.
+
+See also [Selection](/behaviors/create-selection/), [Popup dismissal](/behaviors/create-popup/) and [Typeahead](/behaviors/create-typeahead/).

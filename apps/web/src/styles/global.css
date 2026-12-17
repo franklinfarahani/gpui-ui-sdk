@@ -25,3 +25,55 @@ html > body[data-scroll-locked] {
   margin-right: 0px !important;
   --removed-body-scroll-bar-size: 0px !important;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Demo frame. Without JavaScript the code shows and the tabs and live frame don't. */
+[data-demo] .demo-stage {
+  height: var(--demo-narrow, var(--demo-h));
+}
+@container (min-width: 680px) {
+  [data-demo] .demo-stage {
+    height: var(--demo-h);
+  }
+}
+[data-demo] [data-panel="code"],
+[data-demo] .demo-tabs-off,
+[data-demo] .demo-nojs {
+  display: none;
+}
+[data-demo][data-tab="code"] [data-panel="code"] {
+  display: block;
+}
+[data-demo][data-tab="code"] .demo-tabs-off {
+  display: inline;
+}
+/* Keep the hidden frame at its size so GPUI never sees a zero-size canvas. */
+[data-demo][data-tab="code"] [data-panel="preview"] {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+@media (scripting: none) {
+  [data-demo] [data-panel="code"] {
+    display: block;
+  }
+  [data-demo] .demo-tabs {
+    display: none;
+  }
+  [data-demo] .demo-tabs-off,
+  [data-demo] .demo-nojs {
+    display: inline;
+  }
+}

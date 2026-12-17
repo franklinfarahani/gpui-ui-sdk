@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseInventory, aliases } from "../../src/lib/catalog";
+import { parseInventory, aliases, guidePath, titleOf } from "../../src/lib/catalog";
 
 const inventory = parseInventory(
   await Bun.file(new URL("../../../../PORT.md", import.meta.url)).text(),
@@ -26,4 +26,12 @@ test("invalid source rows and duplicate slugs fail visibly", () => {
   for (const extra of ["| `missing` |", row]) {
     expect(() => parseInventory(["### Components", row, extra].join("\n"))).toThrow("PORT.md");
   }
+});
+
+test("titles and guide paths follow the inventory", () => {
+  expect(titleOf("alert-dialog")).toBe("Alert Dialog");
+  expect(titleOf("otp-input")).toBe("OTP Input");
+  expect(guidePath("Components", "select")).toBe("/components/select");
+  expect(guidePath("Behaviors", "create-popup")).toBe("/behaviors/create-popup");
+  expect(guidePath("Utilities", "agent")).toBe("/agent");
 });

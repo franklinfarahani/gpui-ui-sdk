@@ -1,0 +1,208 @@
+import { asMarkdown } from "fumadocs-core/server";
+import { CodeBlock, Pre } from "fumadocs-ui/components/codeblock";
+import type { CSSProperties, ReactNode } from "react";
+import { demoCommand, demoFile, demoTitle, logsOutput } from "@/lib/demos";
+import { locate } from "@/lib/evidence";
+import { highlightRust } from "@/lib/highlight";
+
+export interface DemoProps {
+  /** The upstream demo name, such as `select/search-groups`. Its Rust file follows from it. */
+  name: string;
+  /** Upstream's caption, adapted. */
+  caption?: string;
+  /** Height of the live frame in pixels. Fixed, so nothing shifts when the demo starts. */
+  height?: number;
+  /** Height below 680 pixels of width, when the demo needs more room there. */
+  narrowHeight?: number;
+  /** For examples outside `examples/demos`: the Rust file, such as `examples/gallery.rs`. */
+  file?: string;
+  /** For `file`: show one item of it, as `Source` does. */
+  item?: string;
+  /** For `file`: the desktop command. */
+  command?: string;
+  /** The frame title. Defaults to the demo name. */
+  title?: string;
+  /** Shown in place of the frame before it starts and without JavaScript. */
+  children?: ReactNode;
+}
+
+/**
+ * One live demo in a Preview and Code frame. The Rust file is read at build time, so a
+ * missing file fails the build. The browser runtime lives in `preview-client.ts`.
+ */
+export default function Demo({
+  name,
+  caption,
+  height = 320,
+  narrowHeight,
+  file = demoFile(name),
+  item,
+  command = demoCommand(name),
+  title = demoTitle(name),
+  children,
+}: DemoProps) {
+  const found = locate(file, item);
+  if (asMarkdown())
+    return (
+      <>
+        {children}
+        {caption && <p>{caption}</p>}
+        <p>
+          <a href={found.url}>{found.label}</a>. Run it on the desktop with <code>{command}</code>.
+        </p>
+        <pre>
+          <code className="language-rust">{found.text}</code>
+        </pre>
+      </>
+    );
+  const id = name.replace(/\W+/g, "-");
+  const logs = logsOutput(found.text);
+  const style = {
+    "--demo-h": `${height}px`,
+    ...(narrowHeight ? { "--demo-narrow": `${narrowHeight}px` } : {}),
+  } as CSSProperties;
+  return (
+    <figure
+      className="not-prose my-8 text-sm"
+      data-demo={name}
+      data-title={title}
+      data-logs={logs || undefined}
+    >
+      <div className="@container relative overflow-hidden rounded-xl border bg-fd-card">
+        <div className="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 border-b px-2 py-1">
+          <div role="tablist" aria-label="Example" className="demo-tabs flex gap-1">
+            {["preview", "code"].map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                id={`${id}-${tab}-tab`}
+                aria-controls={`${id}-${tab}`}
+                aria-selected={tab === "preview"}
+                tabIndex={tab === "preview" ? 0 : -1}
+                data-tab={tab}
+                className="cursor-pointer rounded-md px-2.5 py-1 text-fd-muted-foreground hover:text-fd-foreground aria-selected:bg-fd-accent aria-selected:text-fd-accent-foreground"
+              >
+                {tab === "preview" ? "Preview" : "Code"}
+              </button>
+            ))}
+          </div>
+          <span className="demo-tabs-off font-mono text-xs text-fd-muted-foreground">
+            {found.label}
+          </span>
+          <span className="ms-auto flex items-center gap-1">
+            <button
+              type="button"
+              data-exit
+              hidden
+              className="cursor-pointer rounded-md px-2 py-1 text-fd-muted-foreground hover:text-fd-foreground"
+            >
+              Exit
+            </button>
+            <button
+              type="button"
+              data-reset
+              hidden
+              className="cursor-pointer rounded-md px-2 py-1 text-fd-muted-foreground hover:text-fd-foreground"
+            >
+              Reset
+            </button>
+            <button
+              type="button"
+              data-copy
+              hidden
+              className="cursor-pointer rounded-md px-2 py-1 text-fd-muted-foreground hover:text-fd-foreground"
+            >
+              Copy
+            </button>
+          </span>
+        </div>
+        <div
+          role="tabpanel"
+          id={`${id}-preview`}
+          aria-labelledby={`${id}-preview-tab`}
+          data-panel="preview"
+        >
+          <div className="demo-stage relative" style={style} data-stage>
+            <div
+              data-placeholder
+              className="absolute inset-0 flex flex-col items-center justify-center gap-3 overflow-hidden p-4 text-center text-fd-muted-foreground"
+            >
+              {children}
+              <button
+                type="button"
+                data-start
+                hidden
+                className="cursor-pointer rounded-md bg-fd-primary px-3 py-1.5 text-fd-primary-foreground"
+              >
+                Start <span className="sr-only">{title}</span>
+              </button>
+              <span data-message aria-live="polite" className="max-w-prose"></span>
+              <span className="demo-nojs max-w-prose">
+                Turn on JavaScript to run this demo. Its Rust source is in the Code tab.
+              </span>
+            </div>
+            <img
+              data-snapshot
+              hidden
+              alt=""
+              className="absolute inset-0 size-full object-cover object-left-top"
+            />
+            <div data-frame className="absolute inset-0 empty:pointer-events-none"></div>
+          </div>
+          <p
+            data-status
+            className="border-t px-3 py-1.5 text-xs text-fd-muted-foreground"
+            aria-live="polite"
+          >
+            Rust · WebAssembly
+          </p>
+          {logs && (
+            <div className="border-t text-xs">
+              <div className="border-b px-4 py-1.5 text-fd-muted-foreground">Console</div>
+              <div
+                role="log"
+                aria-label="Console"
+                // A scrollable region must be focusable for keyboard readers.
+                // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+                tabIndex={0}
+                data-console
+                className="h-[6.5rem] overflow-y-auto px-4 py-1 font-mono leading-5"
+              ></div>
+            </div>
+          )}
+        </div>
+        <div
+          role="tabpanel"
+          id={`${id}-code`}
+          aria-labelledby={`${id}-code-tab`}
+          data-panel="code"
+          className="demo-code"
+        >
+          {highlightRust(found.text, (props) => (
+            <CodeBlock
+              {...props}
+              allowCopy={false}
+              className="my-0 rounded-none border-0"
+              viewportProps={{ className: "max-h-[560px]" }}
+            >
+              <Pre>{props.children}</Pre>
+            </CodeBlock>
+          ))}
+        </div>
+      </div>
+      {caption && (
+        <figcaption className="mt-3 px-1 leading-relaxed text-fd-muted-foreground">
+          {caption}
+        </figcaption>
+      )}
+      <p className="mt-2 px-1 text-xs text-fd-muted-foreground">
+        <a href={found.url} className="text-fd-primary hover:underline">
+          <span className="font-mono">{found.label}</span>
+        </a>
+        {" · Desktop: "}
+        <code>{command}</code>
+      </p>
+    </figure>
+  );
+}

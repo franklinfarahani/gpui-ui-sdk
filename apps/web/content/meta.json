@@ -1,12 +1,13 @@
 {
   "pages": [
-    "getting-started",
-    "port-status",
-    "---Reference---",
     "index",
-    "accordion",
-    "slider",
-    "create-typeahead",
+    "getting-started",
+    "behaviors",
+    "agent",
+    "components",
+    "---Project---",
+    "examples",
+    "port-status",
     "inventory"
   ]
 }

@@ -1,0 +1,81 @@
+---
+title: Agents
+description: Register controls, limit what an agent may change and undo only its edits.
+---
+
+import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
+import Source from "@/components/Source";
+
+## Undo a preset
+
+The meeting scheduler registers its Host, Meeting format and Duration controls with an agent. The team review preset changes all three. Undoing the preset restores what it changed and keeps what you changed afterwards.
+
+<Demo
+  name="gallery"
+  file="examples/gallery.rs"
+  command="cargo run --locked --example gallery"
+  height={580}
+  narrowHeight={940}
+  title="GPUI meeting scheduler"
+/>
+
+1. Start fresh. Host is Grace Hopper, the format is Remote and the duration is 45 min.
+2. Choose **Apply team review preset**.
+3. Move the duration slider to 90. Use the pointer, or focus it and press <kbd>→</kbd> twice.
+4. Choose **Undo preset**.
+
+| Visitor action           | Host         | Meeting format | Duration |
+| ------------------------ | ------------ | -------------- | -------- |
+| Start fresh              | Grace Hopper | Remote         | 45 min   |
+| Apply team review preset | Ada Lovelace | Hybrid         | 60 min   |
+| Move the slider to 90    | Ada Lovelace | Hybrid         | 90 min   |
+| Undo preset              | Grace Hopper | Remote         | 90 min   |
+
+The preset runs locally through the SDK's agent API. The app records who made each change. No model, account or API key is involved, and changing the form makes no network request. Press <kbd>F6</kbd> to leave the example.
+
+The <Source file="examples/gallery.rs" item="fn undo_preset_keeps_a_later_duration_edit">desktop test</Source> checks the same behavior with one arrow key step. It moves the duration from 60 to 75 and checks that Grace Hopper, Remote and 75 min remain after the undo. The site's browser test repeats the sequence above against the WebAssembly build. It is not a native result.
+
+## Register controls
+
+Keep one `Agent` per window and register only the controls you want to expose. The gallery tracks three. It does not track the calendar, so an agent cannot read or change it.
+
+<Snippet
+  file="examples/gallery.rs"
+  item="fn new"
+  line="agent.track(&duration, Access::Interactive, cx);"
+/>
+
+`Agent::new(64)` keeps up to 64 committed changes.
+
+## Choose what an agent may do
+
+Each registration takes an `Access` value.
+
+<Snippet file="src/agent.rs" item="enum Access" />
+
+## Apply a preset
+
+A preset is a list of steps. Each names a control, an advertised action and its arguments. `act` runs them in order. If a step fails, the earlier steps stay committed and the error identifies the failed step. `act` denies writes that need confirmation. Use `act_with` to approve them.
+
+<Snippet file="examples/gallery.rs" item="fn apply_preset" />
+
+## Observe who changed what
+
+Every change records its source.
+
+<Snippet file="src/agent.rs" item="enum Source" />
+
+Subscribe to `Change` for committed edits or to `Live` for every intermediate edit, including drag positions. The gallery reads the history to decide whether to show **Undo preset**.
+
+<Snippet
+  file="examples/gallery.rs"
+  item="fn render"
+  line="let (history, cursor) = self.agent.read(cx).history();"
+/>
+
+## Undo only the agent
+
+<Snippet file="examples/gallery.rs" item="fn render" line="agent.undo_source(Source::Agent, cx)" />
+
+`undo_source` removes one source's applied edits and keeps later edits by other sources. It returns the controls it could not restore. A failed control keeps its entries and the history cursor stays in place. See <Source file="src/agent.rs" item="fn undo_source">the implementation</Source>. The [Slider guide](/components/slider/) covers the 15 to 120 minute range the duration edit uses.

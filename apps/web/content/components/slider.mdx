@@ -1,0 +1,30 @@
+---
+title: Slider
+description: Pick a meeting duration from 15 to 120 minutes in 15-minute steps.
+---
+
+import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
+
+## Try it
+
+Open the [meeting scheduler](/examples/#scheduler) and focus the duration slider. The initial value is 45 minutes. Press <kbd>→</kbd> once to reach 60.
+
+<Demo
+  name="gallery"
+  file="examples/gallery.rs"
+  command="cargo run --locked --example gallery"
+  height={580}
+  narrowHeight={940}
+  title="GPUI meeting scheduler"
+/>
+
+From Host, press <kbd>Tab</kbd> twice to reach the slider. Press <kbd>F6</kbd> to exit.
+
+## Range and step
+
+The slider runs from 15 to 120 minutes in 15-minute steps. A step up from 45 gives 60.
+
+<Snippet file="examples/gallery.rs" item="fn new" line="Number::new(15., 120., 15.)" />
+
+The slider is registered with the scheduler's agent, so a preset can set it and your own change to it survives undoing the preset. See [Agents](/agent/#undo-a-preset) for that sequence and its tests.

@@ -1,0 +1,68 @@
+---
+title: Popup dismissal
+description: How popups close, what a host can refuse and who handles Tab.
+---
+
+import Demo from "@/components/Demo";
+import SelectCapture from "@/components/SelectCapture";
+import Snippet from "@/components/Snippet";
+import Source from "@/components/Source";
+
+## Escape and Tab in Select
+
+Select is a popup. Open it, press <kbd>↓</kbd> twice, then press <kbd>Esc</kbd> to dismiss it without choosing. Press <kbd>Tab</kbd> instead to close it and move focus past the trigger.
+
+<Demo
+  name="select"
+  file="examples/select.rs"
+  command="cargo run --locked --example select"
+  height={372}
+  title="GPUI Select example"
+>
+  <SelectCapture />
+</Demo>
+
+The [Select guide](/components/select/) pairs each key with its UI SDK test and Rust test. This page covers the popup rules behind them.
+
+## Why a popup closed
+
+Each close carries a reason, so a host can tell an Escape from an outside press.
+
+<Snippet file="src/overlays.rs" item="enum DismissReason" />
+
+The tests below each check one reason. They do not cover every reason in the list.
+
+## Press and release outside
+
+A modal dialog closes on an outside press only when the press and the release both land outside. The click does not reach the page behind it.
+
+<Source
+  file="src/overlays.rs"
+  item="fn modal_outside_requires_press_and_release_and_consumes_page_click"
+>
+  The test
+</Source>
+presses inside and releases outside, and the dialog stays open. A press and release outside then
+closes it, and the page behind receives no press.
+
+## Refuse a dismissal
+
+An alert dialog can refuse a backdrop press. <Source file="src/overlays.rs" item="fn alert_dialog_refuses_backdrop_and_traps_tab_in_both_directions">The test</Source> checks that the dialog stays open and reports `OutsidePress` to `on_dismiss_attempt`. It also checks that Shift+Tab from the first control wraps to the last, and Tab wraps back.
+
+A controlled popup hands each close request to its owner. In <Source file="src/overlays.rs" item="fn controlled_popup_veto_does_not_supply_owner_close_reason">this test</Source> the owner refuses an Escape. The popup stays open and the host emits no close event. The owner then calls `apply_controlled_close`, which closes it without a second request.
+
+## Escape for focus and hover popups
+
+A tooltip opens when its trigger takes keyboard focus. <Source file="src/feedback.rs" item="fn tooltip_opens_on_keyboard_focus_and_escape_dismisses">The test</Source> checks that Escape closes it.
+
+A hover card can take focus. In <Source file="src/feedback.rs" item="fn keyboard_can_tab_into_hover_card_and_escape_back_to_trigger">this test</Source>, Tab moves focus into the open card. Escape then closes it and returns focus to the trigger.
+
+## Tab
+
+Select lets focus continue past its trigger. <Source file="src/select.rs" item="fn tab_closes_the_popup_and_moves_focus_past_the_trigger">The test</Source> opens it, presses Tab, then checks that the list is closed and the next tab stop has focus. In <Source file="src/menus.rs" item="fn menu_preset_tab_closes_the_panel">the menu test</Source>, Tab and Shift+Tab with an item highlighted move focus to the next and previous stops without choosing an item. Dialogs trap Tab instead, as shown above.
+
+## In your app
+
+Open dialogs through an `OverlayHost`. It keeps one overlay stack per window and reports `EscapeKey` only for the top layer. Decide which dialogs may be dismissed, and give refusable ones an `on_dismiss_attempt` handler. Moving focus between controls outside a popup is the host's job. See [Select](/components/select/) for the closed-list case.
+
+The inventory maps this behavior to `overlays::Popup`.

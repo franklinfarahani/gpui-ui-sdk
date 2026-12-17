@@ -1,0 +1,41 @@
+---
+title: Examples
+description: The runnable examples behind the live previews, with source and commands.
+---
+
+import Source from "@/components/Source";
+
+Each live preview runs the same Rust view as its desktop example. Run an example locally to see the native window. Browser results are separate from native ones. Install the [desktop prerequisites](/getting-started/) first.
+
+## Meeting scheduler [#scheduler]
+
+Host, meeting format, duration, reminders and a calendar, with a team review preset and **Undo preset**. It starts with Grace Hopper, a remote meeting and 45 minutes.
+
+```sh
+cargo run --locked --example gallery
+cargo test --locked --all-features --example gallery
+```
+
+Source: <Source file="examples/gallery.rs" />. Try it in the browser from [Agents](/agent/#undo-a-preset) or [Slider](/components/slider/).
+
+## Select [#select]
+
+One Select with Alpha selected and Beta disabled. It shows the selected value, the highlight, the change event count and where focus is.
+
+```sh
+cargo run --locked --example select
+cargo test --locked --all-features --example select
+```
+
+Source: <Source file="examples/select.rs" />. Try it in the browser on the [Select page](/components/select/). The window should show Selected Alpha and Change events 0.
+
+## Accordion [#accordion]
+
+Three panels, one open at a time, and the last one disabled. It exists only as a browser example. Start the documentation site to run it. The first command needs the [local setup](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/apps/web/README.md#run-locally).
+
+```sh
+cd apps/web
+bun run dev
+```
+
+Source: <Source file="apps/web/examples/src/lib.rs" item="struct Panels" />. See the [Accordion guide](/components/accordion/).
