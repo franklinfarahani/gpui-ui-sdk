@@ -4,7 +4,10 @@
 
 use super::{
     ISODate,
-    intl::{DateTimeFormat, DateTimeFormatOptions, DateTimeFormatPart},
+    intl::{
+        DateTimeFormat, DateTimeFormatOptions, DateTimeFormatPart, MonthFormat, NameWidth,
+        NumericFormat, WeekdayWidth,
+    },
     plain_date::{DateParts, parts_of},
 };
 use std::{
@@ -61,19 +64,19 @@ fn utc(date: &str) -> DateParts {
 
 fn long_date() -> DateTimeFormatOptions {
     DateTimeFormatOptions {
-        weekday: Some("long"),
-        year: Some("numeric"),
-        month: Some("long"),
-        day: Some("numeric"),
+        weekday: Some(NameWidth::Long),
+        year: Some(NumericFormat::Numeric),
+        month: Some(MonthFormat::Long),
+        day: Some(NumericFormat::Numeric),
         ..Default::default()
     }
 }
 
 fn medium_date() -> DateTimeFormatOptions {
     DateTimeFormatOptions {
-        year: Some("numeric"),
-        month: Some("short"),
-        day: Some("numeric"),
+        year: Some(NumericFormat::Numeric),
+        month: Some(MonthFormat::Short),
+        day: Some(NumericFormat::Numeric),
         ..Default::default()
     }
 }
@@ -118,12 +121,16 @@ pub fn format_date_to_parts(
 
 /// The twelve month names in a locale, January first, in the form that stands
 /// alone, as in a month select or a heading: "январь" rather than the "января"
-/// of "16 января". `width` is `"long"`, `"short"` or `"narrow"`.
-pub fn month_names(locale: Option<&str>, width: &'static str) -> Vec<String> {
+/// of "16 января".
+pub fn month_names(locale: Option<&str>, width: NameWidth) -> Vec<String> {
     let formatter = date_formatter(
         locale,
         &DateTimeFormatOptions {
-            month: Some(width),
+            month: Some(match width {
+                NameWidth::Long => MonthFormat::Long,
+                NameWidth::Short => MonthFormat::Short,
+                NameWidth::Narrow => MonthFormat::Narrow,
+            }),
             ..Default::default()
         },
     );
@@ -155,20 +162,20 @@ fn two_letter(names: Vec<String>) -> Vec<String> {
 }
 
 /// The seven weekday names in a locale, starting on `week_starts_on` (0 for Sunday).
-/// `width` is `"long"`, `"short"`, `"narrow"` or `"two-letter"`, which gives
-/// "Su", "Mo", and the short names in a locale where two letters would repeat.
+/// `TwoLetter` gives "Su", "Mo", and the short names in a locale where two
+/// letters would repeat.
 pub fn weekday_names(
     locale: Option<&str>,
-    width: &'static str,
+    width: WeekdayWidth,
     week_starts_on: u32,
 ) -> Vec<String> {
     let formatter = date_formatter(
         locale,
         &DateTimeFormatOptions {
-            weekday: Some(if width == "two-letter" {
-                "short"
-            } else {
-                width
+            weekday: Some(match width {
+                WeekdayWidth::Long => NameWidth::Long,
+                WeekdayWidth::Short | WeekdayWidth::TwoLetter => NameWidth::Short,
+                WeekdayWidth::Narrow => NameWidth::Narrow,
             }),
             ..Default::default()
         },
@@ -177,7 +184,7 @@ pub fn weekday_names(
     let names = (0..7)
         .map(|index| formatter.format(utc_date(2026, 1, 4 + ((week_starts_on + index) % 7) as i32)))
         .collect();
-    if width == "two-letter" {
+    if width == WeekdayWidth::TwoLetter {
         two_letter(names)
     } else {
         names

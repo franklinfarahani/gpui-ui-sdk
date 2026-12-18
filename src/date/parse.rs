@@ -7,7 +7,8 @@ use super::{
     DateParts, ISODate,
     format::{date_formatter, month_names, weekday_names},
     intl::{
-        DateTimeFormatOptions, DateTimeFormatPart, date_field_name, number_digits,
+        DateStyle, DateTimeFormatOptions, DateTimeFormatPart, DateTimeFormatPartTypes, MonthFormat,
+        NameWidth, NumericFormat, WeekdayWidth, date_field_name, number_digits,
         to_locale_lower_case, to_locale_upper_case,
     },
     plain_date::{date_parts, iso_date},
@@ -39,11 +40,11 @@ impl DateField {
         }
     }
 
-    fn of(r#type: &str) -> Option<Self> {
+    fn of(r#type: DateTimeFormatPartTypes) -> Option<Self> {
         match r#type {
-            "year" => Some(Self::Year),
-            "month" => Some(Self::Month),
-            "day" => Some(Self::Day),
+            DateTimeFormatPartTypes::Year => Some(Self::Year),
+            DateTimeFormatPartTypes::Month => Some(Self::Month),
+            DateTimeFormatPartTypes::Day => Some(Self::Day),
             _ => None,
         }
     }
@@ -77,15 +78,15 @@ fn strip_direction_marks(text: &str) -> String {
 
 const NUMERIC_DATE: DateTimeFormatOptions = DateTimeFormatOptions {
     weekday: None,
-    year: Some("numeric"),
-    month: Some("2-digit"),
-    day: Some("2-digit"),
+    year: Some(NumericFormat::Numeric),
+    month: Some(MonthFormat::TwoDigit),
+    day: Some(NumericFormat::TwoDigit),
     date_style: None,
     calendar: None,
     numbering_system: None,
 };
 
-fn style(date_style: &'static str) -> DateTimeFormatOptions {
+fn style(date_style: DateStyle) -> DateTimeFormatOptions {
     DateTimeFormatOptions {
         date_style: Some(date_style),
         ..Default::default()
@@ -401,7 +402,11 @@ struct Eras {
 }
 
 fn era_styles() -> [DateTimeFormatOptions; 3] {
-    [NUMERIC_DATE, style("short"), style("long")]
+    [
+        NUMERIC_DATE,
+        style(DateStyle::Short),
+        style(DateStyle::Long),
+    ]
 }
 
 // A locale's eras, and the words it writes an era's first year with, like Japanese "元".
@@ -420,8 +425,12 @@ fn read_eras(locale: Option<&str>) -> Eras {
     for year in 1868..=2100 {
         for style in era_styles() {
             let parts = date_formatter(locale, &style).format_to_parts(utc(year, 7, 1));
-            let name = parts.iter().find(|part| part.r#type == "era");
-            let written = parts.iter().find(|part| part.r#type == "year");
+            let name = parts
+                .iter()
+                .find(|part| part.r#type == DateTimeFormatPartTypes::Era);
+            let written = parts
+                .iter()
+                .find(|part| part.r#type == DateTimeFormatPartTypes::Year);
             let (Some(name), Some(written)) = (name, written) else {
                 continue;
             };
@@ -462,7 +471,7 @@ fn era_names_of(date: &str, locale: Option<&str>) -> Vec<String> {
     era_styles()
         .iter()
         .flat_map(|style| date_formatter(locale, style).format_to_parts(parts))
-        .filter(|part| part.r#type == "era")
+        .filter(|part| part.r#type == DateTimeFormatPartTypes::Era)
         .map(|part| to_locale_lower_case(&strip_direction_marks(&part.value), locale))
         .collect()
 }
@@ -479,7 +488,7 @@ fn read_year_offset(locale: Option<&str>) -> i64 {
     let parts = formatter.format_to_parts(utc(2026, 12, 31));
     let year = parts
         .iter()
-        .find(|part| part.r#type == "year")
+        .find(|part| part.r#type == DateTimeFormatPartTypes::Year)
         .and_then(|part| {
             to_latin_digits(&part.value, locale)
                 .trim()
@@ -524,7 +533,7 @@ fn field_orders_of(locale: Option<&str>) -> FieldOrders {
                 .collect()
         };
         let short_parts =
-            date_formatter(locale, &style("short")).format_to_parts(utc(2026, 10, 16));
+            date_formatter(locale, &style(DateStyle::Short)).format_to_parts(utc(2026, 10, 16));
         let first_field = short_parts
             .iter()
             .position(|part| DateField::of(part.r#type).is_some());
@@ -534,13 +543,13 @@ fn field_orders_of(locale: Option<&str>) -> FieldOrders {
             .unwrap_or_default();
         FieldOrders {
             named: fields_of(&DateTimeFormatOptions {
-                year: Some("numeric"),
-                month: Some("long"),
-                day: Some("numeric"),
+                year: Some(NumericFormat::Numeric),
+                month: Some(MonthFormat::Long),
+                day: Some(NumericFormat::Numeric),
                 ..Default::default()
             }),
             short: DatePattern {
-                fields: fields_of(&style("short")),
+                fields: fields_of(&style(DateStyle::Short)),
                 separator,
                 ..date_pattern(locale)
             },
@@ -654,7 +663,10 @@ fn month_lookup(locale: Option<&str>) -> MonthLookup {
         let name = name.strip_suffix('.').unwrap_or(&name).to_owned();
         lookup.set(name, month);
     };
-    for width in ["long", "short"] {
+    for (width, month) in [
+        (NameWidth::Long, MonthFormat::Long),
+        (NameWidth::Short, MonthFormat::Short),
+    ] {
         for (index, name) in month_names(locale, width).iter().enumerate() {
             add(name, index as i64 + 1);
         }
@@ -662,8 +674,8 @@ fn month_lookup(locale: Option<&str>) -> MonthLookup {
         let in_date = date_formatter(
             locale,
             &DateTimeFormatOptions {
-                day: Some("numeric"),
-                month: Some(width),
+                day: Some(NumericFormat::Numeric),
+                month: Some(month),
                 ..Default::default()
             },
         );
@@ -674,7 +686,7 @@ fn month_lookup(locale: Option<&str>) -> MonthLookup {
         }
     }
     // Some short dates write the month in letters, like Hawaiian "5/i/26".
-    let short = date_formatter(locale, &style("short"));
+    let short = date_formatter(locale, &style(DateStyle::Short));
     for index in 0..12 {
         if let Some(name) = month_part(short.format_to_parts(utc(2026, index + 1, 16)))
             .filter(|name| name.chars().any(char::is_alphabetic))
@@ -688,7 +700,7 @@ fn month_lookup(locale: Option<&str>) -> MonthLookup {
 fn month_part(parts: Vec<DateTimeFormatPart>) -> Option<String> {
     parts
         .into_iter()
-        .find(|part| part.r#type == "month")
+        .find(|part| part.r#type == DateTimeFormatPartTypes::Month)
         .map(|part| part.value)
 }
 
@@ -699,11 +711,16 @@ fn is_pattern_word(word: &str, locale: Option<&str>) -> bool {
     static PATTERN_WORDS: Cache<Arc<HashSet<String>>> = OnceLock::new();
     let words = cached(&PATTERN_WORDS, locale, || {
         let mut words = HashSet::new();
-        for date_style in ["short", "medium", "long", "full"] {
+        for date_style in [
+            DateStyle::Short,
+            DateStyle::Medium,
+            DateStyle::Long,
+            DateStyle::Full,
+        ] {
             for part in
                 date_formatter(locale, &style(date_style)).format_to_parts(utc(2026, 10, 16))
             {
-                if part.r#type == "literal" {
+                if part.r#type == DateTimeFormatPartTypes::Literal {
                     words.extend(
                         tokens(&to_locale_lower_case(&part.value, locale))
                             .into_iter()
@@ -712,7 +729,7 @@ fn is_pattern_word(word: &str, locale: Option<&str>) -> bool {
                 }
             }
         }
-        for width in ["long", "short"] {
+        for width in [WeekdayWidth::Long, WeekdayWidth::Short] {
             for name in weekday_names(locale, width, 0) {
                 let name = to_locale_lower_case(&name, locale);
                 words.insert(name.strip_suffix('.').unwrap_or(&name).to_owned());

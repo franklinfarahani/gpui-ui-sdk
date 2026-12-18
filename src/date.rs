@@ -14,7 +14,8 @@ pub use format::{
     weekday_names,
 };
 pub use intl::{
-    DateTimeFormat, DateTimeFormatOptions, DateTimeFormatPart, ResolvedDateTimeFormatOptions,
+    DateStyle, DateTimeFormat, DateTimeFormatOptions, DateTimeFormatPart, DateTimeFormatPartTypes,
+    MonthFormat, NameWidth, NumericFormat, ResolvedDateTimeFormatOptions, WeekdayWidth,
 };
 pub use parse::{DateField, DatePattern, ParseDateOptions, date_pattern, parse_date};
 pub use plain_date::{

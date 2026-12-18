@@ -3,7 +3,7 @@
  "summary": {
   "present": 550,
   "total": 8013,
-  "extra": 1600
+  "extra": 1593
  },
  "present": [
   "button",
@@ -966,13 +966,6 @@
   "dates::SegmentedInput::set_value",
   "dates::SegmentedInput::try_set_value",
   "dates::UnavailableDate",
-  "dates::utility",
-  "dates::utility::DateFormat",
-  "dates::utility::civil_date",
-  "dates::utility::format_numeric_date",
-  "dates::utility::parse_date_with_reference",
-  "dates::utility::parse_iso_date",
-  "dates::utility::today",
   "dnd",
   "dnd::AutoScroll",
   "dnd::DragBinding",

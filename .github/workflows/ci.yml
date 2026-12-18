@@ -83,7 +83,6 @@ jobs:
           python3 tools/check_catalog.py "$UI"
           bun tools/reference.ts "$UI" | diff - tests/reference.jsonl
           bun tools/date-lexicon.ts | diff - src/dates/lexicon.json
-          bun tools/date-intl.ts 2>/dev/null | diff - src/date/intl.json
           python3 tools/check_behavior.py "$UI" "$RUNNER_TEMP/tests.log"
 
       - name: Install the TypeScript compiler that reads the reference API

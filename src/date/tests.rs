@@ -4,24 +4,48 @@ fn s(text: &str) -> Option<String> {
     Some(text.to_owned())
 }
 
+// Options as upstream's tests write them, like `"2-digit"`.
 fn options(
-    weekday: Option<&'static str>,
-    year: Option<&'static str>,
-    month: Option<&'static str>,
-    day: Option<&'static str>,
+    weekday: Option<&str>,
+    year: Option<&str>,
+    month: Option<&str>,
+    day: Option<&str>,
 ) -> DateTimeFormatOptions {
+    let number = |value: &str| match value {
+        "numeric" => NumericFormat::Numeric,
+        "2-digit" => NumericFormat::TwoDigit,
+        _ => panic!("{value}"),
+    };
     DateTimeFormatOptions {
-        weekday,
-        year,
-        month,
-        day,
+        weekday: weekday.map(|value| match value {
+            "long" => NameWidth::Long,
+            "short" => NameWidth::Short,
+            "narrow" => NameWidth::Narrow,
+            _ => panic!("{value}"),
+        }),
+        year: year.map(number),
+        month: month.map(|value| match value {
+            "numeric" => MonthFormat::Numeric,
+            "2-digit" => MonthFormat::TwoDigit,
+            "long" => MonthFormat::Long,
+            "short" => MonthFormat::Short,
+            "narrow" => MonthFormat::Narrow,
+            _ => panic!("{value}"),
+        }),
+        day: day.map(number),
         ..Default::default()
     }
 }
 
-fn style(date_style: &'static str) -> Option<DateTimeFormatOptions> {
+fn style(date_style: &str) -> Option<DateTimeFormatOptions> {
     Some(DateTimeFormatOptions {
-        date_style: Some(date_style),
+        date_style: Some(match date_style {
+            "full" => DateStyle::Full,
+            "long" => DateStyle::Long,
+            "medium" => DateStyle::Medium,
+            "short" => DateStyle::Short,
+            _ => panic!("{date_style}"),
+        }),
         ..Default::default()
     })
 }
@@ -345,20 +369,23 @@ fn ranges_read_as_one_phrase_with_the_same_spaces_on_every_icu() {
 
 #[test]
 fn month_names_stand_alone_as_a_heading_or_a_select_shows_them() {
-    assert_eq!(month_names(Some("en-US"), "long")[9], "October");
-    assert_eq!(month_names(Some("ru"), "long")[0], "январь");
-    assert_eq!(month_names(Some("en-US"), "short").len(), 12);
+    assert_eq!(month_names(Some("en-US"), NameWidth::Long)[9], "October");
+    assert_eq!(month_names(Some("ru"), NameWidth::Long)[0], "январь");
+    assert_eq!(month_names(Some("en-US"), NameWidth::Short).len(), 12);
 }
 
 #[test]
 fn weekday_names_start_on_the_day_asked_for() {
     assert_eq!(
-        weekday_names(Some("en-US"), "short", 0),
+        weekday_names(Some("en-US"), WeekdayWidth::Short, 0),
         ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
     );
-    assert_eq!(weekday_names(Some("en-US"), "long", 1)[0], "Monday");
     assert_eq!(
-        weekday_names(Some("en-US"), "narrow", 6),
+        weekday_names(Some("en-US"), WeekdayWidth::Long, 1)[0],
+        "Monday"
+    );
+    assert_eq!(
+        weekday_names(Some("en-US"), WeekdayWidth::Narrow, 6),
         ["S", "S", "M", "T", "W", "T", "F"]
     );
 }
@@ -366,20 +393,23 @@ fn weekday_names_start_on_the_day_asked_for() {
 #[test]
 fn two_letter_weekday_names_fall_back_to_short_ones_where_theyd_repeat() {
     assert_eq!(
-        weekday_names(Some("en-US"), "two-letter", 0),
+        weekday_names(Some("en-US"), WeekdayWidth::TwoLetter, 0),
         ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
     );
-    assert_eq!(weekday_names(Some("de-DE"), "two-letter", 1)[0], "Mo");
     assert_eq!(
-        weekday_names(Some("ar"), "two-letter", 0),
-        weekday_names(Some("ar"), "short", 0)
+        weekday_names(Some("de-DE"), WeekdayWidth::TwoLetter, 1)[0],
+        "Mo"
+    );
+    assert_eq!(
+        weekday_names(Some("ar"), WeekdayWidth::TwoLetter, 0),
+        weekday_names(Some("ar"), WeekdayWidth::Short, 0)
     );
 }
 
 #[test]
 fn two_letter_weekday_names_cut_between_whole_characters() {
-    let short = weekday_names(Some("ml"), "short", 0);
-    for (day, name) in weekday_names(Some("ml"), "two-letter", 0)
+    let short = weekday_names(Some("ml"), WeekdayWidth::Short, 0);
+    for (day, name) in weekday_names(Some("ml"), WeekdayWidth::TwoLetter, 0)
         .iter()
         .enumerate()
     {
@@ -669,5 +699,48 @@ fn edges_of_weeks_months_and_locales() {
     assert_eq!(
         format_date_range("2026-10-01", "2026-10-01", Some("en-US"), None),
         "Oct 1, 2026"
+    );
+}
+
+// Locales, scripts and calendars as Bun's ICU 78 writes them, from tools/date-intl.ts.
+#[test]
+fn every_locale_intl_supports_in_its_own_script_calendar_and_week() {
+    assert_eq!(
+        format_date("2026-10-16", Some("sr-Latn"), style("long")),
+        "16. oktobar 2026."
+    );
+    assert_eq!(
+        format_date("2026-10-16", Some("fr-u-ca-buddhist"), style("long")),
+        "16 octobre 2569 E. B."
+    );
+    assert_eq!(
+        format_date("2026-10-16", Some("ksh"), style("long")),
+        "16. Oktohber 2026"
+    );
+    // Colognian writes the year of the week, which January 1 2027 is still in 2026.
+    assert_eq!(
+        format_date(
+            "2027-01-01",
+            Some("ksh"),
+            Some(options(None, Some("numeric"), Some("numeric"), None))
+        ),
+        "2026-01"
+    );
+    assert_eq!(
+        format_date_range(
+            "2024-12-30",
+            "2026-01-02",
+            Some("en-JP"),
+            Some(DateTimeFormatOptions {
+                calendar: Some("buddhist"),
+                ..options(
+                    Some("narrow"),
+                    Some("numeric"),
+                    Some("numeric"),
+                    Some("numeric")
+                )
+            })
+        ),
+        "BE 2567/12/30, M – F, 2569/01/02, F"
     );
 }

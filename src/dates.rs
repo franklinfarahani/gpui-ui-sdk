@@ -2,7 +2,7 @@
 
 mod input;
 mod picker;
-pub mod utility;
+pub(crate) mod utility;
 
 pub use input::*;
 pub use picker::*;

@@ -8,8 +8,8 @@ use crate::{Select, SelectionChanged, navigation::Item};
 use crate::{
     agent::{Control, State},
     date::{
-        DateTimeFormatOptions, first_day_of_week, format_date, format_date_range, month_names,
-        to_iso_date, weekday_names,
+        DateTimeFormatOptions, MonthFormat, NameWidth, NumericFormat, WeekdayWidth,
+        first_day_of_week, format_date, format_date_range, month_names, to_iso_date, weekday_names,
     },
     dates::utility::parse_iso_date,
     forms::{FormControl, FormValue, Violation},
@@ -436,8 +436,8 @@ impl Calendar {
             && std::ptr::fn_addr_eq(formatter, english_month as fn(Date) -> SharedString)
         {
             let month_year = DateTimeFormatOptions {
-                year: Some("numeric"),
-                month: Some("long"),
+                year: Some(NumericFormat::Numeric),
+                month: Some(MonthFormat::Long),
                 ..Default::default()
             };
             return format_date_range(&iso(first), &iso(last), Some(locale), Some(month_year))
@@ -883,7 +883,7 @@ impl Calendar {
                 self.options.month_option,
                 english_month_option as fn(Month) -> SharedString,
             )
-            .then(|| month_names(Some(locale), "long"))
+            .then(|| month_names(Some(locale), NameWidth::Long))
         });
         let months = || {
             (0..12)
@@ -1096,7 +1096,7 @@ impl Calendar {
                     || date.day().to_string(),
                     |locale| {
                         let day = DateTimeFormatOptions {
-                            day: Some("numeric"),
+                            day: Some(NumericFormat::Numeric),
                             ..Default::default()
                         };
                         format_date(&iso(date), Some(locale), Some(day))
@@ -1579,12 +1579,12 @@ impl Render for Calendar {
         let short = names(
             self.options.weekday_label,
             english_weekday_short as fn(Weekday) -> SharedString,
-            "two-letter",
+            WeekdayWidth::TwoLetter,
         );
         let long = names(
             self.options.weekday_name,
             english_weekday_long as fn(Weekday) -> SharedString,
-            "long",
+            WeekdayWidth::Long,
         );
         let title = if self.options.month_year_selects && !self.disabled() {
             self.month_selectors(window, cx).into_any_element()
@@ -1885,7 +1885,7 @@ mod tests {
                 assert_eq!(
                     weekday_names(
                         Some("de-DE"),
-                        "two-letter",
+                        WeekdayWidth::TwoLetter,
                         start.number_days_from_sunday().into()
                     )[0],
                     "Mo"

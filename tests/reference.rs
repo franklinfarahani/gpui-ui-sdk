@@ -4,9 +4,9 @@ use gpui_ui_sdk::{
     color::{color_distance, contrast_ratio, parse_color},
     controls::Number,
     date::{
-        DateTimeFormatOptions, ParseDateOptions, add_days, add_months, add_years, end_of_week,
-        format_date, format_date_range, month_names, parse_date, start_of_week, weekday,
-        weekday_names,
+        DateTimeFormatOptions, MonthFormat, NameWidth, NumericFormat, ParseDateOptions,
+        WeekdayWidth, add_days, add_months, add_years, end_of_week, format_date, format_date_range,
+        month_names, parse_date, start_of_week, weekday, weekday_names,
     },
     motion::gesture,
 };
@@ -85,25 +85,35 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
             }
             "names" => {
                 let locale = Some(string(1));
-                json!(["long", "short", "narrow"].map(|w| month_names(locale, w))) == case[2]
+                json!(
+                    [NameWidth::Long, NameWidth::Short, NameWidth::Narrow]
+                        .map(|w| month_names(locale, w))
+                ) == case[2]
                     && json!(
-                        ["long", "short", "narrow", "two-letter"]
-                            .map(|w| weekday_names(locale, w, 1))
+                        [
+                            WeekdayWidth::Long,
+                            WeekdayWidth::Short,
+                            WeekdayWidth::Narrow,
+                            WeekdayWidth::TwoLetter
+                        ]
+                        .map(|w| weekday_names(locale, w, 1))
                     ) == case[3]
             }
             "label" => {
-                let field = |name: &str| -> Option<&'static str> {
-                    match case[2].get(name)?.as_str()? {
-                        "long" => Some("long"),
-                        "short" => Some("short"),
-                        _ => Some("numeric"),
-                    }
-                };
+                let field = |name: &str| case[2].get(name).and_then(Value::as_str);
                 let options = DateTimeFormatOptions {
-                    weekday: field("weekday"),
-                    year: field("year"),
-                    month: field("month"),
-                    day: field("day"),
+                    weekday: field("weekday").map(|width| match width {
+                        "short" => NameWidth::Short,
+                        "narrow" => NameWidth::Narrow,
+                        _ => NameWidth::Long,
+                    }),
+                    year: field("year").map(|_| NumericFormat::Numeric),
+                    month: field("month").map(|width| match width {
+                        "long" => MonthFormat::Long,
+                        "short" => MonthFormat::Short,
+                        _ => MonthFormat::Numeric,
+                    }),
+                    day: field("day").map(|_| NumericFormat::Numeric),
                     ..Default::default()
                 };
                 let (locale, start) = (Some(string(1)), string(3));

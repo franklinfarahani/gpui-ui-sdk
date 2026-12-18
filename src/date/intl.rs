@@ -1,26 +1,165 @@
 //! The slice of `Intl` that `date` uses, from ICU data captured by
 //! `tools/date-intl.ts`. Rust has no `Intl`, so this stands in for
 //! `Intl.DateTimeFormat`, `Intl.NumberFormat`'s digits, `Intl.DisplayNames`'
-//! date fields and `Intl.Locale`'s region and extensions.
+//! date fields and `Intl.Locale`'s region and extensions, for every locale
+//! `Intl.DateTimeFormat` supports.
 
-use super::DateParts;
+use super::{DateParts, plain_date::to_days};
 use serde::Deserialize;
 use std::{collections::HashMap, sync::OnceLock};
 
-/// The options of `Intl.DateTimeFormat` that calendar dates use. Each value is
-/// one `Intl` accepts, like `Some("long")`; any other panics, as `Intl` throws.
+/// How wide a name is: `Intl`'s `"long"`, `"short"` or `"narrow"`, for a
+/// weekday option and `month_names`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NameWidth {
+    /// `"long"`.
+    Long,
+    /// `"short"`.
+    Short,
+    /// `"narrow"`.
+    Narrow,
+}
+
+/// How `weekday_names` writes each day: `"long"`, `"short"`, `"narrow"` or
+/// `"two-letter"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WeekdayWidth {
+    /// `"long"`.
+    Long,
+    /// `"short"`.
+    Short,
+    /// `"narrow"`.
+    Narrow,
+    /// `"two-letter"`.
+    TwoLetter,
+}
+
+/// How a number field is written: `"numeric"` or `"2-digit"`, for the year and
+/// day options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NumericFormat {
+    /// `"numeric"`.
+    Numeric,
+    /// `"2-digit"`.
+    TwoDigit,
+}
+
+/// How the month option writes a month: `"numeric"`, `"2-digit"`, `"long"`,
+/// `"short"` or `"narrow"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MonthFormat {
+    /// `"numeric"`.
+    Numeric,
+    /// `"2-digit"`.
+    TwoDigit,
+    /// `"long"`.
+    Long,
+    /// `"short"`.
+    Short,
+    /// `"narrow"`.
+    Narrow,
+}
+
+/// A locale's date format, the `dateStyle` option: `"full"`, `"long"`,
+/// `"medium"` or `"short"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DateStyle {
+    /// `"full"`.
+    Full,
+    /// `"long"`.
+    Long,
+    /// `"medium"`.
+    Medium,
+    /// `"short"`.
+    Short,
+}
+
+/// What a piece of a formatted date is, like `Intl.DateTimeFormatPartTypes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DateTimeFormatPartTypes {
+    /// `"day"`.
+    Day,
+    /// `"dayPeriod"`.
+    DayPeriod,
+    /// `"era"`.
+    Era,
+    /// `"hour"`.
+    Hour,
+    /// `"literal"`.
+    Literal,
+    /// `"minute"`.
+    Minute,
+    /// `"month"`.
+    Month,
+    /// `"second"`.
+    Second,
+    /// `"timeZoneName"`.
+    TimeZoneName,
+    /// `"weekday"`.
+    Weekday,
+    /// `"year"`.
+    Year,
+    /// `"unknown"`, like the year of a week some locales write.
+    Unknown,
+    /// `"fractionalSecond"`.
+    FractionalSecond,
+}
+
+impl NameWidth {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Long => "long",
+            Self::Short => "short",
+            Self::Narrow => "narrow",
+        }
+    }
+}
+
+impl NumericFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Numeric => "numeric",
+            Self::TwoDigit => "2-digit",
+        }
+    }
+}
+
+impl MonthFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Numeric => "numeric",
+            Self::TwoDigit => "2-digit",
+            Self::Long => "long",
+            Self::Short => "short",
+            Self::Narrow => "narrow",
+        }
+    }
+}
+
+impl DateStyle {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Long => "long",
+            Self::Medium => "medium",
+            Self::Short => "short",
+        }
+    }
+}
+
+/// The options of `Intl.DateTimeFormat` that calendar dates use.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DateTimeFormatOptions {
-    /// `"long"`, `"short"` or `"narrow"`.
-    pub weekday: Option<&'static str>,
-    /// `"numeric"` or `"2-digit"`.
-    pub year: Option<&'static str>,
-    /// `"numeric"`, `"2-digit"`, `"long"`, `"short"` or `"narrow"`.
-    pub month: Option<&'static str>,
-    /// `"numeric"` or `"2-digit"`.
-    pub day: Option<&'static str>,
-    /// `"full"`, `"long"`, `"medium"` or `"short"`, without the fields above.
-    pub date_style: Option<&'static str>,
+    /// The weekday's name.
+    pub weekday: Option<NameWidth>,
+    /// The year.
+    pub year: Option<NumericFormat>,
+    /// The month, as a number or a name.
+    pub month: Option<MonthFormat>,
+    /// The day of the month.
+    pub day: Option<NumericFormat>,
+    /// The locale's own format, without the fields above.
+    pub date_style: Option<DateStyle>,
     /// A calendar, like `"gregory"` or `"buddhist"`.
     pub calendar: Option<&'static str>,
     /// A numbering system, like `"latn"` or `"arab"`.
@@ -30,8 +169,8 @@ pub struct DateTimeFormatOptions {
 /// One piece of a formatted date, as `Intl.DateTimeFormat#formatToParts` gives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DateTimeFormatPart {
-    /// `"era"`, `"year"`, `"month"`, `"day"`, `"weekday"` or `"literal"`.
-    pub r#type: &'static str,
+    /// What the piece is.
+    pub r#type: DateTimeFormatPartTypes,
     /// The text.
     pub value: String,
 }
@@ -48,21 +187,46 @@ pub struct ResolvedDateTimeFormatOptions {
 /// A calendar date formatter for a locale, like `Intl.DateTimeFormat` in UTC.
 #[derive(Debug)]
 pub struct DateTimeFormat {
-    data: &'static LocaleData,
-    combo: usize,
-    digits: Vec<char>,
+    entry: &'static [usize],
+    eras: &'static [(String, i32, i32)],
+    // The pattern for one date, then for ranges whose greatest difference is
+    // the day, month, year and era, or None where a range shows one date.
+    patterns: Vec<Option<Vec<Token>>>,
+    digits: &'static [char],
     calendar: String,
     numbering_system: String,
 }
 
+const KINDS: usize = 5;
+
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawData {
     combos: Vec<Combo>,
+    calendars: Vec<String>,
+    supported_calendars: Vec<String>,
+    eras: HashMap<String, Vec<(String, i32, i32)>>,
     numbering: HashMap<String, String>,
+    aliases: HashMap<String, String>,
+    region_aliases: HashMap<String, String>,
     regions: HashMap<String, String>,
-    names: Vec<Vec<String>>,
-    patterns: Vec<Vec<serde_json::Value>>,
+    names: Vec<NameList>,
+    patterns: Vec<String>,
+    transforms: Vec<String>,
+    sets: Vec<String>,
+    entries: Vec<Vec<usize>>,
     locales: HashMap<String, LocaleData>,
+}
+
+/// A list of names, or a long one as an earlier list and the names that differ.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum NameList {
+    Names(Vec<String>),
+    Changes {
+        of: usize,
+        set: HashMap<String, String>,
+    },
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -75,39 +239,130 @@ struct Combo {
     day: Option<String>,
 }
 
-#[derive(Deserialize, Debug)]
-struct LocaleData {
-    calendar: String,
-    nu: String,
-    digits: String,
-    region: String,
-    fields: Vec<String>,
-    eras: Vec<(String, i32, i32)>,
-    formats: Vec<i32>,
+impl Combo {
+    /// The width this combination asks of a field, as `tools/date-intl.ts` writes it.
+    fn width(&self, field: char) -> Option<&'static str> {
+        let asked = match field {
+            'y' | 'Y' => &self.year,
+            'M' => &self.month,
+            'd' => &self.day,
+            'E' => &self.weekday,
+            _ => &None,
+        };
+        asked.as_deref().map(|width| match width {
+            "numeric" => "n",
+            "2-digit" => "nn",
+            "long" => "L",
+            "short" => "S",
+            _ => "N",
+        })
+    }
+
+    /// The combination whose pattern this one's derives from: the same fields,
+    /// asking for a long weekday, a numeric year and day, and a numeric or long month.
+    fn base(&self) -> Combo {
+        let text = |value: &Option<String>, width: &str| value.as_ref().map(|_| width.to_string());
+        Combo {
+            date_style: None,
+            weekday: text(&self.weekday, "long"),
+            year: text(&self.year, "numeric"),
+            month: self.month.as_ref().map(|month| {
+                if matches!(month.as_str(), "numeric" | "2-digit") {
+                    "numeric".into()
+                } else {
+                    "long".into()
+                }
+            }),
+            day: text(&self.day, "numeric"),
+        }
+    }
 }
 
+/// A locale's default calendar and digits, the digits its numbers use when
+/// they differ, its likely region, its date field names, and an entry for
+/// each calendar `date` formats in.
+#[derive(Deserialize)]
+struct LocaleData(
+    String,
+    String,
+    String,
+    String,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+    usize,
+);
+
+impl LocaleData {
+    fn entries(&self) -> [usize; 5] {
+        [self.5, self.6, self.7, self.8, self.9]
+    }
+}
+
+#[derive(Clone, Debug)]
 enum Token {
     Literal(String),
     Field {
         field: char,
-        source: u8,
+        end: bool,
         rep: Rep,
         first: Option<String>,
+        week: Option<(u32, u32)>,
     },
 }
 
+#[derive(Clone, Debug)]
 enum Rep {
     Numeric,
     TwoDigit,
     Names(usize),
 }
 
+impl Rep {
+    fn of(text: &str) -> Self {
+        match text {
+            "n" => Self::Numeric,
+            "nn" => Self::TwoDigit,
+            index => Self::Names(index.parse().expect("a name list")),
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Self::Numeric => "n".into(),
+            Self::TwoDigit => "nn".into(),
+            Self::Names(index) => index.to_string(),
+        }
+    }
+}
+
+/// A set of patterns: how its fields' widths change from a base pattern, and
+/// a pattern for each combination and kind, -1 for a range written as its
+/// single date, -2 for one its base derives.
+struct Set {
+    transforms: usize,
+    ids: Vec<i32>,
+}
+
 struct Data {
     combos: Vec<Combo>,
-    numbering: HashMap<String, String>,
+    bases: Vec<Option<usize>>,
+    calendars: Vec<String>,
+    supported_calendars: Vec<String>,
+    eras: HashMap<String, Vec<(String, i32, i32)>>,
+    numbering: HashMap<String, Vec<char>>,
+    aliases: HashMap<String, String>,
+    region_aliases: HashMap<String, String>,
     regions: HashMap<String, String>,
     names: Vec<Vec<String>>,
-    patterns: Vec<Vec<Token>>,
+    patterns: Vec<String>,
+    parsed: Vec<OnceLock<Vec<Token>>>,
+    transforms: Vec<HashMap<String, String>>,
+    sets: Vec<String>,
+    decoded: Vec<OnceLock<Set>>,
+    entries: Vec<Vec<usize>>,
     locales: HashMap<String, LocaleData>,
 }
 
@@ -116,45 +371,232 @@ fn data() -> &'static Data {
     DATA.get_or_init(|| {
         let raw: RawData =
             serde_json::from_str(include_str!("intl.json")).expect("valid Intl date data");
-        let token = |value: serde_json::Value| match value {
-            serde_json::Value::String(text) => Token::Literal(text),
-            serde_json::Value::Array(list) => Token::Field {
-                field: list[0]
-                    .as_str()
-                    .and_then(|f| f.chars().next())
-                    .unwrap_or('y'),
-                source: list[1].as_u64().unwrap_or(0) as u8,
-                rep: match &list[2] {
-                    serde_json::Value::Number(index) => {
-                        Rep::Names(index.as_u64().unwrap_or(0) as usize)
-                    }
-                    value if value == "2" => Rep::TwoDigit,
-                    _ => Rep::Numeric,
-                },
-                first: list.get(3).and_then(|v| v.as_str()).map(str::to_owned),
-            },
-            _ => Token::Literal(String::new()),
-        };
+        let mut regions = HashMap::new();
+        for (region, languages) in raw.regions {
+            for language in languages.split(' ') {
+                regions.insert(language.to_string(), region.clone());
+            }
+        }
+        let mut names: Vec<Vec<String>> = Vec::with_capacity(raw.names.len());
+        for list in raw.names {
+            let list = match list {
+                NameList::Names(list) => list,
+                NameList::Changes { of, mut set } => names[of]
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| {
+                        set.remove(&index.to_string())
+                            .unwrap_or_else(|| name.clone())
+                    })
+                    .collect(),
+            };
+            names.push(list);
+        }
+        let bases = raw
+            .combos
+            .iter()
+            .enumerate()
+            .map(|(index, combo)| {
+                let base = combo.base();
+                raw.combos
+                    .iter()
+                    .position(|other| *other == base)
+                    .filter(|&found| combo.date_style.is_none() && found != index)
+            })
+            .collect();
         Data {
+            bases,
             combos: raw.combos,
-            numbering: raw.numbering,
-            regions: raw.regions,
-            names: raw.names,
-            patterns: raw
-                .patterns
+            calendars: raw.calendars,
+            supported_calendars: raw.supported_calendars,
+            eras: raw.eras,
+            numbering: raw
+                .numbering
                 .into_iter()
-                .map(|pattern| pattern.into_iter().map(token).collect())
+                .map(|(name, digits)| (name, digits.chars().collect()))
                 .collect(),
+            aliases: raw.aliases,
+            region_aliases: raw.region_aliases,
+            regions,
+            names,
+            parsed: raw.patterns.iter().map(|_| OnceLock::new()).collect(),
+            patterns: raw.patterns,
+            transforms: raw
+                .transforms
+                .iter()
+                .map(|text| {
+                    text.split(',')
+                        .filter_map(|entry| entry.split_once('='))
+                        .map(|(key, rep)| (key.to_string(), rep.to_string()))
+                        .collect()
+                })
+                .collect(),
+            decoded: raw.sets.iter().map(|_| OnceLock::new()).collect(),
+            sets: raw.sets,
+            entries: raw.entries,
             locales: raw.locales,
         }
     })
 }
 
+impl Data {
+    /// A pattern from the text `tools/date-intl.ts` writes it as.
+    fn pattern(&self, index: usize) -> &[Token] {
+        self.parsed[index].get_or_init(|| parse_pattern(&self.patterns[index]))
+    }
+
+    /// A set of patterns, kept as its differences from an earlier set.
+    fn set(&self, index: usize) -> &Set {
+        self.decoded[index].get_or_init(|| {
+            let (transforms, rest) = self.sets[index]
+                .split_once('/')
+                .expect("a set's transforms");
+            let (base, entries) = rest.split_once('|').expect("a set's base and entries");
+            let mut ids = if base.is_empty() {
+                vec![-1; self.combos.len() * KINDS]
+            } else {
+                self.set(usize::from_str_radix(base, 36).expect("a base set"))
+                    .ids
+                    .clone()
+            };
+            let mut next = 0;
+            for entry in entries.split(',').filter(|entry| !entry.is_empty()) {
+                let (gap, id) = entry.split_once(':').expect("a set entry");
+                if !gap.is_empty() {
+                    next += usize::from_str_radix(gap, 36).expect("a gap");
+                }
+                ids[next] = match id {
+                    "-" => -1,
+                    "*" => -2,
+                    id => i32::from_str_radix(id, 36).expect("a pattern"),
+                };
+                next += 1;
+            }
+            Set {
+                transforms: usize::from_str_radix(transforms, 36).expect("transforms"),
+                ids,
+            }
+        })
+    }
+
+    /// A combination's pattern of a kind, or None where it's the single date's.
+    fn pattern_of(&self, set: &Set, combo: usize, kind: usize) -> Option<Vec<Token>> {
+        match set.ids[combo * KINDS + kind] {
+            -2 => {
+                let base = self.bases[combo].expect("a base combination");
+                let tokens = self.pattern_of(set, base, kind)?;
+                Some(self.derive(tokens, combo, kind, &self.transforms[set.transforms]))
+            }
+            id if id < 0 => None,
+            id => Some(self.pattern(id as usize).to_vec()),
+        }
+    }
+
+    /// The base's pattern with the widths a combination asks for.
+    fn derive(
+        &self,
+        tokens: Vec<Token>,
+        combo: usize,
+        kind: usize,
+        transforms: &HashMap<String, String>,
+    ) -> Vec<Token> {
+        let combo = &self.combos[combo];
+        tokens
+            .into_iter()
+            .map(|token| match token {
+                Token::Field {
+                    field,
+                    end,
+                    rep,
+                    first,
+                    week,
+                } => {
+                    let rep = match combo.width(field) {
+                        Some(asked) => {
+                            let key = format!(
+                                "{field}{}{}{asked}",
+                                rep.text(),
+                                if kind > 0 { '>' } else { '-' }
+                            );
+                            match transforms.get(&key) {
+                                Some(written) => Rep::of(written),
+                                None if !matches!(rep, Rep::Names(_))
+                                    && matches!(asked, "n" | "nn") =>
+                                {
+                                    Rep::of(asked)
+                                }
+                                None => rep,
+                            }
+                        }
+                        None => rep,
+                    };
+                    Token::Field {
+                        field,
+                        end,
+                        rep,
+                        first,
+                        week,
+                    }
+                }
+                literal => literal,
+            })
+            .collect()
+    }
+}
+
+fn parse_pattern(text: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut literal = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('{') {
+        literal.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix('{') {
+            literal.push('{');
+            rest = after;
+            continue;
+        }
+        let close = rest.find('}').expect("a closed field");
+        let mut field = &rest[..close];
+        rest = &rest[close + 1..];
+        if !literal.is_empty() {
+            tokens.push(Token::Literal(std::mem::take(&mut literal)));
+        }
+        let end = field.starts_with('>');
+        if end {
+            field = &field[1..];
+        }
+        let mut chars = field.chars();
+        let letter = chars.next().expect("a field letter");
+        field = chars.as_str();
+        let week = field.split_once('@').map(|(before, days)| {
+            field = before;
+            let digit = |index: usize| days[index..=index].parse().unwrap_or(0);
+            (digit(0), digit(1))
+        });
+        let first = field.split_once('|').map(|(before, word)| {
+            field = before;
+            word.to_string()
+        });
+        tokens.push(Token::Field {
+            field: letter,
+            end,
+            rep: Rep::of(field),
+            first,
+            week,
+        });
+    }
+    literal.push_str(rest);
+    if !literal.is_empty() {
+        tokens.push(Token::Literal(literal));
+    }
+    tokens
+}
+
 /// A BCP 47 tag, split into what `date` reads from it.
 pub(crate) struct LocaleTag {
-    /// Lowercase language, script and region, without extensions.
+    /// Lowercase language, script, region and variants, without extensions.
     pub base: String,
-    pub language: String,
     pub region: Option<String>,
     /// The tag lowercased, with its extensions.
     pub tag: String,
@@ -197,7 +639,6 @@ pub(crate) fn parse_locale(tag: &str) -> Option<LocaleTag> {
     let keyword = |key: &str| unicode_keyword(&subtags[index..], key);
     Some(LocaleTag {
         base: base.join("-"),
-        language: language.to_string(),
         region,
         calendar: keyword("ca"),
         numbering: keyword("nu"),
@@ -243,41 +684,48 @@ pub(crate) fn default_locale() -> String {
         .clone()
 }
 
-fn resolve(locale: Option<&str>) -> (LocaleTag, &'static str) {
+/// A tag's language, script, region and variants with `Intl`'s replacements
+/// for old subtags, like `he` for `iw`.
+fn canonical_base(tag: &LocaleTag) -> String {
+    let data = data();
+    let mut subtags: Vec<&str> = tag.base.split('-').collect();
+    if let Some(language) = data.aliases.get(subtags[0]) {
+        subtags[0] = language;
+    }
+    subtags
+        .iter()
+        .enumerate()
+        .map(|(index, subtag)| match data.region_aliases.get(*subtag) {
+            Some(region) if index > 0 => region.as_str(),
+            _ => subtag,
+        })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// The supported locale a tag resolves to, by dropping subtags from its end as `Intl` does.
+fn supported(tag: &LocaleTag) -> Option<&'static str> {
+    let locales = &data().locales;
+    let base = canonical_base(tag);
+    let subtags: Vec<&str> = base.split('-').collect();
+    (1..=subtags.len()).rev().find_map(|count| {
+        if count > 1 && subtags[count - 1].len() == 1 {
+            return None;
+        }
+        locales
+            .get_key_value(subtags[..count].join("-").as_str())
+            .map(|(key, _)| key.as_str())
+    })
+}
+
+fn resolve(locale: Option<&str>) -> (LocaleTag, &'static LocaleData) {
     let requested = locale.map_or_else(default_locale, str::to_owned);
     let tag = parse_locale(&requested)
         .unwrap_or_else(|| panic!("Incorrect locale information provided: {requested}"));
-    let locales = &data().locales;
-    let key = candidates(&tag)
-        .into_iter()
-        .chain(candidates(
-            &parse_locale(&default_locale()).expect("valid default locale"),
-        ))
-        .find_map(|key| {
-            locales
-                .get_key_value(key.as_str())
-                .map(|(key, _)| key.as_str())
-        })
+    let key = supported(&tag)
+        .or_else(|| supported(&parse_locale(&default_locale()).expect("valid default locale")))
         .unwrap_or("en");
-    (tag, key)
-}
-
-fn candidates(tag: &LocaleTag) -> Vec<String> {
-    let mut keys = Vec::new();
-    let mut base = tag.base.as_str();
-    loop {
-        keys.push(base.to_string());
-        if base == tag.language
-            && base == "zh"
-            && matches!(tag.region.as_deref(), Some("tw" | "hk" | "mo"))
-        {
-            keys.insert(keys.len() - 1, "zh-hant".into());
-        }
-        match base.rfind('-') {
-            Some(at) => base = &base[..at],
-            None => break keys,
-        }
-    }
+    (tag, &data().locales[key])
 }
 
 /// The region a locale most likely means, as `Intl.Locale#maximize` gives it.
@@ -286,31 +734,37 @@ pub(crate) fn likely_region(tag: &LocaleTag) -> Option<String> {
         return Some(region.to_ascii_uppercase());
     }
     let data = data();
+    let base = canonical_base(tag);
+    let language = base.split('-').next().unwrap_or_default();
     data.locales
-        .get(&tag.base)
-        .map(|entry| entry.region.clone())
-        .or_else(|| data.regions.get(&tag.language).cloned())
+        .get(&base)
+        .map(|entry| entry.3.clone())
+        .or_else(|| data.regions.get(language).cloned())
         .filter(|region| !region.is_empty())
 }
 
 /// A locale's digits from zero to nine, as `Intl.NumberFormat` writes them.
 pub(crate) fn number_digits(locale: Option<&str>) -> Vec<char> {
-    let (tag, key) = resolve(locale);
+    let (tag, entry) = resolve(locale);
     let data = data();
     if let Some(digits) = tag.numbering.as_ref().and_then(|nu| data.numbering.get(nu)) {
-        return digits.chars().collect();
+        return digits.clone();
     }
-    data.locales[key].digits.chars().rev().collect()
+    let nu = if entry.2.is_empty() {
+        &entry.1
+    } else {
+        &entry.2
+    };
+    data.numbering[nu].clone()
 }
 
 /// A date field's name in a locale, like `Intl.DisplayNames` of type `dateTimeField`.
 pub(crate) fn date_field_name(locale: Option<&str>, field: &str) -> Option<String> {
-    let (_, key) = resolve(locale);
+    let (_, entry) = resolve(locale);
     let index = ["year", "month", "day"]
         .iter()
         .position(|name| *name == field)?;
-    data().locales[key]
-        .fields
+    data().names[entry.4]
         .get(index)
         .filter(|name| !name.is_empty())
         .cloned()
@@ -344,94 +798,87 @@ pub(crate) fn to_locale_upper_case(text: &str, locale: Option<&str>) -> String {
     }
 }
 
-const GREGORIAN_MONTHS: [&str; 5] = ["gregory", "iso8601", "buddhist", "japanese", "roc"];
-
-fn check(value: Option<&'static str>, allowed: &[&str], name: &str) -> Option<String> {
-    value.map(|value| {
-        assert!(
-            allowed.contains(&value),
-            "Value {value} out of range for Intl.DateTimeFormat options property {name}"
-        );
-        value.to_string()
-    })
+/// The year a date's week belongs to, for weeks starting on `first_day` (0 for
+/// Sunday) whose first week has at least `min_days` days of the year.
+fn week_year(date: DateParts, first_day: u32, min_days: u32) -> i32 {
+    let week_one = |year: i32| {
+        let start = to_days(year as i64, 1, 1);
+        let offset = ((start + 4).rem_euclid(7) - first_day as i64).rem_euclid(7);
+        start - offset + if 7 - offset >= min_days as i64 { 0 } else { 7 }
+    };
+    let day = to_days(date.year as i64, date.month as i64, date.day as i64);
+    if day >= week_one(date.year + 1) {
+        date.year + 1
+    } else if day < week_one(date.year) {
+        date.year - 1
+    } else {
+        date.year
+    }
 }
 
 impl DateTimeFormat {
     /// A formatter like `new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" })`.
     pub(crate) fn new(locale: Option<&str>, options: &DateTimeFormatOptions) -> Self {
-        let numeric = ["numeric", "2-digit"];
-        let text = ["long", "short", "narrow"];
-        let combo = Combo {
-            date_style: check(
-                options.date_style,
-                &["full", "long", "medium", "short"],
-                "dateStyle",
-            ),
-            weekday: check(options.weekday, &text, "weekday"),
-            year: check(options.year, &numeric, "year"),
-            month: check(
-                options.month,
-                &["numeric", "2-digit", "long", "short", "narrow"],
-                "month",
-            ),
-            day: check(options.day, &numeric, "day"),
-        };
-        let fields = [&combo.weekday, &combo.year, &combo.month, &combo.day];
+        let has_fields = options.weekday.is_some()
+            || options.year.is_some()
+            || options.month.is_some()
+            || options.day.is_some();
         assert!(
-            combo.date_style.is_none() || fields.iter().all(|field| field.is_none()),
+            options.date_style.is_none() || !has_fields,
             "Can't set option dateStyle when other date fields are set"
         );
-        let combo = if combo.date_style.is_none() && fields.iter().all(|field| field.is_none()) {
+        let numeric = || Some("numeric".to_string());
+        let combo = Combo {
+            date_style: options.date_style.map(|style| style.as_str().into()),
+            weekday: options.weekday.map(|width| width.as_str().into()),
+            year: options.year.map(|format| format.as_str().into()),
+            month: options.month.map(|format| format.as_str().into()),
+            day: options.day.map(|format| format.as_str().into()),
+        };
+        let combo = if options.date_style.is_none() && !has_fields {
             Combo {
-                year: Some("numeric".into()),
-                month: Some("numeric".into()),
-                day: Some("numeric".into()),
+                year: numeric(),
+                month: numeric(),
+                day: numeric(),
                 ..combo
             }
         } else {
             combo
         };
         let data = data();
-        let (tag, key) = resolve(locale);
-        let entry = &data.locales[key];
+        let (tag, locale) = resolve(locale);
         let calendar = options
             .calendar
             .map(str::to_owned)
             .or(tag.calendar.clone())
-            .unwrap_or_else(|| entry.calendar.clone());
-        let effective = if GREGORIAN_MONTHS.contains(&calendar.as_str()) {
-            calendar.as_str()
-        } else {
-            "gregory"
-        };
-        let own = if GREGORIAN_MONTHS.contains(&entry.calendar.as_str()) {
-            entry.calendar.as_str()
-        } else {
-            "gregory"
-        };
-        let entry = if effective == own {
-            entry
-        } else {
-            candidates(&tag)
-                .into_iter()
-                .chain([key.to_string()])
-                .find_map(|base| data.locales.get(&format!("{base}-u-ca-{effective}")))
-                .unwrap_or(entry)
-        };
+            .filter(|calendar| data.supported_calendars.contains(calendar))
+            .unwrap_or_else(|| locale.0.clone());
+        // Other calendars' months aren't the Gregorian ones; `date_formatter` asks for those instead.
+        let formatted = data
+            .calendars
+            .iter()
+            .position(|known| *known == calendar)
+            .unwrap_or(0);
         let numbering_system = options
             .numbering_system
             .map(str::to_owned)
             .or(tag.numbering)
             .filter(|nu| data.numbering.contains_key(nu))
-            .unwrap_or_else(|| entry.nu.clone());
+            .unwrap_or_else(|| locale.1.clone());
+        let combo = data
+            .combos
+            .iter()
+            .position(|c| *c == combo)
+            .expect("supported date options");
+        let entry = &data.entries[locale.entries()[formatted]];
+        let set = data.set(entry[0]);
         Self {
-            data: entry,
-            combo: data
-                .combos
-                .iter()
-                .position(|c| *c == combo)
-                .expect("supported date options"),
-            digits: data.numbering[&numbering_system].chars().collect(),
+            entry,
+            eras: &data.eras[&data.calendars[formatted]],
+            patterns: (0..KINDS)
+                .map(|kind| data.pattern_of(set, combo, kind))
+                .collect(),
+            digits: &data.numbering[&numbering_system],
             calendar,
             numbering_system,
         }
@@ -455,12 +902,14 @@ impl DateTimeFormat {
 
     /// A date's parts, like `Intl.DateTimeFormat#formatToParts`.
     pub fn format_to_parts(&self, date: DateParts) -> Vec<DateTimeFormatPart> {
-        self.render(self.data.formats[self.combo * 4], date, date)
+        self.render(0, date, date)
     }
 
     /// A range of dates as one phrase, like `Intl.DateTimeFormat#formatRange`.
     pub fn format_range(&self, start: DateParts, end: DateParts) -> String {
-        let kind = if start.year != end.year {
+        let kind = if self.era(start) != self.era(end) {
+            4
+        } else if start.year != end.year {
             3
         } else if start.month != end.month {
             2
@@ -469,68 +918,84 @@ impl DateTimeFormat {
         } else {
             0
         };
-        let mut pattern = self.data.formats[self.combo * 4 + kind];
-        if pattern < 0 {
-            pattern = self.data.formats[self.combo * 4];
-        }
-        self.render(pattern, start, end)
+        self.render(kind, start, end)
             .into_iter()
             .map(|part| part.value)
             .collect()
     }
 
-    fn render(&self, pattern: i32, start: DateParts, end: DateParts) -> Vec<DateTimeFormatPart> {
+    fn era(&self, date: DateParts) -> usize {
+        let iso = format!("{:04}-{:02}-{:02}", date.year, date.month, date.day);
+        self.eras
+            .partition_point(|(start, ..)| *start <= iso)
+            .saturating_sub(1)
+    }
+
+    fn render(&self, kind: usize, start: DateParts, end: DateParts) -> Vec<DateTimeFormatPart> {
         let data = data();
+        let pattern = self.patterns[kind]
+            .as_ref()
+            .or(self.patterns[0].as_ref())
+            .expect("a pattern for one date");
         let native = |text: String| -> String {
             text.chars()
                 .map(|c| c.to_digit(10).map_or(c, |d| self.digits[d as usize]))
                 .collect()
         };
-        data.patterns[pattern as usize]
+        pattern
             .iter()
             .map(|token| match token {
                 Token::Literal(text) => DateTimeFormatPart {
-                    r#type: "literal",
+                    r#type: DateTimeFormatPartTypes::Literal,
                     value: text.clone(),
                 },
                 Token::Field {
                     field,
-                    source,
+                    end: is_end,
                     rep,
                     first,
+                    week,
                 } => {
-                    let date = if *source == 2 { end } else { start };
-                    let iso = format!("{:04}-{:02}-{:02}", date.year, date.month, date.day);
-                    let era = self
-                        .data
-                        .eras
-                        .iter()
-                        .rposition(|(start, ..)| *start <= iso)
-                        .unwrap_or(0);
-                    let names = |rep: &Rep, index: usize| match rep {
-                        Rep::Names(list) => {
-                            data.names[*list].get(index).cloned().unwrap_or_default()
-                        }
+                    let date = if *is_end { end } else { start };
+                    let era = self.era(date);
+                    let first = first.as_deref().filter(|word| !word.is_empty());
+                    let names = |index: usize| match rep {
+                        Rep::Names(list) => data.names[self.entry[1 + list]]
+                            .get(index)
+                            .cloned()
+                            .unwrap_or_default(),
                         _ => String::new(),
                     };
-                    let number = |value: i32, rep: &Rep| match rep {
-                        Rep::Numeric => native(value.to_string()),
-                        Rep::TwoDigit => native(format!("{:02}", value.rem_euclid(100))),
-                        Rep::Names(_) => names(rep, value as usize - 1),
+                    // A year with a word for an era's first year has numbers of its own, in Latin digits.
+                    let number = |value: i32| {
+                        let text = match rep {
+                            Rep::Numeric => value.to_string(),
+                            Rep::TwoDigit => format!("{:02}", value.rem_euclid(100)),
+                            Rep::Names(_) => return names(value as usize - 1),
+                        };
+                        if first.is_some() { text } else { native(text) }
                     };
+                    use DateTimeFormatPartTypes as Type;
                     let (r#type, value) = match field {
                         'y' => {
-                            let (_, sign, offset) = self.data.eras[era];
-                            let shown = sign * date.year + offset;
-                            match first {
-                                Some(text) if shown == 1 => ("year", text.clone()),
-                                _ => ("year", number(shown, rep)),
+                            let (_, sign, offset) = self.eras[era];
+                            match (sign * date.year + offset, first) {
+                                (1, Some(word)) => (Type::Year, word.to_string()),
+                                (shown, _) => (Type::Year, number(shown)),
                             }
                         }
-                        'M' => ("month", number(date.month, rep)),
-                        'd' => ("day", number(date.day, rep)),
-                        'E' => ("weekday", names(rep, super::weekday(&iso) as usize)),
-                        _ => ("era", names(rep, era)),
+                        // ICU counts the year of a week in Gregorian years in every calendar.
+                        'Y' => {
+                            let (first_day, min_days) = week.unwrap_or((1, 4));
+                            (Type::Unknown, number(week_year(date, first_day, min_days)))
+                        }
+                        'M' => (Type::Month, number(date.month)),
+                        'd' => (Type::Day, number(date.day)),
+                        'E' => {
+                            let iso = format!("{:04}-{:02}-{:02}", date.year, date.month, date.day);
+                            (Type::Weekday, names(super::weekday(&iso) as usize))
+                        }
+                        _ => (Type::Era, names(era)),
                     };
                     DateTimeFormatPart { r#type, value }
                 }

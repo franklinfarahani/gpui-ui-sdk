@@ -112,6 +112,30 @@
       "reason": "design.md forced adaptations: an inline upstream parameter type needs a name in Rust"
     },
     {
+      "path": "date::DateStyle",
+      "reason": "design.md forced adaptations: no Intl in Rust, so date formatting runs on ICU data captured by tools/date-intl.ts through these stand-ins for Intl.DateTimeFormat"
+    },
+    {
+      "path": "date::DateTimeFormatPartTypes",
+      "reason": "design.md forced adaptations: no Intl in Rust, so date formatting runs on ICU data captured by tools/date-intl.ts through these stand-ins for Intl.DateTimeFormat"
+    },
+    {
+      "path": "date::MonthFormat",
+      "reason": "design.md forced adaptations: no Intl in Rust, so date formatting runs on ICU data captured by tools/date-intl.ts through these stand-ins for Intl.DateTimeFormat"
+    },
+    {
+      "path": "date::NumericFormat",
+      "reason": "design.md forced adaptations: no Intl in Rust, so date formatting runs on ICU data captured by tools/date-intl.ts through these stand-ins for Intl.DateTimeFormat"
+    },
+    {
+      "path": "date::NameWidth",
+      "reason": "design.md forced adaptations: an inline upstream parameter type needs a name in Rust"
+    },
+    {
+      "path": "date::WeekdayWidth",
+      "reason": "design.md forced adaptations: an inline upstream parameter type needs a name in Rust"
+    },
+    {
       "path": "date::ToISODate",
       "reason": "design.md forced adaptations: toISODate's string, Date or parts union becomes a trait on those types"
     },

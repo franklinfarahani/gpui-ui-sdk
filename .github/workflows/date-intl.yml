@@ -1,0 +1,36 @@
+name: Date data
+
+# Recapturing every locale from ICU takes about 90 CPU-minutes (20-25 minutes
+# on a 4-core runner), so it runs only when its inputs change. The data
+# depends on Bun's ICU: keep bun-version in step with ci.yml and rerun this
+# workflow by hand after changing it.
+on:
+  push:
+    branches: [main]
+    paths: [tools/date-intl.ts, src/date/intl.json, .github/workflows/date-intl.yml]
+  pull_request:
+    paths: [tools/date-intl.ts, src/date/intl.json, .github/workflows/date-intl.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: date-intl-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Recapture the date data from ICU, check it renders back exactly, and compare
+        run: bun tools/date-intl.ts --verify | diff - src/date/intl.json

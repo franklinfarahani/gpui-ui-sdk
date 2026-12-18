@@ -266,7 +266,7 @@ pub fn month_grid(month: &str, options: MonthGridOptions) -> Vec<Vec<ISODate>> {
 // calendar, using Howard Hinnant's civil-from-days algorithms, which need no
 // loops: https://howardhinnant.github.io/date_algorithms.html
 
-const fn to_days(year: i64, month: i64, day: i64) -> i64 {
+pub(crate) const fn to_days(year: i64, month: i64, day: i64) -> i64 {
     let shifted = if month <= 2 { year - 1 } else { year };
     let era = shifted.div_euclid(400);
     let year_of_era = shifted - era * 400;

@@ -29,7 +29,7 @@ def main():
     if "test result: FAILED" in log or "test result: ok." not in log:
         sys.exit("Expected results of a successful cargo test run")
     passed = Counter(
-        name.split("::")[-1] for name in re.findall(r"^test (\S+) \.\.\. ok$", log, re.M)
+        name.split("::")[-1] for name in re.findall(r"^test (\S+)(?: - should panic)? \.\.\. ok$", log, re.M)
     )
     table = Path(__file__).resolve().parents[1] / "tests/behavior.tsv"
     linked = set()
