@@ -19,7 +19,7 @@ pub fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         .child(FieldLabel::new().map(styles::field_label).child("Priority"))
         .child(
             Select::new()
-                .wrap(false)
+                .r#loop(false)
                 .default_value("none")
                 .child(
                     SelectTrigger::new()

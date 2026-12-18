@@ -5534,7 +5534,7 @@
    "optional": true,
    "rust": {
     "module": "autocomplete",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -5544,7 +5544,7 @@
      "AutocompleteOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "autocomplete::AutocompleteOptions.modal",
@@ -12985,7 +12985,7 @@
    "optional": true,
    "rust": {
     "module": "carousel",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -12995,7 +12995,7 @@
      "CarouselOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "carousel::CarouselOptions.onPageChange",
@@ -26143,7 +26143,7 @@
    "optional": true,
    "rust": {
     "module": "combobox",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -26153,7 +26153,7 @@
      "ComboboxOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "combobox::ComboboxOptions.maxSelected",
@@ -27568,7 +27568,7 @@
    "optional": true,
    "rust": {
     "module": "combobox",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "field",
      "method"
@@ -27577,7 +27577,7 @@
      "ComboboxSharedOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "combobox::ComboboxSharedOptions.maxSelected",
@@ -31331,7 +31331,7 @@
    "optional": true,
    "rust": {
     "module": "command",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -31341,7 +31341,7 @@
      "CommandOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "command::CommandOptions.onAction",
@@ -63601,7 +63601,7 @@
    "optional": true,
    "rust": {
     "module": "focus",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "field",
      "method"
@@ -63610,7 +63610,7 @@
      "RovingFocusOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "focus::RovingFocusOptions.move",
@@ -82037,7 +82037,7 @@
    "optional": true,
    "rust": {
     "module": "listbox",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -82047,7 +82047,7 @@
      "ListboxOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "listbox::ListboxOptions.multiple",
@@ -82599,7 +82599,7 @@
    "optional": true,
    "rust": {
     "module": "listbox",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "field",
      "method"
@@ -82608,7 +82608,7 @@
      "ListboxSharedOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "listbox::ListboxSharedOptions.name",
@@ -84608,7 +84608,7 @@
    "optional": true,
    "rust": {
     "module": "lists",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "field",
      "method"
@@ -84617,7 +84617,7 @@
      "ListboxBehaviorOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "lists::ListboxBehaviorOptions.onEnd",
@@ -92228,7 +92228,7 @@
    "optional": true,
    "rust": {
     "module": "menu",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -92238,7 +92238,7 @@
      "MenuOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "menu::MenuOptions.modal",
@@ -93728,7 +93728,7 @@
    "optional": true,
    "rust": {
     "module": "menubar",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -93738,7 +93738,7 @@
      "MenubarOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "menubar::MenubarOptions.modal",
@@ -118261,7 +118261,7 @@
    "optional": true,
    "rust": {
     "module": "radio",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -118271,7 +118271,7 @@
      "RadioGroupOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "radio::RadioGroupOptions.name",
@@ -119929,7 +119929,7 @@
    "optional": true,
    "rust": {
     "module": "rating",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -119939,7 +119939,7 @@
      "RatingOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "rating::RatingOptions.max",
@@ -124841,7 +124841,7 @@
    "optional": true,
    "rust": {
     "module": "segmented_control",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -124851,7 +124851,7 @@
      "SegmentedControlOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "segmented-control::SegmentedControlOptions.name",
@@ -128701,7 +128701,7 @@
    "optional": true,
    "rust": {
     "module": "select",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -128711,7 +128711,7 @@
      "SelectOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "select::SelectOptions.modal",
@@ -130032,7 +130032,7 @@
    "optional": true,
    "rust": {
     "module": "select",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "field",
      "method"
@@ -130041,7 +130041,7 @@
      "SelectSharedOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "select::SelectSharedOptions.modal",
@@ -138639,7 +138639,7 @@
    "optional": true,
    "rust": {
     "module": "tabs",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -138649,7 +138649,7 @@
      "TabsOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "tabs::TabsOptions.onValueChange",
@@ -141626,7 +141626,7 @@
    "optional": true,
    "rust": {
     "module": "timeline",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -141636,7 +141636,7 @@
      "TimelineOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "timeline::TimelineOptions.orientation",
@@ -146080,7 +146080,7 @@
    "optional": true,
    "rust": {
     "module": "toggle",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -146090,7 +146090,7 @@
      "ToggleGroupOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "toggle::ToggleGroupOptions.multiple",
@@ -150594,7 +150594,7 @@
    "optional": true,
    "rust": {
     "module": "toolbar",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -150604,7 +150604,7 @@
      "ToolbarOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "toolbar::ToolbarOptions.orientation",
@@ -160061,7 +160061,7 @@
    "optional": true,
    "rust": {
     "module": "trigger_menu",
-    "name": "wrap",
+    "name": "r#loop",
     "kinds": [
      "method",
      "field"
@@ -160071,7 +160071,7 @@
      "TriggerMenuOptions"
     ]
    },
-   "renamed": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+   "renamed": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
   },
   {
    "id": "trigger-menu::TriggerMenuOptions.onDismissAttempt",

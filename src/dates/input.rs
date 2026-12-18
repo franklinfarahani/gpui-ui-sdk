@@ -1,6 +1,6 @@
 use super::utility::{
-    DateFormat, days_in_month, digit_character, iso_date, number, parse_date_with_reference,
-    parse_iso_date, today_date,
+    DateFormat, civil_date, digit_character, number, parse_date_with_reference, parse_iso_date,
+    today,
 };
 use crate::{
     agent::{Control, State},
@@ -508,7 +508,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                 None
             }
             .or_else(|| {
-                parse_date_with_reference(text, self.options.format, Some(today_date().year()))
+                parse_date_with_reference(text, self.options.format, Some(today().year()))
                     .map(DateInputValue::Date)
             })
         } else {
@@ -581,7 +581,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
             return None;
         }
         let date = if DATE {
-            Some(iso_date(
+            Some(civil_date(
                 get(Field::Year)? - self.options.format.year_offset(),
                 get(Field::Month)? as u8,
                 get(Field::Day)? as u8,
@@ -624,13 +624,13 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                 let max = self.fields[Field::Month as usize]
                     .and_then(|month| Month::try_from(month as u8).ok())
                     .map_or(31, |month| {
-                        days_in_month(
+                        crate::date::days_in_month(
                             self.fields[Field::Year as usize]
                                 .map_or(2000, |year| year - self.options.format.year_offset()),
-                            month,
+                            u8::from(month).into(),
                         )
                     });
-                (1, i32::from(max))
+                (1, max)
             }
             Field::Hour if self.options.hour_cycle == HourCycle::H12 => (1, 12),
             Field::Hour => (0, 23),
@@ -821,11 +821,9 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                         _ => match self.fields[field as usize] {
                             Some(value) => min + (value - min + delta).rem_euclid(max - min + 1),
                             None => match field {
-                                Field::Year => {
-                                    today_date().year() + self.options.format.year_offset()
-                                }
-                                Field::Month => i32::from(u8::from(today_date().month())),
-                                Field::Day => i32::from(today_date().day()).min(max),
+                                Field::Year => today().year() + self.options.format.year_offset(),
+                                Field::Month => i32::from(u8::from(today().month())),
+                                Field::Day => i32::from(today().day()).min(max),
                                 _ if delta > 0 => min,
                                 _ => max,
                             },
@@ -1498,7 +1496,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             DateInput::new(
                 "Start",
-                Some(DateInputValue::Date(iso_date(2026, 11, 2).unwrap())),
+                Some(DateInputValue::Date(civil_date(2026, 11, 2).unwrap())),
                 DateInputOptions::for_locale("en-US"),
                 window,
                 cx,
@@ -1515,7 +1513,7 @@ mod tests {
             assert!(v.buffer.is_none());
             assert_eq!(
                 v.value,
-                Some(DateInputValue::Date(iso_date(2026, 1, 2).unwrap()))
+                Some(DateInputValue::Date(civil_date(2026, 1, 2).unwrap()))
             );
         });
     }
@@ -1523,7 +1521,7 @@ mod tests {
     #[gpui::test]
     fn german_date_input_orders_day_month_and_year(cx: &mut TestAppContext) {
         let (input, cx) = cx.add_window_view(|window, cx| {
-            let initial = DateInputValue::Date(iso_date(2026, 11, 2).unwrap());
+            let initial = DateInputValue::Date(civil_date(2026, 11, 2).unwrap());
             DateInput::new(
                 "Start",
                 Some(initial),
@@ -1545,7 +1543,7 @@ mod tests {
     #[gpui::test]
     fn date_segments_expose_named_spinner_values_and_submit_iso(cx: &mut TestAppContext) {
         let (input, cx) = cx.add_window_view(|window, cx| {
-            let initial = DateInputValue::Date(iso_date(2026, 11, 2).unwrap());
+            let initial = DateInputValue::Date(civil_date(2026, 11, 2).unwrap());
             DateInput::new(
                 "Start",
                 Some(initial),
@@ -1626,7 +1624,7 @@ mod tests {
                 granularity: Some(Granularity::Minute),
                 ..DateInputOptions::for_locale("en-US")
             };
-            let date = iso_date(2026, 11, 2).unwrap();
+            let date = civil_date(2026, 11, 2).unwrap();
             let initial =
                 DateInputValue::DateTime(date.with_time(Time::from_hms(14, 5, 0).unwrap()));
             DateInput::new("Date", Some(initial), options, window, cx)
@@ -1689,7 +1687,7 @@ mod tests {
 
     #[gpui::test]
     fn date_input_shape_and_date_only_bound_cover_the_full_day(cx: &mut TestAppContext) {
-        let date = DateInputValue::Date(iso_date(2026, 12, 31).unwrap());
+        let date = DateInputValue::Date(civil_date(2026, 12, 31).unwrap());
         for (granularity, expected) in [
             (Granularity::Day, "2026-12-31"),
             (Granularity::Minute, "2026-12-31T00:00"),
@@ -1740,22 +1738,22 @@ mod tests {
     fn date_input_validates_minimum_and_unavailable_days(cx: &mut TestAppContext) {
         let (input, cx) = cx.add_window_view(|window, cx| {
             let options = DateInputOptions {
-                min: Some(DateInputValue::Date(iso_date(2026, 11, 5).unwrap())),
-                unavailable: Some(Rc::new(|date| date == iso_date(2026, 11, 10).unwrap())),
+                min: Some(DateInputValue::Date(civil_date(2026, 11, 5).unwrap())),
+                unavailable: Some(Rc::new(|date| date == civil_date(2026, 11, 10).unwrap())),
                 ..Default::default()
             };
-            let initial = DateInputValue::Date(iso_date(2026, 11, 2).unwrap());
+            let initial = DateInputValue::Date(civil_date(2026, 11, 2).unwrap());
             DateInput::new("Date", Some(initial), options, window, cx)
         });
         input.update_in(cx, |input, _, cx| {
             assert_eq!(input.problem(), Some(DateInputProblem::Underflow));
             input.set_value(
-                Some(DateInputValue::Date(iso_date(2026, 11, 6).unwrap())),
+                Some(DateInputValue::Date(civil_date(2026, 11, 6).unwrap())),
                 cx,
             );
             assert_eq!(input.problem(), None);
             input.set_value(
-                Some(DateInputValue::Date(iso_date(2026, 11, 10).unwrap())),
+                Some(DateInputValue::Date(civil_date(2026, 11, 10).unwrap())),
                 cx,
             );
             assert_eq!(input.problem(), Some(DateInputProblem::Unavailable));
@@ -1795,7 +1793,7 @@ mod tests {
 
     #[gpui::test]
     fn date_segment_navigation_respects_direction_and_bounds(cx: &mut TestAppContext) {
-        let initial = DateInputValue::Date(iso_date(2026, 11, 2).unwrap());
+        let initial = DateInputValue::Date(civil_date(2026, 11, 2).unwrap());
         for rtl in [false, true] {
             let (input, cx) = cx.add_window_view(|window, cx| {
                 let options = DateInputOptions {
@@ -1825,7 +1823,7 @@ mod tests {
                 assert_eq!(input.focused_segment(window), Some(0));
             });
             cx.simulate_keystrokes("backspace up");
-            let today = today_date();
+            let today = today();
             input.read_with(cx, |input, _| {
                 assert_eq!(
                     input.fields[Field::Month as usize],
@@ -1875,7 +1873,7 @@ mod tests {
         input.update_in(cx, |input, window, cx| {
             assert_eq!(input.focused_segment(window), Some(1));
             input.set_value(
-                Some(DateInputValue::Date(iso_date(2026, 11, 2).unwrap())),
+                Some(DateInputValue::Date(civil_date(2026, 11, 2).unwrap())),
                 cx,
             );
         });
@@ -2002,8 +2000,8 @@ mod tests {
 
     #[gpui::test]
     fn controlled_date_proposes_completed_segment_and_restores_display(cx: &mut TestAppContext) {
-        let initial = DateInputValue::Date(iso_date(2026, 11, 2).unwrap());
-        let next = DateInputValue::Date(iso_date(2026, 11, 5).unwrap());
+        let initial = DateInputValue::Date(civil_date(2026, 11, 2).unwrap());
+        let next = DateInputValue::Date(civil_date(2026, 11, 5).unwrap());
         let proposals = Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = proposals.clone();
         let (input, cx) = cx.add_window_view(|window, cx| {
@@ -2050,7 +2048,7 @@ mod tests {
         let (input, cx) = cx.add_window_view(|window, cx| {
             let mut input = DateInput::new("Date", None, Default::default(), window, cx);
             input.set_controlled_value(
-                Some(DateInputValue::Date(iso_date(2026, 11, 2).unwrap())),
+                Some(DateInputValue::Date(civil_date(2026, 11, 2).unwrap())),
                 cx,
             );
             input
@@ -2096,13 +2094,13 @@ mod tests {
 
     #[gpui::test]
     fn canceled_date_step_keeps_committed_and_displayed_value(cx: &mut TestAppContext) {
-        let initial = DateInputValue::Date(iso_date(2026, 11, 2).unwrap());
+        let initial = DateInputValue::Date(civil_date(2026, 11, 2).unwrap());
         let (input, cx) = cx.add_window_view(|window, cx| {
             let mut input = DateInput::new("Date", Some(initial), Default::default(), window, cx);
             input.on_value_change(|value, details| {
                 assert_eq!(
                     value,
-                    Some(DateInputValue::Date(iso_date(2026, 11, 3).unwrap()))
+                    Some(DateInputValue::Date(civil_date(2026, 11, 3).unwrap()))
                 );
                 assert_eq!(details.interaction.reason, DateInputChangeReason::Step);
                 details.cancel();
@@ -2219,7 +2217,7 @@ mod tests {
         assert_eq!(
             *events.borrow(),
             [(
-                Some(DateInputValue::Date(iso_date(2026, 11, 4).unwrap())),
+                Some(DateInputValue::Date(civil_date(2026, 11, 4).unwrap())),
                 DateInputChangeReason::Input
             )]
         );
@@ -2230,7 +2228,7 @@ mod tests {
         let (input, cx) = cx.add_window_view(|window, cx| {
             DateInput::new(
                 "Date",
-                Some(DateInputValue::Date(iso_date(2026, 11, 2).unwrap())),
+                Some(DateInputValue::Date(civil_date(2026, 11, 2).unwrap())),
                 DateInputOptions::default(),
                 window,
                 cx,
@@ -2364,7 +2362,7 @@ mod tests {
         let (input, cx) = cx.add_window_view(|window, cx| {
             DateInput::new(
                 "Date",
-                Some(DateInputValue::Date(iso_date(2024, 2, 8).unwrap())),
+                Some(DateInputValue::Date(civil_date(2024, 2, 8).unwrap())),
                 DateInputOptions::for_locale("ja"),
                 window,
                 cx,

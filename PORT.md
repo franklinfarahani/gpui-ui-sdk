@@ -118,11 +118,11 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | --- | --- |
 | `agent` | [`agent::Agent`] |
 | `async-options` | [`search::AsyncOptions`] |
-| `color` | [`colors::Color`] |
-| `date` | [`dates::utility`] |
+| `color` | [`color::Color`] |
+| `date` | [`date`] |
 | `gesture` | [`motion::gesture`] |
 | `history` | [`agent::Agent::seek`] |
-| `image` | [`crop::crop_image`] |
+| `image` | [`image::crop_image`] |
 | `number` | [`numeric::NumberFormat`] |
 | `observe` | [`agent::observe`] |
 | `overlays` | [`overlays::OverlayHost`] |

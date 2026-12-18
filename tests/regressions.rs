@@ -5,8 +5,8 @@ use gpui::{
 use gpui_ui_sdk::{
     ChoiceGroup, ChoiceStyle,
     controls::Number,
-    crop::{CropImageOptions, ImageCrop, ImageSource, crop_image},
     forms::{Field, Form, FormValue},
+    image::{CropImageOptions, ImageCrop, ImageSource, crop_image},
     layout::{Point, ResizeBox, ResizeHandle, ResizeLimits, create_resize},
     motion::{Presence, PresenceMotion, PresencePhase, animate_in},
     multiline::{Textarea, TextareaOptions},
@@ -21,14 +21,18 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 fn crop_rejects_oversized_resize_buffers() {
     let source = image::DynamicImage::new_rgba8(1, 1);
     let options = CropImageOptions {
-        width: Some(u32::MAX),
-        height: Some(u32::MAX),
+        width: Some(f64::from(u32::MAX)),
+        height: Some(f64::from(u32::MAX)),
         ..Default::default()
     };
     assert!(
         crop_image(
             ImageSource::Decoded(&source),
-            ImageCrop::new(0., 0., 1., 1.),
+            ImageCrop {
+                width: 1.,
+                height: 1.,
+                ..Default::default()
+            },
             options
         )
         .is_err()

@@ -320,8 +320,8 @@ impl<T: 'static, M: 'static> Select<T, M> {
     }
 
     /// Whether arrow keys wrap from the last item to the first. They do by default.
-    pub fn wrap(self, wrap: bool) -> Self {
-        self.set(|options| options.wrap = wrap)
+    pub fn r#loop(self, r#loop: bool) -> Self {
+        self.set(|options| options.r#loop = r#loop)
     }
 
     /// Keeps focus on the trigger while the list is open, as on a native select.

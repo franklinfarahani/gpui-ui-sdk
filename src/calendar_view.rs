@@ -7,10 +7,11 @@ use crate::theme::Palette;
 use crate::{Select, SelectionChanged, navigation::Item};
 use crate::{
     agent::{Control, State},
-    dates::utility::{
-        DateLabelStyle, DateNameWidth, WeekdayNameWidth, first_day_of_week, format_date_label,
-        format_date_range_label, month_names, parse_iso_date, weekday_names,
+    date::{
+        DateTimeFormatOptions, first_day_of_week, format_date, format_date_range, month_names,
+        to_iso_date, weekday_names,
     },
+    dates::utility::parse_iso_date,
     forms::{FormControl, FormValue, Violation},
 };
 use gpui::{
@@ -23,6 +24,10 @@ use gpui::{
     px, rgb,
 };
 use serde_json::{Value, json};
+
+fn iso(date: Date) -> String {
+    to_iso_date(date).unwrap_or_default()
+}
 use std::{collections::HashMap, rc::Rc};
 use time::{Date, Month, Weekday};
 
@@ -143,7 +148,7 @@ pub(crate) fn calendar_date_label(
     if let Some(locale) = locale
         && std::ptr::fn_addr_eq(options.date_label, english_date as fn(Date) -> SharedString)
     {
-        return format_date_label(date, locale, DateLabelStyle::Full).into();
+        return format_date(&iso(date), Some(locale), None).into();
     }
     (options.date_label)(date)
 }
@@ -416,7 +421,7 @@ impl Calendar {
         if week_start == Weekday::Sunday
             && let Some(locale) = &self.locale
         {
-            return first_day_of_week(locale);
+            return Weekday::Saturday.nth_next(first_day_of_week(Some(locale)) as u8 + 1);
         }
         week_start
     }
@@ -429,10 +434,14 @@ impl Calendar {
     ) -> SharedString {
         if let Some(locale) = &self.locale
             && std::ptr::fn_addr_eq(formatter, english_month as fn(Date) -> SharedString)
-            && let Some(label) =
-                format_date_range_label(first, last, locale, DateLabelStyle::MonthYear)
         {
-            return label.into();
+            let month_year = DateTimeFormatOptions {
+                year: Some("numeric"),
+                month: Some("long"),
+                ..Default::default()
+            };
+            return format_date_range(&iso(first), &iso(last), Some(locale), Some(month_year))
+                .into();
         }
         month_range_label(first, last, formatter)
     }
@@ -874,7 +883,7 @@ impl Calendar {
                 self.options.month_option,
                 english_month_option as fn(Month) -> SharedString,
             )
-            .then(|| month_names(locale, DateNameWidth::Long))
+            .then(|| month_names(Some(locale), "long"))
         });
         let months = || {
             (0..12)
@@ -1085,7 +1094,13 @@ impl Calendar {
                 .as_deref()
                 .map_or_else(
                     || date.day().to_string(),
-                    |locale| format_date_label(date, locale, DateLabelStyle::Day),
+                    |locale| {
+                        let day = DateTimeFormatOptions {
+                            day: Some("numeric"),
+                            ..Default::default()
+                        };
+                        format_date(&iso(date), Some(locale), Some(day))
+                    },
                 )
                 .into(),
         }
@@ -1552,19 +1567,24 @@ impl Render for Calendar {
         let month_name = month_label(self.options.month_name);
         let names = |formatter, default, width| {
             self.locale.as_deref().and_then(|locale| {
-                std::ptr::fn_addr_eq(formatter, default)
-                    .then(|| weekday_names(locale, width, week_start))
+                std::ptr::fn_addr_eq(formatter, default).then(|| {
+                    weekday_names(
+                        Some(locale),
+                        width,
+                        week_start.number_days_from_sunday().into(),
+                    )
+                })
             })
         };
         let short = names(
             self.options.weekday_label,
             english_weekday_short as fn(Weekday) -> SharedString,
-            WeekdayNameWidth::TwoLetter,
+            "two-letter",
         );
         let long = names(
             self.options.weekday_name,
             english_weekday_long as fn(Weekday) -> SharedString,
-            WeekdayNameWidth::Long,
+            "long",
         );
         let title = if self.options.month_year_selects && !self.disabled() {
             self.month_selectors(window, cx).into_any_element()
@@ -1863,7 +1883,11 @@ mod tests {
                 let start = calendar.week_start();
                 assert_eq!(start, Weekday::Monday);
                 assert_eq!(
-                    weekday_names("de-DE", WeekdayNameWidth::TwoLetter, start)[0],
+                    weekday_names(
+                        Some("de-DE"),
+                        "two-letter",
+                        start.number_days_from_sunday().into()
+                    )[0],
                     "Mo"
                 );
                 let weeks = grid_weeks(

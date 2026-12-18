@@ -1,7 +1,6 @@
 //! Native image cropping and PNG, JPEG, and WebP export.
 
 mod geometry;
-mod image;
 
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
@@ -15,11 +14,34 @@ use gpui::{
     canvas, container_query, div, fill, point, px, rgb, rgba, size,
 };
 
-pub use geometry::ImageCropperHandlePosition;
-pub use image::{
-    CropImageOptions, CroppedImage, ImageCrop, ImageCropperShape, ImageRotation, ImageSource,
+use crate::image::{
+    self, CropImageOptions, CropImageShape, CroppedImage, ImageCrop, ImageRotation, ImageSource,
     crop_image,
 };
+
+pub use geometry::ImageCropperHandlePosition;
+
+/// The selection's shape: `"rectangle"` or `"circle"`, the same values as
+/// `CropImageOptions::shape`.
+pub type ImageCropperShape = CropImageShape;
+
+fn rect(x: f64, y: f64, width: f64, height: f64) -> ImageCrop {
+    ImageCrop {
+        x,
+        y,
+        width,
+        height,
+        ..ImageCrop::default()
+    }
+}
+
+fn valid(crop: ImageCrop) -> bool {
+    [crop.x, crop.y, crop.width, crop.height]
+        .into_iter()
+        .all(f64::is_finite)
+        && crop.width > 0.0
+        && crop.height > 0.0
+}
 
 /// How the selection and image move.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -240,11 +262,11 @@ impl ImageCropper {
             return Err(image::invalid("The source image is empty"));
         }
         self.source = Some(image);
-        let controlled = self.options.crop.filter(|crop| crop.valid());
+        let controlled = self.options.crop.filter(|crop| valid(*crop));
         let default = self
             .options
             .default_crop
-            .filter(|crop| !self.loaded_once && crop.valid());
+            .filter(|crop| !self.loaded_once && valid(*crop));
         self.loaded_once = true;
         let crop = controlled.or(default).map_or_else(
             || geometry::initial(natural, self.options),
@@ -306,7 +328,7 @@ impl ImageCropper {
             self.finish_wheel(cx);
         }
         if let Some((mut crop, natural)) = self.current() {
-            if let Some(controlled) = options.crop.filter(|crop| crop.valid()) {
+            if let Some(controlled) = options.crop.filter(|crop| valid(*crop)) {
                 self.apply(geometry::limit(controlled, natural, options), cx);
                 cx.notify();
                 return;
@@ -336,7 +358,7 @@ impl ImageCropper {
 
     /// Sets a crop within the image and configured size limits.
     pub fn set_crop(&mut self, crop: ImageCrop, cx: &mut Context<Self>) -> bool {
-        if self.options.disabled || !crop.valid() {
+        if self.options.disabled || !valid(crop) {
             return false;
         }
         let Some((_, natural)) = self.current() else {
@@ -401,7 +423,7 @@ impl ImageCropper {
         let Some((mut crop, natural)) = self.current() else {
             return false;
         };
-        let (width, height) = crop.rotation.shown(natural);
+        let (width, height) = geometry::shown(crop.rotation, natural);
         match direction {
             ImageCropperFlipDirection::Horizontal => {
                 crop.x = width - crop.x - crop.width;
@@ -456,7 +478,7 @@ impl ImageCropper {
         let use_stem = options.name.as_deref().is_none_or(str::is_empty);
         let mut file = crop_image(ImageSource::Decoded(image), crop, options)?;
         if use_stem && let Some(stem) = &self.source_stem {
-            let extension = match file.mime_type {
+            let extension = match file.r#type {
                 "image/jpeg" => "jpg",
                 "image/webp" => "webp",
                 _ => "png",
@@ -500,7 +522,7 @@ impl ImageCropper {
         if previous == crop {
             return false;
         }
-        if self.options.crop.is_none_or(|crop| !crop.valid()) {
+        if self.options.crop.is_none_or(|crop| !valid(crop)) {
             self.apply(crop, cx);
         }
         cx.emit(CropChanged { crop, reason });
@@ -564,7 +586,7 @@ impl ImageCropper {
         let Some((crop, natural)) = self.current() else {
             return false;
         };
-        let shown = crop.rotation.shown(natural);
+        let shown = geometry::shown(crop.rotation, natural);
         let (x, y) = if clockwise {
             (shown.1 - crop.y - crop.height, crop.x)
         } else {
@@ -575,7 +597,7 @@ impl ImageCropper {
             y,
             width: crop.height,
             height: crop.width,
-            rotation: crop.rotation.turn(clockwise),
+            rotation: geometry::turn(crop.rotation, clockwise),
             flip_x: crop.flip_y,
             flip_y: crop.flip_x,
         };
@@ -1144,97 +1166,7 @@ impl Render for ImageCropper {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "crop")))]
 mod tests {
     use super::*;
-    use ::image::{Rgba, RgbaImage};
     use gpui::TestAppContext;
-
-    #[test]
-    fn exports_rotated_then_flipped_pixels() {
-        let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(3, 2, |x, y| {
-            Rgba([(x + y * 3) as u8, 30, 200, 255])
-        }));
-        let crop = ImageCrop {
-            rotation: ImageRotation::Deg90,
-            flip_x: true,
-            ..ImageCrop::new(0.0, 1.0, 2.0, 2.0)
-        };
-        let file = crop_image(
-            ImageSource::Decoded(&source),
-            crop,
-            CropImageOptions::default(),
-        )
-        .unwrap();
-        assert_eq!(file.name, "image.png");
-        let pixels = ::image::load_from_memory(&file.bytes).unwrap().into_rgba8();
-        assert_eq!(pixels.dimensions(), (2, 2));
-        assert_eq!(
-            pixels.pixels().map(|pixel| pixel[0]).collect::<Vec<_>>(),
-            [1, 4, 2, 5]
-        );
-    }
-
-    #[test]
-    fn clockwise_export_uses_turned_coordinates() {
-        let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(3, 2, |x, y| {
-            Rgba([(x + y * 3) as u8, 0, 0, 255])
-        }));
-        let crop = ImageCrop {
-            rotation: ImageRotation::Deg90,
-            ..ImageCrop::new(0.0, 0.0, 2.0, 3.0)
-        };
-        let file = crop_image(ImageSource::Decoded(&source), crop, Default::default()).unwrap();
-        let pixels = ::image::load_from_memory(&file.bytes).unwrap().into_rgba8();
-        assert_eq!(pixels.dimensions(), (2, 3));
-        assert_eq!(
-            pixels.pixels().map(|pixel| pixel[0]).collect::<Vec<_>>(),
-            [3, 0, 4, 1, 5, 2]
-        );
-    }
-
-    #[test]
-    fn export_samples_fractional_crop_coordinates() {
-        let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(2, 1, |x, _| {
-            Rgba([(x * 255) as u8, 0, 0, 255])
-        }));
-        let file = crop_image(
-            ImageSource::Decoded(&source),
-            ImageCrop::new(0.5, 0.0, 1.0, 1.0),
-            CropImageOptions::default(),
-        )
-        .unwrap();
-        let output = ::image::load_from_memory(&file.bytes).unwrap().into_rgba8();
-        assert!((127..=128).contains(&output.get_pixel(0, 0)[0]));
-    }
-
-    #[test]
-    fn circle_masks_corners_and_exports_both_native_formats() {
-        let source =
-            DynamicImage::ImageRgba8(RgbaImage::from_pixel(16, 8, Rgba([255, 255, 255, 255])));
-        let crop = ImageCrop::new(0.0, 0.0, 16.0, 8.0);
-        let options = CropImageOptions {
-            width: Some(32),
-            shape: ImageCropperShape::Circle,
-            ..CropImageOptions::default()
-        };
-        let png = crop_image(ImageSource::Decoded(&source), crop, options.clone()).unwrap();
-        let pixels = ::image::load_from_memory(&png.bytes).unwrap().into_rgba8();
-        assert_eq!(pixels.dimensions(), (32, 16));
-        assert_eq!(pixels.get_pixel(0, 0)[3], 0);
-        assert_eq!(pixels.get_pixel(16, 8)[3], 255);
-        let jpeg = crop_image(
-            ImageSource::Bytes(&png.bytes, Some("photo.png")),
-            ImageCrop::new(0.0, 0.0, 32.0, 16.0),
-            CropImageOptions {
-                mime_type: Some("image/jpeg".into()),
-                ..options
-            },
-        )
-        .unwrap();
-        assert_eq!(jpeg.name, "photo.jpg");
-        assert_eq!(jpeg.mime_type, "image/jpeg");
-        let rgb = ::image::load_from_memory(&jpeg.bytes).unwrap().into_rgb8();
-        assert!(rgb.get_pixel(0, 0)[0] < 20);
-        assert!(rgb.get_pixel(16, 8)[0] > 235);
-    }
 
     fn make_cropper(options: ImageCropperOptions, cx: &mut Context<ImageCropper>) -> ImageCropper {
         let mut cropper = ImageCropper::new("Photo crop", options, cx);
@@ -1335,7 +1267,7 @@ mod tests {
 
     #[gpui::test]
     fn controlled_crop_commits_a_proposal_without_moving_the_selection(cx: &mut TestAppContext) {
-        let initial = ImageCrop::new(20.0, 20.0, 50.0, 40.0);
+        let initial = rect(20.0, 20.0, 50.0, 40.0);
         let (cropper, cx) = cx.add_window_view(|_, cx| {
             make_cropper(
                 ImageCropperOptions {
@@ -1383,171 +1315,8 @@ mod parity_tests {
     use std::cell::RefCell;
 
     #[test]
-    fn export_crops_at_native_size_with_source_basename() {
-        let source = DynamicImage::ImageRgba8(::image::RgbaImage::from_fn(100, 50, |x, y| {
-            ::image::Rgba([x as u8, y as u8, 0, 255])
-        }));
-        let mut encoded = std::io::Cursor::new(Vec::new());
-        source
-            .write_to(&mut encoded, ::image::ImageFormat::Png)
-            .unwrap();
-        let file = crop_image(
-            ImageSource::Bytes(encoded.get_ref(), Some("beach.jpeg")),
-            ImageCrop::new(10.0, 20.0, 50.0, 25.0),
-            CropImageOptions::default(),
-        )
-        .unwrap();
-        let pixels = ::image::load_from_memory(&file.bytes).unwrap().into_rgba8();
-        assert_eq!(pixels.dimensions(), (50, 25));
-        assert_eq!(pixels.get_pixel(0, 0).0, [10, 20, 0, 255]);
-        assert_eq!(pixels.get_pixel(49, 24).0, [59, 44, 0, 255]);
-        assert_eq!(
-            (file.name.as_str(), file.mime_type),
-            ("beach.png", "image/png")
-        );
-    }
-
-    #[test]
-    fn webp_quality_changes_the_encoded_image() {
-        let source = DynamicImage::ImageRgb8(::image::ImageBuffer::from_fn(96, 96, |x, y| {
-            ::image::Rgb([(x * 3) as u8, (y * 3) as u8, (x * y) as u8])
-        }));
-        let encode = |quality| {
-            crop_image(
-                ImageSource::Decoded(&source),
-                ImageCrop::new(0., 0., 96., 96.),
-                CropImageOptions {
-                    mime_type: Some("image/webp".into()),
-                    quality: Some(quality),
-                    ..Default::default()
-                },
-            )
-            .unwrap()
-            .bytes
-        };
-        let (low, high) = (encode(0.1), encode(0.9));
-        assert!(low.len() < high.len());
-        for bytes in [low, high] {
-            assert_eq!(::image::load_from_memory(&bytes).unwrap().width(), 96);
-        }
-    }
-
-    #[test]
-    fn webp_export_scales_to_requested_width_and_preserves_ratio() {
-        let source = DynamicImage::ImageRgb8(::image::RgbImage::from_fn(100, 50, |x, y| {
-            ::image::Rgb(match (x, y) {
-                (0..20, 0..20) => [255, 0, 0],
-                (20..40, 0..20) => [0, 255, 0],
-                _ => [0, 0, 255],
-            })
-        }));
-        let file = crop_image(
-            ImageSource::Decoded(&source),
-            ImageCrop::new(0.0, 0.0, 40.0, 20.0),
-            CropImageOptions {
-                width: Some(400),
-                mime_type: Some("image/webp".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            (file.name.as_str(), file.mime_type),
-            ("image.webp", "image/webp")
-        );
-        assert_eq!(
-            ::image::guess_format(&file.bytes).unwrap(),
-            ::image::ImageFormat::WebP
-        );
-        let pixels = ::image::load_from_memory(&file.bytes).unwrap().into_rgb8();
-        assert_eq!(pixels.dimensions(), (400, 200));
-        let [r, g, b] = pixels.get_pixel(100, 100).0;
-        assert!(r > 240 && g < 15 && b < 15);
-        let [r, g, b] = pixels.get_pixel(300, 100).0;
-        assert!(r < 15 && g > 240 && b < 15);
-    }
-
-    #[test]
-    fn circle_export_clips_to_the_output_circle() {
-        let source = DynamicImage::ImageRgba8(::image::RgbaImage::from_pixel(
-            100,
-            50,
-            ::image::Rgba([40, 80, 120, 255]),
-        ));
-        let file = crop_image(
-            ImageSource::Decoded(&source),
-            ImageCrop::new(0.0, 0.0, 50.0, 50.0),
-            CropImageOptions {
-                width: Some(200),
-                shape: ImageCropperShape::Circle,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let pixels = ::image::load_from_memory(&file.bytes).unwrap().into_rgba8();
-        assert_eq!(pixels.dimensions(), (200, 200));
-        for (x, y) in [(0, 0), (199, 0), (0, 199), (199, 199), (20, 20)] {
-            assert_eq!(pixels.get_pixel(x, y)[3], 0);
-        }
-        for (x, y) in [(100, 100), (1, 100), (198, 100), (100, 1), (100, 198)] {
-            assert_eq!(pixels.get_pixel(x, y).0, [40, 80, 120, 255]);
-        }
-    }
-
-    #[test]
-    fn export_falls_back_to_png_for_an_unsupported_format() {
-        let source = DynamicImage::new_rgb8(10, 10);
-        let file = crop_image(
-            ImageSource::Decoded(&source),
-            ImageCrop::new(0.0, 0.0, 10.0, 10.0),
-            CropImageOptions {
-                mime_type: Some("image/avif".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            (file.name.as_str(), file.mime_type),
-            ("image.png", "image/png")
-        );
-        assert_eq!(
-            ::image::guess_format(&file.bytes).unwrap(),
-            ::image::ImageFormat::Png
-        );
-    }
-
-    #[test]
-    fn export_rejects_zero_area() {
-        assert!(
-            crop_image(
-                ImageSource::Decoded(&DynamicImage::new_rgb8(10, 10)),
-                ImageCrop::new(0.0, 0.0, 0.0, 10.0),
-                CropImageOptions::default(),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn horizontal_flip_mirrors_exported_pixels() {
-        let source = DynamicImage::ImageRgba8(::image::RgbaImage::from_fn(3, 2, |x, y| {
-            ::image::Rgba([(x + y * 3) as u8, 0, 0, 255])
-        }));
-        let crop = ImageCrop {
-            flip_x: true,
-            ..ImageCrop::new(0.0, 0.0, 3.0, 2.0)
-        };
-        let file = crop_image(ImageSource::Decoded(&source), crop, Default::default()).unwrap();
-        let pixels = ::image::load_from_memory(&file.bytes).unwrap().into_rgba8();
-        assert_eq!(
-            pixels.pixels().map(|pixel| pixel[0]).collect::<Vec<_>>(),
-            [2, 1, 0, 5, 4, 3]
-        );
-    }
-
-    #[test]
     fn box_fits_the_image_and_frame_fits_the_crop() {
-        let crop = ImageCrop::new(100.0, 50.0, 200.0, 200.0);
+        let crop = rect(100.0, 50.0, 200.0, 200.0);
         let bounds = Bounds::new(point(px(10.0), px(10.0)), size(px(400.0), px(400.0)));
         let natural = (400, 200);
         let in_box = geometry::layout(crop, natural, ImageCropperOptions::default(), bounds);
@@ -1579,7 +1348,7 @@ mod parity_tests {
     fn quarter_turn_carries_crop_and_swaps_flip_axes(cx: &mut TestAppContext) {
         let initial = ImageCrop {
             flip_x: true,
-            ..ImageCrop::new(0.0, 0.0, 100.0, 50.0)
+            ..rect(0.0, 0.0, 100.0, 50.0)
         };
         let (cropper, cx) = cx.add_window_view(|_, cx| {
             let mut view = ImageCropper::new(
@@ -1602,7 +1371,7 @@ mod parity_tests {
             Some(ImageCrop {
                 rotation: ImageRotation::Deg90,
                 flip_y: true,
-                ..ImageCrop::new(250.0, 0.0, 50.0, 100.0)
+                ..rect(250.0, 0.0, 50.0, 100.0)
             })
         );
         cx.update(|window, cx| cropper.read(cx).focus_handle(cx).focus(window, cx));
@@ -1644,7 +1413,7 @@ mod parity_tests {
             view.set_image(DynamicImage::new_rgb8(400, 300), cx)
                 .unwrap()
         });
-        let expected = ImageCrop::new(80.0, 30.0, 240.0, 240.0);
+        let expected = rect(80.0, 30.0, 240.0, 240.0);
         assert_eq!(cropper.read_with(cx, |view, _| view.crop()), Some(expected));
         assert_eq!(
             *events.borrow(),
@@ -1659,7 +1428,7 @@ mod parity_tests {
     fn default_crop_applies_when_set_before_first_load(cx: &mut TestAppContext) {
         let cropper = cx.new(|cx| ImageCropper::new("Photo", Default::default(), cx));
         cropper.update(cx, |view, cx| {
-            let given = ImageCrop::new(17.0, 23.0, 100.0, 50.0);
+            let given = rect(17.0, 23.0, 100.0, 50.0);
             view.set_options(
                 ImageCropperOptions {
                     default_crop: Some(given),
@@ -1679,7 +1448,7 @@ mod parity_tests {
             let mut view = ImageCropper::new(
                 "Photo",
                 ImageCropperOptions {
-                    default_crop: Some(ImageCrop::new(10.0, 10.0, 50.0, 50.0)),
+                    default_crop: Some(rect(10.0, 10.0, 50.0, 50.0)),
                     ..Default::default()
                 },
                 cx,
@@ -1690,7 +1459,7 @@ mod parity_tests {
             assert_eq!(view.crop(), None);
             view.set_image(DynamicImage::new_rgb8(200, 100), cx)
                 .unwrap();
-            assert_eq!(view.crop(), Some(ImageCrop::new(20.0, 10.0, 160.0, 80.0)));
+            assert_eq!(view.crop(), Some(rect(20.0, 10.0, 160.0, 80.0)));
             view
         });
     }
@@ -1761,7 +1530,7 @@ mod parity_tests {
             let mut view = ImageCropper::new(
                 "Photo",
                 ImageCropperOptions {
-                    default_crop: Some(ImageCrop::new(10.0, 10.0, 100.0, 100.0)),
+                    default_crop: Some(rect(10.0, 10.0, 100.0, 100.0)),
                     ..Default::default()
                 },
                 cx,
@@ -1791,7 +1560,7 @@ mod parity_tests {
             let commits = commits.borrow();
             assert_eq!(commits.len(), index + 1);
             assert_eq!(commits[index].reason, Reason::StepKey);
-            assert_eq!(commits[index].crop, ImageCrop::new(x, y, 100.0, 100.0));
+            assert_eq!(commits[index].crop, rect(x, y, 100.0, 100.0));
         }
     }
 
@@ -1804,7 +1573,7 @@ mod parity_tests {
                     "Photo",
                     ImageCropperOptions {
                         mode,
-                        default_crop: Some(ImageCrop::new(100.0, 100.0, 100.0, 100.0)),
+                        default_crop: Some(rect(100.0, 100.0, 100.0, 100.0)),
                         ..Default::default()
                     },
                     cx,
@@ -1899,16 +1668,13 @@ mod parity_tests {
         });
         for (requested, expected) in [
             (
-                ImageCrop::new(700.0, -50.0, 400.0, 20.0),
-                ImageCrop::new(700.0, 0.0, 100.0, 100.0),
+                rect(700.0, -50.0, 400.0, 20.0),
+                rect(700.0, 0.0, 100.0, 100.0),
             ),
+            (rect(0.0, 0.0, 400.0, 200.0), rect(0.0, 0.0, 200.0, 200.0)),
             (
-                ImageCrop::new(0.0, 0.0, 400.0, 200.0),
-                ImageCrop::new(0.0, 0.0, 200.0, 200.0),
-            ),
-            (
-                ImageCrop::new(100.0, 100.0, 200.0, 200.0),
-                ImageCrop::new(100.0, 100.0, 200.0, 200.0),
+                rect(100.0, 100.0, 200.0, 200.0),
+                rect(100.0, 100.0, 200.0, 200.0),
             ),
         ] {
             assert!(cropper.update(cx, |view, cx| view.set_crop(requested, cx)));
@@ -1955,8 +1721,8 @@ mod parity_tests {
     #[test]
     fn rounded_crops_stay_inside_the_image() {
         for (aspect_ratio, requested) in [
-            (Some(2.0), ImageCrop::new(0.0, 600.0, 337.0, 200.0)),
-            (None, ImageCrop::new(1000.0, 0.0, 200.5, 100.0)),
+            (Some(2.0), rect(0.0, 600.0, 337.0, 200.0)),
+            (None, rect(1000.0, 0.0, 200.5, 100.0)),
         ] {
             let crop = geometry::limit(
                 requested,
@@ -1981,7 +1747,7 @@ mod parity_tests {
                 ..Default::default()
             },
         );
-        assert_eq!(frame, ImageCrop::new(50.0, 0.0, 300.0, 300.0));
+        assert_eq!(frame, rect(50.0, 0.0, 300.0, 300.0));
         let selection = geometry::initial(
             (400, 300),
             ImageCropperOptions {
@@ -1995,25 +1761,15 @@ mod parity_tests {
     #[gpui::test]
     fn focused_handle_arrows_move_only_its_edges_and_respect_ratio(cx: &mut TestAppContext) {
         for (aspect_ratio, handle, key, expected) in [
-            (
-                None,
-                6,
-                "shift-right",
-                ImageCrop::new(100.0, 100.0, 110.0, 100.0),
-            ),
-            (
-                Some(1.0),
-                5,
-                "shift-left",
-                ImageCrop::new(90.0, 90.0, 110.0, 110.0),
-            ),
+            (None, 6, "shift-right", rect(100.0, 100.0, 110.0, 100.0)),
+            (Some(1.0), 5, "shift-left", rect(90.0, 90.0, 110.0, 110.0)),
         ] {
             let (cropper, cx) = cx.add_window_view(|_, cx| {
                 loaded_cropper(
                     (400, 300),
                     ImageCropperOptions {
                         aspect_ratio,
-                        default_crop: Some(ImageCrop::new(100.0, 100.0, 100.0, 100.0)),
+                        default_crop: Some(rect(100.0, 100.0, 100.0, 100.0)),
                         ..Default::default()
                     },
                     cx,
@@ -2044,12 +1800,9 @@ mod parity_tests {
         cropper.update(cx, |view, cx| {
             assert_eq!(view.zoom(), 1.25);
             assert!(view.set_zoom(2.0, cx));
-            assert_eq!(view.crop(), Some(ImageCrop::new(125.0, 75.0, 150.0, 150.0)));
+            assert_eq!(view.crop(), Some(rect(125.0, 75.0, 150.0, 150.0)));
             assert!(view.set_zoom(8.0, cx));
-            assert_eq!(
-                view.crop(),
-                Some(ImageCrop::new(150.0, 100.0, 100.0, 100.0))
-            );
+            assert_eq!(view.crop(), Some(rect(150.0, 100.0, 100.0, 100.0)));
         });
         cx.update(|window, cx| cropper.read(cx).focus_handle(cx).focus(window, cx));
         cx.simulate_keystrokes("-");
@@ -2092,7 +1845,7 @@ mod parity_tests {
             loaded_cropper(
                 (400, 300),
                 ImageCropperOptions {
-                    default_crop: Some(ImageCrop::new(10.0, 20.0, 100.0, 50.0)),
+                    default_crop: Some(rect(10.0, 20.0, 100.0, 50.0)),
                     ..Default::default()
                 },
                 cx,
@@ -2117,7 +1870,7 @@ mod parity_tests {
             loaded_cropper(
                 (400, 300),
                 ImageCropperOptions {
-                    crop: Some(ImageCrop::new(0.0, 0.0, 100.0, 100.0)),
+                    crop: Some(rect(0.0, 0.0, 100.0, 100.0)),
                     ..Default::default()
                 },
                 cx,
@@ -2141,7 +1894,7 @@ mod parity_tests {
                 changes.borrow_mut().push(*event)
             })
         });
-        let expected = ImageCrop::new(80.0, 30.0, 240.0, 240.0);
+        let expected = rect(80.0, 30.0, 240.0, 240.0);
         cropper.update(cx, |view, cx| {
             view.set_options(
                 ImageCropperOptions {
@@ -2197,7 +1950,7 @@ mod parity_tests {
                     "Photo",
                     ImageCropperOptions {
                         mode,
-                        default_crop: Some(ImageCrop::new(100.0, 100.0, 100.0, 100.0)),
+                        default_crop: Some(rect(100.0, 100.0, 100.0, 100.0)),
                         ..Default::default()
                     },
                     cx,

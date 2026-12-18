@@ -1,0 +1,677 @@
+//! Cut a region out of an image into a new file, like the crop an Image
+//! Cropper hands back.
+
+use std::{
+    io::{self, Cursor},
+    path::Path,
+};
+
+use ::image::{
+    DynamicImage, ImageError, ImageFormat, RgbaImage, codecs::jpeg::JpegEncoder,
+    imageops::FilterType,
+};
+
+/// A quarter turn clockwise, in degrees.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ImageRotation {
+    /// `0`.
+    #[default]
+    Deg0,
+    /// `90`.
+    Deg90,
+    /// `180`.
+    Deg180,
+    /// `270`.
+    Deg270,
+}
+
+/// A region of an image, in the image's own pixels, as it shows after its
+/// rotation and flips.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ImageCrop {
+    /// Pixels from the left edge of the turned image.
+    pub x: f64,
+    /// Pixels from the top edge of the turned image.
+    pub y: f64,
+    /// The region's width, in the image's own pixels.
+    pub width: f64,
+    /// The region's height, in the image's own pixels.
+    pub height: f64,
+    /// Turns the image clockwise before the region is taken. Defaults to `Deg0`.
+    pub rotation: ImageRotation,
+    /// Mirrors the turned image left to right. Defaults to `false`.
+    pub flip_x: bool,
+    /// Mirrors the turned image top to bottom. Defaults to `false`.
+    pub flip_y: bool,
+}
+
+/// The shape `crop_image` keeps.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CropImageShape {
+    /// `"rectangle"`: every pixel of the crop.
+    #[default]
+    Rectangle,
+    /// `"circle"`: the ellipse inside the crop.
+    Circle,
+}
+
+/// Options for `crop_image`.
+#[derive(Clone, Debug, Default)]
+pub struct CropImageOptions {
+    /// The file's type. A type that can't be written writes PNG, which the
+    /// returned file's `type` says. Defaults to `"image/png"`.
+    pub r#type: Option<String>,
+    /// From 0 to 1, for JPEG and WebP. Left out, JPEG uses 0.92 and WebP is
+    /// lossless. The WebAssembly target writes only lossless WebP.
+    pub quality: Option<f64>,
+    /// The output's width in pixels. Left out, it follows `height` at the
+    /// crop's ratio, or the crop's own width.
+    pub width: Option<f64>,
+    /// The output's height in pixels. Left out, it follows `width` at the
+    /// crop's ratio, or the crop's own height.
+    pub height: Option<f64>,
+    /// `Circle` keeps the ellipse inside the crop and leaves the corners
+    /// transparent, which PNG and WebP keep and JPEG fills with black.
+    /// Defaults to `Rectangle`.
+    pub shape: CropImageShape,
+    /// The file's name. Left out, it's the source file's name with the new
+    /// extension, or `"image"` and the extension.
+    pub name: Option<String>,
+}
+
+/// What `crop_image` reads: an image file or decoded pixels.
+pub enum ImageSource<'a> {
+    /// Decoded pixels, like anything a canvas draws.
+    Decoded(&'a DynamicImage),
+    /// An encoded image with its file name, like a `Blob` or a `File`.
+    Bytes(&'a [u8], Option<&'a str>),
+    /// An image file on disk, in place of a URL.
+    Path(&'a Path),
+}
+
+/// The file `crop_image` returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CroppedImage {
+    /// The encoded file.
+    pub bytes: Vec<u8>,
+    /// The type the bytes were written in.
+    pub r#type: &'static str,
+    /// The file's name.
+    pub name: String,
+}
+
+impl ImageSource<'_> {
+    pub(crate) fn load(&self) -> Result<DynamicImage, ImageError> {
+        match self {
+            Self::Decoded(image) => Ok((*image).clone()),
+            Self::Bytes(bytes, _) => ::image::load_from_memory(bytes),
+            Self::Path(path) => ::image::ImageReader::open(path)?
+                .with_guessed_format()?
+                .decode(),
+        }
+    }
+
+    /// The source file's name without its extension, when it has a name.
+    pub(crate) fn stem(&self) -> Option<&str> {
+        let name = match self {
+            Self::Bytes(_, Some(name)) => *name,
+            Self::Path(path) => path.file_name()?.to_str()?,
+            _ => return None,
+        };
+        if name.is_empty() {
+            return None;
+        }
+        Some(name.rfind('.').map_or(name, |dot| &name[..dot]))
+    }
+}
+
+pub(crate) fn transform(image: &DynamicImage, crop: ImageCrop) -> RgbaImage {
+    let mut pixels = match crop.rotation {
+        ImageRotation::Deg0 => image.to_rgba8(),
+        ImageRotation::Deg90 => image.rotate90().into_rgba8(),
+        ImageRotation::Deg180 => image.rotate180().into_rgba8(),
+        ImageRotation::Deg270 => image.rotate270().into_rgba8(),
+    };
+    if crop.flip_x {
+        ::image::imageops::flip_horizontal_in_place(&mut pixels);
+    }
+    if crop.flip_y {
+        ::image::imageops::flip_vertical_in_place(&mut pixels);
+    }
+    pixels
+}
+
+pub(crate) fn invalid(message: &'static str) -> ImageError {
+    io::Error::new(io::ErrorKind::InvalidInput, message).into()
+}
+
+fn dimension(value: f64) -> Result<u32, ImageError> {
+    if !value.is_finite() || value > f64::from(u32::MAX) {
+        return Err(invalid("Crop dimensions are too large"));
+    }
+    Ok(value.round().max(1.0) as u32)
+}
+
+fn buffer(width: u32, height: u32) -> Result<RgbaImage, ImageError> {
+    let bytes = usize::try_from(u64::from(width) * u64::from(height))
+        .ok()
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| invalid("Crop dimensions are too large"))?;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(bytes)
+        .map_err(|_| invalid("Crop dimensions are too large"))?;
+    pixels.resize(bytes, 0);
+    RgbaImage::from_raw(width, height, pixels).ok_or_else(|| invalid("Invalid crop dimensions"))
+}
+
+fn output_size(crop: ImageCrop, options: &CropImageOptions) -> Result<(u32, u32), ImageError> {
+    let ratio = crop.width / crop.height;
+    let width = options
+        .width
+        .unwrap_or_else(|| options.height.map_or(crop.width, |height| height * ratio));
+    let height = options.height.unwrap_or(width / ratio);
+    Ok((dimension(width)?, dimension(height)?))
+}
+
+fn draw_crop(
+    image: &RgbaImage,
+    crop: ImageCrop,
+    (width, height): (u32, u32),
+) -> Result<RgbaImage, ImageError> {
+    let (cw, ch) = (dimension(crop.width)?, dimension(crop.height)?);
+    // Browsers cap canvas sizes too; this keeps the crop and resize buffers bounded.
+    let pixels = |w: u32, h: u32| u128::from(w) * u128::from(h);
+    let workspace = if (width, height) == (cw, ch) {
+        0
+    } else {
+        16 * pixels(cw, height) + 4 * pixels(width, height)
+    };
+    if 4 * pixels(cw, ch) + workspace > 512 * 1024 * 1024 {
+        return Err(invalid("Crop and resize buffers exceed 512 MiB"));
+    }
+    let mut region = buffer(cw, ch)?;
+    let step_x = crop.width / f64::from(cw);
+    let step_y = crop.height / f64::from(ch);
+    let aligned = step_x == 1.0 && step_y == 1.0 && crop.x.fract() == 0.0 && crop.y.fract() == 0.0;
+    let image_width = f64::from(image.width());
+    let image_height = f64::from(image.height());
+    for (column, row, output) in region.enumerate_pixels_mut() {
+        let source_x = crop.x + (f64::from(column) + 0.5) * step_x;
+        let source_y = crop.y + (f64::from(row) + 0.5) * step_y;
+        if (0.0..image_width).contains(&source_x) && (0.0..image_height).contains(&source_y) {
+            if aligned {
+                *output = *image.get_pixel(source_x as u32, source_y as u32);
+            } else {
+                let x = (source_x - 0.5).clamp(0.0, image_width - 1.0) as f32;
+                let y = (source_y - 0.5).clamp(0.0, image_height - 1.0) as f32;
+                if let Some(pixel) = ::image::imageops::interpolate_bilinear(image, x, y) {
+                    *output = pixel;
+                }
+            }
+        }
+    }
+    Ok(if region.dimensions() == (width, height) {
+        region
+    } else {
+        ::image::imageops::resize(&region, width, height, FilterType::Lanczos3)
+    })
+}
+
+fn clip_ellipse(output: &mut RgbaImage) {
+    let rx = f64::from(output.width()) / 2.0;
+    let ry = f64::from(output.height()) / 2.0;
+    for (x, y, pixel) in output.enumerate_pixels_mut() {
+        let x = (f64::from(x) + 0.5 - rx) / rx;
+        let y = (f64::from(y) + 0.5 - ry) / ry;
+        let radius = x.hypot(y);
+        let gradient = (x / rx).hypot(y / ry);
+        let coverage = if gradient == 0.0 {
+            1.0
+        } else {
+            ((1.0 - radius) * radius / gradient + 0.5).clamp(0.0, 1.0)
+        };
+        pixel[3] = (f64::from(pixel[3]) * coverage).round() as u8;
+    }
+}
+
+fn encode(
+    output: RgbaImage,
+    r#type: &str,
+    quality: Option<f64>,
+) -> Result<(Vec<u8>, &'static str), ImageError> {
+    // Like a canvas, a quality outside 0 to 1 means the default.
+    let quality = quality.filter(|quality| (0.0..=1.0).contains(quality));
+    let mut bytes = Vec::new();
+    let (width, height) = output.dimensions();
+    let written = match r#type {
+        "image/jpeg" => {
+            let rgb = ::image::ImageBuffer::from_fn(width, height, |x, y| {
+                let [r, g, b, a] = output.get_pixel(x, y).0.map(u16::from);
+                ::image::Rgb([
+                    (r * a / 255) as u8,
+                    (g * a / 255) as u8,
+                    (b * a / 255) as u8,
+                ])
+            });
+            let quality = (quality.unwrap_or(0.92) * 100.0).round() as u8;
+            JpegEncoder::new_with_quality(&mut bytes, quality).encode_image(&rgb)?;
+            "image/jpeg"
+        }
+        "image/webp" => {
+            match quality {
+                #[cfg(target_family = "wasm")]
+                Some(_) => {
+                    return Err(invalid("Lossy WebP encoding is unavailable on WebAssembly"));
+                }
+                #[cfg(not(target_family = "wasm"))]
+                Some(quality) => {
+                    let encoded = webp::Encoder::from_rgba(output.as_raw(), width, height)
+                        .encode_simple(false, (quality * 100.0) as f32)
+                        .map_err(|_| invalid("WebP encoding failed"))?;
+                    bytes.extend_from_slice(&encoded);
+                }
+                None => DynamicImage::ImageRgba8(output)
+                    .write_to(&mut Cursor::new(&mut bytes), ImageFormat::WebP)?,
+            }
+            "image/webp"
+        }
+        _ => {
+            DynamicImage::ImageRgba8(output)
+                .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)?;
+            "image/png"
+        }
+    };
+    Ok((bytes, written))
+}
+
+fn name_of(source: &ImageSource<'_>, r#type: &str, name: Option<String>) -> String {
+    if let Some(name) = name.filter(|name| !name.is_empty()) {
+        return name;
+    }
+    let extension = match r#type {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        _ => r#type.split('/').nth(1).unwrap_or("png"),
+    };
+    format!("{}.{extension}", source.stem().unwrap_or("image"))
+}
+
+/// Cuts a region out of an image and returns it as a new image file. The
+/// region is in the image's own pixels, after `rotation` and the flips, as
+/// an Image Cropper hands it back.
+///
+/// ```no_run
+/// # use gpui_ui_sdk::image::*;
+/// # let photo: &[u8] = &[];
+/// let avatar = crop_image(
+///     ImageSource::Bytes(photo, Some("photo.jpg")),
+///     ImageCrop { x: 120.0, y: 40.0, width: 600.0, height: 600.0, ..Default::default() },
+///     CropImageOptions {
+///         r#type: Some("image/webp".into()),
+///         width: Some(256.0),
+///         shape: CropImageShape::Circle,
+///         ..Default::default()
+///     },
+/// );
+/// ```
+pub fn crop_image(
+    source: ImageSource<'_>,
+    crop: ImageCrop,
+    options: CropImageOptions,
+) -> Result<CroppedImage, ImageError> {
+    if !(crop.width > 0.0 && crop.height > 0.0) {
+        return Err(invalid("A crop needs a width and a height above 0."));
+    }
+    let image = match &source {
+        ImageSource::Decoded(image) => transform(image, crop),
+        _ => transform(&source.load()?, crop),
+    };
+    let size = output_size(crop, &options)?;
+    let mut output = draw_crop(&image, crop, size)?;
+    if options.shape == CropImageShape::Circle {
+        clip_ellipse(&mut output);
+    }
+    let (bytes, r#type) = encode(
+        output,
+        options.r#type.as_deref().unwrap_or("image/png"),
+        options.quality,
+    )?;
+    Ok(CroppedImage {
+        bytes,
+        r#type,
+        name: name_of(&source, r#type, options.name),
+    })
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "image")))]
+mod tests {
+    use super::*;
+    use ::image::{Rgb, RgbImage, Rgba};
+
+    fn crop(x: f64, y: f64, width: f64, height: f64) -> ImageCrop {
+        ImageCrop {
+            x,
+            y,
+            width,
+            height,
+            ..ImageCrop::default()
+        }
+    }
+
+    fn decode(file: &CroppedImage) -> RgbaImage {
+        ::image::load_from_memory(&file.bytes).unwrap().into_rgba8()
+    }
+
+    // 100 by 50 like upstream's bitmap, with each pixel naming its own place.
+    fn photo() -> DynamicImage {
+        DynamicImage::ImageRgba8(RgbaImage::from_fn(100, 50, |x, y| {
+            Rgba([x as u8, y as u8, 0, 255])
+        }))
+    }
+
+    fn encoded(image: &DynamicImage) -> Vec<u8> {
+        let mut bytes = Cursor::new(Vec::new());
+        image.write_to(&mut bytes, ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn cuts_the_region_at_its_own_size_as_png_named_after_the_source() {
+        let bytes = encoded(&photo());
+        let file = crop_image(
+            ImageSource::Bytes(&bytes, Some("beach.jpeg")),
+            crop(10.0, 20.0, 50.0, 25.0),
+            CropImageOptions::default(),
+        )
+        .unwrap();
+        let pixels = decode(&file);
+        assert_eq!(pixels.dimensions(), (50, 25));
+        assert_eq!(pixels.get_pixel(0, 0).0, [10, 20, 0, 255]);
+        assert_eq!(pixels.get_pixel(49, 24).0, [59, 44, 0, 255]);
+        assert_eq!(
+            (file.name.as_str(), file.r#type),
+            ("beach.png", "image/png")
+        );
+    }
+
+    #[test]
+    fn scales_to_an_output_width_keeping_the_crops_ratio() {
+        let source = DynamicImage::ImageRgb8(RgbImage::from_fn(100, 50, |x, y| {
+            Rgb(match (x, y) {
+                (0..20, 0..20) => [255, 0, 0],
+                (20..40, 0..20) => [0, 255, 0],
+                _ => [0, 0, 255],
+            })
+        }));
+        let file = crop_image(
+            ImageSource::Decoded(&source),
+            crop(0.0, 0.0, 40.0, 20.0),
+            CropImageOptions {
+                width: Some(400.0),
+                r#type: Some("image/webp".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (file.name.as_str(), file.r#type),
+            ("image.webp", "image/webp")
+        );
+        assert_eq!(
+            ::image::guess_format(&file.bytes).unwrap(),
+            ImageFormat::WebP
+        );
+        let pixels = ::image::load_from_memory(&file.bytes).unwrap().into_rgb8();
+        assert_eq!(pixels.dimensions(), (400, 200));
+        let [r, g, b] = pixels.get_pixel(100, 100).0;
+        assert!(r > 240 && g < 15 && b < 15);
+        let [r, g, b] = pixels.get_pixel(300, 100).0;
+        assert!(r < 15 && g > 240 && b < 15);
+    }
+
+    #[test]
+    fn turns_the_image_before_taking_the_region_with_x_and_y_in_the_turned_image() {
+        let file = crop_image(
+            ImageSource::Decoded(&photo()),
+            ImageCrop {
+                rotation: ImageRotation::Deg90,
+                ..crop(0.0, 0.0, 50.0, 100.0)
+            },
+            CropImageOptions::default(),
+        )
+        .unwrap();
+        let pixels = decode(&file);
+        assert_eq!(pixels.dimensions(), (50, 100));
+        // The image's top-left corner lands at the top right, as a quarter turn clockwise puts it.
+        assert_eq!(pixels.get_pixel(49, 0).0, [0, 0, 0, 255]);
+        assert_eq!(pixels.get_pixel(0, 99).0, [99, 49, 0, 255]);
+    }
+
+    #[test]
+    fn mirrors_the_turned_image() {
+        let file = crop_image(
+            ImageSource::Decoded(&photo()),
+            ImageCrop {
+                flip_x: true,
+                ..crop(0.0, 0.0, 100.0, 50.0)
+            },
+            CropImageOptions::default(),
+        )
+        .unwrap();
+        let pixels = decode(&file);
+        assert_eq!(pixels.get_pixel(99, 0).0, [0, 0, 0, 255]);
+        assert_eq!(pixels.get_pixel(0, 49).0, [99, 49, 0, 255]);
+    }
+
+    #[test]
+    fn a_circle_clips_to_the_ellipse_inside_the_output() {
+        let source =
+            DynamicImage::ImageRgba8(RgbaImage::from_pixel(100, 50, Rgba([40, 80, 120, 255])));
+        let file = crop_image(
+            ImageSource::Decoded(&source),
+            crop(0.0, 0.0, 50.0, 50.0),
+            CropImageOptions {
+                width: Some(200.0),
+                shape: CropImageShape::Circle,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let pixels = decode(&file);
+        assert_eq!(pixels.dimensions(), (200, 200));
+        for (x, y) in [(0, 0), (199, 0), (0, 199), (199, 199), (20, 20)] {
+            assert_eq!(pixels.get_pixel(x, y)[3], 0);
+        }
+        for (x, y) in [(100, 100), (1, 100), (198, 100), (100, 1), (100, 198)] {
+            assert_eq!(pixels.get_pixel(x, y).0, [40, 80, 120, 255]);
+        }
+    }
+
+    #[test]
+    fn names_the_file_by_the_type_written() {
+        let bytes = encoded(&DynamicImage::new_rgb8(10, 10));
+        let file = crop_image(
+            ImageSource::Bytes(&bytes, None),
+            crop(0.0, 0.0, 10.0, 10.0),
+            CropImageOptions {
+                r#type: Some("image/avif".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (file.name.as_str(), file.r#type),
+            ("image.png", "image/png")
+        );
+        assert_eq!(
+            ::image::guess_format(&file.bytes).unwrap(),
+            ImageFormat::Png
+        );
+    }
+
+    #[test]
+    fn a_crop_with_no_area_throws() {
+        for (width, height) in [(0.0, 10.0), (10.0, -1.0), (f64::NAN, 10.0)] {
+            assert!(
+                crop_image(
+                    ImageSource::Decoded(&DynamicImage::new_rgb8(10, 10)),
+                    crop(0.0, 0.0, width, height),
+                    CropImageOptions::default(),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn rotates_then_flips() {
+        let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(3, 2, |x, y| {
+            Rgba([(x + y * 3) as u8, 30, 200, 255])
+        }));
+        let crop = ImageCrop {
+            rotation: ImageRotation::Deg90,
+            flip_x: true,
+            ..crop(0.0, 1.0, 2.0, 2.0)
+        };
+        let file = crop_image(ImageSource::Decoded(&source), crop, Default::default()).unwrap();
+        assert_eq!(file.name, "image.png");
+        let pixels = decode(&file);
+        assert_eq!(pixels.dimensions(), (2, 2));
+        assert_eq!(
+            pixels.pixels().map(|pixel| pixel[0]).collect::<Vec<_>>(),
+            [1, 4, 2, 5]
+        );
+    }
+
+    #[test]
+    fn clockwise_crop_uses_turned_coordinates() {
+        let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(3, 2, |x, y| {
+            Rgba([(x + y * 3) as u8, 0, 0, 255])
+        }));
+        let crop = ImageCrop {
+            rotation: ImageRotation::Deg90,
+            ..crop(0.0, 0.0, 2.0, 3.0)
+        };
+        let file = crop_image(ImageSource::Decoded(&source), crop, Default::default()).unwrap();
+        let pixels = decode(&file);
+        assert_eq!(pixels.dimensions(), (2, 3));
+        assert_eq!(
+            pixels.pixels().map(|pixel| pixel[0]).collect::<Vec<_>>(),
+            [3, 0, 4, 1, 5, 2]
+        );
+    }
+
+    #[test]
+    fn horizontal_flip_mirrors_pixels() {
+        let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(3, 2, |x, y| {
+            Rgba([(x + y * 3) as u8, 0, 0, 255])
+        }));
+        let crop = ImageCrop {
+            flip_x: true,
+            ..crop(0.0, 0.0, 3.0, 2.0)
+        };
+        let file = crop_image(ImageSource::Decoded(&source), crop, Default::default()).unwrap();
+        assert_eq!(
+            decode(&file)
+                .pixels()
+                .map(|pixel| pixel[0])
+                .collect::<Vec<_>>(),
+            [2, 1, 0, 5, 4, 3]
+        );
+    }
+
+    #[test]
+    fn samples_fractional_crop_coordinates() {
+        let source = DynamicImage::ImageRgba8(RgbaImage::from_fn(2, 1, |x, _| {
+            Rgba([(x * 255) as u8, 0, 0, 255])
+        }));
+        let file = crop_image(
+            ImageSource::Decoded(&source),
+            crop(0.5, 0.0, 1.0, 1.0),
+            CropImageOptions::default(),
+        )
+        .unwrap();
+        assert!((127..=128).contains(&decode(&file).get_pixel(0, 0)[0]));
+    }
+
+    #[test]
+    fn jpeg_fills_circle_corners_with_black() {
+        let source = DynamicImage::ImageRgba8(RgbaImage::from_pixel(16, 8, Rgba([255; 4])));
+        let options = CropImageOptions {
+            width: Some(32.0),
+            shape: CropImageShape::Circle,
+            ..CropImageOptions::default()
+        };
+        let png = crop_image(
+            ImageSource::Decoded(&source),
+            crop(0.0, 0.0, 16.0, 8.0),
+            options.clone(),
+        )
+        .unwrap();
+        let pixels = decode(&png);
+        assert_eq!(pixels.dimensions(), (32, 16));
+        assert_eq!(pixels.get_pixel(0, 0)[3], 0);
+        assert_eq!(pixels.get_pixel(16, 8)[3], 255);
+        let jpeg = crop_image(
+            ImageSource::Bytes(&png.bytes, Some("photo.png")),
+            crop(0.0, 0.0, 32.0, 16.0),
+            CropImageOptions {
+                r#type: Some("image/jpeg".into()),
+                ..options
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (jpeg.name.as_str(), jpeg.r#type),
+            ("photo.jpg", "image/jpeg")
+        );
+        let rgb = ::image::load_from_memory(&jpeg.bytes).unwrap().into_rgb8();
+        assert!(rgb.get_pixel(0, 0)[0] < 20);
+        assert!(rgb.get_pixel(16, 8)[0] > 235);
+    }
+
+    #[test]
+    fn webp_quality_changes_the_encoded_image() {
+        let source = DynamicImage::ImageRgb8(RgbImage::from_fn(96, 96, |x, y| {
+            Rgb([(x * 3) as u8, (y * 3) as u8, (x * y) as u8])
+        }));
+        let encode = |quality| {
+            crop_image(
+                ImageSource::Decoded(&source),
+                crop(0., 0., 96., 96.),
+                CropImageOptions {
+                    r#type: Some("image/webp".into()),
+                    quality: Some(quality),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .bytes
+        };
+        let (low, high) = (encode(0.1), encode(0.9));
+        assert!(low.len() < high.len());
+        for bytes in [low, high] {
+            assert_eq!(::image::load_from_memory(&bytes).unwrap().width(), 96);
+        }
+    }
+
+    #[test]
+    fn names_follow_the_source_file_name_up_to_its_last_dot() {
+        let bytes = encoded(&DynamicImage::new_rgb8(2, 2));
+        for (source, expected) in [
+            (Some("archive.tar.gz"), "archive.tar.png"),
+            (Some("photo"), "photo.png"),
+            (Some(""), "image.png"),
+        ] {
+            let file = crop_image(
+                ImageSource::Bytes(&bytes, source),
+                crop(0.0, 0.0, 2.0, 2.0),
+                CropImageOptions::default(),
+            )
+            .unwrap();
+            assert_eq!(file.name, expected);
+        }
+    }
+}

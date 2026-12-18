@@ -232,7 +232,7 @@ fn arrows_skip_disabled_items_and_wrap(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn arrows_stop_at_the_ends_without_wrap(cx: &mut TestAppContext) {
-    let mut page = mount(cx, |select| roles(select.wrap(false)));
+    let mut page = mount(cx, |select| roles(select.r#loop(false)));
     page.focus_trigger();
     page.press("end down");
     page.press("down");

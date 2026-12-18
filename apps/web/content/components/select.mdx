@@ -509,7 +509,7 @@ The select follows the [WAI-ARIA select-only combobox pattern](https://www.w3.or
 
 ### Keyboard
 
-Arrow keys move through the open list; Home and End reach its first and last items. Call `wrap(false)` to stop arrow keys at either end.
+Arrow keys move through the open list; Home and End reach its first and last items. Call `r#loop(false)` to stop arrow keys at either end.
 
 Call `virtual_focus(true)` to keep focus on the trigger while the list is open, as on a native select: arrow keys, Home, End and typing move the highlight, and Tab closes the list and moves on. A search field in the list still takes focus.
 

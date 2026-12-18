@@ -1,6 +1,23 @@
 use gpui::{Bounds, Pixels, point, px, size};
 
-use super::{ImageCrop, ImageCropperMode, ImageCropperOptions};
+use super::{ImageCrop, ImageCropperMode, ImageCropperOptions, ImageRotation, rect};
+
+pub(super) fn turn(rotation: ImageRotation, clockwise: bool) -> ImageRotation {
+    use ImageRotation::*;
+    match (rotation, clockwise) {
+        (Deg0, true) | (Deg180, false) => Deg90,
+        (Deg90, true) | (Deg270, false) => Deg180,
+        (Deg180, true) | (Deg0, false) => Deg270,
+        _ => Deg0,
+    }
+}
+
+pub(super) fn shown(rotation: ImageRotation, (width, height): (u32, u32)) -> (f64, f64) {
+    match rotation {
+        ImageRotation::Deg90 | ImageRotation::Deg270 => (height.into(), width.into()),
+        _ => (width.into(), height.into()),
+    }
+}
 
 /// The edge or corner that a resize operation moves.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,7 +127,7 @@ pub(super) fn initial(natural: (u32, u32), options: ImageCropperOptions) -> Imag
         ImageCropperMode::Frame => 1.0,
     };
     centered(
-        ImageCrop::new(0.0, 0.0, width * inset, height * inset),
+        rect(0.0, 0.0, width * inset, height * inset),
         (shown.0 / 2.0, shown.1 / 2.0),
         shown,
     )
@@ -121,7 +138,7 @@ pub(super) fn limit(
     natural: (u32, u32),
     options: ImageCropperOptions,
 ) -> ImageCrop {
-    let shown = crop.rotation.shown(natural);
+    let shown = shown(crop.rotation, natural);
     let aspect = options.aspect();
     let (min_width, min_height) = least(shown, options, aspect);
     let (width, height) = largest(shown, aspect);
@@ -149,7 +166,7 @@ pub(super) fn limit(
 }
 
 pub(super) fn zoom_of(crop: ImageCrop, natural: (u32, u32)) -> f64 {
-    let (width, height) = crop.rotation.shown(natural);
+    let (width, height) = shown(crop.rotation, natural);
     (width / crop.width).min(height / crop.height)
 }
 
@@ -160,7 +177,7 @@ pub(super) fn zoom(
     zoom: f64,
     at: Option<(f64, f64)>,
 ) -> ImageCrop {
-    let shown = crop.rotation.shown(natural);
+    let shown = shown(crop.rotation, natural);
     let ratio = options.aspect().unwrap_or(crop.width / crop.height);
     let (width, height) = largest(shown, Some(ratio));
     let (min_width, min_height) = least(shown, options, Some(ratio));
@@ -185,7 +202,7 @@ pub(super) fn fit(
     options: ImageCropperOptions,
     previous_zoom: f64,
 ) -> ImageCrop {
-    let shown = crop.rotation.shown(natural);
+    let shown = shown(crop.rotation, natural);
     let (x, y) = center(crop);
     let full = largest(shown, options.aspect());
     let least = least(shown, options, options.aspect());
@@ -202,7 +219,7 @@ pub(super) fn resize(
     (dx, dy): (f64, f64),
     keep_ratio: bool,
 ) -> ImageCrop {
-    let shown = crop.rotation.shown(natural);
+    let shown = shown(crop.rotation, natural);
     let Some(handle) = handle else {
         crop.x += dx;
         crop.y += dy;
@@ -291,7 +308,7 @@ pub(super) fn layout(
     options: ImageCropperOptions,
     viewport: Bounds<Pixels>,
 ) -> Layout {
-    let (width, height) = crop.rotation.shown(natural);
+    let (width, height) = shown(crop.rotation, natural);
     let available = (
         f64::from(viewport.size.width),
         f64::from(viewport.size.height),

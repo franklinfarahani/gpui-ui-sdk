@@ -1,13 +1,14 @@
 use gpui::{AppContext, TestAppContext};
 use gpui_ui_sdk::{
     checks::{CheckState, Checkbox, CheckedChangeReason, ToggleOptions},
-    colors::{color_distance, contrast_ratio, parse_color},
+    color::{color_distance, contrast_ratio, parse_color},
     controls::Number,
-    dates::utility::{
-        add_days, add_months, add_years, end_of_week, parse_iso_date, start_of_week, weekday,
+    date::{
+        DateTimeFormatOptions, ParseDateOptions, add_days, add_months, add_years, end_of_week,
+        format_date, format_date_range, month_names, parse_date, start_of_week, weekday,
+        weekday_names,
     },
     motion::gesture,
-    time::Weekday,
 };
 use serde_json::{Value, json};
 
@@ -79,72 +80,67 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
                 case[5] == sector.map_or(-1, |i| i as i64)
             }
             "today" => {
-                use gpui_ui_sdk::{dates::utility::date_in_zone, time::OffsetDateTime};
-                let instant =
-                    OffsetDateTime::from_unix_timestamp(case[2].as_i64().unwrap()).unwrap();
-                date_in_zone(instant, string(1)).unwrap().to_string() == string(3)
+                // `today_date` reads the clock, so `crate::date`'s unit tests replay these cases.
+                true
             }
             "names" => {
-                use gpui_ui_sdk::dates::utility::{
-                    DateNameWidth as M, WeekdayNameWidth as W, month_names, weekday_names,
-                };
-                json!([M::Long, M::Short, M::Narrow].map(|w| month_names(string(1), w))) == case[2]
+                let locale = Some(string(1));
+                json!(["long", "short", "narrow"].map(|w| month_names(locale, w))) == case[2]
                     && json!(
-                        [W::Long, W::Short, W::Narrow, W::TwoLetter].map(|w| weekday_names(
-                            string(1),
-                            w,
-                            Weekday::Monday
-                        ))
+                        ["long", "short", "narrow", "two-letter"]
+                            .map(|w| weekday_names(locale, w, 1))
                     ) == case[3]
             }
             "label" => {
-                use gpui_ui_sdk::dates::utility::{
-                    DateLabelStyle::*, format_date_label, format_date_range_label,
+                let field = |name: &str| -> Option<&'static str> {
+                    match case[2].get(name)?.as_str()? {
+                        "long" => Some("long"),
+                        "short" => Some("short"),
+                        _ => Some("numeric"),
+                    }
                 };
-                let style = if case[2].get("weekday").is_some() {
-                    Full
-                } else if case[2].get("day").is_none() {
-                    MonthYear
-                } else if case[2]["month"] == "short" {
-                    Medium
-                } else {
-                    Long
+                let options = DateTimeFormatOptions {
+                    weekday: field("weekday"),
+                    year: field("year"),
+                    month: field("month"),
+                    day: field("day"),
+                    ..Default::default()
                 };
-                let start = parse_iso_date(string(3)).unwrap();
-                let label = format_date_label(start, string(1), style);
+                let (locale, start) = (Some(string(1)), string(3));
+                let label = format_date(start, locale, Some(options.clone()));
                 let ranges: Vec<_> = case[5]
                     .as_array()
                     .unwrap()
                     .iter()
                     .map(|pair| {
-                        let end = parse_iso_date(pair[0].as_str().unwrap()).unwrap();
+                        let end = pair[0].as_str().unwrap();
                         json!([
                             pair[0],
-                            format_date_range_label(start, end, string(1), style)
+                            format_date_range(start, end, locale, Some(options.clone()))
                         ])
                     })
                     .collect();
                 if label != string(4) || ranges != *case[5].as_array().unwrap() {
-                    eprintln!("actual {} {style:?} {label} {}", string(1), json!(ranges));
+                    eprintln!("actual {} {label} {}", string(1), json!(ranges));
                     false
                 } else {
                     true
                 }
             }
             "date" => {
-                let date = parse_iso_date(string(1)).unwrap();
-                let delta = i32::try_from(case[2].as_i64().unwrap()).unwrap();
+                let date = string(1);
+                let delta = case[2].as_i64().unwrap();
                 let values = [
                     add_days(date, delta),
                     add_months(date, delta),
                     add_years(date, delta),
-                    start_of_week(date, Weekday::Sunday),
-                    end_of_week(date, Weekday::Sunday),
+                    start_of_week(date, 0),
+                    end_of_week(date, 0),
                 ];
                 values
                     .iter()
                     .enumerate()
-                    .all(|(i, value)| value.is_some_and(|d| d.to_string() == string(3 + i)))
+                    .all(|(i, value)| value == string(3 + i))
                     && json!(weekday(date)) == case[8]
             }
             "scale" => {
@@ -218,13 +214,10 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
                 .all(|(i, &value)| value == number(i + 5))
             }
             "parse" => {
-                use gpui_ui_sdk::dates::{DateFormat, utility::parse_date_with_reference};
-                let date = parse_date_with_reference(
-                    string(2),
-                    DateFormat::for_locale(string(1)),
-                    Some(2026),
-                );
-                json!(date.map(|date| date.to_string())) == case[3]
+                let options = ParseDateOptions {
+                    reference_date: Some("2026-01-01".into()),
+                };
+                json!(parse_date(string(2), Some(string(1)), options)) == case[3]
             }
             "match" => {
                 use gpui_ui_sdk::search::{MatchMode, fuzzy_score, match_ranges};

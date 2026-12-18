@@ -2,8 +2,8 @@
   "renames": [
     {
       "match": { "member": "loop" },
-      "to": "wrap",
-      "reason": "`loop` is a Rust keyword. design.md forced adaptations: loop becomes wrap"
+      "to": "r#loop",
+      "reason": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
     },
     {
       "match": { "member": "type" },
@@ -86,6 +86,46 @@
     {
       "path": "select::PopupPosition",
       "reason": "design.md forced adaptations: CSS variables become state passed to `with_state`, including `geometry`"
+    },
+    {
+      "path": "date::DateTimeFormat",
+      "reason": "design.md forced adaptations: no Intl in Rust, so date formatting runs on ICU data captured by tools/date-intl.ts through these stand-ins for Intl.DateTimeFormat"
+    },
+    {
+      "path": "date::DateTimeFormatOptions",
+      "reason": "design.md forced adaptations: no Intl in Rust, so date formatting runs on ICU data captured by tools/date-intl.ts through these stand-ins for Intl.DateTimeFormat"
+    },
+    {
+      "path": "date::ResolvedDateTimeFormatOptions",
+      "reason": "design.md forced adaptations: no Intl in Rust, so date formatting runs on ICU data captured by tools/date-intl.ts through these stand-ins for Intl.DateTimeFormat"
+    },
+    {
+      "path": "date::DateTimeFormatPart",
+      "reason": "design.md forced adaptations: no Intl in Rust, so date formatting runs on ICU data captured by tools/date-intl.ts through these stand-ins for Intl.DateTimeFormat"
+    },
+    {
+      "path": "date::MonthGridOptions",
+      "reason": "design.md forced adaptations: an inline upstream parameter type needs a name in Rust"
+    },
+    {
+      "path": "date::ParseDateOptions",
+      "reason": "design.md forced adaptations: an inline upstream parameter type needs a name in Rust"
+    },
+    {
+      "path": "date::ToISODate",
+      "reason": "design.md forced adaptations: toISODate's string, Date or parts union becomes a trait on those types"
+    },
+    {
+      "path": "image::CroppedImage",
+      "reason": "design.md forced adaptations: no File in Rust, so cropImage returns bytes, type and name"
+    },
+    {
+      "path": "image::ImageRotation",
+      "reason": "design.md forced adaptations: the numeric union 0 | 90 | 180 | 270 becomes enum variants"
+    },
+    {
+      "path": "image::ImageSource",
+      "reason": "design.md forced adaptations: no Blob, URL or canvas, so a source is bytes, a path or a decoded image"
     }
   ]
 }

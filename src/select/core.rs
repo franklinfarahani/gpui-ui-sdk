@@ -189,7 +189,7 @@ pub struct SelectOptions {
     pub(super) on_load_more: Option<OnLoadMore>,
     pub(super) placeholder: Option<SharedString>,
     pub(super) on_highlight: Option<OnHighlight>,
-    pub(super) wrap: bool,
+    pub(super) r#loop: bool,
     pub(super) virtual_focus: bool,
     pub(super) modal: SelectModal,
     pub(super) presentation: SelectPresentation,
@@ -227,7 +227,7 @@ impl Default for SelectOptions {
             on_load_more: None,
             placeholder: None,
             on_highlight: None,
-            wrap: true,
+            r#loop: true,
             virtual_focus: false,
             modal: SelectModal::default(),
             presentation: SelectPresentation::default(),
@@ -873,7 +873,7 @@ impl SelectApi {
     ) {
         let rows = self.rows();
         let from = self.state().highlighted;
-        if let Some(index) = step(&rows, from.as_deref(), to, self.options().wrap) {
+        if let Some(index) = step(&rows, from.as_deref(), to, self.options().r#loop) {
             self.highlight(&rows[index], Some(event), window, cx);
         }
     }

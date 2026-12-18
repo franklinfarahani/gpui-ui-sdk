@@ -1,10 +1,9 @@
-//! Native date and time controls and Gregorian date utilities.
+//! Native date input and date picker controls, built on `crate::date`.
 
 mod input;
-mod labels;
 mod picker;
 pub mod utility;
 
 pub use input::*;
 pub use picker::*;
-pub use utility::{DateFormat, DateLabelStyle, DateNameWidth, WeekdayNameWidth};
+pub use utility::DateFormat;

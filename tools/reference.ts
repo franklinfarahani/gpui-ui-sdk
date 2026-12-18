@@ -191,8 +191,8 @@ for (const [points,threshold] of [[[0,9.5,24,38.5,52],1.5],[[23.5,22],2],[[25,20
 }
 
 const display = await import(`${foundation}/date/format.ts`)
-const labelLocales = await Bun.file(new URL("../src/dates/labels.json",import.meta.url)).json()
-for (const locale of Object.keys(labelLocales)) {
+const labelLocales = "ar bg ca cs da de el es fa fi fr ga he hi hr hu id it lt mg nl no pl pt ro ru sk sv th tr ug uk vi en en-gb en-ca en-au ja zh zh-hant ko ml ky zu pt-pt es-mx ar-eg bn ur et is sl sr sw ms fil".split(" ")
+for (const locale of labelLocales) {
   const widths = ["long","short","narrow"]
   console.log(JSON.stringify(["names",locale,
     widths.map(width=>display.monthNames(locale,width)),

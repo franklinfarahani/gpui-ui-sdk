@@ -18,9 +18,9 @@ use crate::{
     forms::{FormControl, FormValue, Violation},
 };
 
-use super::{
-    Color, ColorFormat, ColorFormatOptions, ColorGamut, ColorSpace, Rgba, color_distance,
-    convert_color, format_color, is_in_gamut, parse_color, to_gamut,
+use crate::color::{
+    Color, ColorFormat, ColorFormatOptions, ColorGamut, ColorSpace, color_distance, convert_color,
+    format_color, is_in_gamut, parse_color, to_gamut,
 };
 
 /// Color space used by the picker's editing controls.
@@ -276,7 +276,11 @@ impl ColorPicker {
     /// Initializes a black HSV picker that serializes to hex.
     pub fn with_defaults(cx: &mut Context<Self>) -> Self {
         Self::new(
-            Color::new(ColorSpace::Srgb, [0.0; 3], 1.0),
+            Color {
+                space: ColorSpace::Srgb,
+                coords: [Some(0.0); 3],
+                alpha: 1.0,
+            },
             ColorPickerSpace::Hsv,
             cx,
         )
@@ -385,9 +389,11 @@ impl ColorPicker {
     }
 
     fn output(&self, color: Color) -> String {
-        let format = self.format.unwrap_or_else(|| match self.space {
+        let format = self.format.unwrap_or(match self.space {
             ColorPickerSpace::Hsv => ColorFormat::Hex,
-            space => ColorFormat::Space(space.into()),
+            ColorPickerSpace::Hsl => ColorFormat::Hsl,
+            ColorPickerSpace::Srgb => ColorFormat::Srgb,
+            ColorPickerSpace::Oklch => ColorFormat::Oklch,
         });
         format_color(color, Some(format), ColorFormatOptions::default())
     }
@@ -541,11 +547,11 @@ impl ColorPicker {
                 .ok()?
                 .response()
                 .ok()?;
-            Some(Color::new(
-                ColorSpace::Srgb,
-                [color.red(), color.green(), color.blue()],
-                1.,
-            ))
+            Some(Color {
+                space: ColorSpace::Srgb,
+                coords: [Some(color.red()), Some(color.green()), Some(color.blue())],
+                alpha: 1.,
+            })
         })
     }
 
@@ -1291,7 +1297,9 @@ fn describe_color(color: Color) -> String {
     if color.alpha == 0.0 {
         return "transparent".into();
     }
-    let [lightness, chroma, hue] = convert_color(color, ColorSpace::Oklch).values();
+    let [lightness, chroma, hue] = convert_color(color, ColorSpace::Oklch)
+        .coords
+        .map(|value| value.unwrap_or_default());
     let tone = match lightness {
         l if l < 0.45 => "dark ",
         l if l > 0.82 => "light ",
@@ -1335,7 +1343,16 @@ fn describe_color(color: Color) -> String {
 }
 
 fn paint_color(color: Color) -> Hsla {
-    rgba(u32::from_be_bytes(Rgba::from(color).to_bytes())).into()
+    rgba(u32::from_be_bytes(srgb_bytes(color))).into()
+}
+
+// The color as 8-bit sRGB and alpha, clipped to what a screen shows.
+pub(super) fn srgb_bytes(color: Color) -> [u8; 4] {
+    let [red, green, blue] = convert_color(color, ColorSpace::Srgb).coords;
+    [red, green, blue, Some(color.alpha)].map(|channel| {
+        let channel = channel.filter(|value| !value.is_nan()).unwrap_or_default();
+        (channel.clamp(0.0, 1.0) * 255.0).round() as u8
+    })
 }
 
 fn swatch_color_fill(color: Color) -> gpui::Div {

@@ -1,6 +1,8 @@
 use super::{
     UnavailableDate,
-    utility::{DateFormat, format_date, iso_date, parse_date_with_reference, parse_iso_date},
+    utility::{
+        DateFormat, civil_date, format_numeric_date, parse_date_with_reference, parse_iso_date,
+    },
 };
 use crate::{
     agent::{Control, State},
@@ -385,7 +387,7 @@ impl DatePicker {
                 .map(|draft| draft.text.clone())
                 .unwrap_or_else(|| {
                     self.date_at(index)
-                        .map(|date| format_date(date, self.options.format))
+                        .map(|date| format_numeric_date(date, self.options.format))
                         .unwrap_or_default()
                 }),
         )
@@ -581,7 +583,7 @@ impl DatePicker {
             calendar.set_shared_options(options, cx);
             calendar.set_locale(self.locale.as_deref(), cx);
             if let Some(month) = self.requested_month
-                && calendar.month() != super::utility::start_of_month(month)
+                && calendar.month() != month.replace_day(1).unwrap_or(month)
             {
                 calendar.set_month(month, cx);
             }
@@ -725,8 +727,8 @@ impl DatePicker {
 
     fn bounds(&self) -> DateBounds {
         DateBounds {
-            min: self.options.bounds.min.or_else(|| iso_date(1, 1, 1)),
-            max: self.options.bounds.max.or_else(|| iso_date(9999, 12, 31)),
+            min: self.options.bounds.min.or_else(|| civil_date(1, 1, 1)),
+            max: self.options.bounds.max.or_else(|| civil_date(9999, 12, 31)),
         }
     }
 
@@ -828,7 +830,10 @@ impl DatePicker {
     fn sync_calendar(&mut self, reveal: Option<Date>, cx: &mut Context<Self>) {
         if let Some(day) = reveal {
             self.requested_month = None;
-            self.month = super::utility::start_of_month(self.bounds().clamp(day));
+            self.month = {
+                let day = self.bounds().clamp(day);
+                day.replace_day(1).unwrap_or(day)
+            };
         }
         let selection = self.calendar_selection();
         if let Some(calendar) = &self.calendar {
@@ -1075,7 +1080,7 @@ impl DatePicker {
         } else {
             self.requested_month = Some(date);
         }
-        self.month = super::utility::start_of_month(date);
+        self.month = date.replace_day(1).unwrap_or(date);
         cx.notify();
     }
 
@@ -1452,11 +1457,11 @@ impl Render for DatePicker {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "dates")))]
 mod tests {
     use super::*;
-    use crate::dates::utility::iso_date;
+    use crate::dates::utility::civil_date;
     use gpui::{TestAppContext, VisualContext};
 
     fn day(n: u8) -> Date {
-        iso_date(2024, 2, n).unwrap()
+        civil_date(2024, 2, n).unwrap()
     }
 
     #[gpui::test]
@@ -1498,7 +1503,7 @@ mod tests {
 
     #[gpui::test]
     fn picker_locale_after_initial_render_preserves_the_date(cx: &mut TestAppContext) {
-        let date = iso_date(2026, 10, 16).unwrap();
+        let date = civil_date(2026, 10, 16).unwrap();
         let (picker, cx) = cx.add_window_view(|window, cx| {
             DatePicker::new(
                 "Date",
@@ -1672,7 +1677,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         cx.run_until_parked();
-        let expected = iso_date(2024, 12, 3).unwrap();
+        let expected = civil_date(2024, 12, 3).unwrap();
         picker.read_with(cx, |picker, _| {
             assert_eq!(picker.value(), Some(DatePickerValue::Single(expected)));
             assert_eq!(picker.text(0).as_deref(), Some("12/03/2024"));
@@ -1863,9 +1868,9 @@ mod tests {
     }
     #[gpui::test]
     fn controlled_picker_follows_owner_value(cx: &mut TestAppContext) {
-        let held = Some(DatePickerValue::Single(iso_date(2026, 11, 14).unwrap()));
-        let proposed = Some(DatePickerValue::Single(iso_date(2026, 12, 25).unwrap()));
-        let replacement = Some(DatePickerValue::Single(iso_date(2027, 3, 1).unwrap()));
+        let held = Some(DatePickerValue::Single(civil_date(2026, 11, 14).unwrap()));
+        let proposed = Some(DatePickerValue::Single(civil_date(2026, 12, 25).unwrap()));
+        let replacement = Some(DatePickerValue::Single(civil_date(2027, 3, 1).unwrap()));
         let (picker, cx) = cx.add_window_view(|window, cx| {
             DatePicker::new(
                 "Date",
@@ -2074,7 +2079,7 @@ mod tests {
 
     #[gpui::test]
     fn picker_empty_popup_uses_today_clamped_to_current_bounds(cx: &mut TestAppContext) {
-        let today = iso_date(2026, 10, 16).unwrap();
+        let today = civil_date(2026, 10, 16).unwrap();
         let (picker, cx) = cx.add_window_view(|window, cx| {
             DatePicker::new(
                 "Date",
@@ -2088,7 +2093,7 @@ mod tests {
         for (bounds, month) in [
             (
                 DateBounds {
-                    min: iso_date(2027, 3, 15),
+                    min: civil_date(2027, 3, 15),
                     max: None,
                 },
                 "2027-03",
@@ -2096,7 +2101,7 @@ mod tests {
             (
                 DateBounds {
                     min: None,
-                    max: iso_date(2026, 7, 20),
+                    max: civil_date(2026, 7, 20),
                 },
                 "2026-07",
             ),
@@ -2311,7 +2316,7 @@ mod tests {
         use crate::testing::mount;
         use gpui::Modifiers;
 
-        let christmas = iso_date(2026, 12, 25).unwrap();
+        let christmas = civil_date(2026, 12, 25).unwrap();
         for (value, bounds, unavailable, range_mode) in [
             (
                 DatePickerValue::Single(christmas),
@@ -2322,7 +2327,7 @@ mod tests {
             (
                 DatePickerValue::Single(christmas),
                 DateBounds {
-                    max: iso_date(2026, 11, 30),
+                    max: civil_date(2026, 11, 30),
                     min: None,
                 },
                 None,
