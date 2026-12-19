@@ -7,11 +7,26 @@
 //! let label = format_shortcut("mod+k", ShortcutPlatform::Apple);
 //! ```
 //!
+//! Forced adaptations:
+//!
+//! - `position(anchor, el, options, onAnchorHidden)` returns a cleanup →
+//!   [`position`] returns the element that draws `el` above everything, built
+//!   from its [`PopupGeometry`]; leaving it out of the tree is the cleanup.
+//!   GPUI rebuilds elements every frame, so options are values, not getters.
+//! - `data-side`, `data-align` and the CSS variables `position` writes →
+//!   [`PopupGeometry`] and [`ArrowPlacement`]: no CSS.
+//! - An element `Anchor` → a part's handle, [`Anchor::Element`]. A CSS selector
+//!   as `PositionProps::anchor` has no counterpart: GPUI has no selectors.
+//! - The element's computed `direction` → [`PositionOptions::rtl`]: GPUI has
+//!   no inherited direction.
+//!
 //! Native keyboard, locale, input and appearance services.
 
+mod position;
 mod preferences;
 mod shortcuts;
 
+pub use position::*;
 pub use preferences::*;
 pub use shortcuts::*;
 

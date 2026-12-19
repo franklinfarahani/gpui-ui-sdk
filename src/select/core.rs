@@ -6,14 +6,14 @@ use crate::{
     foundation::{
         forms::{Control, FormData, Missing, Validity},
         list::{ListData, Listing, Row, Step, Value, data_rows, step},
-        popup::{PopupGeometry, PopupLayout, PopupPosition},
+        popup::PopupLayout,
     },
     kernel::{
         Cause, Change, ChangeDetails, ChangeReason, ChangeSource, EventDetails, InputEvent,
         Instance, PartHandle, Press, Primitive, PrimitiveContext,
     },
     navigation::Typeahead,
-    position::compute_arrow,
+    platform::{PopupGeometry, PositionProps, compute_arrow},
     search::{MatchMode, match_ranges, match_segments},
     text::TextInput,
 };
@@ -332,7 +332,7 @@ pub(super) struct Closing {
 /// What the content part was last given, which opening and closing read.
 #[derive(Debug, Clone, Default)]
 pub struct SelectContentProps {
-    pub(super) at: PopupPosition,
+    pub(super) at: PositionProps,
     pub(super) align_item_with_trigger: bool,
     pub(super) initial_focus: SelectInitialFocus,
     pub(super) final_focus: SelectFinalFocus,
@@ -1405,14 +1405,22 @@ impl SelectApi {
 
     /// Where an arrow of a size sits along the list's edge.
     pub(super) fn arrow_offset(&self, arrow: Size<Pixels>) -> Pixels {
-        let trigger = self.context.parts().first("trigger");
-        let (Some(anchor), Some(popup)) = (
-            trigger.and_then(|trigger| trigger.bounds()),
-            self.layout.bounds.get(),
-        ) else {
+        let content = self.content.borrow();
+        let anchor = match &content.at.anchor {
+            Some(anchor) => anchor.rect(),
+            None => self
+                .context
+                .parts()
+                .first("trigger")
+                .and_then(|trigger| trigger.bounds()),
+        };
+        let (Some(anchor), Some(popup)) = (anchor, self.layout.bounds.get()) else {
             return px(0.);
         };
-        let padding = self.content.borrow().at.arrow_padding;
+        let padding = content
+            .at
+            .options(crate::platform::PositionOptions::default())
+            .arrow_padding;
         compute_arrow(anchor, popup, arrow, self.geometry().side, padding).offset
     }
 

@@ -25,8 +25,8 @@
 //!   counts, otherwise `label` or `SelectItemText`: an element's text can't be
 //!   read without downcasting it.
 //! - CSS variables and data attributes → state passed to `with_state`,
-//!   including `geometry` ([`PopupGeometry`]). `--transform-origin` is not ported
-//!   yet: no CSS.
+//!   including `geometry` ([`PopupGeometry`](crate::platform::PopupGeometry),
+//!   with the transform origin): no CSS.
 //! - A child function such as `SelectList`'s → `with_state(|list, state| ..)`: a
 //!   Rust child can't be either a node or a function.
 //! - `loop` → `r#loop`: a Rust keyword, kept as a raw identifier.
@@ -81,10 +81,7 @@ mod slots;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "select")))]
 mod tests;
 
-pub use crate::foundation::{
-    list::{ItemValue, ListData, ListEntry, ListItem, Value},
-    popup::{PopupGeometry, PopupPosition},
-};
+pub use crate::foundation::list::{ItemValue, ListData, ListEntry, ListItem, Value};
 pub use core::{
     AsyncOptionsStatus, ListAnnouncement, SelectApi, SelectContentProps, SelectDetails,
     SelectDismissAttempt, SelectFilter, SelectFinalFocus, SelectHighlight, SelectInitialFocus,
@@ -104,7 +101,7 @@ use crate::{
     foundation::popup::{PopupElement, Top},
     kernel::{ChangeReason, ChangeSource, Controller, Instance, PartContext, Scope, Slot},
     parts::{Mount, PartElement, PartSpec, Provide, use_instance},
-    position::{Align, Side},
+    platform::{Align, Anchor, PositionOptions, Side},
 };
 use core::{InitialHighlight, Interaction, how};
 use gpui::{
@@ -980,41 +977,49 @@ impl SelectContent {
     /// Which side of the trigger the list opens on.
     #[must_use]
     pub fn side(self, side: Side) -> Self {
-        self.map_props(|props| props.at.side = side)
+        self.map_props(|props| props.at.side = Some(side))
     }
 
     /// How the list lines up with the trigger along that side.
     #[must_use]
     pub fn align(self, align: Align) -> Self {
-        self.map_props(|props| props.at.align = align)
+        self.map_props(|props| props.at.align = Some(align))
     }
 
     /// Gap between the trigger and the list.
     #[doc(alias = "sideOffset")]
     #[must_use]
     pub fn side_offset(self, offset: impl Into<Pixels>) -> Self {
-        self.map_props(|props| props.at.side_offset = offset.into())
+        self.map_props(|props| props.at.side_offset = Some(offset.into()))
     }
 
     /// Shift along the trigger.
     #[doc(alias = "alignOffset")]
     #[must_use]
     pub fn align_offset(self, offset: impl Into<Pixels>) -> Self {
-        self.map_props(|props| props.at.align_offset = offset.into())
+        self.map_props(|props| props.at.align_offset = Some(offset.into()))
     }
 
     /// Clearance from the window's edges.
     #[doc(alias = "collisionPadding")]
     #[must_use]
     pub fn collision_padding(self, padding: impl Into<Pixels>) -> Self {
-        self.map_props(|props| props.at.collision_padding = padding.into())
+        self.map_props(|props| props.at.collision_padding = Some(padding.into()))
     }
 
     /// Clearance between the arrow and the list's corners.
     #[doc(alias = "arrowPadding")]
     #[must_use]
     pub fn arrow_padding(self, padding: impl Into<Pixels>) -> Self {
-        self.map_props(|props| props.at.arrow_padding = padding.into())
+        self.map_props(|props| props.at.arrow_padding = Some(padding.into()))
+    }
+
+    /// Positions the list against this instead of the trigger: a part, a
+    /// point or a rectangle. It's read on every frame, so it can move.
+    #[must_use]
+    pub fn anchor(self, anchor: impl Into<Anchor>) -> Self {
+        let anchor = anchor.into();
+        self.map_props(move |props| props.at.anchor = Some(anchor))
     }
 
     /// Puts the selected item over the trigger, like a native select on macOS.
@@ -1196,9 +1201,14 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
     let listing = select.clone();
     let sheet = select.sheet.get();
     PopupElement {
-        anchor: trigger,
+        anchor: part
+            .props
+            .at
+            .anchor
+            .clone()
+            .unwrap_or(Anchor::Element(trigger)),
         layout: select.layout.clone(),
-        at: part.props.at,
+        at: part.props.at.options(PositionOptions::default()),
         top: (!sheet).then(|| -> Top {
             let select = select.clone();
             Box::new(move |popup, window| select.aligned_top(popup, window))

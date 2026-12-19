@@ -2,11 +2,9 @@
 //! element that draws it above everything else.
 
 use crate::{
-    kernel::PartHandle,
     overlays::register_panel,
-    position::{
-        Align, PhysicalSide, Placement, Position, PositionOptions, Side, compute_placement,
-        snap_origin,
+    platform::{
+        Anchor, Placement, PopupGeometry, Position, PositionOptions, compute_placement, snap_origin,
     },
 };
 use gpui::{
@@ -18,72 +16,6 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
-
-/// Where a popup sits beside its anchor. Every popup's content takes these.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PopupPosition {
-    /// Which side of the anchor it opens on, when there is room.
-    pub side: Side,
-    /// How it lines up with the anchor along that side.
-    pub align: Align,
-    /// Gap between the anchor and the popup.
-    pub side_offset: Pixels,
-    /// Shift along the anchor.
-    pub align_offset: Pixels,
-    /// Clearance from the window's edges.
-    pub collision_padding: Pixels,
-    /// Clearance between an arrow and the popup's corners.
-    pub arrow_padding: Pixels,
-}
-
-impl Default for PopupPosition {
-    fn default() -> Self {
-        let options = PositionOptions::default();
-        Self {
-            side: options.side,
-            align: options.align,
-            side_offset: options.side_offset,
-            align_offset: options.align_offset,
-            collision_padding: options.collision_padding,
-            arrow_padding: options.arrow_padding,
-        }
-    }
-}
-
-impl PopupPosition {
-    fn options(self) -> PositionOptions {
-        PositionOptions {
-            side: self.side,
-            align: self.align,
-            side_offset: self.side_offset,
-            align_offset: self.align_offset,
-            collision_padding: self.collision_padding,
-            arrow_padding: self.arrow_padding,
-            ..PositionOptions::default()
-        }
-    }
-}
-
-/// What a popup's styles can size it by. Upstream has CSS variables for these.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PopupGeometry {
-    /// The anchor's size, such as `--anchor-width`.
-    pub anchor: Size<Pixels>,
-    /// The room on the popup's side, such as `--available-height`.
-    pub available: Size<Pixels>,
-    /// The side the popup is on.
-    pub side: PhysicalSide,
-}
-
-impl Default for PopupGeometry {
-    fn default() -> Self {
-        Self {
-            anchor: Size::default(),
-            available: Size::default(),
-            side: PhysicalSide::Bottom,
-        }
-    }
-}
 
 /// What one popup remembers between frames.
 #[derive(Debug, Default)]
@@ -105,22 +37,19 @@ impl PopupLayout {
 
     // The side can't be known before the popup's size, and its size depends on
     // the room its side has. The last size decides, or else the larger side.
-    fn measure(&self, anchor: Bounds<Pixels>, view: Bounds<Pixels>, at: PopupPosition) {
-        let placed = |height| {
-            let popup = size(self.measured.get().width, height);
-            compute_placement(anchor, popup, view, at.options())
-        };
+    fn measure(&self, anchor: Bounds<Pixels>, view: Bounds<Pixels>, at: &PositionOptions) {
         let known = self.measured.get().height;
-        let placement = if known > px(0.) {
-            placed(known)
-        } else {
-            placed(view.size.height)
-        };
-        self.geometry.set(PopupGeometry {
-            anchor: anchor.size,
-            available: placement.available,
-            side: placement.side,
-        });
+        let popup = size(
+            self.measured.get().width,
+            if known > px(0.) {
+                known
+            } else {
+                view.size.height
+            },
+        );
+        let placement = compute_placement(anchor, popup, view, at);
+        self.geometry
+            .set(PopupGeometry::of(anchor, popup, placement, at));
     }
 
     fn place(
@@ -128,19 +57,28 @@ impl PopupLayout {
         anchor: Bounds<Pixels>,
         popup: Size<Pixels>,
         view: Bounds<Pixels>,
-        at: PopupPosition,
+        at: &PositionOptions,
     ) -> Option<Placement> {
         self.measured.set(popup);
-        let update = self
-            .position
+        self.position
             .borrow_mut()
-            .update(Some(anchor), popup, view, at.options());
-        let placement = update.placement?;
+            .update(Some(anchor), popup, view, at)
+            .placement
+    }
+
+    // Styles were built for the room the guess had; the rest follows where the
+    // popup ended up.
+    fn placed(
+        &self,
+        anchor: Bounds<Pixels>,
+        popup: Size<Pixels>,
+        placement: Placement,
+        at: &PositionOptions,
+    ) {
         self.geometry.set(PopupGeometry {
-            side: placement.side,
-            ..self.geometry.get()
+            available: self.geometry.get().available,
+            ..PopupGeometry::of(anchor, popup, placement, at)
         });
-        Some(placement)
     }
 }
 
@@ -152,9 +90,9 @@ type Placed = Box<dyn FnOnce(&mut Window, &mut App) -> bool>;
 /// after the rest of the tree has its bounds, so the content is built then,
 /// against where the anchor is in this frame.
 pub(crate) struct PopupElement {
-    pub anchor: Rc<PartHandle>,
+    pub anchor: Anchor,
     pub layout: Rc<PopupLayout>,
-    pub at: PopupPosition,
+    pub at: PositionOptions,
     /// A window position for the popup instead of the one beside the anchor,
     /// from its size once it has laid out.
     pub top: Option<Top>,
@@ -210,23 +148,19 @@ impl Element for PopupElement {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let (Some(anchor), Some(build)) = (self.anchor.bounds(), self.build.take()) else {
+        let (Some(anchor), Some(build)) = (self.anchor.rect(), self.build.take()) else {
             return false;
         };
         let view = Bounds::new(Point::default(), window.viewport_size());
         if self.blocks {
             window.insert_hitbox(view, HitboxBehavior::BlockMouse);
         }
-        self.layout.measure(anchor, view, self.at);
+        self.layout.measure(anchor, view, &self.at);
         let built_on = self.layout.geometry.get().side;
         let mut child = build(window, cx);
         let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
         let popup = child.layout_as_root(space, window, cx);
-        let placement = self.layout.place(anchor, popup, view, self.at);
-        // Styles that read the side were built for the one it guessed.
-        self.layout
-            .settled
-            .set(self.layout.geometry.get().side == built_on);
+        let placement = self.layout.place(anchor, popup, view, &self.at);
         let mut origin = placement.map_or(anchor.origin, |placement| placement.origin);
         if let Some(top) = self.top.take().and_then(|top| top(popup, window)) {
             origin = point(origin.x, top);
@@ -235,6 +169,17 @@ impl Element for PopupElement {
             origin = view.origin;
         }
         let origin = snap_origin(origin, window);
+        if let Some(placement) = placement {
+            let placement = Placement {
+                origin,
+                ..placement
+            };
+            self.layout.placed(anchor, popup, placement, &self.at);
+        }
+        // Styles that read the side were built for the one it guessed.
+        self.layout
+            .settled
+            .set(self.layout.geometry.get().side == built_on);
         let bounds = Bounds::new(origin, popup);
         self.layout.bounds.set(Some(bounds));
         register_panel(anchor, bounds, None, window, cx);

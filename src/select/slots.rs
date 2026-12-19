@@ -6,11 +6,9 @@ use super::core::{
 };
 use crate::{
     field::Around,
-    foundation::{
-        list::{ListData, Row, Value, join_labels},
-        popup::PopupGeometry,
-    },
+    foundation::list::{ListData, Row, Value, join_labels},
     kernel::{Attrs, ChangeReason, Controller, Focusable, PartContext, Scope, Slot},
+    platform::PopupGeometry,
     text::TextInput,
 };
 use gpui::{App, AppContext, Pixels, SharedString, Toggled, Window, accesskit::Role};

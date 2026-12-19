@@ -1,52 +1,72 @@
 {
   "renames": [
     {
-      "match": { "member": "loop" },
+      "match": {
+        "member": "loop"
+      },
       "to": "r#loop",
       "reason": "`loop` is a Rust keyword, so the name keeps its spelling as a raw identifier"
     },
     {
-      "match": { "member": "type" },
+      "match": {
+        "member": "type"
+      },
       "to": "r#type",
       "reason": "`type` is a Rust keyword, so the name keeps its spelling as a raw identifier"
     },
     {
-      "match": { "member": "match" },
+      "match": {
+        "member": "match"
+      },
       "to": "r#match",
       "reason": "`match` is a Rust keyword, so the name keeps its spelling as a raw identifier"
     },
     {
-      "match": { "member": "move" },
+      "match": {
+        "member": "move"
+      },
       "to": "r#move",
       "reason": "`move` is a Rust keyword, so the name keeps its spelling as a raw identifier"
     },
     {
-      "match": { "member": "box" },
+      "match": {
+        "member": "box"
+      },
       "to": "r#box",
       "reason": "`box` is a reserved Rust keyword, so the name keeps its spelling as a raw identifier"
     },
     {
-      "match": { "member": "ref" },
+      "match": {
+        "member": "ref"
+      },
       "to": "r#ref",
       "reason": "`ref` is a Rust keyword, so the name keeps its spelling as a raw identifier"
     },
     {
-      "match": { "item": "ref" },
+      "match": {
+        "item": "ref"
+      },
       "to": "r#ref",
       "reason": "`ref` is a Rust keyword, so the name keeps its spelling as a raw identifier"
     }
   ],
   "waivers": [
     {
-      "match": { "member": "itemToValue" },
+      "match": {
+        "member": "itemToValue"
+      },
       "reason": "design.md forced adaptations: `ItemValue` on the value's type replaces it, since Rust can't read a field of an unknown type"
     },
     {
-      "match": { "member": "itemToLabel" },
+      "match": {
+        "member": "itemToLabel"
+      },
       "reason": "design.md forced adaptations: `ItemValue` on the value's type replaces it, since Rust can't read a field of an unknown type"
     },
     {
-      "match": { "member": "isItemEqualToValue" },
+      "match": {
+        "member": "isItemEqualToValue"
+      },
       "reason": "design.md forced adaptations: `ItemValue` on the value's type replaces it, since Rust can't compare an unknown type"
     }
   ],
@@ -78,14 +98,6 @@
     {
       "path": "select::IntoSelected",
       "reason": "design.md forced adaptations: lets one `value` setter take what the mode's selection type needs"
-    },
-    {
-      "path": "select::PopupGeometry",
-      "reason": "design.md forced adaptations: CSS variables become state passed to `with_state`, including `geometry`"
-    },
-    {
-      "path": "select::PopupPosition",
-      "reason": "design.md forced adaptations: CSS variables become state passed to `with_state`, including `geometry`"
     },
     {
       "path": "date::DateTimeFormat",
@@ -154,6 +166,54 @@
     {
       "path": "forms::FileRejectionReason::Other",
       "reason": "Upstream reasons are `FileRejectionReason | (string & {})`. A Rust enum can't also be any string, so the open half is a variant"
+    },
+    {
+      "path": "platform::PopupGeometry",
+      "reason": "design.md forced adaptations: CSS variables and data attributes become state passed to `with_state`, including `geometry`: the values `position` writes as `data-side`, `data-align` and CSS variables"
+    },
+    {
+      "path": "platform::ArrowPlacement",
+      "reason": "design.md forced adaptations: CSS variables and data attributes become state passed to `with_state`, including `geometry`: the arrow's `left` or `top` and `data-arrow-clamped`, which `position` writes on the arrow"
+    },
+    {
+      "path": "platform::PhysicalSide",
+      "reason": "Upstream `PhysicalSide` (`platform/sides.ts`), internal there; `PopupGeometry::side` carries it, as `data-side` does"
+    },
+    {
+      "path": "platform::OnAnchorHidden",
+      "reason": "design.md forced adaptations: `position`'s optional callback parameter needs a named Rust type"
+    },
+    {
+      "path": "platform::PositionOptions::rtl",
+      "reason": "design.md forced adaptations: GPUI has no inherited direction, so `position` can't read the element's computed `direction`"
+    },
+    {
+      "path": "platform::Anchor::Element",
+      "reason": "design.md forced adaptations: the union `HTMLElement | VirtualAnchor` becomes an enum; an element is a part's handle"
+    },
+    {
+      "path": "platform::Anchor::Virtual",
+      "reason": "design.md forced adaptations: the union `HTMLElement | VirtualAnchor` becomes an enum"
+    },
+    {
+      "path": "platform::VirtualAnchor::Rect",
+      "reason": "design.md forced adaptations: the union of `{ getBoundingClientRect }` and `{ x, y }` becomes an enum"
+    },
+    {
+      "path": "platform::VirtualAnchor::Point",
+      "reason": "design.md forced adaptations: the union of `{ getBoundingClientRect }` and `{ x, y }` becomes an enum"
+    },
+    {
+      "path": "select::SelectContentState::geometry",
+      "reason": "design.md forced adaptations: CSS variables and data attributes become state passed to `with_state`, including `geometry`"
+    },
+    {
+      "path": "select::SelectArrowState::geometry",
+      "reason": "design.md forced adaptations: CSS variables and data attributes become state passed to `with_state`, including `geometry`"
+    },
+    {
+      "path": "select::SelectArrowState::offset",
+      "reason": "design.md forced adaptations: CSS variables and data attributes become state passed to `with_state`, including `geometry`: the arrow's `left` or `top`"
     }
   ]
 }
