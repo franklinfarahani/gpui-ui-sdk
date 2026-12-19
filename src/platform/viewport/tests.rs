@@ -395,3 +395,34 @@ fn bind_avoid_keyboard_lifts_a_bar_at_the_bottom_by_what_the_keyboard_covers(
     cx.run_until_parked();
     assert_eq!(seen.get().origin.y, px(740. - 300.));
 }
+
+#[test]
+fn reports_whole_pixels_and_ignores_sub_pixel_jitter() {
+    let mut viewport = VisualViewport::default();
+    let state = viewport
+        .update(
+            VisualViewportSample {
+                visible: rect(0.4, 100.6, 399.6, 400.3),
+                ..phone()
+            },
+            ViewportEvent::Geometry,
+        )
+        .unwrap();
+    assert_eq!(
+        (
+            state.width,
+            state.height,
+            state.offset_top,
+            state.offset_left
+        ),
+        (px(400.), px(400.), px(101.), px(0.))
+    );
+    let jitter = viewport.update(
+        VisualViewportSample {
+            visible: rect(0.3, 100.7, 399.8, 400.1),
+            ..phone()
+        },
+        ViewportEvent::Geometry,
+    );
+    assert_eq!(jitter, None);
+}

@@ -2,21 +2,26 @@
 // These cover `bindLayer`'s own promises.
 use super::*;
 use gpui::{
-    Context, Modifiers, MouseButton, ParentElement, Render, Styled, TestAppContext, div, point, px,
-    size,
+    Context, FocusHandle, InteractiveElement, KeyDownEvent, Modifiers, MouseButton, ParentElement,
+    Render, Styled, TestAppContext, div, point, px, size,
 };
 
 type Heard = Rc<RefCell<Vec<(&'static str, LayerDismissReason)>>>;
 
+#[derive(Default)]
 struct Page {
     inner: bool,
     modal: bool,
     blur: bool,
+    top: bool,
+    toast: bool,
     heard: Heard,
+    // Presses that reached the page beneath the layers.
+    beneath: Rc<Cell<usize>>,
 }
 
 #[track_caller]
-fn layer(name: &'static str, heard: &Heard, at: f32, modal: bool, blur: bool) -> AnyElement {
+fn layer(name: &'static str, heard: &Heard, at: f32, options: &Page) -> AnyElement {
     let heard = heard.clone();
     bind_layer(
         div()
@@ -26,8 +31,9 @@ fn layer(name: &'static str, heard: &Heard, at: f32, modal: bool, blur: bool) ->
             .w(px(100.))
             .h(px(100.)),
         BindLayerOptions {
-            modal,
-            close_on_blur: blur,
+            modal: options.modal,
+            close_on_blur: options.blur,
+            top_layer: options.top,
             ..BindLayerOptions::new(move |reason, _, _| heard.borrow_mut().push((name, reason)))
         },
     )
@@ -35,27 +41,56 @@ fn layer(name: &'static str, heard: &Heard, at: f32, modal: bool, blur: bool) ->
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let beneath = self.beneath.clone();
         div()
             .size_full()
-            .child(layer("outer", &self.heard, 0., self.modal, self.blur))
+            .child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        beneath.set(beneath.get() + 1);
+                    }),
+            )
+            .child(layer("outer", &self.heard, 0., self))
             .children(
                 self.inner
-                    .then(|| layer("inner", &self.heard, 150., false, false)),
+                    .then(|| layer("inner", &self.heard, 150., &Page::default())),
             )
+            .children(self.toast.then(|| {
+                bind_persistent_layer(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .left(px(300.))
+                        .w(px(100.))
+                        .h(px(50.)),
+                )
+            }))
     }
 }
 
-fn page(cx: &mut TestAppContext, inner: bool) -> (Heard, &mut gpui::VisualTestContext) {
-    let heard = Heard::default();
-    let seen = heard.clone();
-    let (_, cx) = cx.add_window_view(move |_, _| Page {
-        inner,
-        modal: false,
-        blur: true,
-        heard: seen,
-    });
+fn page_with(
+    cx: &mut TestAppContext,
+    page: Page,
+) -> (Heard, Rc<Cell<usize>>, &mut gpui::VisualTestContext) {
+    let heard = page.heard.clone();
+    let beneath = page.beneath.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| page);
     cx.simulate_resize(size(px(400.), px(400.)));
     cx.run_until_parked();
+    (heard, beneath, cx)
+}
+
+fn page(cx: &mut TestAppContext, inner: bool) -> (Heard, &mut gpui::VisualTestContext) {
+    let (heard, _, cx) = page_with(
+        cx,
+        Page {
+            inner,
+            blur: true,
+            ..Page::default()
+        },
+    );
     (heard, cx)
 }
 
@@ -108,4 +143,98 @@ fn the_window_losing_focus_closes_a_layer_that_asks(cx: &mut TestAppContext) {
     cx.deactivate_window();
     cx.run_until_parked();
     assert_eq!(*heard.borrow(), [("outer", LayerDismissReason::WindowBlur)]);
+}
+
+#[gpui::test]
+fn escape_in_another_window_leaves_the_layer_and_reaches_that_window(cx: &mut TestAppContext) {
+    struct Other(FocusHandle, Rc<Cell<usize>>);
+    impl Render for Other {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let heard = self.1.clone();
+            div()
+                .size_full()
+                .track_focus(&self.0)
+                .on_key_down(move |event: &KeyDownEvent, _, _| {
+                    if event.keystroke.key == "escape" {
+                        heard.set(heard.get() + 1);
+                    }
+                })
+        }
+    }
+    let (heard, _) = page(cx, false);
+    let escapes = Rc::new(Cell::new(0));
+    let seen = escapes.clone();
+    let (_, other) = cx.add_window_view(move |window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Other(focus, seen)
+    });
+    other.run_until_parked();
+    other.simulate_keystrokes("escape");
+    assert!(heard.borrow().is_empty());
+    assert_eq!(escapes.get(), 1);
+}
+
+#[gpui::test]
+fn a_press_inside_a_persistent_layer_closes_nothing(cx: &mut TestAppContext) {
+    let (heard, _, cx) = page_with(
+        cx,
+        Page {
+            toast: true,
+            ..Page::default()
+        },
+    );
+    press(cx, 350., 20.);
+    assert!(heard.borrow().is_empty());
+    press(cx, 350., 350.);
+    assert_eq!(
+        *heard.borrow(),
+        [("outer", LayerDismissReason::OutsidePress)]
+    );
+}
+
+#[gpui::test]
+fn a_press_outside_a_layer_reaches_the_page(cx: &mut TestAppContext) {
+    let (heard, beneath, cx) = page_with(cx, Page::default());
+    press(cx, 350., 350.);
+    assert_eq!(
+        *heard.borrow(),
+        [("outer", LayerDismissReason::OutsidePress)]
+    );
+    assert_eq!(beneath.get(), 1);
+}
+
+#[gpui::test]
+fn a_press_outside_a_modal_layer_closes_it_without_reaching_the_page(cx: &mut TestAppContext) {
+    let (heard, beneath, cx) = page_with(
+        cx,
+        Page {
+            modal: true,
+            ..Page::default()
+        },
+    );
+    press(cx, 350., 350.);
+    assert_eq!(
+        *heard.borrow(),
+        [("outer", LayerDismissReason::OutsidePress)]
+    );
+    assert_eq!(beneath.get(), 0);
+}
+
+#[gpui::test]
+fn a_top_layer_closes_on_a_press_outside_and_not_inside(cx: &mut TestAppContext) {
+    let (heard, _, cx) = page_with(
+        cx,
+        Page {
+            top: true,
+            ..Page::default()
+        },
+    );
+    press(cx, 50., 50.);
+    assert!(heard.borrow().is_empty());
+    press(cx, 350., 350.);
+    assert_eq!(
+        *heard.borrow(),
+        [("outer", LayerDismissReason::OutsidePress)]
+    );
 }

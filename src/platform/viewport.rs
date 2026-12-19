@@ -199,10 +199,10 @@ impl VisualViewport {
         let next = ViewportState {
             keyboard,
             keyboard_inset,
-            width: visible.size.width,
-            height: visible.size.height,
-            offset_top: visible.origin.y,
-            offset_left: visible.origin.x,
+            width: rounded(visible.size.width),
+            height: rounded(visible.size.height),
+            offset_top: rounded(visible.origin.y),
+            offset_left: rounded(visible.origin.x),
             scale,
             safe_area,
         };

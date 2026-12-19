@@ -180,6 +180,10 @@ fn escape(entry: &Weak<Entry>) -> impl Fn(&gpui::KeystrokeEvent, &mut Window, &m
             return;
         }
         let Some(entry) = entry.upgrade() else { return };
+        // Interceptors hear every window: only this layer's own counts.
+        if window.window_handle().window_id() != entry.window {
+            return;
+        }
         let topmost = cx
             .default_global::<Stack>()
             .live(entry.window)
