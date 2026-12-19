@@ -291,6 +291,19 @@ pub struct TextField<const PASSWORD: bool> {
 
 impl<const PASSWORD: bool> std::fmt::Debug for TextField<PASSWORD> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if PASSWORD {
+            // Everything that holds or derives from the typed text stays out.
+            return f
+                .debug_struct("PasswordInput")
+                .field("focus", &self.focus)
+                .field("label", &self.label)
+                .field("placeholder", &self.placeholder)
+                .field("revealed", &self.revealed)
+                .field("disabled", &self.disabled)
+                .field("read_only", &self.read_only)
+                .field("required", &self.required)
+                .finish_non_exhaustive();
+        }
         f.debug_struct("TextField")
             .field("focus", &self.focus)
             .field("label", &self.label)
@@ -1800,6 +1813,18 @@ mod tests {
     use gpui::{Modifiers, TestAppContext};
 
     use super::*;
+
+    #[gpui::test]
+    fn password_debug_output_leaves_out_the_value(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            PasswordInput::new("Password", window, cx).with_default_value("hunter2")
+        });
+        view.update(cx, |input, _| {
+            let printed = format!("{input:?}");
+            assert!(printed.starts_with("PasswordInput"), "{printed}");
+            assert!(!printed.contains("hunter2"), "{printed}");
+        });
+    }
 
     #[gpui::test]
     fn input_agent_queries_placeholder_and_clears_by_label(cx: &mut TestAppContext) {

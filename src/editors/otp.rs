@@ -78,9 +78,8 @@ pub struct OtpInput {
 
 impl std::fmt::Debug for OtpInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The model and initial value hold the code, so they stay out.
         f.debug_struct("OtpInput")
-            .field("model", &self.model)
-            .field("initial", &self.initial)
             .field("label", &self.label)
             .field("focus", &self.focus)
             .field("focused", &self.focused)
