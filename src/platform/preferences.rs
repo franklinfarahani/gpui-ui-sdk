@@ -523,7 +523,9 @@ mod tests {
             assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Light);
             preference
         });
-        fs::remove_dir_all(&dir).unwrap();
+        // A folder where the file should be: the write can't replace it.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
         cx.update(|cx| {
             assert!(
                 preference
@@ -533,7 +535,7 @@ mod tests {
             assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Dark);
             assert_eq!(storage.get(cx).as_deref(), Some("light"));
         });
-        fs::create_dir(&dir).unwrap();
+        fs::remove_dir(&path).unwrap();
         cx.update(|cx| create_local_storage("another-key").set("true", cx));
         cx.update(|cx| assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Dark));
         fs::remove_dir_all(&dir).unwrap();

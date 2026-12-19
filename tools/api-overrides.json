@@ -339,7 +339,7 @@
     },
     {
       "path": "storage::set_storage_file",
-      "reason": "design.md forced adaptations: Rust has no per-origin localStorage or cookie jar, so the app names the file that stands in for them"
+      "reason": "design.md forced adaptations: Rust has no per-origin localStorage or cookie jar; a per-app file in the platform's data folder stands in for them, and this moves it"
     }
   ]
 }

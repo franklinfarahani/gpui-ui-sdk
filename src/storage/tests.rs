@@ -107,6 +107,10 @@ fn a_dropped_subscription_stops_hearing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_blocked_storage_reads_none_and_writes_nothing(cx: &mut TestAppContext) {
     cx.update(|cx| {
+        // Under a regular file, where no folder can be made.
+        let (path, _remove) = file(cx);
+        fs::write(&path, b"{}").unwrap();
+        set_storage_file(path.join("storage.json"), cx).unwrap();
         let storage = create_local_storage("color-scheme");
         assert!(!storage.available(cx));
         assert_eq!(storage.get(cx), None);
@@ -114,6 +118,27 @@ fn a_blocked_storage_reads_none_and_writes_nothing(cx: &mut TestAppContext) {
         let cookie = create_cookie_storage("color-scheme", CookieStorageOptions::default());
         assert!(!cookie.available(cx));
         assert!(!cookie.set("dark", cx));
+    });
+}
+
+#[test]
+fn the_default_file_is_per_app_in_the_data_folder() {
+    let path = default_storage_file().unwrap();
+    let app = std::env::current_exe().unwrap();
+    assert!(path.is_absolute());
+    assert!(path.ends_with(Path::new(app.file_stem().unwrap()).join("storage.json")));
+}
+
+#[gpui::test]
+fn a_write_makes_the_files_folders(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (path, _remove) = file(cx);
+        let nested = path.with_file_name("profile").join("storage.json");
+        set_storage_file(&nested, cx).unwrap();
+        let storage = create_local_storage("color-scheme");
+        assert!(storage.available(cx));
+        assert!(storage.set("dark", cx));
+        assert!(nested.is_file());
     });
 }
 

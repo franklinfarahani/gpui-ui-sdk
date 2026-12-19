@@ -5,8 +5,11 @@
 //! ```
 //! # use gpui_ui_sdk::storage::*;
 //! # gpui::TestAppContext::single().update(|cx| {
+//! # let folder = std::env::temp_dir().join(format!("ui-sdk-doc-{}", std::process::id()));
+//! # set_storage_file(folder.join("storage.json"), cx).unwrap();
 //! let saved = create_local_storage("color-scheme").set("dark", cx);
-//! # assert!(!saved);
+//! # assert!(saved);
+//! # std::fs::remove_dir_all(folder).unwrap();
 //! # });
 //! ```
 //!
@@ -20,10 +23,9 @@
 //! - A GPUI app is the browser here: it renders on the user's machine, and
 //!   nothing renders it on a server first. So `readsOnServer` and
 //!   [`CookieStorageOptions::cookie`] keep upstream's meaning but never apply.
-//! - `localStorage` and the cookie jar → one JSON file the app names with
-//!   [`set_storage_file`] (a forced addition). Until it does, both are
-//!   unavailable, as upstream's are when storage is blocked. Rust has no
-//!   per-origin store to stand in for them.
+//! - A browser origin's `localStorage` and cookie jar → one JSON file per app,
+//!   in the platform's data folder; [`set_storage_file`] (a forced addition)
+//!   moves it. Rust has no per-origin store to stand in for them.
 //! - `sessionStorage` → memory that lasts while the app runs: a GPUI app has
 //!   no tabs.
 //! - The `storage` event and `cookieStore` hear other tabs → not heard: GPUI
@@ -141,9 +143,10 @@ impl ValueStorage {
     pub fn available(&self, cx: &App) -> bool {
         match self.kind {
             StorageKind::Session => true,
-            StorageKind::Local | StorageKind::Cookie => cx
-                .try_global::<StorageFile>()
-                .is_some_and(StorageFile::writable),
+            StorageKind::Local | StorageKind::Cookie => match cx.try_global::<StorageFile>() {
+                Some(file) => writable(&file.path),
+                None => default_storage_file().is_some_and(|path| writable(&path)),
+            },
         }
     }
 
@@ -151,17 +154,28 @@ impl ValueStorage {
     /// is unavailable.
     #[must_use]
     pub fn get(&self, cx: &App) -> Option<SharedString> {
-        match self.kind {
-            StorageKind::Session => cx
+        if self.kind == StorageKind::Session {
+            return cx
                 .try_global::<SessionArea>()
-                .and_then(|area| area.0.get(&self.id).cloned()),
-            StorageKind::Local => cx
-                .try_global::<StorageFile>()
-                .and_then(|file| file.values.local.get(self.id.as_ref()))
+                .and_then(|area| area.0.get(&self.id).cloned());
+        }
+        // Before the first write or subscription, the default file is read as it is.
+        let unread;
+        let values = match cx.try_global::<StorageFile>() {
+            Some(file) => &file.values,
+            None => {
+                unread = read_values(&default_storage_file()?).ok()?;
+                &unread
+            }
+        };
+        match self.kind {
+            StorageKind::Local => values
+                .local
+                .get(self.id.as_ref())
                 .map(|value| value.as_str().into()),
-            StorageKind::Cookie => cx
-                .try_global::<StorageFile>()
-                .and_then(|file| file.values.cookie.get(self.id.as_ref()))
+            _ => values
+                .cookie
+                .get(self.id.as_ref())
                 .filter(|cookie| cookie.expires > now())
                 .map(|cookie| cookie.value.as_str().into()),
         }
@@ -185,6 +199,9 @@ impl ValueStorage {
         listener: impl FnMut(Option<SharedString>, &mut App) + 'static,
         cx: &mut App,
     ) -> Subscription {
+        if self.kind != StorageKind::Session {
+            open_storage_file(cx);
+        }
         let registry = cx.default_global::<Listeners>().0.clone();
         let key = (self.kind, self.id.clone());
         let entry: Rc<RefCell<Listener>> = Rc::new(RefCell::new(Box::new(listener)));
@@ -209,7 +226,7 @@ impl ValueStorage {
                 true
             }
             StorageKind::Local | StorageKind::Cookie => {
-                let Some(file) = cx.try_global::<StorageFile>() else {
+                let Some(file) = open_storage_file(cx) else {
                     return false;
                 };
                 let id = self.id.to_string();
@@ -270,7 +287,7 @@ impl ValueStorage {
 /// A value kept in local storage under `id`, which lasts until it's removed
 /// and reaches every window of the app. The server can't read it.
 ///
-/// It's unavailable until the app names a file with [`set_storage_file`].
+/// It's kept in the app's storage file: see [`set_storage_file`].
 ///
 /// # Panics
 ///
@@ -297,7 +314,7 @@ pub fn create_session_storage(id: impl Into<SharedString>) -> ValueStorage {
 /// request's `Cookie` header, so the value renders right from the first
 /// render.
 ///
-/// It's unavailable until the app names a file with [`set_storage_file`].
+/// It's kept in the app's storage file: see [`set_storage_file`].
 ///
 /// # Panics
 ///
@@ -313,8 +330,14 @@ pub fn create_cookie_storage(
 
 /// Keeps local storage and cookies in the JSON file at `path`, as a browser
 /// keeps them in its profile, and reads what the file holds. A file that
-/// doesn't exist yet starts empty. Storages that were already made use it
-/// from then on.
+/// doesn't exist yet starts empty, and its folders are made on the first
+/// write. Storages that were already made use it from then on.
+///
+/// Without it, the file is `storage.json` in a folder named after the
+/// executable, in the platform's data folder: `$XDG_DATA_HOME` or
+/// `~/.local/share` on Linux, `~/Library/Application Support` on macOS,
+/// `%APPDATA%` on Windows. Where there's none, as on the web, local storage
+/// and cookies are unavailable.
 ///
 /// # Errors
 ///
@@ -390,18 +413,46 @@ struct SavedCookie {
     expires: u64,
 }
 
-impl StorageFile {
-    fn writable(&self) -> bool {
-        match fs::metadata(&self.path) {
-            Ok(metadata) => !metadata.permissions().readonly(),
-            Err(_) => self
-                .path
-                .parent()
-                .and_then(|parent| fs::metadata(parent).ok())
-                .is_some_and(|parent| parent.is_dir() && !parent.permissions().readonly()),
-        }
+// The app's storage file, opened at its default place on first use.
+fn open_storage_file(cx: &mut App) -> Option<&StorageFile> {
+    if cx.try_global::<StorageFile>().is_none() {
+        let path = default_storage_file()?;
+        let values = read_values(&path).ok()?;
+        cx.set_global(StorageFile { path, values });
     }
+    cx.try_global::<StorageFile>()
+}
 
+// The per-app stand-in for a browser origin's storage.
+fn default_storage_file() -> Option<PathBuf> {
+    let app = std::env::current_exe().ok()?.file_stem()?.to_owned();
+    let absolute = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let data = if cfg!(target_os = "windows") {
+        absolute("APPDATA")?
+    } else if cfg!(target_os = "macos") {
+        absolute("HOME")?.join("Library/Application Support")
+    } else {
+        absolute("XDG_DATA_HOME").or_else(|| Some(absolute("HOME")?.join(".local/share")))?
+    };
+    Some(data.join(app).join("storage.json"))
+}
+
+// Whether the file, or the nearest folder it would be made in, takes writes.
+fn writable(path: &Path) -> bool {
+    if let Ok(metadata) = fs::metadata(path) {
+        return metadata.is_file() && !metadata.permissions().readonly();
+    }
+    path.ancestors()
+        .skip(1)
+        .find_map(|folder| fs::metadata(folder).ok())
+        .is_some_and(|folder| folder.is_dir() && !folder.permissions().readonly())
+}
+
+impl StorageFile {
     // Applies `change` to the file as it is on disk, so another process's
     // values stay, and returns what it wrote.
     fn write(&self, change: impl FnOnce(&mut SavedValues)) -> Option<SavedValues> {
@@ -410,6 +461,9 @@ impl StorageFile {
         let now = now();
         values.cookie.retain(|_, cookie| cookie.expires > now);
         let bytes = serde_json::to_vec(&values).ok()?;
+        if let Some(folder) = self.path.parent() {
+            fs::create_dir_all(folder).ok()?;
+        }
         write_atomically(&self.path, &bytes).ok()?;
         Some(values)
     }
@@ -425,7 +479,14 @@ fn now() -> u64 {
 fn read_values(path: &Path) -> io::Result<SavedValues> {
     match fs::read(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(SavedValues::default()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(SavedValues::default())
+        }
         Err(error) => Err(error),
     }
 }
