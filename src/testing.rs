@@ -1,5 +1,8 @@
 //! Upstream: `testing` in `@ui-sdk/core`, `packages/core/src/testing.ts`.
 //!
+//! Not ported yet. Upstream `mount(primitive, options, markup)` renders a
+//! primitive from markup. [`mount`] here takes a closure that builds a view.
+//!
 //! ```
 //! # use gpui_ui_sdk::{testing::*, text::TextInput};
 //! # let mut cx = gpui::TestAppContext::single();

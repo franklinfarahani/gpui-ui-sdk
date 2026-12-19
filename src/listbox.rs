@@ -1,6 +1,10 @@
 //! Upstream: `listbox` in `@ui-sdk/core`,
 //! `packages/core/src/components/listbox/listbox-root.ts`.
 //!
+//! Not ported yet. [`ListBox`] is an older GPUI view, not upstream's parts.
+//! It selects by item index, where upstream's value is an item's value, or a
+//! list of them with `multiple`.
+//!
 //! ```
 //! # use gpui::AppContext as _;
 //! # use gpui_ui_sdk::{ListBox, navigation::{Item, SelectionMode}};

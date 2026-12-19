@@ -1,5 +1,13 @@
 //! Upstream: `text` in `@ui-sdk/core`, `packages/core/src/foundation/text/index.ts`.
 //!
+//! Not ported yet. Upstream `text` holds text utilities: matching, typeahead,
+//! fuzzy filtering, input history and locale. This module holds instead the
+//! older [`TextInput`] and [`PasswordInput`] fields. Some upstream names sit
+//! elsewhere for now: `matchRanges` and `matchSegments` in
+//! [`search`](crate::search), `fuzzyScore` in [`collections`](crate::collections).
+//!
+//! The fields:
+//!
 //! ```
 //! # use gpui::AppContext as _;
 //! # use gpui_ui_sdk::text::*;
@@ -9,12 +17,8 @@
 //! # });
 //! ```
 //!
-//! Forced adaptations:
-//!
-//! - `<input>` → [`TextInput`] and [`PasswordInput`], drawn by this crate: GPUI
-//!   has no text field.
-//!
 //! Single-line text and password fields backed by the native input method.
+//! GPUI has no text field, so this crate draws them.
 use std::ops::Range;
 
 use gpui::{

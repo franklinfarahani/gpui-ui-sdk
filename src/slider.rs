@@ -1,5 +1,8 @@
 //! Upstream: `slider` in `@ui-sdk/core`, `packages/core/src/components/slider/slider.ts`.
 //!
+//! Not ported yet. [`Slider`] is an older GPUI view with one thumb, not
+//! upstream's parts.
+//!
 //! ```
 //! # use gpui::AppContext as _;
 //! # use gpui_ui_sdk::{Slider, controls::Number};
@@ -9,7 +12,7 @@
 //! ```
 //!
 //! A focusable slider view with one thumb over a stepped or continuous
-//! numeric range. It has no parts yet.
+//! numeric range.
 
 use crate::theme::Palette;
 use gpui::prelude::FluentBuilder;

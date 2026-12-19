@@ -1,5 +1,9 @@
 //! Upstream: `calendar` in `@ui-sdk/core`, `packages/core/src/components/calendar/calendar.ts`.
 //!
+//! Not ported yet. This module works on `time::Date`, where upstream's value
+//! is an ISO date string, a list of them, or a `[start, end]` range.
+//! `CalendarOptions` sits at the crate root for now.
+//!
 //! ```
 //! # use gpui_ui_sdk::calendar::*;
 //! # let may = time::Date::from_calendar_date(2024, time::Month::May, 1).unwrap();
