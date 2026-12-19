@@ -214,6 +214,22 @@
     {
       "path": "select::SelectArrowState::offset",
       "reason": "design.md forced adaptations: CSS variables and data attributes become state passed to `with_state`, including `geometry`: the arrow's `left` or `top`"
+    },
+    {
+      "path": "platform::VisualViewport",
+      "reason": "design.md forced adaptations: GPUI has no visual viewport or on-screen keyboard to follow, so a host that has them reports them; upstream's `followKeyboard` (`platform/keyboard.ts`) is internal"
+    },
+    {
+      "path": "platform::VisualViewportSample",
+      "reason": "design.md forced adaptations: GPUI has no visual viewport or on-screen keyboard to follow, so a host that has them reports them; upstream's `followKeyboard` (`platform/keyboard.ts`) is internal"
+    },
+    {
+      "path": "platform::ViewportEvent",
+      "reason": "design.md forced adaptations: GPUI has no visual viewport or on-screen keyboard to follow, so a host that has them reports them; upstream's `followKeyboard` (`platform/keyboard.ts`) is internal"
+    },
+    {
+      "path": "platform::ViewportState::keyboard_open",
+      "reason": "design.md forced adaptations: CSS variables and data attributes become state; this is the `data-keyboard` that `bindViewport` and `bindAvoidKeyboard` set"
     }
   ]
 }

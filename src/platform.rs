@@ -19,21 +19,26 @@
 //!   as `PositionProps::anchor` has no counterpart: GPUI has no selectors.
 //! - The element's computed `direction` → [`PositionOptions::rtl`]: GPUI has
 //!   no inherited direction.
+//! - `bindViewport(el, { onChange })` → [`bind_viewport`] reports the window to
+//!   `on_change` until its subscription drops; there is no element to write CSS
+//!   variables on. GPUI has no visual viewport or on-screen keyboard, so a host
+//!   that has them reports them through [`VisualViewport`].
+//! - `bindAvoidKeyboard(el)` → [`bind_avoid_keyboard`] wraps the element and
+//!   takes the [`ViewportState`] to avoid, since GPUI has none to follow.
 //!
 //! Native keyboard, locale, input and appearance services.
 
 mod position;
 mod preferences;
 mod shortcuts;
+mod viewport;
 
 pub use position::*;
 pub use preferences::*;
 pub use shortcuts::*;
+pub use viewport::*;
 
-use gpui::{
-    App, AppContext, Bounds, ClickEvent, Context, Entity, Pixels, Point, Size,
-    StatefulInteractiveElement, Subscription, Window, bounds, point, px, size,
-};
+use gpui::{App, AppContext, ClickEvent, Entity, StatefulInteractiveElement};
 
 macro_rules! choices {
     ($doc:literal, $name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
@@ -338,90 +343,6 @@ pub fn locale_of<'a>(locale: Option<&'a str>, page_locale: Option<&'a str>) -> &
     locale.or(page_locale).unwrap_or("en-US")
 }
 
-/// Available window geometry after applying any platform-reported bottom keyboard occlusion.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ViewportState {
-    /// Usable bounds in window coordinates.
-    pub visible: Bounds<Pixels>,
-    /// Portion of the window covered at its bottom edge.
-    #[doc(alias = "keyboardInset")]
-    pub keyboard_inset: Pixels,
-}
-
-impl ViewportState {
-    /// Measures the GPUI viewport with a platform-provided keyboard inset in window pixels.
-    #[must_use]
-    pub fn for_window(window: &Window, keyboard_inset: Pixels) -> Self {
-        Self::new(window.viewport_size(), keyboard_inset)
-    }
-
-    /// Clamps a bottom keyboard inset to the window dimensions.
-    #[must_use]
-    pub fn new(viewport: Size<Pixels>, keyboard_inset: Pixels) -> Self {
-        let keyboard_inset = keyboard_inset.max(px(0.)).min(viewport.height);
-        Self {
-            visible: bounds(
-                point(px(0.), px(0.)),
-                size(viewport.width, viewport.height - keyboard_inset),
-            ),
-            keyboard_inset,
-        }
-    }
-
-    /// Gives the translation necessary to keep a focused rectangle above the keyboard.
-    #[must_use]
-    pub fn avoid_keyboard(self, focused: Bounds<Pixels>) -> Point<Pixels> {
-        let bottom = self.visible.bottom();
-        let window_bottom = bottom + self.keyboard_inset;
-        if self.keyboard_inset <= px(0.) || focused.origin.y >= window_bottom {
-            return point(px(0.), px(0.));
-        }
-        let overlap = (focused.bottom().min(window_bottom) - bottom).max(px(0.));
-        point(px(0.), -overlap)
-    }
-}
-
-/// Observable viewport geometry for a native window.
-#[derive(Debug)]
-pub struct KeyboardViewport {
-    state: ViewportState,
-    keyboard_inset: Pixels,
-    _bounds: Subscription,
-}
-
-impl KeyboardViewport {
-    /// Observes GPUI viewport size changes and starts with an unobstructed window.
-    pub fn bind(window: &mut Window, cx: &mut App) -> Entity<Self> {
-        cx.new(|cx| Self {
-            state: ViewportState::for_window(window, px(0.)),
-            keyboard_inset: px(0.),
-            _bounds: cx.observe_window_bounds(window, |viewport: &mut Self, window, cx| {
-                viewport.measure(window, cx)
-            }),
-        })
-    }
-
-    /// Returns the current usable viewport.
-    #[must_use]
-    pub fn get(&self) -> ViewportState {
-        self.state
-    }
-
-    /// Updates the keyboard occlusion from the platform adapter, in window pixels.
-    pub fn set_keyboard_inset(&mut self, inset: Pixels, window: &Window, cx: &mut Context<Self>) {
-        self.keyboard_inset = inset;
-        self.measure(window, cx);
-    }
-
-    fn measure(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let next = ViewportState::for_window(window, self.keyboard_inset);
-        if self.state != next {
-            self.state = next;
-            cx.notify();
-        }
-    }
-}
-
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "platform")))]
 mod tests {
     use super::*;
@@ -508,34 +429,5 @@ mod tests {
         assert_eq!(locale_of(Some("de"), Some("fr-FR")), "de");
         assert_eq!(locale_of(None, Some("fr-FR")), "fr-FR");
         assert_eq!(locale_of(None, None), "en-US");
-    }
-
-    #[test]
-    fn keyboard_lifts_only_the_portion_covered_inside_the_window() {
-        let viewport = size(px(400.), px(800.));
-        let rect = |top, height| bounds(point(px(0.), px(top)), size(px(400.), px(height)));
-        let covered = ViewportState::new(viewport, px(300.));
-        assert_eq!(covered.avoid_keyboard(rect(740., 60.)).y, px(-300.));
-        assert_eq!(covered.avoid_keyboard(rect(540., 60.)).y, px(-100.));
-        assert_eq!(covered.avoid_keyboard(rect(780., 60.)).y, px(-300.));
-        assert_eq!(covered.avoid_keyboard(rect(900., 60.)).y, px(0.));
-        let uncovered = ViewportState::new(viewport, px(0.));
-        assert_eq!(uncovered.avoid_keyboard(rect(740., 60.)).y, px(0.));
-    }
-
-    #[test]
-    fn keyboard_overlap_moves_only_as_far_as_window_allows() {
-        let viewport = size(px(800.), px(600.));
-        let field = bounds(point(px(30.), px(450.)), size(px(100.), px(30.)));
-        assert_eq!(
-            ViewportState::new(viewport, px(200.))
-                .avoid_keyboard(field)
-                .y,
-            px(-80.)
-        );
-        assert_eq!(
-            ViewportState::new(viewport, px(0.)).avoid_keyboard(field).y,
-            px(0.)
-        );
     }
 }
