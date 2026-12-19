@@ -68,6 +68,42 @@
         "member": "isItemEqualToValue"
       },
       "reason": "design.md forced adaptations: `ItemValue` on the value's type replaces it, since Rust can't compare an unknown type"
+    },
+    {
+      "match": {
+        "id": "platform::isRTL"
+      },
+      "reason": "design.md forced adaptations: GPUI has no inherited or computed direction to read (`style.rs` has only `flex_direction`); `PositionOptions::rtl` takes it instead"
+    },
+    {
+      "match": {
+        "id": "platform::PortalProps"
+      },
+      "reason": "design.md forced adaptations: GPUI has no portals; an element can't render into another's subtree, and popups draw above everything with `deferred`"
+    },
+    {
+      "match": {
+        "id": "platform::PortalProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI has no portals; an element can't render into another's subtree, and popups draw above everything with `deferred`"
+    },
+    {
+      "match": {
+        "id": "platform::portalTarget"
+      },
+      "reason": "design.md forced adaptations: GPUI has no portals; an element can't render into another's subtree, and popups draw above everything with `deferred`"
+    },
+    {
+      "match": {
+        "id": "platform::renderedAt"
+      },
+      "reason": "design.md forced adaptations: GPUI has no portals; an element can't render into another's subtree, and popups draw above everything with `deferred`"
+    },
+    {
+      "match": {
+        "id": "platform::writeStyle"
+      },
+      "reason": "design.md forced adaptations: GPUI has no stylesheets or CSS"
     }
   ],
   "additions": [
@@ -230,6 +266,22 @@
     {
       "path": "platform::ViewportState::keyboard_open",
       "reason": "design.md forced adaptations: CSS variables and data attributes become state; this is the `data-keyboard` that `bindViewport` and `bindAvoidKeyboard` set"
+    },
+    {
+      "path": "platform::AnnounceOptions",
+      "reason": "design.md forced adaptations: an inline parameter type needs a name; `doc` has no counterpart, since an app has one set of regions"
+    },
+    {
+      "path": "platform::BindLayerOptions",
+      "reason": "design.md forced adaptations: an inline parameter type needs a name; `new` takes the required `onDismiss`"
+    },
+    {
+      "path": "platform::OnDismiss",
+      "reason": "design.md forced adaptations: `bindLayer`'s `onDismiss` callback needs a named Rust type"
+    },
+    {
+      "path": "platform::Contains",
+      "reason": "design.md forced adaptations: `bindLayer`'s `contains` callback needs a named Rust type, and takes a point, since GPUI events have no target node"
     }
   ]
 }

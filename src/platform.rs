@@ -25,14 +25,31 @@
 //!   that has them reports them through [`VisualViewport`].
 //! - `bindAvoidKeyboard(el)` → [`bind_avoid_keyboard`] wraps the element and
 //!   takes the [`ViewportState`] to avoid, since GPUI has none to follow.
+//! - Live regions appended to `document.body` → the element
+//!   [`prepare_announcements`] returns, which a window renders once; GPUI
+//!   can't add nodes outside the tree an app renders. [`announce`] takes the
+//!   app and [`AnnounceOptions`]; `doc` has no counterpart.
+//! - `bindLayer(el, options)` returns a cleanup → [`bind_layer`] wraps the
+//!   element in [`BindLayerOptions`]; it's a layer while it renders.
+//!   `onDismiss` gets no event, and `contains` takes a point: GPUI events have
+//!   no common type and no target node. [`bind_persistent_layer`] likewise.
+//! - The module-level platform override → [`set_platform`], [`is_apple`] and
+//!   [`initial_apple`] take the app, which holds it.
+//! - Not ported, since GPUI has no counterpart: `isRTL` (no computed
+//!   direction), `PortalProps`, `portalTarget` and `renderedAt` (no portals:
+//!   popups draw with `deferred`), `writeStyle` (no CSS).
 //!
 //! Native keyboard, locale, input and appearance services.
 
+mod announce;
+mod layers;
 mod position;
 mod preferences;
 mod shortcuts;
 mod viewport;
 
+pub use announce::*;
+pub use layers::*;
 pub use position::*;
 pub use preferences::*;
 pub use shortcuts::*;

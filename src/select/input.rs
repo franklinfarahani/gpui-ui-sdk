@@ -146,7 +146,7 @@ impl SelectApi {
             "pagedown" => Some(Step::Last),
             "home" if !field => Some(Step::First),
             "end" if !field => Some(Step::Last),
-            _ => arrow_step(key, modifiers, cx.platform_info().is_mac()),
+            _ => arrow_step(key, modifiers, crate::platform::is_apple(cx)),
         };
         if let Some(step) = step {
             self.move_highlight(step, input, window, cx);

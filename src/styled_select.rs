@@ -1442,7 +1442,7 @@ impl Select {
     ) {
         let stroke = &event.keystroke;
         let modifiers = stroke.modifiers;
-        let (key, emacs_arrow) = list_arrow(&stroke.key, modifiers, cx.platform_info().is_mac());
+        let (key, emacs_arrow) = list_arrow(&stroke.key, modifiers, crate::platform::is_apple(cx));
         let open = self.open;
         let input = PickerInput::Key(event);
         let why = |reason| interaction(reason, ChangeSource::Keyboard, Some(input));

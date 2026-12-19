@@ -16,9 +16,8 @@ mod pattern;
 pub use pattern::{Pattern, PatternNode, PatternSnapshot, check_pattern};
 
 use gpui::{
-    App, Context, Entity, EventEmitter, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    OperatingSystem, Pixels, PlatformInput, Point, Render, Subscription, TestAppContext,
-    VisualTestContext, Window,
+    App, Context, Entity, EventEmitter, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
+    PlatformInput, Point, Render, Subscription, TestAppContext, VisualTestContext, Window,
 };
 use serde_json::Value;
 use std::{cell::RefCell, error::Error, fmt, rc::Rc, time::Duration};
@@ -108,13 +107,6 @@ pub fn check_server<T: PartialEq + fmt::Debug>(
             problems: vec![format!("fresh renders differ: {first:?} versus {second:?}")],
         })
     }
-}
-
-/// Sets the keyboard conventions for this test app, including later mounts.
-pub fn set_platform(cx: &mut TestAppContext, os: OperatingSystem) {
-    let mut platform = cx.read(App::platform_info);
-    platform.os = os;
-    cx.set_platform_info(platform);
 }
 
 /// Records emitted GPUI events in their dispatch order until the log is dropped.

@@ -109329,7 +109329,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no inherited or computed direction to read (`style.rs` has only `flex_direction`); `PositionOptions::rtl` takes it instead"
   },
   {
    "id": "platform::LayerDismissReason",
@@ -109439,7 +109440,8 @@
      "trait",
      "union"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no portals; an element can't render into another's subtree, and popups draw above everything with `deferred`"
   },
   {
    "id": "platform::PortalProps.container",
@@ -109461,7 +109463,8 @@
     "owners": [
      "PortalProps"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no portals; an element can't render into another's subtree, and popups draw above everything with `deferred`"
   },
   {
    "id": "platform::portalTarget",
@@ -109476,7 +109479,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no portals; an element can't render into another's subtree, and popups draw above everything with `deferred`"
   },
   {
    "id": "platform::position",
@@ -109867,7 +109871,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no portals; an element can't render into another's subtree, and popups draw above everything with `deferred`"
   },
   {
    "id": "platform::setPlatform",
@@ -110294,7 +110299,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no stylesheets or CSS"
   },
   {
    "id": "popover",

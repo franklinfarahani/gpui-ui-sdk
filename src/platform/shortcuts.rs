@@ -1,5 +1,46 @@
-use gpui::{App, Entity, KeyDownEvent, Keystroke, Window};
+use gpui::{App, Entity, Global, KeyDownEvent, Keystroke, OperatingSystem, Window};
 use std::{collections::HashSet, rc::Rc};
+
+struct PlatformOverride(ShortcutPlatform);
+
+impl Global for PlatformOverride {}
+
+/// Overrides platform detection for shortcuts and their labels, like in tests.
+#[doc(alias = "setPlatform")]
+pub fn set_platform(cx: &mut App, platform: ShortcutPlatform) {
+    cx.set_global(PlatformOverride(platform));
+}
+
+/// Whether shortcuts follow Apple's conventions: the override from
+/// [`set_platform`], or else the operating system GPUI runs on.
+#[must_use]
+#[doc(alias = "isApple")]
+pub fn is_apple(cx: &App) -> bool {
+    match cx.try_global::<PlatformOverride>() {
+        Some(PlatformOverride(platform)) => *platform == ShortcutPlatform::Apple,
+        None => matches!(
+            cx.platform_info().os,
+            OperatingSystem::Mac | OperatingSystem::Ios
+        ),
+    }
+}
+
+/// What to assume before the platform is known: Apple only when
+/// [`set_platform`] said so.
+#[must_use]
+#[doc(alias = "initialApple")]
+pub fn initial_apple(cx: &App) -> bool {
+    cx.try_global::<PlatformOverride>()
+        .is_some_and(|PlatformOverride(platform)| *platform == ShortcutPlatform::Apple)
+}
+
+/// Whether popups can draw above everything else without moving elsewhere in
+/// the tree. Always true: GPUI draws deferred elements last.
+#[must_use]
+#[doc(alias = "supportsTopLayer")]
+pub fn supports_top_layer() -> bool {
+    true
+}
 
 /// The platform convention used for shortcut labels and the `mod` key.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

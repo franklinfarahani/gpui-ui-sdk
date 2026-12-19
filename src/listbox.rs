@@ -563,7 +563,7 @@ impl ListBox {
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         let modifiers = stroke.modifiers;
-        let (key, emacs_arrow) = list_arrow(&stroke.key, modifiers, cx.platform_info().is_mac());
+        let (key, emacs_arrow) = list_arrow(&stroke.key, modifiers, crate::platform::is_apple(cx));
         let shortcut = (modifiers.control || modifiers.platform) && !emacs_arrow;
         if self.is_disabled()
             || !(self.focus.is_focused(window) || self.option_focus.focused(window).is_some())

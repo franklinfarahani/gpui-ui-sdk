@@ -106,7 +106,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `gestures` | [`motion::gesture`] |
 | `create-popup` | [`overlays::Popup`] |
 | `position` | [`platform::position`] |
-| `bind-layer` | [`overlays::bind_layer`] |
+| `bind-layer` | [`platform::bind_layer`] |
 | `create-preference` | [`platform::Preference`] |
 | `create-color-scheme` | [`platform::ColorScheme`] |
 | `create-viewport` | [`layout::create_viewport`] |

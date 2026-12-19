@@ -1161,10 +1161,10 @@ impl Popover {
     }
 }
 
-/// Configures arbitrary content as a stack layer. Call [`OverlayHost::open`] to
-/// bind it to that window, and [`OverlayHost::close`] to remove the binding.
-/// Its content positions itself inside a deferred, window-sized container.
-pub fn bind_layer(
+// A custom stack layer whose content positions itself inside a deferred,
+// window-sized container.
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "overlays")))]
+fn custom_layer(
     label: impl Into<SharedString>,
     content: impl Fn(&mut Window, &mut Context<Popup>) -> AnyElement + 'static,
 ) -> Popup {
@@ -3301,7 +3301,7 @@ mod tests {
                 let outer_log = log.clone();
                 let outer = host
                     .open(
-                        bind_layer("Outer", body)
+                        custom_layer("Outer", body)
                             .at(point(px(30.), px(30.)))
                             .on_close_request(move |reason, _| {
                                 outer_log.borrow_mut().push(reason);
@@ -3315,7 +3315,7 @@ mod tests {
                 let inner = host
                     .open_child(
                         outer,
-                        bind_layer("Inner", body)
+                        custom_layer("Inner", body)
                             .at(point(px(210.), px(30.)))
                             .on_close_request(move |reason, _| {
                                 inner_log.borrow_mut().push(reason);
