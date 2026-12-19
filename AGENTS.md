@@ -30,6 +30,14 @@ omit `rtk` or `rtk proxy` and run the underlying command directly.
   save unfiltered test stdout from that same successful run with `rtk proxy`.
   Rerun tests after edits. Cargo will reuse fresh build artifacts.
 
+### Port decisions
+
+- This is a port of UI SDK core. Change upstream names or behavior only when
+  GPUI or Rust forces it, and name the constraint.
+- Settle technical choices yourself: research, then pick what an adopter of the
+  original UI SDK would expect. Report the decision and why. Don't end a report
+  with questions this rule answers. Ask only about scope or product calls.
+
 ### Contributions
 
 Follow [the contribution guide](CONTRIBUTING.md) for public reports and pull
