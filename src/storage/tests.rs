@@ -238,3 +238,34 @@ fn the_file_and_its_new_folders_are_private(cx: &mut TestAppContext) {
         assert_eq!(mode(nested.parent().unwrap()), 0o700);
     });
 }
+
+#[gpui::test]
+fn a_file_that_isnt_a_storage_file_is_refused_and_left_alone(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (path, _remove) = file(cx);
+        let other = path.with_file_name("preferences.json");
+        fs::write(&other, br#"{"scheme":"dark"}"#).unwrap();
+        assert!(set_storage_file(&other, cx).is_err());
+        assert!(create_local_storage("density").set("compact", cx));
+        assert_eq!(fs::read(&other).unwrap(), br#"{"scheme":"dark"}"#);
+    });
+}
+
+#[gpui::test]
+fn a_write_tells_listeners_what_another_process_changed(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (path, _remove) = file(cx);
+        create_local_storage("color-scheme").set("dark", cx);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let list = heard.clone();
+        let _subscription = create_local_storage("color-scheme")
+            .subscribe(move |value, _| list.borrow_mut().push(value), cx);
+        let mut on_disk: SavedValues = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        on_disk.local.insert("color-scheme".into(), "light".into());
+        fs::write(&path, serde_json::to_vec(&on_disk).unwrap()).unwrap();
+        assert!(create_local_storage("density").set("compact", cx));
+        assert_eq!(*heard.borrow(), [Some("light".into())]);
+        assert!(create_local_storage("density").set("cozy", cx));
+        assert_eq!(heard.borrow().len(), 1);
+    });
+}

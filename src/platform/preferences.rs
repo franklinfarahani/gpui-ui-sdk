@@ -536,8 +536,13 @@ mod tests {
             assert_eq!(storage.get(cx).as_deref(), Some("light"));
         });
         fs::remove_dir(&path).unwrap();
+        // The file is gone, so the next write finds no saved scheme, and the
+        // preference follows it back to its default.
         cx.update(|cx| create_local_storage("another-key").set("true", cx));
-        cx.update(|cx| assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Dark));
+        cx.update(|cx| {
+            assert_eq!(storage.get(cx), None);
+            assert_eq!(*preference.read(cx).get(), ColorSchemeValue::System);
+        });
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -39,12 +39,13 @@
 use gpui::{App, Global, SharedString, Subscription};
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{BTreeMap, HashMap},
     fs::{self, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
+    sync::OnceLock,
 };
 use web_time::{SystemTime, UNIX_EPOCH};
 
@@ -145,7 +146,7 @@ impl ValueStorage {
             StorageKind::Session => true,
             StorageKind::Local | StorageKind::Cookie => match cx.try_global::<StorageFile>() {
                 Some(file) => writable(&file.path),
-                None => default_storage_file().is_some_and(|path| writable(&path)),
+                None => default_storage_file().is_some_and(|path| writable(path)),
             },
         }
     }
@@ -159,25 +160,16 @@ impl ValueStorage {
                 .try_global::<SessionArea>()
                 .and_then(|area| area.0.get(&self.id).cloned());
         }
-        // Before the first write or subscription, the default file is read as it is.
-        let unread;
-        let values = match cx.try_global::<StorageFile>() {
-            Some(file) => &file.values,
-            None => {
-                unread = read_values(&default_storage_file()?).ok()?;
-                &unread
-            }
-        };
-        match self.kind {
-            StorageKind::Local => values
-                .local
-                .get(self.id.as_ref())
-                .map(|value| value.as_str().into()),
-            _ => values
-                .cookie
-                .get(self.id.as_ref())
-                .filter(|cookie| cookie.expires > now())
-                .map(|cookie| cookie.value.as_str().into()),
+        match cx.try_global::<StorageFile>() {
+            Some(file) => file.values.lookup(self.kind, &self.id),
+            // Before the first write or subscription opens it, the default
+            // file is read once.
+            None => UNOPENED.with(|unopened| {
+                unopened
+                    .get_or_init(|| read_values(default_storage_file()?).ok())
+                    .as_ref()?
+                    .lookup(self.kind, &self.id)
+            }),
         }
     }
 
@@ -229,6 +221,7 @@ impl ValueStorage {
                 let Some(file) = open_storage_file(cx) else {
                     return false;
                 };
+                let before = file.values.clone();
                 let id = self.id.to_string();
                 let kind = self.kind;
                 let max_age = self
@@ -252,34 +245,40 @@ impl ValueStorage {
                         values.cookie.remove(&id);
                     }
                 });
-                match written {
-                    Some(values) => {
-                        cx.global_mut::<StorageFile>().values = values;
-                        true
+                let Some(after) = written else {
+                    return false;
+                };
+                // The write took in what another process saved: tell its listeners too.
+                let others = before.changed(&after);
+                cx.global_mut::<StorageFile>().values = after;
+                notify(self.kind, &self.id, value, cx);
+                for (kind, id, value) in others {
+                    if kind != self.kind || id != self.id {
+                        notify(kind, &id, value, cx);
                     }
-                    None => false,
                 }
+                return true;
             }
         };
         if written {
-            self.notify(value, cx);
+            notify(self.kind, &self.id, value, cx);
         }
         written
     }
+}
 
-    fn notify(&self, value: Option<SharedString>, cx: &mut App) {
-        let Some(registry) = cx.try_global::<Listeners>().map(|it| it.0.clone()) else {
-            return;
-        };
-        let listeners = registry
-            .borrow()
-            .get(&(self.kind, self.id.clone()))
-            .cloned()
-            .unwrap_or_default();
-        for listener in listeners {
-            if let Ok(mut listener) = listener.try_borrow_mut() {
-                listener(value.clone(), cx);
-            }
+fn notify(kind: StorageKind, id: &SharedString, value: Option<SharedString>, cx: &mut App) {
+    let Some(registry) = cx.try_global::<Listeners>().map(|it| it.0.clone()) else {
+        return;
+    };
+    let listeners = registry
+        .borrow()
+        .get(&(kind, id.clone()))
+        .cloned()
+        .unwrap_or_default();
+    for listener in listeners {
+        if let Ok(mut listener) = listener.try_borrow_mut() {
+            listener(value.clone(), cx);
         }
     }
 }
@@ -399,7 +398,9 @@ struct StorageFile {
 
 impl Global for StorageFile {}
 
+// Unknown fields fail, so a file that isn't a storage file is never overwritten.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SavedValues {
     #[serde(default)]
     local: BTreeMap<String, String>,
@@ -408,6 +409,7 @@ struct SavedValues {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SavedCookie {
     value: String,
     expires: u64,
@@ -416,15 +418,25 @@ struct SavedCookie {
 // The app's storage file, opened at its default place on first use.
 fn open_storage_file(cx: &mut App) -> Option<&StorageFile> {
     if cx.try_global::<StorageFile>().is_none() {
-        let path = default_storage_file()?;
+        let path = default_storage_file()?.clone();
         let values = read_values(&path).ok()?;
         cx.set_global(StorageFile { path, values });
     }
     cx.try_global::<StorageFile>()
 }
 
+thread_local! {
+    // What the default file held when first read, for `get` before it's opened.
+    static UNOPENED: OnceCell<Option<SavedValues>> = const { OnceCell::new() };
+}
+
 // The per-app stand-in for a browser origin's storage.
-fn default_storage_file() -> Option<PathBuf> {
+fn default_storage_file() -> Option<&'static PathBuf> {
+    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PATH.get_or_init(find_default_storage_file).as_ref()
+}
+
+fn find_default_storage_file() -> Option<PathBuf> {
     let app = std::env::current_exe().ok()?.file_stem()?.to_owned();
     let absolute = |name: &str| {
         std::env::var_os(name)
@@ -450,6 +462,37 @@ fn writable(path: &Path) -> bool {
         .skip(1)
         .find_map(|folder| fs::metadata(folder).ok())
         .is_some_and(|folder| folder.is_dir() && !folder.permissions().readonly())
+}
+
+impl SavedValues {
+    fn lookup(&self, kind: StorageKind, id: &str) -> Option<SharedString> {
+        match kind {
+            StorageKind::Local => self.local.get(id).map(|value| value.as_str().into()),
+            _ => self
+                .cookie
+                .get(id)
+                .filter(|cookie| cookie.expires > now())
+                .map(|cookie| cookie.value.as_str().into()),
+        }
+    }
+
+    // Every key whose value differs in `after`, with its value there.
+    fn changed(&self, after: &Self) -> Vec<(StorageKind, SharedString, Option<SharedString>)> {
+        let mut changed = Vec::new();
+        for kind in [StorageKind::Local, StorageKind::Cookie] {
+            let ids: std::collections::BTreeSet<&String> = match kind {
+                StorageKind::Local => self.local.keys().chain(after.local.keys()).collect(),
+                _ => self.cookie.keys().chain(after.cookie.keys()).collect(),
+            };
+            for id in ids {
+                let value = after.lookup(kind, id);
+                if self.lookup(kind, id) != value {
+                    changed.push((kind, SharedString::new(id.as_str()), value));
+                }
+            }
+        }
+        changed
+    }
 }
 
 impl StorageFile {
