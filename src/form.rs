@@ -33,11 +33,28 @@ pub struct FormOptions {
     on_reset: Option<OnReset>,
 }
 
+impl std::fmt::Debug for FormOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FormOptions")
+            .field("name", &self.name)
+            .field("no_validate", &self.no_validate)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The form's API, which its controls and buttons call.
 pub struct FormApi {
     context: PrimitiveContext<Self>,
     pub(crate) controls: Members<dyn Control>,
     pub(crate) owners: Members<dyn Owner>,
+}
+
+impl std::fmt::Debug for FormApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FormApi")
+            .field("context", &self.context)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Primitive for FormApi {
@@ -141,11 +158,12 @@ impl FormApi {
 }
 
 /// Submits and resets a form from outside it.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct FormController(Controller<FormApi>);
 
 impl FormController {
     /// Makes a controller to pass to [`Form::controller`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -175,10 +193,21 @@ pub struct Form {
     children: Vec<AnyElement>,
 }
 
+impl std::fmt::Debug for Form {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Form")
+            .field("id", &self.id)
+            .field("options", &self.options)
+            .field("controller", &self.controller)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Form {
     /// Makes a form.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
+    #[must_use]
     pub fn new() -> Self {
         Self {
             id: ElementId::CodeLocation(*Location::caller()),
@@ -191,6 +220,7 @@ impl Form {
 
     /// Names the form, so controls outside it can join it with their `form`
     /// option, as a browser's form `id` does.
+    #[must_use]
     pub fn id(mut self, id: impl Into<SharedString>) -> Self {
         let id = id.into();
         self.id = ElementId::Name(id.clone());
@@ -199,12 +229,14 @@ impl Form {
     }
 
     /// Submits without validating the controls first.
+    #[must_use]
     pub fn no_validate(mut self, no_validate: bool) -> Self {
         self.options.no_validate = no_validate;
         self
     }
 
     /// Called with what the controls submit, once they are all valid.
+    #[must_use]
     pub fn on_submit(
         mut self,
         on_submit: impl Fn(&FormData, &mut Window, &mut App) + 'static,
@@ -214,12 +246,14 @@ impl Form {
     }
 
     /// Called as the form resets, before its controls do.
+    #[must_use]
     pub fn on_reset(mut self, on_reset: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.options.on_reset = Some(Rc::new(on_reset));
         self
     }
 
     /// Submits and resets the form from outside it.
+    #[must_use]
     pub fn controller(mut self, controller: &FormController) -> Self {
         self.controller = Some(controller.clone());
         self

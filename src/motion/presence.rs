@@ -7,7 +7,7 @@ use std::{cell::Cell, rc::Rc, time::Duration};
 use web_time::Instant;
 
 /// Easing and duration for the full span of a presence transition.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct PresenceMotion {
     /// Full travel duration.
     pub duration: Duration,
@@ -48,6 +48,18 @@ struct Transition {
     done: Option<Completion>,
 }
 
+impl std::fmt::Debug for Transition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transition")
+            .field("start", &self.start)
+            .field("duration", &self.duration)
+            .field("easing", &self.easing)
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Transition {
     fn sample(&self, now: Instant) -> f32 {
         let fraction =
@@ -58,6 +70,7 @@ impl Transition {
 }
 
 /// Observable native presence state and animation lifetime.
+#[derive(Debug)]
 pub struct Presence {
     target_visible: bool,
     revision: u64,
@@ -67,6 +80,7 @@ pub struct Presence {
 
 impl Presence {
     /// Creates initially settled presence state.
+    #[must_use]
     pub fn new(visible: bool) -> Self {
         Self {
             target_visible: visible,
@@ -77,6 +91,7 @@ impl Presence {
     }
 
     /// Current phase of the animation.
+    #[must_use]
     pub fn phase(&self) -> PresencePhase {
         match (self.target_visible, self.transition.is_some()) {
             (false, false) => PresencePhase::Hidden,
@@ -203,6 +218,7 @@ impl Presence {
 /// Animates content into view. Already shown content restarts at zero.
 /// Reversal starts from the current visible fraction. A running enter keeps
 /// its trajectory and uses the latest completion callback.
+#[doc(alias = "animateIn")]
 pub fn animate_in(
     presence: &Entity<Presence>,
     motion: PresenceMotion,
@@ -216,6 +232,7 @@ pub fn animate_in(
 }
 
 /// Keeps content present through its exit and calls completion when it can be removed.
+#[doc(alias = "animateOut")]
 pub fn animate_out(
     presence: &Entity<Presence>,
     motion: PresenceMotion,
@@ -257,7 +274,17 @@ pub struct PanelOptions {
     pub on_reveal: Option<PanelCallback>,
 }
 
+impl std::fmt::Debug for PanelOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PanelOptions")
+            .field("motion", &self.motion)
+            .field("trigger", &self.trigger)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Persistent state for a measured and animated GPUI panel.
+#[derive(Debug)]
 pub struct PanelBinding {
     options: PanelOptions,
     focus: FocusHandle,
@@ -267,6 +294,7 @@ pub struct PanelBinding {
 }
 
 /// Binds a panel with an initial open state. An initially open panel starts fully shown.
+#[doc(alias = "bindPanel")]
 pub fn bind_panel(open: bool, options: PanelOptions, cx: &mut App) -> Entity<PanelBinding> {
     let presence = cx.new(|_| Presence::new(open));
     cx.new(|cx| PanelBinding {
@@ -291,6 +319,7 @@ impl PanelBinding {
     }
 
     /// Most recently measured natural content size.
+    #[must_use]
     pub fn measured_size(&self) -> Option<Size<Pixels>> {
         self.size.get()
     }

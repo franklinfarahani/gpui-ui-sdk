@@ -41,6 +41,7 @@ pub enum PhysicalSide {
 
 impl Side {
     /// Resolves logical sides in the given reading direction.
+    #[must_use]
     pub fn physical(self, rtl: bool) -> PhysicalSide {
         match self {
             Self::Top => PhysicalSide::Top,
@@ -148,6 +149,7 @@ pub struct Placement {
 }
 
 /// Anchor at a point, such as a context-menu click.
+#[must_use]
 pub fn point_anchor(origin: Point<Pixels>) -> Bounds<Pixels> {
     Bounds::new(origin, size(px(0.), px(0.)))
 }
@@ -182,6 +184,7 @@ fn clamp(value: Pixels, min: Pixels, max: Pixels) -> Pixels {
 
 /// Computes popup placement using its measured size and the visible viewport.
 /// Coordinates are logical pixels and may include a nonzero viewport origin.
+#[must_use]
 pub fn compute_placement(
     anchor: Bounds<Pixels>,
     popup: Size<Pixels>,
@@ -269,7 +272,7 @@ pub fn compute_placement(
 }
 
 /// Tracks an anchored popup across native layout passes.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Position {
     surroundings: Option<(Bounds<Pixels>, Bounds<Pixels>, PositionOptions)>,
     placement: Option<Placement>,
@@ -326,6 +329,7 @@ fn rounded(value: Pixels) -> Pixels {
 }
 
 /// Center of the anchor projected onto the popup edge, kept clear of the corners.
+#[must_use]
 pub fn arrow_offset(
     anchor: Bounds<Pixels>,
     padding_box: Bounds<Pixels>,
@@ -351,6 +355,7 @@ pub struct ArrowPlacement {
 }
 
 /// Computes the placement of an arrow with a measured layout size.
+#[must_use]
 pub fn compute_arrow(
     anchor: Bounds<Pixels>,
     popup: Bounds<Pixels>,
@@ -371,6 +376,7 @@ pub fn compute_arrow(
 }
 
 /// Popup-local origin for an animation originating at the anchor.
+#[must_use]
 pub fn transform_origin(
     anchor: Bounds<Pixels>,
     popup: Size<Pixels>,
@@ -399,6 +405,7 @@ pub fn transform_origin(
 }
 
 /// Snaps a window position to the physical pixel grid.
+#[must_use]
 pub fn snap_origin(origin: Point<Pixels>, window: &Window) -> Point<Pixels> {
     let scale = window.scale_factor();
     point(
@@ -453,7 +460,7 @@ pub enum ViewportEvent {
 }
 
 /// Tracks the visual viewport of one host window across geometry and focus changes.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct VisualViewport {
     before_keyboard: Option<Size<Pixels>>,
     outer_height: Option<Pixels>,
@@ -463,6 +470,7 @@ pub struct VisualViewport {
 
 impl VisualViewport {
     /// Returns the most recent state, including for a newly attached observer.
+    #[must_use]
     pub fn state(&self) -> Option<ViewportState> {
         self.state
     }
@@ -546,6 +554,7 @@ impl VisualViewport {
 
 impl ViewportState {
     /// Reads the visible bounds exposed by a GPUI desktop window.
+    #[must_use]
     pub fn from_window(window: &Window) -> Self {
         Self {
             visible: Bounds::new(point(px(0.), px(0.)), window.viewport_size()),
@@ -577,6 +586,7 @@ impl ViewportState {
     }
 
     /// Whether a keyboard is reported or covers part of the viewport.
+    #[must_use]
     pub fn keyboard_open(self) -> bool {
         self.keyboard > px(0.) || self.keyboard_inset > px(0.)
     }
@@ -601,11 +611,13 @@ pub fn bind_viewport<T: 'static>(
 
 /// Whether automatic popup presentation should use a sheet.
 /// Supply the primary pointer's coarse-input capability from the host.
+#[must_use]
 pub fn matches_sheet(window: &Window, coarse_pointer: bool) -> bool {
     matches_sheet_width(window.viewport_size().width, coarse_pointer)
 }
 
 /// Evaluates automatic sheet presentation for a measured viewport width.
+#[must_use]
 pub fn matches_sheet_width(width: Pixels, coarse_pointer: bool) -> bool {
     coarse_pointer && width <= px(640.)
 }

@@ -17,6 +17,12 @@ pub struct StoreUpdate<S, K> {
 #[must_use]
 pub struct Subscription(Option<Box<dyn FnOnce()>>);
 
+impl std::fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Subscription").finish_non_exhaustive()
+    }
+}
+
 impl Drop for Subscription {
     fn drop(&mut self) {
         if let Some(remove) = self.0.take() {
@@ -28,6 +34,14 @@ impl Drop for Subscription {
 type Listener<E> = Rc<dyn Fn(&E)>;
 
 pub(super) struct Listeners<E>(Rc<RefCell<BTreeMap<u64, Listener<E>>>>, u64);
+
+impl<E> std::fmt::Debug for Listeners<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Listeners")
+            .field("count", &self.0.borrow().len())
+            .finish_non_exhaustive()
+    }
+}
 
 impl<E> Default for Listeners<E> {
     fn default() -> Self {
@@ -64,8 +78,10 @@ impl<E: 'static> Listeners<E> {
 }
 
 /// A shared, UI-thread state container. Component listeners run before part listeners.
+#[derive(Debug)]
 pub struct Store<S, K>(Rc<RefCell<Inner<S, K>>>);
 
+#[derive(Debug)]
 struct Inner<S, K> {
     state: S,
     viewed: Option<S>,
@@ -99,6 +115,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
     }
 
     /// Returns a snapshot of the current state.
+    #[must_use]
     pub fn get(&self) -> S {
         let inner = self.0.borrow();
         inner.viewed.as_ref().unwrap_or(&inner.state).clone()
@@ -124,11 +141,13 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
     }
 
     /// Returns a version that advances for writes that can change a whole render.
+    #[must_use]
     pub fn renders(&self) -> u64 {
         self.0.borrow().renders
     }
 
     /// Returns a version that advances for writes initiated by the primitive.
+    #[must_use]
     pub fn writes(&self) -> u64 {
         self.0.borrow().writes
     }

@@ -16,6 +16,7 @@ use std::{cell::Cell, num::NonZeroUsize, ops::Range, rc::Rc, time::Duration};
 use web_time::Instant;
 
 /// A named slide that renders actual GPUI content.
+#[derive(Debug)]
 pub struct CarouselSlide {
     /// Accessible slide title.
     pub label: SharedString,
@@ -145,6 +146,44 @@ pub struct Carousel {
     visibility_subscription: Option<Subscription>,
 }
 
+impl std::fmt::Debug for Carousel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Carousel")
+            .field("label", &self.label)
+            .field("axis", &self.axis)
+            .field("slides", &self.slides)
+            .field("per_page", &self.per_page)
+            .field("auto_pages", &self.auto_pages)
+            .field("slide_revision", &self.slide_revision)
+            .field("duration", &self.duration)
+            .field("transition", &self.transition)
+            .field("extent", &self.extent)
+            .field("page", &self.page)
+            .field("looping", &self.looping)
+            .field("rtl", &self.rtl)
+            .field("align", &self.align)
+            .field("focus", &self.focus)
+            .field("indicator_focus", &self.indicator_focus)
+            .field("slide_focus", &self.slide_focus)
+            .field("previous_focus", &self.previous_focus)
+            .field("next_focus", &self.next_focus)
+            .field("gesture", &self.gesture)
+            .field("wheel", &self.wheel)
+            .field("hovered", &self.hovered)
+            .field("interval", &self.interval)
+            .field("playing", &self.playing)
+            .field("autoplay", &self.autoplay)
+            .field("deadline", &self.deadline)
+            .field("remaining", &self.remaining)
+            .field("inactive", &self.inactive)
+            .field("hidden", &self.hidden)
+            .field("focus_subscription", &self.focus_subscription)
+            .field("activation_subscription", &self.activation_subscription)
+            .field("visibility_subscription", &self.visibility_subscription)
+            .finish_non_exhaustive()
+    }
+}
+
 impl EventEmitter<CarouselPageChanged> for Carousel {}
 impl EventEmitter<CarouselPageChangedWithReason> for Carousel {}
 impl EventEmitter<CarouselPlayingChanged> for Carousel {}
@@ -194,6 +233,7 @@ impl Carousel {
     }
 
     /// Returns the zero-based selected page.
+    #[must_use]
     pub fn page(&self) -> usize {
         self.page
     }
@@ -330,11 +370,13 @@ impl Carousel {
     }
 
     /// Whether the carousel can page toward the start.
+    #[must_use]
     pub fn can_previous(&self) -> bool {
         self.page_count() > 1 && (self.looping || self.page > 0)
     }
 
     /// Whether the carousel can page toward the end.
+    #[must_use]
     pub fn can_next(&self) -> bool {
         self.page_count() > 1 && (self.looping || self.page + 1 < self.page_count())
     }
@@ -486,6 +528,7 @@ impl Carousel {
     }
 
     /// Whether rotation is enabled, including while it is temporarily paused.
+    #[must_use]
     pub fn is_playing(&self) -> bool {
         self.playing
     }
@@ -1268,6 +1311,7 @@ fn set_content_live(node: &mut gpui::accesskit::Node, playing: bool) {
     node.set_live(if playing { Live::Off } else { Live::Polite });
 }
 
+#[derive(Debug)]
 struct PointerGesture {
     origin: Point<Pixels>,
     anchor: Pixels,
@@ -1279,6 +1323,7 @@ struct PointerGesture {
     velocity: VelocityTracker,
 }
 
+#[derive(Debug)]
 struct WheelGesture {
     position: f32,
     source: ScrollSource,
@@ -1286,7 +1331,7 @@ struct WheelGesture {
     _settle: Option<Task<()>>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct PageTransition {
     from: f32,
     target: f32,

@@ -1,3 +1,13 @@
+//! Upstream: `label` in `@ui-sdk/core`, `packages/core/src/components/label/label.ts`.
+//!
+//! ```
+//! # use gpui::prelude::*;
+//! # use gpui_ui_sdk::label::*;
+//! # fn email() -> impl IntoElement {
+//! Label::new().html_for("email").child("Email")
+//! # }
+//! ```
+//!
 //! Label: names a control, and activates it when pressed. It names the control
 //! inside it, or the one its `html_for` points at by id.
 
@@ -14,7 +24,7 @@ use std::{
 };
 
 /// The label's options.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct LabelOptions {
     html_for: Option<SharedString>,
 }
@@ -23,6 +33,14 @@ pub struct LabelOptions {
 pub struct LabelApi {
     context: PrimitiveContext<Self>,
     inside: Members<dyn Control>,
+}
+
+impl std::fmt::Debug for LabelApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LabelApi")
+            .field("context", &self.context)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Primitive for LabelApi {
@@ -107,6 +125,7 @@ pub(crate) fn join(
 }
 
 /// The part behind [`Label`].
+#[derive(Debug)]
 pub struct LabelPart;
 
 impl PartSpec for LabelPart {
@@ -175,11 +194,13 @@ impl Label {
     /// Makes a label.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
+    #[must_use]
     pub fn new() -> Self {
         Self::make(LabelOptions::default())
     }
 
     /// Names the control whose `id` this is, instead of the one inside.
+    #[must_use]
     pub fn html_for(self, id: impl Into<SharedString>) -> Self {
         let id = id.into();
         self.set(|options| options.html_for = Some(id))

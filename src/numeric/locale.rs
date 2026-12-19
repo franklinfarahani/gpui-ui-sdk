@@ -195,6 +195,7 @@ impl NumberFormat {
     }
 
     /// Widens display precision to preserve a step in value units.
+    #[must_use]
     pub fn with_step_precision(mut self, step: f64) -> Self {
         let (_, max) = self.digits();
         let decimal = step.abs().to_string();
@@ -211,6 +212,7 @@ impl NumberFormat {
     }
 
     /// Formats a finite value. Empty and nonfinite values display as an empty string.
+    #[must_use]
     pub fn format(&self, value: Option<f64>) -> String {
         self.format_to_parts(value)
             .into_iter()
@@ -219,6 +221,7 @@ impl NumberFormat {
     }
 
     /// Formats a finite value into digits, separators, and other display segments.
+    #[must_use]
     pub fn format_to_parts(&self, value: Option<f64>) -> Vec<NumberPart> {
         use NumberPartKind::*;
 
@@ -385,6 +388,7 @@ impl NumberFormat {
     }
 
     /// Formats a range, displaying a shared currency, unit, or percent affix once.
+    #[must_use]
     pub fn format_range(&self, start: f64, end: f64) -> String {
         if !start.is_finite() || !end.is_finite() {
             return String::new();
@@ -432,6 +436,7 @@ impl NumberFormat {
     }
 
     /// Parses a finite localized value.
+    #[must_use]
     pub fn parse(&self, text: &str) -> Option<f64> {
         let mut normalized = self.normalize(text, false)?;
         if self.style == NumberStyle::Percent {
@@ -442,11 +447,13 @@ impl NumberFormat {
     }
 
     /// Tests whether text is a complete number or an unfinished numeric edit.
+    #[must_use]
     pub fn is_partial(&self, text: &str) -> bool {
         self.is_partial_with_sign(text, true)
     }
 
     /// Tests an edit with optional support for negative values.
+    #[must_use]
     pub fn is_partial_with_sign(&self, text: &str, allow_negative: bool) -> bool {
         self.normalize(text, true)
             .is_some_and(|text| allow_negative || !text.starts_with('-'))

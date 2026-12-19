@@ -48,3 +48,17 @@ debug = 0
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(sdk_focus, values(any()))'] }
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+return_self_not_must_use = "warn"
+must_use_candidate = "warn"
+missing_panics_doc = "warn"
+missing_errors_doc = "warn"
+doc_markdown = "warn"
+
+[lints.rustdoc]
+broken_intra_doc_links = "warn"
+missing_crate_level_docs = "warn"

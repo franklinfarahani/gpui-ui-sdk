@@ -15,7 +15,7 @@ use web_time::Instant;
 
 const TOKEN_CHAR: char = '\u{fffc}';
 
-/// Why a TokenInput value changed.
+/// Why a `TokenInput` value changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenEdit {
     /// Text entry, deletion or composition.
@@ -38,7 +38,7 @@ pub enum TokenEdit {
     Reset,
 }
 
-/// A TokenInput edit and the tokens removed by that edit.
+/// A `TokenInput` edit and the tokens removed by that edit.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TokenChanged {
     /// Current value.
@@ -85,16 +85,19 @@ const TOKEN_CLIPBOARD_PREFIX: &str = "gpui-ui-sdk/token-input:";
 type TokenChangeHandler = dyn Fn(&TokenChanged) -> bool;
 type TokenRenderer = dyn Fn(&Token, bool) -> AnyElement;
 
+#[derive(Debug)]
 struct Composition {
     original: Model,
     marked: Range<usize>,
 }
 
+#[derive(Debug)]
 struct CanceledEdit {
     model: Model,
     change: TokenChanged,
 }
 
+#[derive(Debug)]
 struct ControlledSnapshot {
     model: Model,
     undo: Vec<Model>,
@@ -140,6 +143,45 @@ pub struct TokenInput {
     dragging: bool,
     next_id: u64,
     geometry: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+}
+
+impl std::fmt::Debug for TokenInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenInput")
+            .field("model", &self.model)
+            .field("controlled", &self.controlled)
+            .field("revision", &self.revision)
+            .field("controlled_snapshot", &self.controlled_snapshot)
+            .field("canceled", &self.canceled)
+            .field("pending", &self.pending)
+            .field("initial", &self.initial)
+            .field("label", &self.label)
+            .field("placeholder", &self.placeholder)
+            .field("focus", &self.focus)
+            .field("disabled", &self.disabled)
+            .field("owner_disabled", &self.owner_disabled)
+            .field("form_disabled", &self.form_disabled)
+            .field("read_only", &self.read_only)
+            .field("required", &self.required)
+            .field("completion_open", &self.completion_open)
+            .field("deletion", &self.deletion)
+            .field("announcement", &self.announcement)
+            .field("codec", &self.codec)
+            .field("copy_labels", &self.copy_labels)
+            .field("submit", &self.submit)
+            .field("undo", &self.undo)
+            .field("redo", &self.redo)
+            .field("history_limit", &self.history_limit)
+            .field("group", &self.group)
+            .field("composition", &self.composition)
+            .field("settled", &self.settled)
+            .field("anchor", &self.anchor)
+            .field("head", &self.head)
+            .field("dragging", &self.dragging)
+            .field("next_id", &self.next_id)
+            .field("geometry", &self.geometry)
+            .finish_non_exhaustive()
+    }
 }
 
 impl TokenInput {
@@ -212,12 +254,14 @@ impl TokenInput {
     }
 
     /// Sets the placeholder shown when the value is empty.
+    #[must_use]
     pub fn with_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
         self
     }
 
     /// Sets whether the editor can receive focus or user edits.
+    #[must_use]
     pub fn with_disabled(mut self, disabled: bool) -> Self {
         self.owner_disabled = disabled;
         self.disabled = disabled || self.form_disabled;
@@ -225,18 +269,21 @@ impl TokenInput {
     }
 
     /// Sets whether the editor accepts user edits.
+    #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
         self
     }
 
     /// Requires a nonempty value for the submit shortcut.
+    #[must_use]
     pub fn with_required(mut self, required: bool) -> Self {
         self.required = required;
         self
     }
 
     /// Configures deletion of a token adjacent to the caret.
+    #[must_use]
     pub fn with_token_deletion(
         mut self,
         deletion: TokenDeletion,
@@ -248,6 +295,7 @@ impl TokenInput {
     }
 
     /// Configures clipboard serialization and whether copy outputs visible labels.
+    #[must_use]
     pub fn with_clipboard(mut self, codec: TokenCodec, copy_labels: bool) -> Self {
         self.codec = codec;
         self.copy_labels = copy_labels;
@@ -255,24 +303,28 @@ impl TokenInput {
     }
 
     /// Configures the submit shortcut.
+    #[must_use]
     pub fn with_submit_shortcut(mut self, shortcut: TokenSubmitShortcut) -> Self {
         self.submit = shortcut;
         self
     }
 
     /// Limits the number of undo steps.
+    #[must_use]
     pub fn with_history_limit(mut self, steps: usize) -> Self {
         self.history_limit = steps;
         self
     }
 
     /// Customizes the accessible description of a token.
+    #[must_use]
     pub fn with_token_description(mut self, describe: impl Fn(&Token) -> String + 'static) -> Self {
         self.describe = Box::new(describe);
         self
     }
 
     /// Customizes token contents, receiving whether the token is selected.
+    #[must_use]
     pub fn with_token_slot<E: IntoElement>(
         mut self,
         render: impl Fn(&Token, bool) -> E + 'static,
@@ -289,21 +341,25 @@ impl TokenInput {
     }
 
     /// Returns normalized text and tokens in order.
+    #[must_use]
     pub fn value(&self) -> Vec<TokenSegment> {
         self.model.value()
     }
 
     /// Returns the value as clipboard codec text.
+    #[must_use]
     pub fn text(&self) -> String {
         self.codec.encode(&self.value())
     }
 
     /// Returns the visible value, using token labels.
+    #[must_use]
     pub fn label_text(&self) -> String {
         labels(&self.value())
     }
 
     /// Returns text with one U+FFFC placeholder for each atomic token.
+    #[must_use]
     pub fn offset_text(&self) -> String {
         self.value()
             .iter()
@@ -315,6 +371,7 @@ impl TokenInput {
     }
 
     /// Returns the selection in Unicode scalar offsets, with each token occupying one.
+    #[must_use]
     pub fn selection(&self) -> Range<usize> {
         self.model.selection()
     }
@@ -331,6 +388,7 @@ impl TokenInput {
     }
 
     /// Consults the callback before committing a proposed change. Returning false cancels it.
+    #[must_use]
     pub fn with_change_handler(
         mut self,
         handler: impl Fn(&TokenChanged) -> bool + 'static,
@@ -339,7 +397,8 @@ impl TokenInput {
         self
     }
 
-    /// Requires the owner to write accepted proposals back with [Self::set_controlled_value].
+    /// Requires the owner to write accepted proposals back with [`Self::set_controlled_value`].
+    #[must_use]
     pub fn with_controlled_value(mut self) -> Self {
         self.controlled = true;
         self
@@ -379,6 +438,7 @@ impl TokenInput {
     }
 
     /// Returns whether the token is awaiting asynchronous resolution.
+    #[must_use]
     pub fn is_token_pending(&self, id: &str) -> bool {
         self.pending.contains_key(id)
             && self
@@ -636,12 +696,14 @@ impl TokenInput {
     }
 
     /// Returns whether there is an edit to undo.
+    #[must_use]
     pub fn can_undo(&self) -> bool {
         let value = self.value();
         self.undo.iter().any(|model| model.value() != value)
     }
 
     /// Returns whether an edit can be redone.
+    #[must_use]
     pub fn can_redo(&self) -> bool {
         let value = self.value();
         self.redo.iter().any(|model| model.value() != value)

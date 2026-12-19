@@ -9,6 +9,7 @@ use gpui::{
 };
 use web_time::Instant;
 
+#[derive(Debug)]
 pub(super) struct DrawerTouch {
     sheet: SheetMachine,
     epoch: Instant,

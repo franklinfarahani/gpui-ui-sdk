@@ -14,7 +14,7 @@ use std::{
 use super::{ChangeSource, Instance, Primitive, Scope};
 
 /// The parts of one instance, in the order they laid out in the current frame.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Parts {
     elements: RefCell<HashMap<(&'static str, SharedString), Rc<PartHandle>>>,
     frame: Cell<u64>,
@@ -36,6 +36,23 @@ pub struct PartHandle {
     layout: Cell<Option<LayoutId>>,
     lease: RefCell<Weak<Lease>>,
     prepare: RefCell<Option<Prepare>>,
+}
+
+impl std::fmt::Debug for PartHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PartHandle")
+            .field("key", &self.key)
+            .field("focus", &self.focus)
+            .field("scroll", &self.scroll)
+            .field("bounds", &self.bounds)
+            .field("made", &self.made)
+            .field("frame", &self.frame)
+            .field("order", &self.order)
+            .field("view", &self.view)
+            .field("layout", &self.layout)
+            .field("lease", &self.lease)
+            .finish_non_exhaustive()
+    }
 }
 
 type Prepare = Box<dyn FnOnce(Bounds<Pixels>, &mut Window)>;
@@ -275,6 +292,7 @@ pub struct Attrs {
 }
 
 /// Everything a slot's functions can read about one part.
+#[derive(Debug)]
 pub struct PartContext<P: Primitive, Props> {
     /// The instance the part belongs to.
     pub instance: Rc<Instance<P>>,
@@ -298,6 +316,7 @@ impl<P: Primitive, Props> Clone for PartContext<P, Props> {
 }
 
 /// A press on a part: a click, a tap, or an assistive technology's activation.
+#[derive(Debug)]
 pub struct Press<'a> {
     /// The GPUI event, or `None` from assistive technology.
     pub event: Option<&'a ClickEvent>,
@@ -321,6 +340,7 @@ type Handler<P, Props, E> = fn(&PartContext<P, Props>, &E, &mut Window, &mut App
 type OnPress<P, Props> = fn(&PartContext<P, Props>, Press<'_>, &mut Window, &mut App);
 type Activate = Box<dyn FnMut(&mut Window, &mut App)>;
 
+#[derive(Debug)]
 enum On<P: Primitive, Props> {
     KeyDown(Handler<P, Props, KeyDownEvent>),
     KeyUp(Handler<P, Props, KeyUpEvent>),
@@ -334,6 +354,7 @@ enum On<P: Primitive, Props> {
 
 /// One part of a component: its role, accessibility, state and events. It has
 /// no styles and no element. An adapter renders it.
+#[derive(Debug)]
 pub struct Slot<P: Primitive, Props, V> {
     name: &'static str,
     role: Option<Role>,
@@ -350,6 +371,7 @@ pub struct Slot<P: Primitive, Props, V> {
 macro_rules! events {
     ($($(#[$doc:meta])* $name:ident => $variant:ident($event:ty);)*) => {
         $($(#[$doc])*
+        #[must_use]
         pub fn $name(mut self, handler: Handler<P, Props, $event>) -> Self {
             self.on.push(On::$variant(handler));
             self
@@ -375,42 +397,49 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
     }
 
     /// The part's accessibility role. Without one, GPUI gives it no node.
+    #[must_use]
     pub fn role(mut self, role: Role) -> Self {
         self.role = Some(role);
         self
     }
 
     /// Whether the part's element exists.
+    #[must_use]
     pub fn present(mut self, present: Read<P, Props, bool>) -> Self {
         self.present = present;
         self
     }
 
     /// The part's accessibility properties.
+    #[must_use]
     pub fn attrs(mut self, attrs: Read<P, Props, Attrs>) -> Self {
         self.attrs = attrs;
         self
     }
 
     /// Whether the part takes keyboard focus.
+    #[must_use]
     pub fn focusable(mut self, focusable: Read<P, Props, Focusable>) -> Self {
         self.focusable = focusable;
         self
     }
 
     /// Lets the API read and set the part's scroll position.
+    #[must_use]
     pub fn scrolls(mut self) -> Self {
         self.scrolls = true;
         self
     }
 
     /// Keeps what is behind the part from hearing the pointer.
+    #[must_use]
     pub fn occludes(mut self) -> Self {
         self.occludes = true;
         self
     }
 
     /// Handles a click, a tap, and an assistive technology's activation.
+    #[must_use]
     pub fn press(
         mut self,
         press: fn(&PartContext<P, Props>, Press<'_>, &mut Window, &mut App),
@@ -440,11 +469,13 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
     }
 
     /// The part's name within the component.
+    #[must_use]
     pub fn name(&self) -> &'static str {
         self.name
     }
 
     /// Resolves the slot for one part. `None` when the part isn't present.
+    #[must_use]
     pub fn part(&self, context: &PartContext<P, Props>) -> Option<Part<V>> {
         let state = context.instance.store().get();
         (self.present)(&state, context).then(|| {
@@ -606,6 +637,18 @@ pub struct Part<V> {
     a11y_press: Option<Activate>,
 }
 
+impl<V> std::fmt::Debug for Part<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Part")
+            .field("name", &self.name)
+            .field("role", &self.role)
+            .field("attrs", &self.attrs)
+            .field("focus", &self.focus)
+            .field("scroll", &self.scroll)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<V> Part<V> {
     /// The state that styles and children see.
     pub fn state(&self) -> &V {
@@ -649,6 +692,19 @@ pub struct PartProps {
     handlers: Vec<Attach>,
     a11y_press: Option<Activate>,
     children: Vec<AnyElement>,
+}
+
+impl std::fmt::Debug for PartProps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PartProps")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("role", &self.role)
+            .field("attrs", &self.attrs)
+            .field("focus", &self.focus)
+            .field("scroll", &self.scroll)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PartProps {

@@ -187,6 +187,7 @@ type MenuActionFuture = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
 type MenuActionHandler = Box<dyn Fn(&MenuSelection) -> MenuActionFuture>;
 type MenuSelectHandler = Box<dyn Fn(&MenuSelection, &mut bool) -> MenuActionFuture>;
 
+#[derive(Debug)]
 struct PendingAction {
     id: u64,
     remaining: usize,
@@ -226,13 +227,13 @@ impl Default for MenuOptions {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct Row {
     item: MenuItem,
     children: Vec<PanelRow>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 enum PanelRow {
     Item(usize),
     Heading(SharedString),
@@ -250,6 +251,7 @@ fn navigation_link_opens_elsewhere(event: &ClickEvent) -> bool {
         || matches!(event, ClickEvent::Mouse(event) if event.up.button == MouseButton::Middle)
 }
 
+#[derive(Debug)]
 struct NavigationExit {
     bounds: Bounds<Pixels>,
     forward: Option<bool>,
@@ -321,7 +323,7 @@ pub type Menubar = MenuView<1>;
 /// A navigation landmark containing links and expandable sections.
 pub type NavigationMenu = MenuView<2>;
 
-/// The shared GPUI view behind [Menu], [Menubar], and [NavigationMenu].
+/// The shared GPUI view behind [Menu], [Menubar], and [`NavigationMenu`].
 pub struct MenuView<const MODE: u8> {
     label: SharedString,
     sections: Vec<MenuSection>,
@@ -362,6 +364,48 @@ pub struct MenuView<const MODE: u8> {
     navigation_hover_open: Option<(usize, Task<()>)>,
 }
 
+impl<const MODE: u8> std::fmt::Debug for MenuView<MODE> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MenuView")
+            .field("label", &self.label)
+            .field("sections", &self.sections)
+            .field("panels", &self.panels)
+            .field("rows", &self.rows)
+            .field("options", &self.options)
+            .field("focus", &self.focus)
+            .field("root", &self.root)
+            .field("open", &self.open)
+            .field("trail", &self.trail)
+            .field("active", &self.active)
+            .field("pointer_origin", &self.pointer_origin)
+            .field("geometry", &self.geometry)
+            .field("scroll", &self.scroll)
+            .field("hover_close", &self.hover_close)
+            .field("submenu_hover", &self.submenu_hover)
+            .field("opened_by_hover", &self.opened_by_hover)
+            .field("search", &self.search)
+            .field("epoch", &self.epoch)
+            .field("context_only", &self.context_only)
+            .field("context_hold", &self.context_hold)
+            .field("shortcuts", &self.shortcuts)
+            .field("current_page", &self.current_page)
+            .field("pending_actions", &self.pending_actions)
+            .field("action_errors", &self.action_errors)
+            .field("next_action", &self.next_action)
+            .field("open_session", &self.open_session)
+            .field("controlled_value", &self.controlled_value)
+            .field("pending_navigation_entry", &self.pending_navigation_entry)
+            .field("pending_link", &self.pending_link)
+            .field("pending_navigation_hover", &self.pending_navigation_hover)
+            .field("navigation_forward", &self.navigation_forward)
+            .field("navigation_panel_focus", &self.navigation_panel_focus)
+            .field("navigation_layout", &self.navigation_layout)
+            .field("navigation_exits", &self.navigation_exits)
+            .field("navigation_hover_open", &self.navigation_hover_open)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<const MODE: u8> EventEmitter<MenuSelection> for MenuView<MODE> {}
 impl<const MODE: u8> EventEmitter<MenuOpenChanged> for MenuView<MODE> {}
 impl<const MODE: u8> EventEmitter<NavigationValueRequested> for MenuView<MODE> {}
@@ -390,6 +434,7 @@ impl Menu {
     }
 
     /// Uses the labelled area as a context trigger. Right-click, a long press, and Shift+F10 open it.
+    #[must_use]
     pub fn context_only(mut self) -> Self {
         self.context_only = true;
         self
@@ -431,6 +476,7 @@ impl NavigationMenu {
     }
 
     /// Starts with the named section open if it has an enabled panel.
+    #[must_use]
     pub fn with_default_value(mut self, value: &str) -> Self {
         if let Some(index) = self
             .sections
@@ -444,8 +490,9 @@ impl NavigationMenu {
         self
     }
 
-    /// Leaves value changes to the owner, which receives [NavigationValueRequested].
-    /// Use [Self::with_default_value] to supply an initial value.
+    /// Leaves value changes to the owner, which receives [`NavigationValueRequested`].
+    /// Use [`Self::with_default_value`] to supply an initial value.
+    #[must_use]
     pub fn with_controlled_value(mut self) -> Self {
         self.controlled_value = true;
         self
@@ -579,6 +626,7 @@ impl<const MODE: u8> MenuView<MODE> {
     }
 
     /// Configures direction, orientation, wrapping and hover at construction.
+    #[must_use]
     pub fn with_options(mut self, options: MenuOptions) -> Self {
         self.options = options;
         self
@@ -586,6 +634,7 @@ impl<const MODE: u8> MenuView<MODE> {
 
     /// Runs a future on committed item selections. A successful action dismisses
     /// the original popup if the selected item is configured to close it.
+    #[must_use]
     pub fn with_async_action<F>(mut self, action: impl Fn(&MenuSelection) -> F + 'static) -> Self
     where
         F: Future<Output = Result<(), SharedString>> + 'static,
@@ -597,6 +646,7 @@ impl<const MODE: u8> MenuView<MODE> {
     /// Runs an item's selection future before dismissal. Set the prevention flag
     /// in the callback to keep the popup open and skip the menu-wide action.
     /// The path starts with the root section value.
+    #[must_use]
     pub fn with_async_item_select<F>(
         mut self,
         path: &[&str],
@@ -615,12 +665,14 @@ impl<const MODE: u8> MenuView<MODE> {
     }
 
     /// Reports whether an item action is still running.
+    #[must_use]
     pub fn action_pending(&self, path: &[&str]) -> bool {
         self.action_row(path)
             .is_some_and(|id| self.pending_actions.contains_key(&id))
     }
 
     /// Returns the latest failure for the item, until its next activation.
+    #[must_use]
     pub fn action_error(&self, path: &[&str]) -> Option<&SharedString> {
         self.action_errors.get(&self.action_row(path)?)
     }
@@ -642,11 +694,13 @@ impl<const MODE: u8> MenuView<MODE> {
     }
 
     /// Returns the value of the open root panel.
+    #[must_use]
     pub fn value(&self) -> Option<&SharedString> {
         self.open.then(|| &self.sections[self.root].value)
     }
 
     /// Returns the current keyboard or pointer highlight.
+    #[must_use]
     pub fn highlighted(&self) -> Option<&MenuItem> {
         self.active.map(|id| &self.rows[id].item)
     }

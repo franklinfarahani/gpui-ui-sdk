@@ -86,7 +86,7 @@ impl Default for PopupGeometry {
 }
 
 /// What one popup remembers between frames.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct PopupLayout {
     position: RefCell<Position>,
     measured: Cell<Size<Pixels>>,
@@ -97,7 +97,7 @@ pub(crate) struct PopupLayout {
 }
 
 impl PopupLayout {
-    pub fn reset(&self) {
+    pub(crate) fn reset(&self) {
         self.position.take();
         self.measured.take();
         self.bounds.take();
@@ -170,7 +170,7 @@ pub(crate) struct PopupElement {
 }
 
 impl PopupElement {
-    pub fn into_popup(self) -> AnyElement {
+    pub(crate) fn into_popup(self) -> AnyElement {
         deferred(self).into_any_element()
     }
 }

@@ -885,6 +885,7 @@ impl DateTimeFormat {
     }
 
     /// The calendar and numbering system this formatter resolved to.
+    #[must_use]
     pub fn resolved_options(&self) -> ResolvedDateTimeFormatOptions {
         ResolvedDateTimeFormatOptions {
             calendar: self.calendar.clone(),
@@ -893,6 +894,7 @@ impl DateTimeFormat {
     }
 
     /// A date as text, like `Intl.DateTimeFormat#format`.
+    #[must_use]
     pub fn format(&self, date: DateParts) -> String {
         self.format_to_parts(date)
             .into_iter()
@@ -901,11 +903,13 @@ impl DateTimeFormat {
     }
 
     /// A date's parts, like `Intl.DateTimeFormat#formatToParts`.
+    #[must_use]
     pub fn format_to_parts(&self, date: DateParts) -> Vec<DateTimeFormatPart> {
         self.render(0, date, date)
     }
 
     /// A range of dates as one phrase, like `Intl.DateTimeFormat#formatRange`.
+    #[must_use]
     pub fn format_range(&self, start: DateParts, end: DateParts) -> String {
         let kind = if self.era(start) != self.era(end) {
             4

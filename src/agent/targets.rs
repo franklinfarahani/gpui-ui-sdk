@@ -19,6 +19,14 @@ struct Candidate {
 impl Agent {
     /// Require the host to approve actions that select or remove a particular choice.
     /// Use the value returned by the query tool. Pass None to remove a mark.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `target` names no control or more than one.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: a resolved key always has an entry.
     pub fn confirm_item(
         &mut self,
         target: &str,

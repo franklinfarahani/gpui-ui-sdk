@@ -22,7 +22,7 @@ const MODES: [(SelectModal, &str); 3] = [
     (SelectModal::Off, "Non-modal"),
 ];
 
-pub fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let modal = window.use_state(cx, |_, _| SelectModal::Pointer);
     let current = *modal.read(cx);
     stack()

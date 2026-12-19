@@ -1,3 +1,5 @@
+//! A gallery window that shows every demo, as the docs site does.
+
 use gpui::{
     App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, Window, div, prelude::*, px,
     rgb,

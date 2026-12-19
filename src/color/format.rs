@@ -5,28 +5,40 @@ use super::{Color, ColorSpace, convert_color, js};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColorFormat {
     /// `"srgb"`.
+    #[doc(alias = "srgb")]
     Srgb,
     /// `"srgb-linear"`.
+    #[doc(alias = "srgb-linear")]
     SrgbLinear,
     /// `"display-p3"`.
+    #[doc(alias = "display-p3")]
     DisplayP3,
     /// `"hsl"`.
+    #[doc(alias = "hsl")]
     Hsl,
     /// `"hwb"`.
+    #[doc(alias = "hwb")]
     Hwb,
     /// `"lab"`.
+    #[doc(alias = "lab")]
     Lab,
     /// `"lch"`.
+    #[doc(alias = "lch")]
     Lch,
     /// `"oklab"`.
+    #[doc(alias = "oklab")]
     Oklab,
     /// `"oklch"`.
+    #[doc(alias = "oklch")]
     Oklch,
     /// `"xyz-d65"`.
+    #[doc(alias = "xyz-d65")]
     XyzD65,
     /// `"xyz-d50"`.
+    #[doc(alias = "xyz-d50")]
     XyzD50,
     /// `"hex"`.
+    #[doc(alias = "hex")]
     Hex,
 }
 
@@ -212,6 +224,8 @@ fn write_hex(Color { coords, alpha, .. }: Color) -> String {
 /// writes `hsl()`). `hex`, `rgb()`, `hsl()` and `hwb()` hold only sRGB colors,
 /// so a wider color is clipped to fit: map it with `to_gamut` first to keep its
 /// lightness and hue. A missing channel writes `none`.
+#[doc(alias = "formatColor")]
+#[must_use]
 pub fn format_color(
     color: Color,
     format: Option<ColorFormat>,

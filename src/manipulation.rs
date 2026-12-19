@@ -33,16 +33,19 @@ pub struct Rect {
 
 impl Rect {
     /// Horizontal extent.
+    #[must_use]
     pub fn width(self) -> f64 {
         self.right - self.left
     }
 
     /// Vertical extent.
+    #[must_use]
     pub fn height(self) -> f64 {
         self.bottom - self.top
     }
 
     /// Center in window pixels.
+    #[must_use]
     pub fn center(self) -> Point {
         Point {
             x: (self.left + self.right) / 2.0,
@@ -110,6 +113,7 @@ pub struct Pointer {
 
 impl Pointer {
     /// Creates a main-button mouse sample.
+    #[must_use]
     pub fn mouse(position: Point, modifiers: Modifiers) -> Self {
         Self {
             id: 0,
@@ -210,6 +214,7 @@ fn say(announce: &mut Option<Announce>, message: String, priority: AnnouncementP
 /// Minimum displacement along either axis required to start a thresholded drag.
 pub const DRAG_THRESHOLD: f64 = 3.0;
 
+#[derive(Debug)]
 struct Gesture {
     down: Pointer,
     last: Pointer,

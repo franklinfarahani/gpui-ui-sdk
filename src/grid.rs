@@ -17,6 +17,7 @@ pub struct GridCell {
 
 impl GridCell {
     /// Creates a zero-based location.
+    #[must_use]
     pub const fn new(row: usize, col: usize) -> Self {
         Self { row, col }
     }
@@ -33,6 +34,7 @@ pub struct CellRange {
 
 impl CellRange {
     /// Returns normalized, inclusive bounds.
+    #[must_use]
     pub fn bounds(self) -> CellBounds {
         CellBounds {
             top: self.anchor.row.min(self.end.row),
@@ -58,12 +60,14 @@ pub struct CellBounds {
 
 impl CellBounds {
     /// Checks whether a location lies in the rectangle.
+    #[must_use]
     pub fn contains(self, cell: GridCell) -> bool {
         (self.top..=self.bottom).contains(&cell.row) && (self.left..=self.right).contains(&cell.col)
     }
 }
 
 /// Returns the default English accessibility message for the rectangle.
+#[must_use]
 pub fn cell_range_message(bounds: CellBounds) -> String {
     let rows = bounds.bottom.saturating_sub(bounds.top).saturating_add(1);
     let cols = bounds.right.saturating_sub(bounds.left).saturating_add(1);
@@ -76,6 +80,7 @@ pub fn cell_range_message(bounds: CellBounds) -> String {
 }
 
 /// Returns the selector key for a cell.
+#[must_use]
 pub fn by_cell_range(cell: GridCell) -> String {
     format!("{}:{}", cell.row, cell.col)
 }
@@ -136,6 +141,7 @@ pub fn cell_range_moved(
 }
 
 /// Encodes rows in spreadsheet clipboard format.
+#[must_use]
 pub fn cells_to_text(rows: &[Vec<impl AsRef<str>>]) -> String {
     rows.iter()
         .map(|row| {
@@ -156,6 +162,7 @@ pub fn cells_to_text(rows: &[Vec<impl AsRef<str>>]) -> String {
 }
 
 /// Decodes spreadsheet clipboard text, accepting CRLF, LF, and CR row endings.
+#[must_use]
 pub fn text_to_cells(text: &str) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
@@ -251,6 +258,18 @@ pub struct CellRangeSelection {
     message: Box<dyn Fn(CellBounds) -> String>,
 }
 
+impl std::fmt::Debug for CellRangeSelection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CellRangeSelection")
+            .field("grid", &self.grid)
+            .field("rows", &self.rows)
+            .field("active", &self.active)
+            .field("range", &self.range)
+            .field("drag_anchor", &self.drag_anchor)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Creates a selection model with the supplied grid navigation and row count.
 pub fn create_cell_range(grid: GridFocus, rows: usize) -> CellRangeSelection {
     CellRangeSelection {
@@ -279,11 +298,13 @@ impl CellRangeSelection {
     }
 
     /// Returns the explicitly selected range.
+    #[must_use]
     pub fn range(&self) -> Option<CellRange> {
         self.range
     }
 
     /// Returns the active cell.
+    #[must_use]
     pub fn active(&self) -> Option<GridCell> {
         self.active
     }
@@ -336,11 +357,13 @@ impl CellRangeSelection {
     }
 
     /// Returns the explicit range bounds or the active cell alone.
+    #[must_use]
     pub fn bounds(&self) -> Option<CellBounds> {
         self.bounds_for(self.range)
     }
 
     /// Whether the location lies in the effective selection.
+    #[must_use]
     pub fn contains(&self, cell: GridCell) -> bool {
         self.bounds().is_some_and(|bounds| bounds.contains(cell))
     }

@@ -87,7 +87,7 @@ pub(crate) fn list_arrow(key: &str, modifiers: gpui::Modifiers, mac: bool) -> (&
     (key, false)
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct RestoredKeys(Vec<String>);
 
 impl RestoredKeys {
@@ -396,6 +396,59 @@ pub struct Select {
     scroll: ScrollHandle,
 }
 
+impl std::fmt::Debug for Select {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Select")
+            .field("label", &self.label)
+            .field("items", &self.items)
+            .field("metadata", &self.metadata)
+            .field("filter", &self.filter)
+            .field("listing", &self.listing)
+            .field("selection", &self.selection)
+            .field("initial", &self.initial)
+            .field("restored", &self.restored)
+            .field("has_default_value", &self.has_default_value)
+            .field("controlled_value", &self.controlled_value)
+            .field("controlled_open", &self.controlled_open)
+            .field("tab_requested_close", &self.tab_requested_close)
+            .field("opening_key", &self.opening_key)
+            .field("opened_by_touch", &self.opened_by_touch)
+            .field("initial_focus", &self.initial_focus)
+            .field("final_focus", &self.final_focus)
+            .field("highlighted", &self.highlighted)
+            .field("open", &self.open)
+            .field("owner_disabled", &self.owner_disabled)
+            .field("field_disabled", &self.field_disabled)
+            .field("read_only", &self.read_only)
+            .field("clearable", &self.clearable)
+            .field("show_select_all", &self.show_select_all)
+            .field("max_selected", &self.max_selected)
+            .field("groups", &self.groups)
+            .field("separators", &self.separators)
+            .field("skip_disabled", &self.skip_disabled)
+            .field("placeholder", &self.placeholder)
+            .field("empty", &self.empty)
+            .field("input", &self.input)
+            .field("query", &self.query)
+            .field("filter_locally", &self.filter_locally)
+            .field("status", &self.status)
+            .field("has_more", &self.has_more)
+            .field("requested_more", &self.requested_more)
+            .field("loading", &self.loading)
+            .field("search", &self.search)
+            .field("epoch", &self.epoch)
+            .field("focus", &self.focus)
+            .field("scope", &self.scope)
+            .field("panel_scope", &self.panel_scope)
+            .field("content_focus", &self.content_focus)
+            .field("option_focus", &self.option_focus)
+            .field("tab_origin", &self.tab_origin)
+            .field("trigger", &self.trigger)
+            .field("scroll", &self.scroll)
+            .finish_non_exhaustive()
+    }
+}
+
 impl EventEmitter<SelectionChanged> for Select {}
 impl EventEmitter<SelectValuesChanged> for Select {}
 impl EventEmitter<SelectQueryChanged> for Select {}
@@ -560,6 +613,7 @@ impl Select {
     }
 
     /// Intercepts value proposals. In controlled mode, the owner applies accepted values.
+    #[must_use]
     pub fn with_value_change_handler(
         mut self,
         controlled: bool,
@@ -572,6 +626,7 @@ impl Select {
     }
 
     /// Intercepts popup requests. In controlled mode, the owner applies accepted states.
+    #[must_use]
     pub fn with_open_change_handler(
         mut self,
         controlled: bool,
@@ -583,12 +638,14 @@ impl Select {
     }
 
     /// Starts with the popup open.
+    #[must_use]
     pub fn with_default_open(mut self, open: bool, cx: &mut Context<Self>) -> Self {
         self.sync_open(open, cx);
         self
     }
 
     /// Configures focus after interactive opening and closing.
+    #[must_use]
     pub fn with_popup_focus(
         mut self,
         initial: SelectInitialFocus,
@@ -600,6 +657,7 @@ impl Select {
     }
 
     /// Returns the applied popup state.
+    #[must_use]
     pub fn is_open(&self) -> bool {
         self.open
     }
@@ -626,6 +684,7 @@ impl Select {
     }
 
     /// Returns all selected original indices, in selection order.
+    #[must_use]
     pub fn selected_indices(&self) -> &[usize] {
         self.selection.selected()
     }
@@ -686,16 +745,19 @@ impl Select {
 
     /// Revision of the searchable keys, labels and keywords in display order.
     /// Changing only application values or disabled states leaves it unchanged.
+    #[must_use]
     pub fn labels_version(&self) -> u64 {
         self.metadata.labels_version
     }
 
     /// Returns the application value at an original option index.
+    #[must_use]
     pub fn option_value(&self, index: usize) -> Option<serde_json::Value> {
         self.metadata.value(&self.items, index)
     }
 
     /// Returns the key at an original option index.
+    #[must_use]
     pub fn option_key(&self, index: usize) -> Option<&str> {
         self.items
             .get(index)
@@ -703,6 +765,7 @@ impl Select {
     }
 
     /// Finds the label associated with a key in the current options.
+    #[must_use]
     pub fn option_label(&self, key: &str) -> Option<&str> {
         self.items.iter().enumerate().find_map(|(index, item)| {
             (self.metadata.key(&self.items, index) == key).then_some(item.label.as_str())
@@ -887,6 +950,7 @@ impl Select {
     }
 
     /// Returns the current search query.
+    #[must_use]
     pub fn query(&self) -> &str {
         &self.query
     }
@@ -965,6 +1029,7 @@ impl Select {
     }
 
     /// Original indices of the visible options, in display order.
+    #[must_use]
     pub fn visible_indices(&self) -> &[usize] {
         &self.listing
     }
@@ -1012,16 +1077,19 @@ impl Select {
     }
 
     /// Returns the committed item index, independent of the popup highlight.
+    #[must_use]
     pub fn selected(&self) -> Option<usize> {
         self.selection.selected().first().copied()
     }
 
     /// Returns the highlighted index while the popup is open.
+    #[must_use]
     pub fn highlighted(&self) -> Option<usize> {
         self.highlighted
     }
 
     /// Returns the committed option.
+    #[must_use]
     pub fn value(&self) -> Option<&Item> {
         self.selected().map(|i| &self.items[i])
     }

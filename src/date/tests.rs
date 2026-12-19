@@ -210,7 +210,7 @@ fn a_date_is_clamped_between_optional_bounds() {
 #[test]
 #[should_panic(expected = "is not an ISO date")]
 fn a_date_that_isnt_real_throws_so_a_bad_value_fails_loudly() {
-    add_days("2026-02-30", 1);
+    let _ = add_days("2026-02-30", 1);
 }
 
 // month grids

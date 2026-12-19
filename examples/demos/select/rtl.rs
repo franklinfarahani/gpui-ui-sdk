@@ -15,7 +15,7 @@ const LANGUAGES: [(&str, &str); 5] = [
 
 // GPUI has no `dir`, so the demo mirrors its own layout: rows run from the
 // right, text aligns right, and the check sits at the start of the row.
-pub fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     Field::new()
         .map(styles::field)
         .items_end()

@@ -1,7 +1,7 @@
 {
  "schema": 1,
  "summary": {
-  "present": 550,
+  "present": 555,
   "total": 8013,
   "extra": 1593
  },
@@ -205,6 +205,11 @@
   "forms",
   "forms::FileRejection",
   "forms::FileRejection.reasons",
+  "forms::FileRejectionReason",
+  "forms::FileRejectionReason.file-too-large",
+  "forms::FileRejectionReason.file-too-small",
+  "forms::FileRejectionReason.file-type",
+  "forms::FileRejectionReason.too-many-files",
   "image",
   "image::CropImageOptions",
   "image::CropImageOptions.height",

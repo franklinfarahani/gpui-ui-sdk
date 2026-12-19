@@ -9,7 +9,6 @@
     doc = "\n### Testing support\n\nEnable the `test-support` feature for native GPUI test windows."
 )]
 #![forbid(unsafe_code)]
-#![warn(missing_docs)]
 
 // Cargo tracks env! in dep-info. Switching focused modules must invalidate the
 // previous test binary even when no source file has changed.

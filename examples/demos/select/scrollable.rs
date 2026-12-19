@@ -51,7 +51,7 @@ const TIME_ZONES: [(&str, &[(&str, &str)]); 4] = [
     ),
 ];
 
-pub fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     Field::new()
         .map(styles::field)
         .child(FieldLabel::new().map(styles::field_label).child("Time zone"))

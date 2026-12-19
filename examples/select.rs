@@ -1,3 +1,5 @@
+//! A window with one Select, for trying the component by hand.
+
 use gpui::{
     Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, Window, div, prelude::*, px, rgb,
 };

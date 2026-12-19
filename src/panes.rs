@@ -21,6 +21,12 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub struct PaneContent(Rc<PaneFactory>);
 
+impl std::fmt::Debug for PaneContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaneContent").finish_non_exhaustive()
+    }
+}
+
 type PaneFactory = dyn Fn(&mut Window, &mut gpui::App) -> AnyElement;
 
 impl PaneContent {

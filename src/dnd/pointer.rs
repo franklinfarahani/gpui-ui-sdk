@@ -14,6 +14,7 @@ use gpui::{
 pub const DRAG_THRESHOLD: Pixels = px(3.);
 
 /// Tests whether either axis has reached the standard drag threshold.
+#[must_use]
 pub fn is_drag(displacement: Point<Pixels>) -> bool {
     displacement.x.abs() >= DRAG_THRESHOLD || displacement.y.abs() >= DRAG_THRESHOLD
 }
@@ -47,13 +48,14 @@ pub struct BindDragOptions {
     pub cancel_on_escape: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragSource {
     Mouse,
     Touch,
     TouchHold,
 }
 
+#[derive(Debug)]
 struct Gesture {
     source: DragSource,
     id: usize,
@@ -82,8 +84,21 @@ struct Binding {
     end: Box<End>,
 }
 
+impl std::fmt::Debug for Binding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Binding")
+            .field("options", &self.options)
+            .field("next_id", &self.next_id)
+            .field("swallow_release", &self.swallow_release)
+            .field("gesture", &self.gesture)
+            .field("ignore_touch_tap_release", &self.ignore_touch_tap_release)
+            .field("owner_release", &self.owner_release)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Persistent state for a GPUI pointer binding.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct DragBinding(Rc<Binding>);
 
 /// Creates a pointer binding. Keep it in the owning view and mount its listener
@@ -131,6 +146,12 @@ impl DragBinding {
 
 struct PointerLockLease(Option<Box<dyn FnOnce()>>);
 
+impl std::fmt::Debug for PointerLockLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PointerLockLease").finish_non_exhaustive()
+    }
+}
+
 impl Drop for PointerLockLease {
     fn drop(&mut self) {
         if let Some(release) = self.0.take() {
@@ -141,7 +162,7 @@ impl Drop for PointerLockLease {
 
 /// Bridge from a platform's pointer lock and relative mouse events to a GPUI drag.
 /// Platform callbacks must deliver events on the GPUI window thread.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct PointerLockInput {
     binding: Weak<Binding>,
     gesture: usize,
@@ -290,6 +311,7 @@ impl DragBinding {
 
     /// Starts tracking a primary-button press. Use this from a dedicated handle
     /// when its callback must select the item being dragged.
+    #[must_use]
     pub fn press(&self, event: &MouseDownEvent) -> bool {
         event.button == MouseButton::Left && self.begin(DragSource::Mouse, event.position)
     }
@@ -320,6 +342,7 @@ impl DragBinding {
     /// Gets a gesture-specific input bridge once the standard drag threshold
     /// is reached. Request platform lock then and call `PointerLockInput::granted`
     /// when the host confirms it. A refused request leaves ordinary GPUI input active.
+    #[must_use]
     pub fn pointer_lock_input(&self) -> Option<PointerLockInput> {
         let slot = self.0.gesture.borrow();
         let gesture = slot
@@ -336,13 +359,13 @@ impl DragBinding {
         let binding = self.clone();
         element.on_mouse_down(MouseButton::Left, move |event, window, _| {
             if !window.default_prevented() && !window.last_input_was_touch() {
-                binding.press(event);
+                let _ = binding.press(event);
             }
         })
     }
 
     /// Adds an absolute, full-size touch surface to a dedicated drag handle.
-    /// Mount it as a child of the handle and mount [Self::listener] alongside it.
+    /// Mount it as a child of the handle and mount [`Self::listener`] alongside it.
     /// The press callback can select the item, focus its handle, or decline the
     /// gesture to leave native tapping and panning available. An accepted touch
     /// is reserved for this drag even if it lifts before the movement threshold.
@@ -376,7 +399,7 @@ impl DragBinding {
     }
 
     /// Adds a touch handle that picks up after GPUI recognizes a long press.
-    /// Mount this inside the handle alongside [Self::listener]. Short taps
+    /// Mount this inside the handle alongside [`Self::listener`]. Short taps
     /// and pans before pickup retain GPUI's normal click and scroll behavior.
     pub fn touch_hold_handle(
         &self,
@@ -444,6 +467,7 @@ impl DragBinding {
 
     /// Mounts window-wide mouse and touch movement and release listeners.
     /// Insert this in the focused view's element tree on each render.
+    #[must_use]
     pub fn listener(&self) -> Canvas<()> {
         let weak = Rc::downgrade(&self.0);
         canvas(
@@ -741,6 +765,7 @@ pub struct DragPreview {
 }
 
 /// Creates a floating preview with the source's original bounds and grab offset.
+#[must_use]
 pub fn bind_drag_preview(bounds: Bounds<Pixels>, pointer: Point<Pixels>) -> DragPreview {
     DragPreview {
         bounds,
@@ -756,6 +781,7 @@ impl DragPreview {
     }
 
     /// The bounds translated by how far the pointer moved since pickup.
+    #[must_use]
     pub fn bounds(&self) -> Bounds<Pixels> {
         Bounds {
             origin: self.bounds.origin + self.displacement(),
@@ -764,12 +790,14 @@ impl DragPreview {
     }
 
     /// Translation from the original source position.
+    #[must_use]
     pub fn displacement(&self) -> Point<Pixels> {
         self.current - self.origin
     }
 
     /// Translation needed to draw the source in place after the surrounding
     /// layout has moved it to its current draft position.
+    #[must_use]
     pub fn displacement_from(&self, laid_out: Bounds<Pixels>) -> Point<Pixels> {
         self.bounds().origin - laid_out.origin
     }

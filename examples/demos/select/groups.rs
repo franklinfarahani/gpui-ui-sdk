@@ -17,7 +17,7 @@ const FONTS: [(&str, [(&str, &str); 2]); 3] = [
     ),
 ];
 
-pub fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     let groups = FONTS.into_iter().enumerate().flat_map(|(index, (label, items))| {
         let separator = (index > 0).then(|| {
             SelectSeparator::new()

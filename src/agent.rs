@@ -314,6 +314,7 @@ pub struct Change {
 }
 
 /// Listen for every intermediate edit, including drag positions.
+#[derive(Debug)]
 pub struct Live(pub Change);
 
 type Read = Box<dyn Fn(&App) -> Option<State>>;
@@ -353,6 +354,23 @@ struct Entry {
     _subscriptions: [Subscription; 2],
 }
 
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("info", &self.info)
+            .field("row", &self.row)
+            .field("shown", &self.shown)
+            .field("access", &self.access)
+            .field("marks", &self.marks)
+            .field("committed", &self.committed)
+            .field("parent", &self.parent)
+            .field("layer", &self.layer)
+            .field("requests", &self.requests)
+            .field("_subscriptions", &self._subscriptions)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Entry {
     fn current(&self, cx: &App) -> Option<Component> {
         let mut info = self.info.clone();
@@ -388,7 +406,7 @@ impl Component {
 }
 
 /// Per-window registry. Subscribe to `Change` for commits or `Live` for individual edits.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Agent {
     entries: BTreeMap<u64, Entry>,
     retired: retired::Retired,
@@ -436,6 +454,7 @@ impl EventEmitter<Live> for Agent {}
 
 impl Agent {
     /// Keep at most this many committed changes. Zero disables retention.
+    #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
@@ -444,13 +463,23 @@ impl Agent {
     }
 
     /// Restricts actions to the foreground of this window's overlay stack.
-    /// Controls start on the page. Assign controls inside popups with [Self::place_in_layer].
+    /// Controls start on the page. Assign controls inside popups with [`Self::place_in_layer`].
+    #[must_use]
     pub fn with_overlay_host(mut self, host: &Entity<OverlayHost>) -> Self {
         self.overlay_host = Some(host.downgrade());
         self
     }
 
     /// Assigns a control to a mounted popup. Pass None to move it back to the page.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `target` names no control or more than one, when no
+    /// overlay host is set or it was dropped, or when `layer` isn't mounted.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: a resolved key always has an entry.
     pub fn place_in_layer(
         &mut self,
         target: &str,
@@ -605,7 +634,17 @@ impl Agent {
     /// Link a child to the value that reveals it on a registered page, tab or disclosure.
     /// Reads never change the parent. Actions reveal ancestors from the outside in,
     /// using their advertised setters and the same approval policy as explicit writes.
-    /// Calling [Self::place] removes the link.
+    /// Calling [`Self::place`] removes the link.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when `child` or `parent` names no control or more than
+    /// one, when the parent is private, when the link would make a cycle, or
+    /// when an ancestor section was removed.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: a resolved key always has an entry.
     pub fn place_behind(
         &mut self,
         child: &str,
@@ -858,11 +897,22 @@ impl Agent {
     }
 
     /// Run steps in order. Confirmation defaults to denial.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::act_with`].
     pub fn act(&mut self, steps: &[Step], cx: &mut Context<Self>) -> Result<Vec<Change>, Failure> {
         self.act_with(steps, |info, _| info.confirm.is_none(), cx)
     }
 
     /// Ask the host to approve each write against a freshly read component.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure`] naming the step when a window action is still
+    /// running, when a step is malformed (no step runs then), or when a step
+    /// fails: an unknown or private control, a failed expectation, a denied or
+    /// unavailable action, or a section that won't open. Earlier steps stay applied.
     pub fn act_with(
         &mut self,
         steps: &[Step],
@@ -1109,12 +1159,18 @@ impl Agent {
     }
 
     /// Entries and the number currently applied.
+    #[must_use]
     pub fn history(&self) -> (&[Change], usize) {
         (&self.history, self.cursor)
     }
 
     /// Restore changes through their original setters. Stops on a missing,
     /// guarded, stale or non-writable control. Only successful steps move the cursor.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a restore is already in progress, when `to` is past
+    /// the end of the history, or when a control can't be restored.
     pub fn seek(&mut self, to: usize, cx: &mut Context<Self>) -> Result<(), String> {
         if self.awaiting_restore.upgrade().is_some() {
             return Err("History restoration is in progress".into());
@@ -1167,6 +1223,11 @@ impl Agent {
     /// Remove one source's applied edits, keeping later edits by other sources.
     /// Returns the refs and reasons for controls that could not be restored.
     /// Failed controls keep all their entries. The history cursor stays in place.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: each applied entry is among its own
+    /// control's edits.
     pub fn undo_source(&mut self, source: Source, cx: &mut Context<Self>) -> Vec<(String, String)> {
         if self.awaiting_restore.upgrade().is_some() {
             return vec![(String::new(), "History restoration is in progress".into())];
@@ -1309,15 +1370,29 @@ pub trait Control: Sized + 'static {
     }
 
     /// Resolve an application value to its public key before approval and comparison.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return a message for the agent when the value matches no
+    /// choice. The default never fails.
     fn resolve_choice(&self, value: &Value) -> Result<Value, String> {
         Ok(value.clone())
     }
     /// Run one advertised action.
+    ///
+    /// # Errors
+    ///
+    /// Implementations return a message for the agent when the action is
+    /// unknown, its arguments are invalid, or the control rejects it.
     fn apply(&mut self, action: &str, args: &[Value], cx: &mut Context<Self>)
     -> Result<(), String>;
 
     /// Run an action with access to its native window. Return a task when later
     /// steps must wait for the action to finish.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::apply`], which the default calls.
     fn apply_in(
         &mut self,
         action: &str,
@@ -1330,11 +1405,19 @@ pub trait Control: Sized + 'static {
     }
 
     /// Request a historical value when the caller can wait for the owner to accept it.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::restore`], which the default calls.
     fn request_restore(&mut self, value: &Value, cx: &mut Context<Self>) -> Result<(), String> {
         self.restore(value, cx)
     }
 
     /// Restore a previously committed value, including values reached by fine steps.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::apply`]. The default applies `setValue`.
     fn restore(&mut self, value: &Value, cx: &mut Context<Self>) -> Result<(), String> {
         self.apply("setValue", std::slice::from_ref(value), cx)
     }
@@ -1353,7 +1436,11 @@ impl Agent {
 
     /// Register a control with the visible row text that distinguishes repeated labels.
     /// A remounted public control with the same kind, name and row reuses its retired ref.
-    /// Use [Self::remove] to revoke the ref and discard its saved value.
+    /// Use [`Self::remove`] to revoke the ref and discard its saved value.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: registering always adds an entry.
     pub fn track_in_row<T: Control>(
         &mut self,
         view: &Entity<T>,

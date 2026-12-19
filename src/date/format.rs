@@ -24,6 +24,7 @@ use unicode_segmentation::UnicodeSegmentation;
 const GREGORIAN_MONTHS: [&str; 5] = ["gregory", "iso8601", "buddhist", "japanese", "roc"];
 
 /// A cached `Intl.DateTimeFormat` for calendar dates in a locale: UTC, and in a calendar whose months match the Gregorian ones.
+#[doc(alias = "dateFormatter")]
 pub fn date_formatter(
     locale: Option<&str>,
     options: &DateTimeFormatOptions,
@@ -88,6 +89,7 @@ fn utc_date(year: i32, month: i32, day: i32) -> DateParts {
 /// An ISO date as people read it in a locale, like "October 16, 2026" or
 /// "16.10.2026". `options` are `Intl.DateTimeFormat`'s; the default (None) is
 /// the locale's long date, the label a calendar's day cells use.
+#[doc(alias = "formatDate")]
 pub fn format_date(
     date: &str,
     locale: Option<&str>,
@@ -97,6 +99,7 @@ pub fn format_date(
 }
 
 /// A range of ISO dates as people read it in a locale, like "Oct 16 – 20, 2026".
+#[doc(alias = "formatDateRange")]
 pub fn format_date_range(
     start: &str,
     end: &str,
@@ -111,6 +114,7 @@ pub fn format_date_range(
 }
 
 /// The parts `Intl` formats an ISO date into, for building a label of your own.
+#[doc(alias = "formatDateToParts")]
 pub fn format_date_to_parts(
     date: &str,
     locale: Option<&str>,
@@ -122,6 +126,8 @@ pub fn format_date_to_parts(
 /// The twelve month names in a locale, January first, in the form that stands
 /// alone, as in a month select or a heading: "январь" rather than the "января"
 /// of "16 января".
+#[doc(alias = "monthNames")]
+#[must_use]
 pub fn month_names(locale: Option<&str>, width: NameWidth) -> Vec<String> {
     let formatter = date_formatter(
         locale,
@@ -164,6 +170,8 @@ fn two_letter(names: Vec<String>) -> Vec<String> {
 /// The seven weekday names in a locale, starting on `week_starts_on` (0 for Sunday).
 /// `TwoLetter` gives "Su", "Mo", and the short names in a locale where two
 /// letters would repeat.
+#[doc(alias = "weekdayNames")]
+#[must_use]
 pub fn weekday_names(
     locale: Option<&str>,
     width: WeekdayWidth,
@@ -194,6 +202,8 @@ pub fn weekday_names(
 /// Today's ISO date in a time zone, like `"America/New_York"`, or in the
 /// runtime's own. A server and a client in different zones can disagree, so
 /// render today only on the client, or pass the same zone to both.
+#[doc(alias = "todayDate")]
+#[must_use]
 pub fn today_date(time_zone: Option<&str>) -> ISODate {
     today_at(jiff::Timestamp::now(), time_zone)
 }

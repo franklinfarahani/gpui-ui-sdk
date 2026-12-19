@@ -27,6 +27,14 @@ pub struct PopupAgentButton {
     activate: Activate,
 }
 
+impl std::fmt::Debug for PopupAgentButton {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PopupAgentButton")
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PopupAgentButton {
     /// Use the same activation handler as the native button. Return public error messages.
     pub fn new(
@@ -43,18 +51,21 @@ impl PopupAgentButton {
     }
 
     /// Check the native button's effective availability, including ancestor restrictions.
+    #[must_use]
     pub fn enabled_when(mut self, enabled: impl Fn(&Popup, &App) -> bool + 'static) -> Self {
         self.enabled = Some(Rc::new(enabled));
         self
     }
 
     /// Require confirmation. Without an approval callback, the activation is refused.
+    #[must_use]
     pub fn confirm(mut self, prompt: impl Into<SharedString>) -> Self {
         self.confirmation = Some((prompt.into(), None));
         self
     }
 
     /// Ask the owner for approval after the button becomes available.
+    #[must_use]
     pub fn confirm_with(
         mut self,
         prompt: impl Into<SharedString>,
@@ -76,17 +87,19 @@ impl PopupAgentButton {
     }
 }
 
+#[derive(Debug)]
 struct OpenPopup {
     id: LayerId,
     labels: Vec<String>,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(super) struct PopupBinding {
     host: WeakEntity<OverlayHost>,
     open: Rc<RefCell<Vec<OpenPopup>>>,
 }
 
+#[derive(Debug)]
 pub(super) struct PopupRegistration {
     binding: PopupBinding,
     id: LayerId,
@@ -103,6 +116,7 @@ impl Drop for PopupRegistration {
 
 impl Popup {
     /// Expose an explicitly registered public button while this popup is mounted.
+    #[must_use]
     pub fn agent_button(mut self, button: PopupAgentButton) -> Self {
         self.agent_buttons.push(button);
         self
@@ -136,6 +150,16 @@ pub struct PopupControl {
     trigger: Option<ElementId>,
 }
 
+impl std::fmt::Debug for PopupControl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PopupControl")
+            .field("label", &self.label)
+            .field("binding", &self.binding)
+            .field("trigger", &self.trigger)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PopupControl {
     /// Create a control for one popup in the given host. The factory runs only on activation.
     pub fn new(
@@ -155,17 +179,20 @@ impl PopupControl {
     }
 
     /// Associate agent openings with the native trigger's element ID.
+    #[must_use]
     pub fn trigger(mut self, id: impl Into<ElementId>) -> Self {
         self.trigger = Some(id.into());
         self
     }
 
     /// The currently mounted layer, for hosts that scope agent access to modal layers.
+    #[must_use]
     pub fn layer(&self) -> Option<LayerId> {
         self.binding.open.borrow().last().map(|open| open.id)
     }
 
     /// Bind an owner-created popup to this control before mounting it on the same host.
+    #[must_use]
     pub fn bind(&self, mut popup: Popup) -> Popup {
         popup.agent_binding = Some(self.binding.clone());
         popup

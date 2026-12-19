@@ -1,3 +1,13 @@
+//! Upstream: `button` in `@ui-sdk/core`, `packages/core/src/components/button/button.ts`.
+//!
+//! ```
+//! # use gpui::prelude::*;
+//! # use gpui_ui_sdk::button::*;
+//! # fn save() -> impl IntoElement {
+//! Button::new().kind(ButtonType::Submit).child("Save")
+//! # }
+//! ```
+//!
 //! Button: runs an action when pressed. An action that returns a task makes the
 //! button pending until the task finishes, and presses do nothing meanwhile.
 //! In a [`Form`](crate::form::Form), a submit button submits it and a reset
@@ -48,6 +58,11 @@ type Pending = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
 
 /// What an action returns. `()` finishes at once. A task makes the button
 /// pending until it finishes, and an error it ends with goes to the state.
+#[diagnostic::on_unimplemented(
+    message = "a button's action can't return `{Self}`",
+    note = "upstream `action` returns anything, and a promise keeps the button pending until it settles",
+    note = "return `()`, or a `Task<Result<(), E>>` whose error displays"
+)]
 pub trait ActionResult {
     #[doc(hidden)]
     fn into_pending(self) -> Option<Pending>;
@@ -81,6 +96,19 @@ pub struct ButtonOptions {
     set_disabled: bool,
 }
 
+impl std::fmt::Debug for ButtonOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ButtonOptions")
+            .field("disabled", &self.disabled)
+            .field("focusable_when_disabled", &self.focusable_when_disabled)
+            .field("kind", &self.kind)
+            .field("pending_announcement", &self.pending_announcement)
+            .field("form", &self.form)
+            .field("set_disabled", &self.set_disabled)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the button remembers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ButtonStore {
@@ -108,6 +136,7 @@ const DEFAULT_PENDING_ANNOUNCEMENT: &str = "Loading";
 const PENDING_ANNOUNCE_DELAY: Duration = Duration::from_millis(1000);
 
 /// The button's API.
+#[derive(Debug)]
 pub struct ButtonApi {
     context: PrimitiveContext<Self>,
     form: RefCell<Weak<Instance<FormApi>>>,
@@ -259,6 +288,7 @@ impl Control for Instance<ButtonApi> {
 type Part = PartContext<ButtonApi, ()>;
 
 /// The part behind [`Button`].
+#[derive(Debug)]
 pub struct ButtonPart;
 
 impl PartSpec for ButtonPart {
@@ -343,29 +373,35 @@ impl Button {
     /// Makes a button.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
+    #[must_use]
     pub fn new() -> Self {
         Self::make(ButtonOptions::default())
     }
 
     /// Stops presses. It leaves the tab order unless
     /// [`focusable_when_disabled`](Self::focusable_when_disabled) is set.
+    #[must_use]
     pub fn disabled(self, disabled: bool) -> Self {
         self.set(|options| options.disabled = disabled)
     }
 
     /// Keeps a disabled button in the tab order, so it can hold focus while it
     /// becomes disabled. Presses still do nothing.
+    #[doc(alias = "focusableWhenDisabled")]
+    #[must_use]
     pub fn focusable_when_disabled(self, focusable: bool) -> Self {
         self.set(|options| options.focusable_when_disabled = focusable)
     }
 
     /// What it does in a form: submit it, reset it, or nothing.
+    #[must_use]
     pub fn kind(self, kind: ButtonType) -> Self {
         self.set(|options| options.kind = kind)
     }
 
     /// The [`Form`](crate::form::Form) it submits or resets, by its id, when it
     /// is outside it.
+    #[must_use]
     pub fn form(self, form: impl Into<SharedString>) -> Self {
         let form = form.into();
         self.set(|options| options.form = Some(form))
@@ -373,6 +409,8 @@ impl Button {
 
     /// What screen readers hear once it has been pending for a second.
     /// `"Loading"` by default. Empty says nothing.
+    #[doc(alias = "pendingAnnouncement")]
+    #[must_use]
     pub fn pending_announcement(self, text: impl Into<SharedString>) -> Self {
         let text = text.into();
         self.set(|options| options.pending_announcement = Some(text))
@@ -380,6 +418,7 @@ impl Button {
 
     /// What a press does. Return a task to make the button pending until it
     /// finishes.
+    #[must_use]
     pub fn on_click<R: ActionResult>(
         self,
         action: impl Fn(&ButtonActionDetails, &mut Window, &mut App) -> R + 'static,

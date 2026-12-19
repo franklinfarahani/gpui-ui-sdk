@@ -1,3 +1,59 @@
+//! Upstream: `select` in `@ui-sdk/core`, `packages/core/src/components/select/select.ts`.
+//!
+//! Upstream's `multiple` and `defaultValue: ["viewer"]` options are:
+//!
+//! ```
+//! # use gpui::prelude::*;
+//! # use gpui_ui_sdk::select::*;
+//! # fn roles() -> impl IntoElement {
+//! Select::new().multiple().default_value(["viewer"])
+//! # }
+//! ```
+//!
+//! Forced adaptations:
+//!
+//! - `live`, `direct` and `selects` limit which parts render → the root's view
+//!   renders: GPUI renders whole views.
+//! - A root renders no element → [`Select`] is a plain `div` an app can style:
+//!   GPUI's `Display` has no `display: contents`.
+//! - React context → `Scope`, set in all three element passes: lists build rows
+//!   in the second pass.
+//! - Instance identity from the tree → a `Select` is told apart by where it is
+//!   written, then by its order among those drawn from that place in a frame. A
+//!   list that reorders needs `.id()`: keyed state needs an ID.
+//! - `textContent` names an item → only text passed straight to the part
+//!   counts, otherwise `label` or `SelectItemText`: an element's text can't be
+//!   read without downcasting it.
+//! - CSS variables and data attributes → state passed to `with_state`,
+//!   including `geometry` ([`PopupGeometry`]). `--transform-origin` is not ported
+//!   yet: no CSS.
+//! - A child function such as `SelectList`'s → `with_state(|list, state| ..)`: a
+//!   Rust child can't be either a node or a function.
+//! - `loop` → `r#loop`: a Rust keyword, kept as a raw identifier.
+//! - `itemKey` reads an object value's `value` or `id` at runtime → the
+//!   [`ItemValue`] trait gives the default key: Rust can't read a field a type
+//!   doesn't declare.
+//! - `value: T | T[]` by `multiple` → `.multiple()` returns `Select<T, Multiple>`:
+//!   one Rust method has one type.
+//! - `SelectItemIcon` children cloned into `SelectValueIcon` → it takes a
+//!   function: `AnyElement` isn't `Clone`.
+//! - `aria-disabled`, `-required`, `-readonly` → `aria_description`
+//!   "Unavailable", "Required", "Read only"; `aria-labelledby` → the label's text
+//!   is copied; `aria-controls` and `aria-haspopup` are absent: GPUI has no
+//!   setters for them.
+//! - Virtual focus reports the active item → only to a focused ancestor, so not
+//!   from the trigger.
+//! - The browser moves focus on Tab → `Select` closes and moves focus itself:
+//!   GPUI gives Tab no default.
+//! - The trigger opens on `pointerdown` → same, and it claims the press so
+//!   GPUI's focus doesn't run last.
+//! - A clear button over the trigger → the slot occludes: overlapping siblings
+//!   all hear a press unless a hitbox blocks it.
+//! - A hidden list is prepared on `pointerenter` or focus → same, as a
+//!   `display: none` layout: hidden children lay out but never prepaint.
+//! - `<input>` in `SelectInput` → this crate's `TextInput`, drawn bare. Its
+//!   accessible role is a text input, not a combobox: GPUI has no text field.
+//!
 //! Select: a button that opens a list of options and shows the chosen one,
 //! like a native `<select>`.
 //!
@@ -59,6 +115,11 @@ use slots::{AroundGroup, AroundItem};
 use std::{marker::PhantomData, panic::Location, rc::Rc};
 
 /// How many items a select holds, and so what its value is.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a select mode for values of type `{T}`",
+    note = "upstream chooses with the `multiple` option; here the mode is the type `Single` (the default) or `Multiple`",
+    note = "both need `{T}: Into<Value> + Clone`"
+)]
 pub trait SelectMode<T>: 'static {
     /// `Option<T>` for one item, `Vec<T>` for several.
     type Value;
@@ -69,9 +130,11 @@ pub trait SelectMode<T>: 'static {
 }
 
 /// The select holds one item or none.
+#[derive(Debug)]
 pub struct Single;
 
 /// The select holds any number of items.
+#[derive(Debug)]
 pub struct Multiple;
 
 fn typed<T: Clone + 'static>(value: &Value) -> T {
@@ -106,6 +169,12 @@ impl<T: Into<Value> + Clone + 'static> SelectMode<T> for Multiple {
 }
 
 /// One value or none. `"fr"`, `Some("fr")` and `None::<&str>` all work.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be a select's value",
+    label = "not an item value or an `Option` of one",
+    note = "upstream `value` and `defaultValue` take an item's value or null",
+    note = "pass a value that converts into `Value`, such as `\"fr\"`, `Some(\"fr\")` or `None::<&str>`, or implement `ItemValue` for your type"
+)]
 pub trait IntoSelected {
     /// The values it selects.
     fn into_selected(self) -> Vec<Value>;
@@ -134,18 +203,29 @@ pub struct Select<T: 'static = SharedString, M: 'static = Single> {
     children: Vec<AnyElement>,
 }
 
+impl<T: 'static, M: 'static> std::fmt::Debug for Select<T, M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Select")
+            .field("id", &self.id)
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Select {
     /// Makes a select whose values are text. GPUI tells selects apart by where
     /// they are written, and several made in one place by their order. Give
     /// each one an [`id`](Self::id) when that order can change.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
+    #[must_use]
     pub fn new() -> Self {
         Self::of()
     }
 
     /// Makes a select whose values are of type `T`, as in `Select::of::<Person>()`.
     #[track_caller]
+    #[must_use]
     pub fn of<T: 'static>() -> Select<T> {
         Select {
             id: ElementId::CodeLocation(*Location::caller()),
@@ -160,6 +240,7 @@ impl Select {
 impl<T: 'static> Select<T> {
     /// Lets several items be selected. The value is then a list, and the list
     /// stays open as items toggle. Call it before the value's methods.
+    #[must_use]
     pub fn multiple(self) -> Select<T, Multiple> {
         Select {
             id: self.id,
@@ -174,12 +255,15 @@ impl<T: 'static> Select<T> {
     }
 
     /// The selected value. Pass it to control the select. `None` selects nothing.
+    #[must_use]
     pub fn value(mut self, value: impl IntoSelected) -> Self {
         self.options.value = Some(value.into_selected());
         self
     }
 
     /// The value selected at first, when uncontrolled.
+    #[doc(alias = "defaultValue")]
+    #[must_use]
     pub fn default_value(mut self, value: impl IntoSelected) -> Self {
         self.options.default_value = value.into_selected();
         self.options.has_default = true;
@@ -189,12 +273,14 @@ impl<T: 'static> Select<T> {
 
 impl<T: 'static> Select<T, Multiple> {
     /// The selected values. Pass them to control the select.
+    #[must_use]
     pub fn value<V: Into<Value>>(mut self, value: impl IntoIterator<Item = V>) -> Self {
         self.options.value = Some(value.into_iter().map(Into::into).collect());
         self
     }
 
     /// The values selected at first, when uncontrolled.
+    #[must_use]
     pub fn default_value<V: Into<Value>>(mut self, value: impl IntoIterator<Item = V>) -> Self {
         self.options.default_value = value.into_iter().map(Into::into).collect();
         self.options.has_default = true;
@@ -205,6 +291,8 @@ impl<T: 'static> Select<T, Multiple> {
 impl<T: 'static, M: SelectMode<T>> Select<T, M> {
     /// Runs when a user, a form reset or a controller wants to change the value.
     /// The details say why, and `cancel` stops it.
+    #[doc(alias = "onValueChange")]
+    #[must_use]
     pub fn on_value_change(
         mut self,
         heard: impl Fn(&M::Value, &mut SelectDetails, &mut Window, &mut App) + 'static,
@@ -223,23 +311,29 @@ impl<T: 'static, M: 'static> Select<T, M> {
     }
 
     /// Tells the select apart from others made in the same place.
+    #[must_use]
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
         self
     }
 
     /// Whether the list is open. Pass it to control it.
+    #[must_use]
     pub fn open(self, open: bool) -> Self {
         self.set(|options| options.open = Some(open))
     }
 
     /// Whether the list starts open, when uncontrolled.
+    #[doc(alias = "defaultOpen")]
+    #[must_use]
     pub fn default_open(self, open: bool) -> Self {
         self.set(|options| options.default_open = open)
     }
 
     /// Runs when the list wants to open or close. The details say why, and
     /// `cancel` stops it.
+    #[doc(alias = "onOpenChange")]
+    #[must_use]
     pub fn on_open_change(
         self,
         heard: impl Fn(bool, &mut SelectDetails, &mut Window, &mut App) + 'static,
@@ -252,6 +346,8 @@ impl<T: 'static, M: 'static> Select<T, M> {
     }
 
     /// Runs once the list has finished opening or closing.
+    #[doc(alias = "onOpenChangeComplete")]
+    #[must_use]
     pub fn on_open_change_complete(
         self,
         heard: impl Fn(bool, &mut Window, &mut App) + 'static,
@@ -261,32 +357,41 @@ impl<T: 'static, M: 'static> Select<T, M> {
 
     /// The items as data. Shows labels and finds items by typing before the
     /// list has ever opened, and fills a content part that has no children.
+    #[must_use]
     pub fn items<I: Into<ListEntry>>(self, items: impl IntoIterator<Item = I>) -> Self {
         self.set(|options| options.items = Some(items.into_iter().map(Into::into).collect()))
     }
 
     /// What a list with a search field shows until someone types, such as recent
     /// items. The select still reads labels from `items`.
+    #[doc(alias = "emptyItems")]
+    #[must_use]
     pub fn empty_items<I: Into<ListEntry>>(self, items: impl IntoIterator<Item = I>) -> Self {
         self.set(|options| options.empty_items = Some(items.into_iter().map(Into::into).collect()))
     }
 
     /// How the search field narrows the list.
+    #[must_use]
     pub fn filter(self, filter: SelectFilter) -> Self {
         self.set(|options| options.filter = filter)
     }
 
     /// The text in the search field. Pass it to control it.
+    #[must_use]
     pub fn query(self, query: impl Into<SharedString>) -> Self {
         self.set(|options| options.query = Some(query.into()))
     }
 
     /// The search text at first, when uncontrolled.
+    #[doc(alias = "defaultQuery")]
+    #[must_use]
     pub fn default_query(self, query: impl Into<SharedString>) -> Self {
         self.set(|options| options.default_query = query.into())
     }
 
     /// Runs as the search text changes, and when closing empties it.
+    #[doc(alias = "onQueryChange")]
+    #[must_use]
     pub fn on_query_change(
         self,
         heard: impl Fn(&SharedString, &mut SelectDetails, &mut Window, &mut App) + 'static,
@@ -295,23 +400,29 @@ impl<T: 'static, M: 'static> Select<T, M> {
     }
 
     /// Whether results are loading or failed, for the status and empty parts.
+    #[must_use]
     pub fn status(self, status: AsyncOptionsStatus) -> Self {
         self.set(|options| options.status = status)
     }
 
     /// Runs when the highlight or scrolling reaches the last item, so the next
     /// page can load. Not again for the same items, unless the last load failed.
+    #[doc(alias = "onLoadMore")]
+    #[must_use]
     pub fn on_load_more(self, load: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.set(|options| options.on_load_more = Some(Rc::new(load)))
     }
 
     /// What the value shows while nothing is selected.
+    #[must_use]
     pub fn placeholder(self, placeholder: impl Into<SharedString>) -> Self {
         self.set(|options| options.placeholder = Some(placeholder.into()))
     }
 
     /// Runs when the highlight moves, with the item's index, so a virtualized
     /// list can scroll to it.
+    #[doc(alias = "onHighlight")]
+    #[must_use]
     pub fn on_highlight(
         self,
         heard: impl Fn(Option<&Value>, SelectHighlight, &mut Window, &mut App) + 'static,
@@ -320,26 +431,33 @@ impl<T: 'static, M: 'static> Select<T, M> {
     }
 
     /// Whether arrow keys wrap from the last item to the first. They do by default.
+    #[must_use]
     pub fn r#loop(self, r#loop: bool) -> Self {
         self.set(|options| options.r#loop = r#loop)
     }
 
     /// Keeps focus on the trigger while the list is open, as on a native select.
+    #[doc(alias = "virtualFocus")]
+    #[must_use]
     pub fn virtual_focus(self, virtual_focus: bool) -> Self {
         self.set(|options| options.virtual_focus = virtual_focus)
     }
 
     /// What an outside press does while the list is open.
+    #[must_use]
     pub fn modal(self, modal: SelectModal) -> Self {
         self.set(|options| options.modal = modal)
     }
 
     /// Keeps the select from being focused or changed.
+    #[must_use]
     pub fn disabled(self, disabled: bool) -> Self {
         self.set(|options| options.disabled = disabled)
     }
 
     /// Keeps the select focusable, but stops changes.
+    #[doc(alias = "readOnly")]
+    #[must_use]
     pub fn read_only(self, read_only: bool) -> Self {
         self.set(|options| options.read_only = read_only)
     }
@@ -347,6 +465,7 @@ impl<T: 'static, M: 'static> Select<T, M> {
     /// What screen readers hear after typing pauses in the search field, when
     /// no [`SelectStatus`] is rendered. Return `None` for nothing. By default
     /// "3 results", "No results" or "Loading", from [`describe_list`].
+    #[must_use]
     pub fn announcement(
         self,
         announcement: impl Fn(&ListAnnouncement) -> Option<SharedString> + 'static,
@@ -356,37 +475,46 @@ impl<T: 'static, M: 'static> Select<T, M> {
 
     /// How the list presents: beside the trigger, as a sheet from the bottom
     /// of the window, or a sheet only on small touch screens.
+    #[must_use]
     pub fn presentation(self, presentation: SelectPresentation) -> Self {
         self.set(|options| options.presentation = presentation)
     }
 
     /// Says a value must be selected before its form submits.
+    #[must_use]
     pub fn required(self, required: bool) -> Self {
         self.set(|options| options.required = required)
     }
 
     /// The name the value submits under. Without one, a [`Field`](crate::field::Field)'s name.
+    #[must_use]
     pub fn name(self, name: impl Into<SharedString>) -> Self {
         self.set(|options| options.name = Some(name.into()))
     }
 
     /// The [`Form`](crate::form::Form) the select belongs to, by its id, when it is outside it.
+    #[must_use]
     pub fn form(self, form: impl Into<SharedString>) -> Self {
         self.set(|options| options.form = Some(form.into()))
     }
 
     /// The kind of value, such as `country`, for autofill. GPUI has no
     /// autofill, so it is kept and not used.
+    #[doc(alias = "autoComplete")]
+    #[must_use]
     pub fn auto_complete(self, auto_complete: impl Into<SharedString>) -> Self {
         self.set(|options| options.auto_complete = Some(auto_complete.into()))
     }
 
     /// Whether Escape, an outside press and focus leaving can close the list.
+    #[must_use]
     pub fn dismissible(self, dismissible: bool) -> Self {
         self.set(|options| options.dismissible = dismissible)
     }
 
     /// Runs when `dismissible` refused Escape or an outside press.
+    #[doc(alias = "onDismissAttempt")]
+    #[must_use]
     pub fn on_dismiss_attempt(
         self,
         heard: impl Fn(&SelectDismissAttempt, &mut Window, &mut App) + 'static,
@@ -395,6 +523,7 @@ impl<T: 'static, M: 'static> Select<T, M> {
     }
 
     /// Opens, closes, reads and sets the select from anywhere.
+    #[must_use]
     pub fn controller(mut self, controller: &SelectController<T, M>) -> Self {
         self.controller = Some(controller.clone());
         self
@@ -441,6 +570,7 @@ impl<T: 'static, M: 'static> RenderOnce for Select<T, M> {
 
 /// Opens, closes, reads and sets a select from outside it. Its methods do
 /// nothing until the select it is passed to has rendered.
+#[derive(Debug)]
 pub struct SelectController<T: 'static = SharedString, M: 'static = Single>(
     Controller<SelectApi>,
     PhantomData<fn() -> (T, M)>,
@@ -464,11 +594,14 @@ fn imperative() -> Interaction {
 
 impl<T: 'static, M: 'static> SelectController<T, M> {
     /// Makes a controller to pass to a select.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Whether the list is open.
+    #[doc(alias = "isOpen")]
+    #[must_use]
     pub fn is_open(&self) -> bool {
         self.0.instance().is_some_and(|select| select.is_open())
     }
@@ -541,6 +674,7 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
 
 impl<T: 'static, M: SelectMode<T>> SelectController<T, M> {
     /// The selected value.
+    #[must_use]
     pub fn value(&self) -> M::Value {
         M::read(
             &self
@@ -553,6 +687,7 @@ impl<T: 'static, M: SelectMode<T>> SelectController<T, M> {
 
     /// Selects a value, as a user would. Returns false when nothing changed,
     /// or it was canceled, or the select is disabled or read-only.
+    #[doc(alias = "setValue")]
     pub fn set_value(&self, value: M::Value, window: &mut Window, cx: &mut App) -> bool {
         self.set(M::write(value), window, cx)
     }
@@ -564,6 +699,7 @@ macro_rules! parts {
     ($($(#[$doc:meta])* $name:ident = $spec:ident { $props:ty, $state:ty, $slot:expr $(, $($extra:item)+)? })*) => {
         $(
             #[doc = concat!("The part behind [`", stringify!($name), "`].")]
+            #[derive(Debug)]
             pub struct $spec;
 
             impl PartSpec for $spec {
@@ -804,12 +940,14 @@ plain_parts! {
 
 impl SelectTrigger {
     /// Stops the trigger from opening the list.
+    #[must_use]
     pub fn disabled(self, disabled: bool) -> Self {
         self.map_props(|props| props.disabled = disabled)
     }
 
     /// Connects a trigger outside the select to the select with this
     /// controller. It shows as a bare element until the select draws.
+    #[must_use]
     pub fn controller<T: 'static, M: 'static>(self, controller: &SelectController<T, M>) -> Self {
         let controller = controller.0.clone();
         self.map_props(|props| props.controller = Some(controller))
@@ -818,17 +956,21 @@ impl SelectTrigger {
 
 impl SelectValue {
     /// What shows while nothing is selected, instead of the select's placeholder.
+    #[must_use]
     pub fn placeholder(self, placeholder: impl Into<SharedString>) -> Self {
         self.map_props(|props| props.placeholder = Some(placeholder.into()))
     }
 
     /// How many labels show before the rest are counted, as in "Apple, Banana,
     /// and 2 more".
+    #[doc(alias = "maxLabels")]
+    #[must_use]
     pub fn max_labels(self, max: usize) -> Self {
         self.map_props(|props| props.max_labels = Some(max))
     }
 
     /// The words for the labels past `max_labels`.
+    #[must_use]
     pub fn more_label(self, more: impl Fn(usize) -> SharedString + 'static) -> Self {
         self.map_props(|props| props.more_label = Some(Rc::new(more)))
     }
@@ -836,59 +978,78 @@ impl SelectValue {
 
 impl SelectContent {
     /// Which side of the trigger the list opens on.
+    #[must_use]
     pub fn side(self, side: Side) -> Self {
         self.map_props(|props| props.at.side = side)
     }
 
     /// How the list lines up with the trigger along that side.
+    #[must_use]
     pub fn align(self, align: Align) -> Self {
         self.map_props(|props| props.at.align = align)
     }
 
     /// Gap between the trigger and the list.
+    #[doc(alias = "sideOffset")]
+    #[must_use]
     pub fn side_offset(self, offset: impl Into<Pixels>) -> Self {
         self.map_props(|props| props.at.side_offset = offset.into())
     }
 
     /// Shift along the trigger.
+    #[doc(alias = "alignOffset")]
+    #[must_use]
     pub fn align_offset(self, offset: impl Into<Pixels>) -> Self {
         self.map_props(|props| props.at.align_offset = offset.into())
     }
 
     /// Clearance from the window's edges.
+    #[doc(alias = "collisionPadding")]
+    #[must_use]
     pub fn collision_padding(self, padding: impl Into<Pixels>) -> Self {
         self.map_props(|props| props.at.collision_padding = padding.into())
     }
 
     /// Clearance between the arrow and the list's corners.
+    #[doc(alias = "arrowPadding")]
+    #[must_use]
     pub fn arrow_padding(self, padding: impl Into<Pixels>) -> Self {
         self.map_props(|props| props.at.arrow_padding = padding.into())
     }
 
     /// Puts the selected item over the trigger, like a native select on macOS.
     /// The list opens below when that doesn't fit.
+    #[doc(alias = "alignItemWithTrigger")]
+    #[must_use]
     pub fn align_item_with_trigger(self, align: bool) -> Self {
         self.map_props(|props| props.align_item_with_trigger = align)
     }
 
     /// Where focus goes when the list opens.
+    #[doc(alias = "initialFocus")]
+    #[must_use]
     pub fn initial_focus(self, focus: SelectInitialFocus) -> Self {
         self.map_props(|props| props.initial_focus = focus)
     }
 
     /// Where focus goes when the list closes while focus is inside it.
+    #[doc(alias = "finalFocus")]
+    #[must_use]
     pub fn final_focus(self, focus: SelectFinalFocus) -> Self {
         self.map_props(|props| props.final_focus = focus)
     }
 
     /// Keeps the content's elements laid out, out of sight, while the list is
     /// closed, so they keep their state between opens.
+    #[doc(alias = "keepMounted")]
+    #[must_use]
     pub fn keep_mounted(self, keep: bool) -> Self {
         self.map_props(|props| props.keep_mounted = keep)
     }
 
     /// Room kept between a highlighted item and the list's edges, like CSS's
     /// `scroll-padding`.
+    #[must_use]
     pub fn scroll_padding(self, padding: impl Into<Pixels>) -> Self {
         self.map_props(|props| props.scroll_padding = padding.into())
     }
@@ -904,6 +1065,7 @@ impl SelectInput {
     }
 
     /// What the field shows while it is empty.
+    #[must_use]
     pub fn placeholder(self, placeholder: impl Into<SharedString>) -> Self {
         self.map_props(|props| props.placeholder = placeholder.into())
     }
@@ -922,16 +1084,19 @@ impl SelectItem {
 
     /// The text the trigger shows and typing finds, when the children aren't
     /// plain text.
+    #[must_use]
     pub fn label(self, label: impl Into<SharedString>) -> Self {
         self.map_props(|props| props.label = Some(label.into()))
     }
 
     /// Keeps the item from being chosen. The keyboard and the pointer skip it.
+    #[must_use]
     pub fn disabled(self, disabled: bool) -> Self {
         self.map_props(|props| props.disabled = disabled)
     }
 
     /// The item's position among all items, for a list that renders only some.
+    #[must_use]
     pub fn index(self, index: usize) -> Self {
         self.map_props(|props| props.index = Some(index))
     }
@@ -939,6 +1104,8 @@ impl SelectItem {
 
 impl SelectItemIndicator {
     /// Keeps the indicator while its item isn't selected, to style both states.
+    #[doc(alias = "keepMounted")]
+    #[must_use]
     pub fn keep_mounted(self, keep: bool) -> Self {
         self.map_props(|props| props.keep_mounted = keep)
     }
@@ -955,6 +1122,7 @@ impl SelectItemIcon {
     }
 
     /// Says the icon points along the text, so it flips in right-to-left text.
+    #[must_use]
     pub fn mirror(self, mirror: bool) -> Self {
         self.map_props(|props| props.mirror = mirror)
     }
@@ -962,6 +1130,8 @@ impl SelectItemIcon {
 
 impl SelectClear {
     /// Keeps the button while there is nothing to clear.
+    #[doc(alias = "keepMounted")]
+    #[must_use]
     pub fn keep_mounted(self, keep: bool) -> Self {
         self.map_props(|props| props.keep_mounted = keep)
     }

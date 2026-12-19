@@ -6,12 +6,16 @@ use super::{Color, ColorSpace, convert_color, js};
 pub enum ColorHueInterpolation {
     /// `"shorter"`.
     #[default]
+    #[doc(alias = "shorter")]
     Shorter,
     /// `"longer"`.
+    #[doc(alias = "longer")]
     Longer,
     /// `"increasing"`.
+    #[doc(alias = "increasing")]
     Increasing,
     /// `"decreasing"`.
+    #[doc(alias = "decreasing")]
     Decreasing,
 }
 
@@ -81,6 +85,8 @@ fn fix_hues(mut first: f64, mut second: f64, method: ColorHueInterpolation) -> (
 /// Mixes two colors like CSS `color-mix()`: `amount` of the second, from 0 to
 /// 1, in Oklab by default. Channels mix premultiplied by alpha, and a channel
 /// missing from one color takes the other's.
+#[doc(alias = "mixColor")]
+#[must_use]
 pub fn mix_color(first: Color, second: Color, amount: f64, options: ColorMixOptions) -> Color {
     let space = options.space;
     let hue = hue_index(space);

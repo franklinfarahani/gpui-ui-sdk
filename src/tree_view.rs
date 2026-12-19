@@ -27,6 +27,10 @@ use web_time::Instant;
 pub type TreeItem = crate::collections::TreeNode<SharedString, SharedString>;
 
 /// Builds tree items from slash-separated paths in depth-first order.
+///
+/// # Panics
+///
+/// Only on a broken internal invariant: each path is listed under one parent.
 pub fn tree_items_from_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<TreeItem> {
     let mut items: Vec<TreeItem> = Vec::new();
     let mut indices = HashMap::new();
@@ -217,6 +221,7 @@ pub struct TreeItemState {
     pub moving: bool,
 }
 
+#[derive(Debug)]
 struct DeferredChildFocus {
     branch: SharedString,
     keystroke: Keystroke,
@@ -228,6 +233,7 @@ type ReorderValidator =
 type ChildrenLoader =
     Box<dyn Fn(SharedString) -> Pin<Box<dyn Future<Output = Result<(), SharedString>>>>>;
 
+#[derive(Debug)]
 enum ChildrenLoad {
     Loading(Task<()>),
     Failed(SharedString),
@@ -285,6 +291,42 @@ pub struct Tree {
     rendered_keys: Option<HashSet<SharedString>>,
     pending_scroll: Option<SharedString>,
     active_row: Option<SharedString>,
+}
+
+impl std::fmt::Debug for Tree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tree")
+            .field("label", &self.label)
+            .field("model", &self.model)
+            .field("options", &self.options)
+            .field("initial", &self.initial)
+            .field("owner_disabled", &self.owner_disabled)
+            .field("field_disabled", &self.field_disabled)
+            .field("read_only", &self.read_only)
+            .field("current", &self.current)
+            .field("range", &self.range)
+            .field("search", &self.search)
+            .field("epoch", &self.epoch)
+            .field("focus", &self.focus)
+            .field("scroll", &self.scroll)
+            .field("focus_out", &self.focus_out)
+            .field("reorder", &self.reorder)
+            .field("drag_origin", &self.drag_origin)
+            .field("announcement", &self.announcement)
+            .field("pointer_start", &self.pointer_start)
+            .field("loads", &self.loads)
+            .field("deep", &self.deep)
+            .field("deep_all", &self.deep_all)
+            .field("step_into", &self.step_into)
+            .field("controlled_selection", &self.controlled_selection)
+            .field("proposed_selection", &self.proposed_selection)
+            .field("controlled_expansion", &self.controlled_expansion)
+            .field("pending_reveal", &self.pending_reveal)
+            .field("rendered_keys", &self.rendered_keys)
+            .field("pending_scroll", &self.pending_scroll)
+            .field("active_row", &self.active_row)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Focusable for Tree {
@@ -362,12 +404,14 @@ impl Tree {
     }
 
     /// Returns the committed tree model.
+    #[must_use]
     pub fn model(&self) -> &TreeModel<SharedString, SharedString> {
         &self.model
     }
 
     /// Loads empty branches on demand. The owner supplies rows through
-    /// [Self::set_items]. Cancelling a request drops its future.
+    /// [`Self::set_items`]. Cancelling a request drops its future.
+    #[must_use]
     pub fn with_load_children<F>(mut self, load: impl Fn(SharedString) -> F + 'static) -> Self
     where
         F: Future<Output = Result<(), SharedString>> + 'static,
@@ -377,11 +421,13 @@ impl Tree {
     }
 
     /// Reports whether the branch has a request in progress.
+    #[must_use]
     pub fn is_loading(&self, key: &SharedString) -> bool {
         matches!(self.loads.get(key), Some(ChildrenLoad::Loading(_)))
     }
 
     /// Returns the branch's last load error until a retry starts.
+    #[must_use]
     pub fn load_error(&self, key: &SharedString) -> Option<&SharedString> {
         match self.loads.get(key) {
             Some(ChildrenLoad::Failed(error)) => Some(error),
@@ -409,6 +455,7 @@ impl Tree {
     }
 
     /// Returns a row's state even when it is collapsed or unmounted.
+    #[must_use]
     pub fn item_state(&self, key: &SharedString) -> Option<TreeItemState> {
         let node = self.model.node(key)?;
         let draft = self
@@ -457,6 +504,16 @@ impl Tree {
 
     /// Replaces owner-supplied rows while preserving state for surviving keys.
     /// Invalid topology leaves the current rows and requests intact.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TreeCycle`](crate::collections::TreeCycle) when an item is its
+    /// own ancestor.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the tree's rows are always a valid
+    /// depth-first sequence.
     pub fn set_items(
         &mut self,
         items: impl IntoIterator<Item = TreeItem>,
@@ -631,6 +688,7 @@ impl Tree {
 
     /// Emits selection requests through `TreeEvent::Selected` until the owner
     /// applies a value through `set_selected`.
+    #[must_use]
     pub fn with_controlled_selection(mut self) -> Self {
         self.controlled_selection = true;
         self
@@ -638,12 +696,14 @@ impl Tree {
 
     /// Emits expansion requests through `TreeEvent::Expanded` until the owner
     /// applies a value through `set_expanded`.
+    #[must_use]
     pub fn with_controlled_expansion(mut self) -> Self {
         self.controlled_expansion = true;
         self
     }
 
     /// Sets the initial current row and opens its ancestors.
+    #[must_use]
     pub fn with_current(mut self, key: SharedString) -> Self {
         if self.model.node(&key).is_some() && self.focusable_row(&key) {
             for ancestor in self.ancestors(&key) {
@@ -658,26 +718,31 @@ impl Tree {
     }
 
     /// Returns the selected keys in selection order.
+    #[must_use]
     pub fn selected(&self) -> &[SharedString] {
         &self.options.selected
     }
 
     /// Returns the checked keys in the configured strategy's representation.
+    #[must_use]
     pub fn checked(&self) -> &[SharedString] {
         &self.options.checked
     }
 
     /// Returns the expanded branches, including branches under a closed ancestor.
+    #[must_use]
     pub fn expanded(&self) -> &[SharedString] {
         &self.options.expanded
     }
 
     /// Returns the currently highlighted row.
+    #[must_use]
     pub fn highlighted(&self) -> Option<&SharedString> {
         self.current.as_ref()
     }
 
     /// Returns the derived check state of a node.
+    #[must_use]
     pub fn checked_state(&self, key: &SharedString) -> CheckState {
         self.options
             .check_strategy
@@ -909,12 +974,19 @@ impl Tree {
     }
 
     /// Enables keyboard and pointer reordering with an optional zero-based maximum depth.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the tree's rows are always a valid
+    /// depth-first sequence.
+    #[must_use]
     pub fn with_reorder(mut self, max_depth: Option<usize>) -> Self {
         self.reorder = Some(create_tree_reorder(self.all_rows(), max_depth).expect("valid model"));
         self
     }
 
     /// Installs a validator that can reject a proposed reorder before it commits.
+    #[must_use]
     pub fn with_reorder_validator(
         mut self,
         validator: impl Fn(&[TreeReorderRow<SharedString>], &TreeReordered<SharedString>) -> bool

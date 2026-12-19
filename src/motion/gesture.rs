@@ -3,16 +3,21 @@
 use std::{collections::VecDeque, f64::consts::TAU};
 
 /// Projects the remaining distance for a velocity in pixels per millisecond.
+#[doc(alias = "projectDistance")]
+#[must_use]
 pub fn project_distance(velocity: f64, rate: f64) -> f64 {
     velocity * rate / (1.0 - rate)
 }
 
 /// Maps positive overshoot to a resisted distance using the iOS default coefficient.
+#[doc(alias = "rubberBand")]
+#[must_use]
 pub fn rubber_band(overshoot: f64, dimension: f64) -> f64 {
     rubber_band_with_coefficient(overshoot, dimension, 0.55)
 }
 
 /// Maps positive overshoot to a resisted distance with a custom coefficient.
+#[must_use]
 pub fn rubber_band_with_coefficient(overshoot: f64, dimension: f64, coefficient: f64) -> f64 {
     if overshoot <= 0.0 || dimension <= 0.0 {
         return 0.0;
@@ -21,6 +26,7 @@ pub fn rubber_band_with_coefficient(overshoot: f64, dimension: f64, coefficient:
 }
 
 /// Returns the input travel that produces the displayed overshoot.
+#[must_use]
 pub fn rubber_band_inverse(shown: f64, dimension: f64, coefficient: f64) -> f64 {
     if shown <= 0.0 || dimension <= 0.0 || coefficient <= 0.0 {
         return 0.0;
@@ -30,6 +36,7 @@ pub fn rubber_band_inverse(shown: f64, dimension: f64, coefficient: f64) -> f64 
 }
 
 /// Returns the slope of displayed overshoot as a function of input travel.
+#[must_use]
 pub fn rubber_band_slope(overshoot: f64, dimension: f64, coefficient: f64) -> f64 {
     if overshoot <= 0.0 || dimension <= 0.0 {
         return 1.0;
@@ -38,6 +45,7 @@ pub fn rubber_band_slope(overshoot: f64, dimension: f64, coefficient: f64) -> f6
 }
 
 /// Chooses a resting extent from ascending candidates, including zero if dismissible.
+#[must_use]
 pub fn choose_snap_target(
     extent: f64,
     velocity: f64,
@@ -84,6 +92,7 @@ pub(super) fn nearest_snap(candidates: &[f64], extent: f64) -> Option<usize> {
 }
 
 /// Dimming ramps from the largest undimmed point to its next snap point.
+#[must_use]
 pub fn dim_amount(extent: f64, snap_extents: &[f64], undimmed: Option<usize>) -> f64 {
     let (lower, upper) = match undimmed {
         Some(index) if index < snap_extents.len() => {
@@ -100,6 +109,7 @@ pub fn dim_amount(extent: f64, snap_extents: &[f64], undimmed: Option<usize>) ->
 }
 
 /// Fraction of the full travel shown, clamped during overdrag.
+#[must_use]
 pub fn progress_amount(extent: f64, snap_extents: &[f64]) -> f64 {
     match snap_extents.last() {
         Some(&largest) if largest > 0. => (extent / largest).clamp(0., 1.),
@@ -108,6 +118,7 @@ pub fn progress_amount(extent: f64, snap_extents: &[f64]) -> f64 {
 }
 
 /// Expansion ramps from the second-largest snap point to the largest.
+#[must_use]
 pub fn expand_amount(extent: f64, snap_extents: &[f64]) -> f64 {
     let Some((&upper, preceding)) = snap_extents.split_last() else {
         return 0.0;
@@ -120,6 +131,7 @@ pub fn expand_amount(extent: f64, snap_extents: &[f64]) -> f64 {
 }
 
 /// Sets the center dead zone and clockwise rotation for sector recognition.
+#[derive(Debug)]
 pub struct SectorOptions {
     /// Distance in pixels inside which a stroke has no direction.
     pub dead_zone: f64,
@@ -137,6 +149,8 @@ impl Default for SectorOptions {
 }
 
 /// Returns the closest wedge clockwise from up, or `None` inside the dead zone.
+#[doc(alias = "sectorOf")]
+#[must_use]
 pub fn sector_of(dx: f64, dy: f64, count: usize, options: SectorOptions) -> Option<usize> {
     if count == 0 || dx.hypot(dy) < options.dead_zone {
         return None;
@@ -177,6 +191,8 @@ pub struct VelocityTracker {
 }
 
 /// Creates a tracker for one pointer axis.
+#[doc(alias = "createVelocityTracker")]
+#[must_use]
 pub fn create_velocity_tracker(options: VelocityOptions) -> VelocityTracker {
     VelocityTracker {
         options,
@@ -201,6 +217,7 @@ impl VelocityTracker {
     }
 
     /// Fits the recent samples and returns speed in pixels per millisecond.
+    #[must_use]
     pub fn velocity(&self, now: f64) -> f64 {
         let Some(&(newest, latest_position)) = self.samples.back() else {
             return 0.0;
@@ -275,6 +292,8 @@ enum Coefficients {
 pub struct Spring(Coefficients);
 
 /// Solves a damped spring with period in seconds, displacement in pixels, and velocity in px/ms.
+#[doc(alias = "solveSpring")]
+#[must_use]
 pub fn solve_spring(response: f64, damping_ratio: f64, displacement: f64, velocity: f64) -> Spring {
     let omega = TAU / (response * 1000.0);
     let zeta = damping_ratio;
@@ -309,16 +328,19 @@ pub fn solve_spring(response: f64, damping_ratio: f64, displacement: f64, veloci
 
 impl Spring {
     /// Returns displacement in pixels at time `t` in milliseconds.
+    #[must_use]
     pub fn position(self, t: f64) -> f64 {
         self.sample(t).0
     }
 
     /// Returns velocity in pixels per millisecond at time `t` in milliseconds.
+    #[must_use]
     pub fn velocity(self, t: f64) -> f64 {
         self.sample(t).1
     }
 
     /// Samples displacement and velocity together.
+    #[must_use]
     pub fn sample(self, t: f64) -> (f64, f64) {
         match self.0 {
             Coefficients::Critical {
@@ -358,6 +380,7 @@ impl Spring {
     }
 
     /// Finds the first millisecond within 0.5px and 0.02px/ms of rest, up to 10 seconds.
+    #[must_use]
     pub fn settle_time(self) -> u32 {
         (0..=10_000)
             .find(|&t| {

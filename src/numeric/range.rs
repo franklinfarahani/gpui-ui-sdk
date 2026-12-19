@@ -46,6 +46,7 @@ pub struct RangeSliderChanged(pub Vec<f64>);
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeSliderCommitted(pub Vec<f64>);
 
+#[derive(Debug)]
 enum Press {
     Thumb(usize),
     Stack {
@@ -55,6 +56,7 @@ enum Press {
     },
 }
 
+#[derive(Debug)]
 struct Drag {
     touch: bool,
     press: Press,
@@ -62,6 +64,7 @@ struct Drag {
 }
 
 /// A focusable slider whose thumbs move independently within their neighbor bounds.
+#[derive(Debug)]
 pub struct RangeSlider {
     label: SharedString,
     range: Number,
@@ -111,18 +114,21 @@ impl RangeSlider {
     }
 
     /// Applies the same scale to the displayed thumb and pointer input.
+    #[must_use]
     pub fn with_scale(mut self, scale: NumberScale) -> Self {
         self.scale = scale;
         self
     }
 
     /// Supplies individual accessible labels in ascending thumb order.
+    #[must_use]
     pub fn with_thumb_labels(mut self, labels: impl IntoIterator<Item = SharedString>) -> Self {
         self.labels = labels.into_iter().collect();
         self
     }
 
     /// Returns the ordered values.
+    #[must_use]
     pub fn values(&self) -> &[f64] {
         &self.values
     }
@@ -192,6 +198,7 @@ impl RangeSlider {
     }
 
     /// Returns the reachable neighbor bounds for a thumb.
+    #[must_use]
     pub fn thumb_bounds(&self, index: usize) -> Option<(f64, f64)> {
         self.values.get(index)?;
         let (min, _) = self.range.bounds();
@@ -474,6 +481,7 @@ fn thumb_for_press(values: &[f64], target: f64) -> Option<Press> {
 }
 
 /// Parses the unlocalized slash-separated values used in slider form state.
+#[must_use]
 pub fn parse_range(text: &str) -> Option<Vec<f64>> {
     text.split('/')
         .map(|part| {

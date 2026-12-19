@@ -21,7 +21,7 @@ const FIELDS: [(&str, bool, bool); 3] = [
     ("Shipping to", false, false),
 ];
 
-pub fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     stack().children(FIELDS.map(|(label, disabled, read_only)| {
         Field::new()
             .id(label)

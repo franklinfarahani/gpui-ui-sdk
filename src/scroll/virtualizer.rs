@@ -56,6 +56,7 @@ pub struct MeasuredVirtualizer {
 
 impl MeasuredVirtualizer {
     /// Creates an empty virtualizer with the supplied number of overscan rows.
+    #[must_use]
     pub fn new(overscan: usize) -> Self {
         Self {
             rows: Vec::new(),
@@ -127,6 +128,7 @@ impl MeasuredVirtualizer {
     }
 
     /// Returns the space preceding the rows.
+    #[must_use]
     pub fn scroll_margin(&self) -> f64 {
         self.margin
     }
@@ -137,11 +139,13 @@ impl MeasuredVirtualizer {
     }
 
     /// Returns the current offset in pixels.
+    #[must_use]
     pub fn offset(&self) -> f64 {
         self.offset
     }
 
     /// Returns the total row extent, excluding the scroll margin.
+    #[must_use]
     pub fn size(&self) -> f64 {
         self.starts[self.rows.len()]
     }
@@ -193,6 +197,7 @@ impl MeasuredVirtualizer {
     }
 
     /// Returns the visible rows plus overscan and explicitly kept rows.
+    #[must_use]
     pub fn items(&self) -> Vec<VirtualItem> {
         let range = self.visible();
         let from = range.start.saturating_sub(self.overscan);
@@ -284,6 +289,7 @@ type RowRenderer = dyn Fn(&VirtualItem, &mut Window, &mut App) -> AnyElement;
 
 type RowSearchText = dyn Fn(&VirtualRow) -> String;
 
+#[derive(Debug)]
 struct ListFind {
     input: Entity<TextInput>,
     _subscription: Subscription,
@@ -292,6 +298,7 @@ struct ListFind {
     highlighted: bool,
 }
 
+#[derive(Debug)]
 struct RowMotion {
     index: usize,
     align: ScrollAlign,
@@ -329,6 +336,23 @@ pub struct VirtualList {
     align_after_layout: Option<(usize, ScrollAlign, f64)>,
 }
 
+impl std::fmt::Debug for VirtualList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VirtualList")
+            .field("model", &self.model)
+            .field("axis", &self.axis)
+            .field("handle", &self.handle)
+            .field("focus", &self.focus)
+            .field("following", &self.following)
+            .field("find", &self.find)
+            .field("motion", &self.motion)
+            .field("default_scroll_duration", &self.default_scroll_duration)
+            .field("snapshot", &self.snapshot)
+            .field("align_after_layout", &self.align_after_layout)
+            .finish_non_exhaustive()
+    }
+}
+
 impl VirtualList {
     /// Creates a viewport using the provided row renderer.
     pub fn new(
@@ -361,12 +385,14 @@ impl VirtualList {
 
     /// Enables Ctrl/Cmd+F. The callback supplies searchable text for each row,
     /// including rows outside the render window.
+    #[must_use]
     pub fn with_find(mut self, text: impl Fn(&VirtualRow) -> String + 'static) -> Self {
         self.search_text = Some(Box::new(text));
         self
     }
 
     /// Returns the highlighted row, if a find result is active.
+    #[must_use]
     pub fn found_row(&self) -> Option<usize> {
         let find = self.find.as_ref()?;
         find.highlighted
@@ -504,6 +530,7 @@ impl VirtualList {
 
     /// Returns the latest layout snapshot. Its identity is stable across
     /// updates that leave mounted geometry and the find highlight unchanged.
+    #[must_use]
     pub fn snapshot(&self) -> Arc<VirtualListSnapshot> {
         self.snapshot.clone()
     }
@@ -520,6 +547,7 @@ impl VirtualList {
     }
 
     /// Sets the duration used by row scrolls without an explicit duration.
+    #[must_use]
     pub fn with_default_scroll_duration(mut self, duration: Duration) -> Self {
         self.default_scroll_duration = duration;
         self
@@ -536,6 +564,7 @@ impl VirtualList {
     }
 
     /// Reads the virtualizer's latest geometry.
+    #[must_use]
     pub fn model(&self) -> &MeasuredVirtualizer {
         &self.model
     }

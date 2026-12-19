@@ -1,3 +1,13 @@
+//! Upstream: `timeline` in `@ui-sdk/core`, `packages/core/src/components/timeline/timeline.ts`.
+//!
+//! ```
+//! # use gpui::AppContext as _;
+//! # use gpui_ui_sdk::timeline::*;
+//! # let mut cx = gpui::TestAppContext::single();
+//! # let items = vec![TimelineItem::new("kickoff", "Kickoff")];
+//! let timeline = cx.new(|cx| Timeline::new(items, TimelineOptions::default(), cx));
+//! ```
+//!
 //! Event timelines and editing ranges on tracks.
 
 mod spans;
@@ -21,9 +31,11 @@ pub use editor::*;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TimelineOrientation {
     /// Events run horizontally.
+    #[doc(alias = "horizontal")]
     Horizontal,
     /// Events run vertically.
     #[default]
+    #[doc(alias = "vertical")]
     Vertical,
 }
 
@@ -31,10 +43,13 @@ pub enum TimelineOrientation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimelineStatus {
     /// The event is complete.
+    #[doc(alias = "complete")]
     Complete,
     /// The current step and preferred initial tab stop.
+    #[doc(alias = "current")]
     Current,
     /// The event is upcoming.
+    #[doc(alias = "upcoming")]
     Upcoming,
 }
 
@@ -146,6 +161,19 @@ pub struct Timeline {
     renderer: Option<TimelineItemRenderer>,
 }
 
+impl std::fmt::Debug for Timeline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Timeline")
+            .field("items", &self.items)
+            .field("options", &self.options)
+            .field("handles", &self.handles)
+            .field("empty", &self.empty)
+            .field("stop", &self.stop)
+            .field("remembered", &self.remembered)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Timeline {
     /// Creates a timeline with events in their display order.
     pub fn new(items: Vec<TimelineItem>, options: TimelineOptions, cx: &mut Context<Self>) -> Self {
@@ -163,11 +191,13 @@ impl Timeline {
     }
 
     /// Returns the displayed events in navigation order.
+    #[must_use]
     pub fn items(&self) -> &[TimelineItem] {
         &self.items
     }
 
     /// Returns the current layout and feed settings.
+    #[must_use]
     pub fn options(&self) -> &TimelineOptions {
         &self.options
     }
@@ -179,6 +209,7 @@ impl Timeline {
     }
 
     /// Supplies a custom event body while preserving item focus and accessibility.
+    #[must_use]
     pub fn with_renderer(mut self, renderer: TimelineItemRenderer) -> Self {
         self.renderer = Some(renderer);
         self

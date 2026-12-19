@@ -44,6 +44,7 @@ pub struct ValuedPickerOption {
 
 impl ValuedPickerOption {
     /// Pairs existing option metadata with an application value.
+    #[must_use]
     pub fn new(option: PickerOption, value: Value) -> Self {
         Self { option, value }
     }
@@ -65,7 +66,18 @@ pub enum PickerFilter {
     Ranked(ScoreOption),
 }
 
-#[derive(Default)]
+impl std::fmt::Debug for PickerFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Contains => "Contains",
+            Self::StartsWith => "StartsWith",
+            Self::Unfiltered => "Unfiltered",
+            Self::Ranked(_) => "Ranked(..)",
+        })
+    }
+}
+
+#[derive(Debug, Default)]
 pub(crate) struct OptionMetadata {
     options: Vec<PickerOption>,
     values: Vec<Value>,
@@ -314,7 +326,7 @@ impl OptionMetadata {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct OptionFocus {
     rows: Vec<Option<FocusHandle>>,
     removed: Vec<FocusHandle>,

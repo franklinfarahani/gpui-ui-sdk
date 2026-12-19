@@ -1,3 +1,11 @@
+//! Upstream: `testing` in `@ui-sdk/core`, `packages/core/src/testing.ts`.
+//!
+//! ```
+//! # use gpui_ui_sdk::{testing::*, text::TextInput};
+//! # let mut cx = gpui::TestAppContext::single();
+//! let mounted = mount(&mut cx, |window, cx| TextInput::new("Name", window, cx));
+//! ```
+//!
 //! Native GPUI test windows, input simulation, and accessibility assertions.
 
 mod pattern;
@@ -22,6 +30,7 @@ pub struct CheckError {
 
 impl CheckError {
     /// Returns each failed assertion in the order it was checked.
+    #[must_use]
     pub fn problems(&self) -> &[String] {
         &self.problems
     }
@@ -78,6 +87,11 @@ pub fn part_present<A, S>(part: &PartSnapshot<A, S>) -> bool {
 /// Construct the widget inside the closure on each call. The check detects
 /// differences in output across runs. Native Rust cannot intercept clock,
 /// randomness, or options reads made inside an arbitrary closure.
+///
+/// # Errors
+///
+/// Returns a [`CheckError`] showing both outputs when the two renders differ.
+#[doc(alias = "checkServer")]
 pub fn check_server<T: PartialEq + fmt::Debug>(
     mut render: impl FnMut() -> T,
 ) -> Result<T, CheckError> {
@@ -101,6 +115,7 @@ pub fn set_platform(cx: &mut TestAppContext, os: OperatingSystem) {
 }
 
 /// Records emitted GPUI events in their dispatch order until the log is dropped.
+#[derive(Debug)]
 pub struct EventLog<E> {
     events: Rc<RefCell<Vec<E>>>,
     _subscription: Subscription,
@@ -108,6 +123,7 @@ pub struct EventLog<E> {
 
 impl<E> EventLog<E> {
     /// Returns a copy of all recorded events.
+    #[must_use]
     pub fn events(&self) -> Vec<E>
     where
         E: Clone,
@@ -116,6 +132,7 @@ impl<E> EventLog<E> {
     }
 
     /// Takes the recorded events and resumes recording into an empty log.
+    #[must_use]
     pub fn take(&self) -> Vec<E> {
         std::mem::take(&mut *self.events.borrow_mut())
     }
@@ -127,7 +144,17 @@ pub struct Mounted<V: Render + 'static> {
     cx: VisualTestContext,
 }
 
+impl<V: Render + 'static> std::fmt::Debug for Mounted<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mounted").finish_non_exhaustive()
+    }
+}
+
 /// Builds a root view in a fresh GPUI test window and draws it.
+///
+/// # Panics
+///
+/// Only when GPUI fails to return the root of the window it just opened.
 pub fn mount<V: Render + 'static>(
     cx: &mut TestAppContext,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
@@ -174,6 +201,7 @@ pub fn settle(cx: &mut VisualTestContext) {
 
 impl<V: Render + 'static> Mounted<V> {
     /// Returns the root entity for subscriptions and direct API access.
+    #[must_use]
     pub fn root(&self) -> &Entity<V> {
         &self.root
     }
@@ -209,6 +237,10 @@ impl<V: Render + 'static> Mounted<V> {
 
     /// Enable accessibility, settle a frame and inspect GPUI's native debug tree.
     /// The JSON format is owned by the GPUI version under test.
+    ///
+    /// # Panics
+    ///
+    /// Panics when GPUI returns a tree that isn't valid JSON.
     pub fn accessibility_tree(&mut self) -> Option<Value> {
         if !self.cx.update(|window, _| window.is_a11y_active()) {
             self.cx.simulate_accessibility_activation();
@@ -225,6 +257,10 @@ impl<V: Render + 'static> Mounted<V> {
     }
 
     /// Dispatches a space-delimited sequence in GPUI notation, such as `shift-tab enter`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a key isn't valid GPUI keystroke notation.
     pub fn keys(&mut self, keys: &str) {
         for key in keys.split_whitespace() {
             let os = self.cx.read(App::platform_info).os;
@@ -379,6 +415,13 @@ fn normalize_state(value: &mut Value, direction: Direction) {
 ///
 /// Builds a fresh view for each arrow and direction, then presses Tab and the
 /// arrow. Unhandled Tab events use GPUI's native tab stops.
+///
+/// # Errors
+///
+/// Returns a [`CheckError`] listing each problem: Tab focuses nothing, Right
+/// changes nothing in left-to-right order, or mirrored arrows end with
+/// different focus or state.
+#[doc(alias = "checkDirection")]
 pub fn check_direction<V: Render + 'static>(
     cx: &mut TestAppContext,
     build: impl Fn(Direction, &mut Window, &mut Context<V>) -> V,

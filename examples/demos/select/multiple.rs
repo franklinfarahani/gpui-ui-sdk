@@ -18,7 +18,7 @@ const LANGUAGES: [(&str, &str); 6] = [
     ("es", "Spanish"),
 ];
 
-pub fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     Field::new()
         .map(styles::field)
         .child(FieldLabel::new().map(styles::field_label).child("Languages"))

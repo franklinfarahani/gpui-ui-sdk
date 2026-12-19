@@ -1,3 +1,5 @@
+//! Upstream calculations and interactions replayed against the port.
+
 use gpui::{AppContext, TestAppContext};
 use gpui_ui_sdk::{
     checks::{CheckState, Checkbox, CheckedChangeReason, ToggleOptions},

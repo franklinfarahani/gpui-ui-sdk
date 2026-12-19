@@ -20,7 +20,7 @@ fn item(value: &'static str, label: &'static str, icon: fn() -> Icon, mirror: bo
         )
 }
 
-pub fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     Field::new()
         .map(styles::field)
         .child(

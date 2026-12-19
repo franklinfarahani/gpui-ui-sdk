@@ -39,7 +39,7 @@ fn field(label: &'static str, select: Select, items: &'static [&'static str]) ->
         )
 }
 
-pub fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     stack()
         .child(field(
             "Size",

@@ -1,3 +1,18 @@
+//! Upstream: `field` in `@ui-sdk/core`, `packages/core/src/components/field/field.ts`.
+//!
+//! ```
+//! # use gpui::prelude::*;
+//! # use gpui_ui_sdk::field::*;
+//! # fn email() -> impl IntoElement {
+//! Field::new().name("email").child(FieldLabel::new().child("Email"))
+//! # }
+//! ```
+//!
+//! Forced adaptations:
+//!
+//! - A root renders no element → [`Field`] is a plain `div` an app can style:
+//!   GPUI's `Display` has no `display: contents`.
+//!
 //! Field: ties a control to its label, description and errors. It shows the
 //! control's own validation once a submit finds it invalid, or the invalid
 //! state the app passes. Values, custom rules and submitting stay with the
@@ -28,7 +43,7 @@ use std::{
 pub use crate::foundation::forms::ValidityKey;
 
 /// The field's options.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct FieldOptions {
     name: Option<SharedString>,
     disabled: bool,
@@ -108,6 +123,16 @@ pub struct FieldApi {
     controls: Members<dyn Control>,
     outer: RefCell<Weak<Instance<FieldApi>>>,
     texts: RefCell<HashMap<(&'static str, SharedString), SharedString>>,
+}
+
+impl std::fmt::Debug for FieldApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FieldApi")
+            .field("context", &self.context)
+            .field("outer", &self.outer)
+            .field("texts", &self.texts)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Primitive for FieldApi {
@@ -312,6 +337,7 @@ impl Owner for Instance<FieldApi> {
 type Part<Props> = PartContext<FieldApi, Props>;
 
 /// The part behind [`FieldLabel`].
+#[derive(Debug)]
 pub struct LabelPart;
 
 impl PartSpec for LabelPart {
@@ -350,12 +376,14 @@ pub type FieldLabel = PartElement<LabelPart>;
 impl FieldLabel {
     /// Makes a label. Its text names the control.
     #[expect(clippy::new_without_default, reason = "a part is always a child")]
+    #[must_use]
     pub fn new() -> Self {
         Self::with_props(())
     }
 }
 
 /// The part behind [`FieldDescription`].
+#[derive(Debug)]
 pub struct DescriptionPart;
 
 impl PartSpec for DescriptionPart {
@@ -382,12 +410,14 @@ pub type FieldDescription = PartElement<DescriptionPart>;
 impl FieldDescription {
     /// Makes a description. Its text describes the control.
     #[expect(clippy::new_without_default, reason = "a part is always a child")]
+    #[must_use]
     pub fn new() -> Self {
         Self::with_props(())
     }
 }
 
 /// The part behind [`FieldError`].
+#[derive(Debug)]
 pub struct ErrorPart;
 
 impl PartSpec for ErrorPart {
@@ -428,6 +458,7 @@ pub type FieldError = PartElement<ErrorPart>;
 impl FieldError {
     /// Makes an error that shows for any problem.
     #[expect(clippy::new_without_default, reason = "a part is always a child")]
+    #[must_use]
     pub fn new() -> Self {
         Self::with_props(FieldErrorMatch::Any)
     }
@@ -435,12 +466,14 @@ impl FieldError {
     /// When the error shows: `true` always, `false` never, or a validity flag
     /// such as [`ValidityKey::ValueMissing`] only for that problem. Upstream
     /// calls it `match`, a Rust keyword.
+    #[must_use]
     pub fn matches(self, matches: impl Into<FieldErrorMatch>) -> Self {
         self.map_props(|props| *props = matches.into())
     }
 }
 
 /// The part behind [`FieldLegend`].
+#[derive(Debug)]
 pub struct LegendPart;
 
 impl PartSpec for LegendPart {
@@ -465,6 +498,7 @@ pub type FieldLegend = PartElement<LegendPart>;
 impl FieldLegend {
     /// Makes a legend. Its text names the set.
     #[expect(clippy::new_without_default, reason = "a part is always a child")]
+    #[must_use]
     pub fn new() -> Self {
         Self::with_props(())
     }
@@ -482,6 +516,15 @@ macro_rules! root {
             host: Div,
             restyle: Option<Restyle<$state>>,
             children: Vec<AnyElement>,
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($name))
+                    .field("id", &self.id)
+                    .field("options", &self.options)
+                    .finish_non_exhaustive()
+            }
         }
 
         impl $name {
@@ -504,18 +547,21 @@ macro_rules! root {
             }
 
             /// Tells it apart from others made in the same place.
+            #[must_use]
             pub fn id(mut self, id: impl Into<ElementId>) -> Self {
                 self.id = id.into();
                 self
             }
 
             /// Disables every control inside, and marks every part.
+            #[must_use]
             pub fn disabled(mut self, disabled: bool) -> Self {
                 self.options.disabled = disabled;
                 self
             }
 
             /// Styles it by its state.
+            #[must_use]
             pub fn with_state(mut self, restyle: impl FnOnce(Div, &$state) -> Div + 'static) -> Self {
                 self.restyle = Some(Box::new(restyle));
                 self
@@ -554,6 +600,7 @@ root! {
 
 impl Field {
     /// The name the control submits under, when it doesn't set its own.
+    #[must_use]
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
         self.options.name = Some(name.into());
         self
@@ -563,6 +610,7 @@ impl Field {
     /// its errors now, `false` shows none whatever the control's validation
     /// says. Leave it out to show the control's validation once a submit finds
     /// the field invalid.
+    #[must_use]
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.options.invalid = Some(invalid);
         self
@@ -631,9 +679,16 @@ pub struct FieldGroup {
     host: Div,
 }
 
+impl std::fmt::Debug for FieldGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FieldGroup").finish_non_exhaustive()
+    }
+}
+
 impl FieldGroup {
     /// Makes a group.
     #[expect(clippy::new_without_default, reason = "like a div")]
+    #[must_use]
     pub fn new() -> Self {
         Self { host: div() }
     }
@@ -678,7 +733,7 @@ pub(crate) struct Around {
 
 impl Around {
     /// Finds them. `form` is the control's own `form` option, `id` its id.
-    pub fn find(scope: &Scope, form: Option<&SharedString>, id: Option<&ElementId>) -> Self {
+    pub(crate) fn find(scope: &Scope, form: Option<&SharedString>, id: Option<&ElementId>) -> Self {
         let id = id.and_then(html_id);
         Self {
             field: field_around(scope),
@@ -689,7 +744,7 @@ impl Around {
         }
     }
 
-    pub fn props(&self) -> FieldProps {
+    pub(crate) fn props(&self) -> FieldProps {
         let field = self.field.as_ref();
         let label = self.labels.iter().find_map(|label| label.text());
         FieldProps {
@@ -702,13 +757,13 @@ impl Around {
     }
 
     /// Puts the control in its field, form and labels.
-    pub fn join(&self, control: Rc<dyn Control>) {
+    pub(crate) fn join(&self, control: Rc<dyn Control>) {
         join(self.field.as_ref(), &control, self.form.as_ref());
         crate::label::join(&self.labels, &control, self.id.as_ref());
     }
 
     /// The form the control submits with, for Enter.
-    pub fn form(&self) -> Option<Rc<Instance<FormApi>>> {
+    pub(crate) fn form(&self) -> Option<Rc<Instance<FormApi>>> {
         self.form.clone()
     }
 }

@@ -38,6 +38,7 @@ impl NumberScale {
 }
 
 /// Wraps a value into the half-open interval starting at min.
+#[must_use]
 pub fn wrap(value: f64, min: f64, max: f64) -> f64 {
     if max <= min {
         return min;
@@ -121,6 +122,7 @@ impl Number {
     /// Builds a range with finite ordered bounds and a finite nonnegative step.
     /// A step of zero allows continuous values and uses one unit for arrow stepping.
     /// Returns `None` if the span or number of steps exceeds finite floating-point range.
+    #[must_use]
     pub fn new(min: f64, max: f64, step: f64) -> Option<Self> {
         let span = max - min;
         if !min.is_finite()
@@ -142,16 +144,19 @@ impl Number {
     }
 
     /// Returns the configured bounds.
+    #[must_use]
     pub fn bounds(self) -> (f64, f64) {
         (self.min, self.max)
     }
 
     /// Interval between grid values, or zero for continuous values.
+    #[must_use]
     pub fn step_size(self) -> f64 {
         self.step
     }
 
     /// Returns the highest reachable grid value, or the maximum for a continuous range.
+    #[must_use]
     pub fn max_on_grid(self) -> f64 {
         if self.step == 0.0 {
             return self.max;
@@ -160,6 +165,7 @@ impl Number {
     }
 
     /// Clamps and rounds to the nearest step. A NaN value resolves to the minimum.
+    #[must_use]
     pub fn snap(self, value: f64) -> f64 {
         let value = self.clamp(value);
         if self.step == 0.0 {
@@ -171,6 +177,7 @@ impl Number {
 
     /// Moves by signed steps. The first step from an off-grid value lands on the grid.
     /// Out-of-range drafts are stepped before clamping to the reachable bounds.
+    #[must_use]
     pub fn step_by(self, value: f64, steps: i32) -> f64 {
         let value = if value.is_nan() { self.min } else { value };
         if self.step == 0.0 {
@@ -190,12 +197,14 @@ impl Number {
     }
 
     /// Computes the target for a key. Returns `None` if the control leaves the key alone.
+    #[must_use]
     pub fn key_target(self, value: f64, key: NumberKey, options: NumberKeys) -> Option<f64> {
         self.key_target_with_snap(value, key, options, None)
     }
 
     /// Bound keys bypass snap points. Other moves stop at the first point ahead
     /// that the step passes or approaches within the threshold.
+    #[must_use]
     pub fn key_target_with_snap(
         self,
         value: f64,
@@ -254,6 +263,7 @@ impl Number {
     /// Scrubs on the step grid, optionally attracted to nearby points. Without a
     /// curve the preview jumps to the point. Pass the identity function for
     /// linear attraction or a curve from closeness to pull, each from zero to one.
+    #[must_use]
     pub fn scrub_to(
         self,
         value: f64,
@@ -290,6 +300,7 @@ impl Number {
     }
 
     /// Converts a value to a clamped track position. A constant domain maps to zero.
+    #[must_use]
     pub fn fraction_of(self, value: f64, scale: NumberScale) -> f64 {
         let low = scale.project(self.min);
         let ratio = (scale.project(self.clamp(value)) - low) / (scale.project(self.max) - low);
@@ -301,6 +312,7 @@ impl Number {
     }
 
     /// Computes the unsnapped value at a track position between zero and one.
+    #[must_use]
     pub fn value_at(self, fraction: f64, scale: NumberScale) -> f64 {
         if fraction <= 0. || self.min == self.max {
             return self.min;
@@ -319,11 +331,13 @@ impl Number {
 
     /// Maps a pointer offset from the left or top edge to the nearest slider value.
     /// A nonfinite offset or invalid track length resolves to the minimum.
+    #[must_use]
     pub fn pointer_target(self, offset: f64, length: f64, direction: TrackDirection) -> f64 {
         self.scaled_pointer_target(offset, length, direction, NumberScale::Linear)
     }
 
     /// Converts a track offset through the chosen scale and snaps to the step grid.
+    #[must_use]
     pub fn scaled_pointer_target(
         self,
         offset: f64,
@@ -344,6 +358,7 @@ impl Number {
 
     /// Parses and commits a numeric field using Rust decimal syntax.
     /// Blank input clears the value. Invalid input preserves the previous value.
+    #[must_use]
     pub fn commit_text(self, text: &str, previous: Option<f64>) -> Option<f64> {
         let text = text.trim();
         if text.is_empty() {
@@ -358,6 +373,7 @@ impl Number {
 
     /// Returns the gauge's unstepped fraction. An absent value is indeterminate.
     /// A degenerate range is full when the value reaches its bound.
+    #[must_use]
     pub fn gauge_fraction(self, value: Option<f64>) -> Option<f64> {
         let value = value?;
         if self.max == self.min {
@@ -410,6 +426,7 @@ pub struct Rating {
 impl Rating {
     /// Creates an unset rating. The reciprocal of `step` rounds to the nearest
     /// whole number of parts per star, with a minimum of one.
+    #[must_use]
     pub fn new(stars: u32, step: f64) -> Option<Self> {
         let parts = step.recip().round().max(1.0);
         if !step.is_finite() || step <= 0.0 || parts > f64::from(u32::MAX) {
@@ -423,6 +440,7 @@ impl Rating {
     }
 
     /// Returns the selected score, if any.
+    #[must_use]
     pub fn value(self) -> Option<f64> {
         self.value
     }
@@ -448,6 +466,7 @@ impl Rating {
     }
 
     /// Returns the score selected by a fractional pointer position inside a one-based star.
+    #[must_use]
     pub fn pointer_score(self, star: u32, fraction: f64) -> Option<f64> {
         if star == 0 || star > self.stars || !fraction.is_finite() {
             return None;
@@ -461,6 +480,7 @@ impl Rating {
     }
 
     /// Returns the filled fraction of a one-based star, using a preview score if supplied.
+    #[must_use]
     pub fn fill(self, star: u32, preview: Option<f64>) -> f64 {
         if star == 0 || star > self.stars {
             return 0.0;
@@ -484,6 +504,7 @@ pub enum CheckState {
 
 impl CheckState {
     /// Returns the result of pressing the control. Mixed becomes checked.
+    #[must_use]
     pub fn toggled(self) -> Self {
         match self {
             Self::Checked => Self::Unchecked,
@@ -528,6 +549,7 @@ pub struct Accordion<K> {
 
 impl<K: PartialEq> Accordion<K> {
     /// Starts with all panels closed.
+    #[must_use]
     pub fn new(mode: AccordionMode) -> Self {
         Self {
             mode,
@@ -536,11 +558,13 @@ impl<K: PartialEq> Accordion<K> {
     }
 
     /// Returns the membership policy for this selection.
+    #[must_use]
     pub fn mode(&self) -> AccordionMode {
         self.mode
     }
 
     /// Returns the currently open panels in opening order.
+    #[must_use]
     pub fn open_items(&self) -> &[K] {
         &self.open
     }
@@ -601,6 +625,7 @@ pub struct Pagination {
 impl Pagination {
     /// Creates pagination at the given page, clamped to the available range.
     /// Empty pagination keeps page 1 as its cursor and displays no items.
+    #[must_use]
     pub fn new(page: usize, page_count: usize) -> Self {
         Self {
             page: page.clamp(1, page_count.max(1)),
@@ -610,6 +635,7 @@ impl Pagination {
 
     /// Calculates page count from item count and page size, with a minimum of one.
     /// A zero page size produces one page.
+    #[must_use]
     pub fn page_count_for(total: usize, page_size: usize) -> usize {
         if page_size == 0 {
             1
@@ -619,6 +645,7 @@ impl Pagination {
     }
 
     /// Returns the current one-based page.
+    #[must_use]
     pub fn page(self) -> usize {
         self.page
     }
@@ -632,11 +659,13 @@ impl Pagination {
     }
 
     /// Returns the previous page if one exists.
+    #[must_use]
     pub fn previous(self) -> Option<usize> {
         (self.page > 1).then(|| self.page - 1)
     }
 
     /// Returns the following page if one exists.
+    #[must_use]
     pub fn next_page(self) -> Option<usize> {
         (self.page < self.page_count).then(|| self.page + 1)
     }

@@ -42,6 +42,22 @@ export type RustItem = {
   spec?: number
   /** For a type alias, what it names: the definition and the first type argument. */
   target?: { id: number; spec?: number }
+  /** Names from `#[doc(alias = "...")]` on the definition. */
+  aliases: string[]
+  /** Where the definition starts, after its attributes. Line and column count from 1. */
+  span?: { file: string; line: number; column: number }
+}
+
+const aliasAttr = /^#\[doc\(alias\s*=\s*"([^"]*)"\)\]$/
+
+function definitionFacts(item: any) {
+  const aliases: string[] = []
+  for (const attr of item?.attrs ?? []) {
+    const match = typeof attr?.other === "string" ? aliasAttr.exec(attr.other) : null
+    if (match) aliases.push(match[1])
+  }
+  const span = item?.span ? { file: item.span.filename, line: item.span.begin[0], column: item.span.begin[1] } : undefined
+  return { aliases, ...(span ? { span } : {}) }
 }
 
 type Json = {
@@ -116,7 +132,16 @@ export function publicItems(json: Json) {
   function emitMember(owner: string, ownerId: number, id: number, kind: RustKind, spec?: number) {
     const member = json.index[id]
     if (!member?.name) return
-    emit({ id, path: `${owner}::${member.name}`, name: member.name, kind, owner, ownerId, ...(spec ? { spec } : {}) })
+    emit({
+      id,
+      path: `${owner}::${member.name}`,
+      name: member.name,
+      kind,
+      owner,
+      ownerId,
+      ...(spec ? { spec } : {}),
+      ...definitionFacts(member),
+    })
   }
 
   function members(id: number, path: string) {
@@ -166,6 +191,7 @@ export function publicItems(json: Json) {
       name,
       kind,
       ...(alias ? { target: { id: alias.id, spec: alias.args?.angle_bracketed?.args?.[0]?.type?.resolved_path?.id } } : {}),
+      ...definitionFacts(target),
     })
     if (kind === "module") walk(id, path)
     else members(id, path)

@@ -25,6 +25,7 @@ const EXTENSION_DAYS: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sa
 /// `Date#getDay` counts: 0 in the United States, 1 in most of Europe, 6 in much
 /// of the Middle East. A tag's `-u-fw-` extension wins. Without a locale, the
 /// runtime's own.
+#[doc(alias = "firstDayOfWeek")]
 pub fn first_day_of_week(locale: Option<&str>) -> u32 {
     static CACHE: OnceLock<Mutex<HashMap<String, u32>>> = OnceLock::new();
     let key = locale.unwrap_or_default().to_owned();

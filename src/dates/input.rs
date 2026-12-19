@@ -69,6 +69,7 @@ impl DateInputValue {
     }
 
     /// Formats a date, time or date-time in the input's canonical ISO representation.
+    #[must_use]
     pub fn iso(self, granularity: Granularity) -> String {
         let clock = |time: Time| {
             let minute = if granularity >= Granularity::Minute {
@@ -159,8 +160,25 @@ pub struct DateInputOptions {
     pub rtl: bool,
 }
 
+impl std::fmt::Debug for DateInputOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DateInputOptions")
+            .field("granularity", &self.granularity)
+            .field("format", &self.format)
+            .field("hour_cycle", &self.hour_cycle)
+            .field("min", &self.min)
+            .field("max", &self.max)
+            .field("disabled", &self.disabled)
+            .field("read_only", &self.read_only)
+            .field("required", &self.required)
+            .field("rtl", &self.rtl)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DateInputOptions {
     /// Selects a numeric date format and clock for a common BCP 47 language tag.
+    #[must_use]
     pub fn for_locale(locale: &str) -> Self {
         let tag = locale.to_ascii_lowercase();
         let format = DateFormat::for_locale(&tag);
@@ -242,6 +260,7 @@ pub type DateInput = SegmentedInput<true>;
 /// Segmented clock time input.
 pub type TimeInput = SegmentedInput<false>;
 
+#[derive(Debug)]
 struct Composition {
     field: Field,
     text: String,
@@ -251,7 +270,7 @@ struct Composition {
 type ValueChangeHandler =
     Box<dyn Fn(Option<DateInputValue>, &mut ChangeDetails<DateInputChangeReason>)>;
 
-/// Native segmented editor backing [DateInput] and [TimeInput].
+/// Native segmented editor backing [`DateInput`] and [`TimeInput`].
 pub struct SegmentedInput<const DATE: bool> {
     label: SharedString,
     options: DateInputOptions,
@@ -267,6 +286,26 @@ pub struct SegmentedInput<const DATE: bool> {
     pending_partial: Option<[Option<i32>; 7]>,
     on_value_change: Option<ValueChangeHandler>,
     focus: Vec<FocusHandle>,
+}
+
+impl<const DATE: bool> std::fmt::Debug for SegmentedInput<DATE> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SegmentedInput")
+            .field("label", &self.label)
+            .field("options", &self.options)
+            .field("field_disabled", &self.field_disabled)
+            .field("layout", &self.layout)
+            .field("fields", &self.fields)
+            .field("buffer", &self.buffer)
+            .field("auto_advanced_to", &self.auto_advanced_to)
+            .field("composition", &self.composition)
+            .field("value", &self.value)
+            .field("initial", &self.initial)
+            .field("controlled", &self.controlled)
+            .field("pending_partial", &self.pending_partial)
+            .field("focus", &self.focus)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<const DATE: bool> EventEmitter<DateInputChanged> for SegmentedInput<DATE> {}
@@ -356,17 +395,20 @@ impl<const DATE: bool> SegmentedInput<DATE> {
     }
 
     /// Returns the last complete value, or no value if the committed fields are incomplete.
+    #[must_use]
     pub fn value(&self) -> Option<DateInputValue> {
         self.value
     }
 
     /// Returns the value suitable for storage or submission.
+    #[must_use]
     pub fn iso_value(&self) -> Option<String> {
         self.value
             .map(|value| value.iso(Self::precision(&self.options)))
     }
 
     /// Validates the value and the current segment draft.
+    #[must_use]
     pub fn problem(&self) -> Option<DateInputProblem> {
         let Some(value) = self.complete() else {
             return if self

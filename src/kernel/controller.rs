@@ -6,8 +6,10 @@ use std::{
 
 /// A handle made outside any component and passed as its `controller` option.
 /// Calls go to the instance it is attached to, and do nothing without one.
+#[derive(Debug)]
 pub struct Controller<P: Primitive>(Rc<RefCell<Attached<P>>>);
 
+#[derive(Debug)]
 struct Attached<P: Primitive> {
     current: Weak<Instance<P>>,
     heard: Option<Subscription>,
@@ -38,16 +40,19 @@ impl<P: Primitive> Default for Controller<P> {
 
 impl<P: Primitive> Controller<P> {
     /// Makes a controller that nothing is attached to yet.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// The instance that receives calls now.
+    #[must_use]
     pub fn instance(&self) -> Option<Rc<Instance<P>>> {
         self.0.borrow().current.upgrade()
     }
 
     /// Whether an instance receives calls now.
+    #[must_use]
     pub fn is_attached(&self) -> bool {
         self.instance().is_some()
     }

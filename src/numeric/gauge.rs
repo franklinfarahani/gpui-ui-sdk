@@ -23,6 +23,17 @@ pub struct Meter {
     value_label: Option<MeterLabel>,
 }
 
+impl std::fmt::Debug for Meter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Meter")
+            .field("label", &self.label)
+            .field("range", &self.range)
+            .field("value", &self.value)
+            .field("format", &self.format)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Meter {
     /// Builds a meter. The step on the supplied range does not affect measurements.
     pub fn new(label: impl Into<SharedString>, range: Number, value: f64) -> Self {
@@ -40,23 +51,27 @@ impl Meter {
     }
 
     /// Uses a custom locale or number style for the meter's value label.
+    #[must_use]
     pub fn with_format(mut self, format: NumberFormat) -> Self {
         self.format = format;
         self
     }
 
     /// Overrides the value label using the value, percentage and formatted text.
+    #[must_use]
     pub fn with_value_label(mut self, label: impl Fn(f64, f64, &str) -> String + 'static) -> Self {
         self.value_label = Some(Box::new(label));
         self
     }
 
     /// Returns the clamped measurement.
+    #[must_use]
     pub fn value(&self) -> f64 {
         self.value
     }
 
     /// Returns the position as a fraction of the configured range.
+    #[must_use]
     pub fn fraction(&self) -> f64 {
         self.range.gauge_fraction(Some(self.value)).unwrap_or(0.0)
     }
@@ -69,6 +84,7 @@ impl Meter {
     }
 
     /// Returns the current formatted or custom measurement label.
+    #[must_use]
     pub fn value_text(&self) -> String {
         let fraction = self.fraction();
         let number = if self.format.style == NumberStyle::Percent {
@@ -130,6 +146,7 @@ impl Render for Meter {
 pub struct RatingChanged(pub Option<f64>);
 
 /// A star rating with one radio target per selectable increment.
+#[derive(Debug)]
 pub struct Rating {
     label: SharedString,
     stars: u32,
@@ -183,36 +200,42 @@ impl Rating {
     }
 
     /// Sets whether pressing the selected radio clears the rating.
+    #[must_use]
     pub fn deselectable(mut self, enabled: bool) -> Self {
         self.deselectable = enabled;
         self
     }
 
     /// Sets whether hovering previews a score before selecting it.
+    #[must_use]
     pub fn preview_on_hover(mut self, enabled: bool) -> Self {
         self.preview_on_hover = enabled;
         self
     }
 
     /// Sets whether arrow navigation wraps at the first and last scores.
+    #[must_use]
     pub fn loop_navigation(mut self, enabled: bool) -> Self {
         self.loop_navigation = enabled;
         self
     }
 
     /// Shows the score as an accessible image.
+    #[must_use]
     pub fn read_only(mut self, enabled: bool) -> Self {
         self.read_only = enabled;
         self
     }
 
     /// Prevents user selection.
+    #[must_use]
     pub fn disabled(mut self, enabled: bool) -> Self {
         self.disabled = enabled;
         self
     }
 
     /// Returns the selected score.
+    #[must_use]
     pub fn value(&self) -> Option<f64> {
         if self.read_only {
             self.read_only_score
@@ -240,6 +263,7 @@ impl Rating {
     }
 
     /// Returns the fill of a one-based star, including any hover preview.
+    #[must_use]
     pub fn fill(&self, star: u32) -> f64 {
         self.model.fill(
             star,

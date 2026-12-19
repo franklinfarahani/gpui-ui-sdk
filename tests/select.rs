@@ -1,3 +1,5 @@
+//! Select mounted in a test window.
+
 use gpui::{Entity, TestAppContext, VisualContext, VisualTestContext};
 #[cfg(debug_assertions)]
 use gpui::{Modifiers, point, px};

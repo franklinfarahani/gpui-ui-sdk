@@ -1,3 +1,18 @@
+//! Upstream: `forms` in `@ui-sdk/core`, `packages/core/src/foundation/forms/index.ts`.
+//!
+//! Upstream `reasons: ["file-type", "virus"]` on a `FileRejection` is:
+//!
+//! ```
+//! # use gpui_ui_sdk::forms::*;
+//! let reasons = vec![FileRejectionReason::FileType, FileRejectionReason::Other("virus".into())];
+//! ```
+//!
+//! Forced adaptations:
+//!
+//! - An open string union, `FileRejectionReason | (string & {})` → the
+//!   [`FileRejectionReason`] enum plus `Other(SharedString)` for any other
+//!   string: a Rust enum can't also be any string.
+//!
 //! Native form controls and explicit form coordination.
 
 mod avatar;
@@ -74,6 +89,15 @@ pub struct Label {
     action: Option<LabelAction>,
 }
 
+impl std::fmt::Debug for Label {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Label")
+            .field("id", &self.id)
+            .field("text", &self.text)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Label {
     /// Creates a label with a stable ID in its containing view.
     pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
@@ -85,12 +109,14 @@ impl Label {
     }
 
     /// Associates the label with a focus handle.
+    #[must_use]
     pub fn for_control(mut self, target: FocusHandle) -> Self {
         self.action = Some(Rc::new(move |window, cx| target.focus(window, cx)));
         self
     }
 
     /// Associates the label with a control's activation behavior.
+    #[must_use]
     pub fn for_entity<C: FormControl>(mut self, control: Entity<C>) -> Self {
         self.action = Some(Rc::new(move |window, cx| {
             control.update(cx, |control, cx| control.on_label_press(window, cx));
@@ -143,6 +169,25 @@ pub struct Field {
     quiet_next_render: bool,
     _observe: Subscription,
     _release: Subscription,
+}
+
+impl std::fmt::Debug for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Field")
+            .field("name", &self.name)
+            .field("label", &self.label)
+            .field("description", &self.description)
+            .field("control", &self.control)
+            .field("disabled", &self.disabled)
+            .field("shown", &self.shown)
+            .field("invalid", &self.invalid)
+            .field("errors", &self.errors)
+            .field("rendered_errors", &self.rendered_errors)
+            .field("quiet_next_render", &self.quiet_next_render)
+            .field("_observe", &self._observe)
+            .field("_release", &self._release)
+            .finish_non_exhaustive()
+    }
 }
 
 impl EventEmitter<FieldErrorAnnouncement> for Field {}
@@ -201,18 +246,21 @@ impl Field {
     }
 
     /// Sets supporting text and exposes it as the group's accessible description.
+    #[must_use]
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
     }
 
     /// Shows an application-supplied error whenever the field displays as invalid.
+    #[must_use]
     pub fn error(mut self, message: impl Into<SharedString>) -> Self {
         self.errors.push((None, message.into()));
         self
     }
 
     /// Shows a custom message when the named constraint fails.
+    #[must_use]
     pub fn error_for(
         mut self,
         code: impl Into<SharedString>,
@@ -381,7 +429,7 @@ impl Render for Field {
 }
 
 /// A collection of fields sharing submission, error reporting, and reset.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Form {
     fields: Vec<Entity<Field>>,
 }
@@ -394,6 +442,7 @@ pub type FormErrors = Vec<(SharedString, Vec<Violation>)>;
 
 impl Form {
     /// Creates an empty form.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -446,6 +495,11 @@ impl Form {
     }
 
     /// Returns the submitted entries, or reveals errors and focuses the first invalid field.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FormErrors`] with each enabled field's violations when any
+    /// field is invalid.
     pub fn submit(&self, window: &mut Window, cx: &mut App) -> Result<FormEntries, FormErrors> {
         for field in &self.fields {
             let field = field.read(cx);
@@ -626,11 +680,17 @@ mod tests {
         let changes = changes.borrow();
         assert_eq!(
             rejections.borrow()[0].rejected[0].reasons,
-            vec!["file-type", "file-too-large"]
+            [
+                FileRejectionReason::FileType,
+                FileRejectionReason::FileTooLarge
+            ]
         );
         assert_eq!(changes.len(), 2);
         assert_eq!(changes[1].removed[0].name(), "ok.PDF");
-        assert_eq!(changes[1].rejected[0].reasons, vec!["too-many-files"]);
+        assert_eq!(
+            changes[1].rejected[0].reasons,
+            [FileRejectionReason::TooManyFiles]
+        );
         assert_eq!(rejections.borrow()[0].reason, FileChangeReason::Imperative);
     }
 
@@ -834,7 +894,7 @@ mod tests {
         visual.simulate_keystrokes(&paste);
         assert_eq!(
             rejections.borrow()[0].rejected[0].reasons,
-            ["file-too-large"]
+            [FileRejectionReason::FileTooLarge]
         );
         assert_eq!(changes.borrow().len(), 1);
         visual.update(|window, cx| {

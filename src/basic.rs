@@ -29,9 +29,27 @@ enum ButtonAction {
     Async(AsyncAction),
 }
 
+impl std::fmt::Debug for ButtonAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Sync(_) => "Sync(..)",
+            Self::Async(_) => "Async(..)",
+        })
+    }
+}
+
 enum DefaultActivation {
     Submit(Activation),
     Link(SharedString),
+}
+
+impl std::fmt::Debug for DefaultActivation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Submit(_) => f.write_str("Submit(..)"),
+            Self::Link(href) => f.debug_tuple("Link").field(href).finish(),
+        }
+    }
 }
 
 impl DefaultActivation {
@@ -57,6 +75,7 @@ fn link_ignores(event: &ClickEvent) -> bool {
 }
 
 /// A proposed state change that can be canceled before it is applied.
+#[derive(Debug)]
 pub struct ChangeRequest<'a, T> {
     /// Proposed value or change event.
     pub next: &'a T,
@@ -72,6 +91,7 @@ impl<T> ChangeRequest<'_, T> {
     }
 
     /// Reports whether a handler has already rejected this request.
+    #[must_use]
     pub fn is_canceled(&self) -> bool {
         self.canceled
     }
@@ -171,6 +191,25 @@ pub struct Button {
     activation: Option<DefaultActivation>,
 }
 
+impl std::fmt::Debug for Button {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Button")
+            .field("label", &self.label)
+            .field("focus", &self.focus)
+            .field("disabled", &self.disabled)
+            .field("focusable_when_disabled", &self.focusable_when_disabled)
+            .field("pending", &self.pending)
+            .field("running", &self.running)
+            .field("error", &self.error)
+            .field("action", &self.action)
+            .field("pending_announcement", &self.pending_announcement)
+            .field("announcement_timer", &self.announcement_timer)
+            .field("announce_pending", &self.announce_pending)
+            .field("activation", &self.activation)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Button {
     /// Creates an enabled button.
     pub fn new(label: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
@@ -193,6 +232,7 @@ impl Button {
     }
 
     /// Uses custom content while retaining the button's accessible label.
+    #[must_use]
     pub fn with_content<E: IntoElement>(
         mut self,
         content: impl Fn(&mut Window, &mut App) -> E + 'static,
@@ -204,6 +244,7 @@ impl Button {
     }
 
     /// Runs an asynchronous action on activation and keeps the button pending until it settles.
+    #[must_use]
     pub fn with_async_action<F>(
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) -> F + 'static,
@@ -218,6 +259,7 @@ impl Button {
     }
 
     /// Runs a synchronous action and exposes its error without entering pending state.
+    #[must_use]
     pub fn with_action(
         mut self,
         action: impl Fn(&ClickEvent, &mut Window, &mut App) -> Result<(), SharedString> + 'static,
@@ -227,6 +269,7 @@ impl Button {
     }
 
     /// Sends action lifecycle changes to a caller-supplied debug sink.
+    #[must_use]
     pub fn with_action_debug(mut self, debug: impl Fn(ButtonActionEvent) + 'static) -> Self {
         self.action_debug = Some(Box::new(debug));
         self
@@ -250,12 +293,14 @@ impl Button {
 
     /// Sets the live announcement for an action still pending after one second.
     /// An empty announcement silences it.
+    #[must_use]
     pub fn with_pending_announcement(mut self, message: impl Into<SharedString>) -> Self {
         self.pending_announcement = message.into();
         self
     }
 
     /// Submits through the supplied native form handler on activation.
+    #[must_use]
     pub fn with_submit(
         mut self,
         submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -265,17 +310,20 @@ impl Button {
     }
 
     /// Opens the URL through the platform on activation and exposes a link role.
+    #[must_use]
     pub fn with_link(mut self, url: impl Into<SharedString>) -> Self {
         self.activation = Some(DefaultActivation::Link(url.into()));
         self
     }
 
     /// Reports externally supplied pending state or an action in flight.
+    #[must_use]
     pub fn is_pending(&self) -> bool {
         self.pending || self.running
     }
 
     /// Returns the last action error. A new activation clears it.
+    #[must_use]
     pub fn error(&self) -> Option<&SharedString> {
         self.error.as_ref()
     }
@@ -471,6 +519,19 @@ pub struct Toggle {
     controlled: bool,
 }
 
+impl std::fmt::Debug for Toggle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Toggle")
+            .field("label", &self.label)
+            .field("state", &self.state)
+            .field("disabled", &self.disabled)
+            .field("focusable_when_disabled", &self.focusable_when_disabled)
+            .field("focus", &self.focus)
+            .field("controlled", &self.controlled)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Toggle {
     /// Creates a toggle with the supplied initial state.
     pub fn new(label: impl Into<SharedString>, state: ToggleState, cx: &mut Context<Self>) -> Self {
@@ -486,6 +547,7 @@ impl Toggle {
     }
 
     /// Intercepts requested changes. In controlled mode, the owner applies the new value.
+    #[must_use]
     pub fn with_change_handler(
         mut self,
         controlled: bool,
@@ -497,6 +559,7 @@ impl Toggle {
     }
 
     /// Returns its current pressed state.
+    #[must_use]
     pub fn state(&self) -> ToggleState {
         self.state
     }
@@ -606,6 +669,20 @@ pub struct GroupItem {
     toolbar_input: Option<gpui::Entity<crate::text::Input>>,
 }
 
+impl std::fmt::Debug for GroupItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GroupItem")
+            .field("key", &self.key)
+            .field("label", &self.label)
+            .field("separator_before", &self.separator_before)
+            .field("disabled", &self.disabled)
+            .field("focusable_when_disabled", &self.focusable_when_disabled)
+            .field("activation", &self.activation)
+            .field("toolbar_input", &self.toolbar_input)
+            .finish_non_exhaustive()
+    }
+}
+
 impl GroupItem {
     /// Creates a group item with a unique key and accessible text.
     pub fn new(key: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
@@ -624,12 +701,14 @@ impl GroupItem {
 
     /// Renders a native text field when this item belongs to a toolbar.
     /// The toolbar owns its disabled and read-only state.
+    #[must_use]
     pub fn with_toolbar_input(mut self, input: gpui::Entity<crate::text::Input>) -> Self {
         self.toolbar_input = Some(input);
         self
     }
 
     /// Intercepts the item's change before the parent group's change handler.
+    #[must_use]
     pub fn with_on_pressed_change(
         mut self,
         handler: impl Fn(&mut ChangeRequest<'_, ToggleChanged>, &mut App) + 'static,
@@ -639,6 +718,7 @@ impl GroupItem {
     }
 
     /// Uses custom content and retains the accessible item label.
+    #[must_use]
     pub fn with_content<E: IntoElement>(
         mut self,
         content: impl Fn(&mut Window, &mut App) -> E + 'static,
@@ -650,12 +730,14 @@ impl GroupItem {
     }
 
     /// Opens a native link when activated as a toolbar item.
+    #[must_use]
     pub fn with_link(mut self, url: impl Into<SharedString>) -> Self {
         self.activation = Some(DefaultActivation::Link(url.into()));
         self
     }
 
     /// Runs a native form submit handler when activated as a toolbar item.
+    #[must_use]
     pub fn with_submit(
         mut self,
         submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -665,6 +747,7 @@ impl GroupItem {
     }
 
     /// Places a structural separator before this command when used in a toolbar.
+    #[must_use]
     pub fn separator_before(mut self) -> Self {
         self.separator_before = true;
         self
@@ -672,6 +755,7 @@ impl GroupItem {
 
     /// Disables activation and optionally skips the item in a toolbar.
     /// Toggle groups always keep disabled items reachable.
+    #[must_use]
     pub fn disabled(mut self, keep_focusable: bool) -> Self {
         self.disabled = true;
         self.focusable_when_disabled = keep_focusable;
@@ -679,6 +763,7 @@ impl GroupItem {
     }
 }
 
+#[derive(Debug)]
 struct Group {
     items: Vec<GroupItem>,
     handles: Vec<FocusHandle>,
@@ -813,6 +898,18 @@ pub struct ToggleGroup {
     controlled: bool,
 }
 
+impl std::fmt::Debug for ToggleGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToggleGroup")
+            .field("name", &self.name)
+            .field("group", &self.group)
+            .field("selection", &self.selection)
+            .field("empty_focus", &self.empty_focus)
+            .field("controlled", &self.controlled)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ToggleGroup {
     /// Creates a named group. Its item keys must be unique.
     pub fn new(
@@ -840,6 +937,7 @@ impl ToggleGroup {
     }
 
     /// Intercepts requested changes. In controlled mode, the owner applies the new value.
+    #[must_use]
     pub fn with_change_handler(
         mut self,
         controlled: bool,
@@ -863,6 +961,7 @@ impl ToggleGroup {
     }
 
     /// Returns pressed items in presentation order, followed by values without an item.
+    #[must_use]
     pub fn pressed(&self) -> Vec<SharedString> {
         self.ordered_values(&self.selection)
     }
@@ -1036,6 +1135,7 @@ pub struct ToolbarPressed {
 }
 
 /// A node in a toolbar. Every command shares one roving tab stop.
+#[derive(Debug)]
 pub enum ToolbarItem {
     /// A pressable command or link.
     Command(GroupItem),
@@ -1061,6 +1161,7 @@ pub enum ToolbarItem {
     },
 }
 
+#[derive(Debug)]
 enum ToolbarNode {
     Command(usize),
     Separator,
@@ -1131,6 +1232,7 @@ impl ToolbarNode {
 }
 
 /// A named, oriented set of commands with a roving tab stop.
+#[derive(Debug)]
 pub struct Toolbar {
     name: SharedString,
     group: Group,
@@ -1194,6 +1296,7 @@ impl Toolbar {
     }
 
     /// Reports whether the keyed segment is selected.
+    #[must_use]
     pub fn is_segment_selected(&self, key: &str) -> bool {
         self.selections
             .iter()
@@ -1595,7 +1698,7 @@ impl Render for Toolbar {
 }
 
 /// A nonfocusable line with optional separator semantics.
-#[derive(IntoElement)]
+#[derive(Debug, IntoElement)]
 pub struct Separator {
     id: ElementId,
     orientation: gpui::Orientation,
@@ -1613,6 +1716,7 @@ impl Separator {
     }
 
     /// Hides the separator from assistive technology.
+    #[must_use]
     pub fn decorative(mut self) -> Self {
         self.decorative = true;
         self
@@ -1655,6 +1759,21 @@ pub struct Collapsible {
     controlled: bool,
 }
 
+impl std::fmt::Debug for Collapsible {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Collapsible")
+            .field("label", &self.label)
+            .field("disclosure", &self.disclosure)
+            .field("disabled", &self.disabled)
+            .field("focus", &self.focus)
+            .field("keep_mounted", &self.keep_mounted)
+            .field("space_down", &self.space_down)
+            .field("blur", &self.blur)
+            .field("controlled", &self.controlled)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Collapsible {
     /// Creates a disclosure. The body factory runs while the panel is open.
     pub fn new<E: IntoElement>(
@@ -1678,6 +1797,7 @@ impl Collapsible {
     }
 
     /// Intercepts requested changes. In controlled mode, the owner applies the new value.
+    #[must_use]
     pub fn with_change_handler(
         mut self,
         controlled: bool,
@@ -1689,12 +1809,14 @@ impl Collapsible {
     }
 
     /// Retains the panel while closed and hides it from layout and assistive technology.
+    #[must_use]
     pub fn keep_mounted(mut self) -> Self {
         self.keep_mounted = true;
         self
     }
 
     /// Reports whether the panel is open.
+    #[must_use]
     pub fn is_open(&self) -> bool {
         self.disclosure.open
     }
@@ -1870,6 +1992,17 @@ pub struct AccordionItem {
     on_open_change: Option<ChangeHandler<CollapsibleChanged>>,
 }
 
+impl std::fmt::Debug for AccordionItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccordionItem")
+            .field("key", &self.key)
+            .field("label", &self.label)
+            .field("disabled", &self.disabled)
+            .field("keep_mounted", &self.keep_mounted)
+            .finish_non_exhaustive()
+    }
+}
+
 impl AccordionItem {
     /// Creates a panel whose body factory runs while the panel is open.
     pub fn new<E: IntoElement>(
@@ -1888,12 +2021,14 @@ impl AccordionItem {
     }
 
     /// Keeps the panel body in the element tree when closed, hidden from display and focus.
+    #[must_use]
     pub fn keep_mounted(mut self, keep: bool) -> Self {
         self.keep_mounted = keep;
         self
     }
 
     /// Intercepts the item's change before the parent group's change handler.
+    #[must_use]
     pub fn with_on_open_change(
         mut self,
         handler: impl Fn(&mut ChangeRequest<'_, CollapsibleChanged>, &mut App) + 'static,
@@ -1903,6 +2038,7 @@ impl AccordionItem {
     }
 
     /// Keeps the trigger focusable and prevents user activation.
+    #[must_use]
     pub fn disabled(mut self) -> Self {
         self.disabled = true;
         self
@@ -1924,6 +2060,21 @@ pub struct Accordion {
     empty_focus: FocusHandle,
     on_change: Option<ChangeHandler<AccordionChanged>>,
     controlled: bool,
+}
+
+impl std::fmt::Debug for Accordion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Accordion")
+            .field("name", &self.name)
+            .field("model", &self.model)
+            .field("mode", &self.mode)
+            .field("items", &self.items)
+            .field("disabled", &self.disabled)
+            .field("handles", &self.handles)
+            .field("empty_focus", &self.empty_focus)
+            .field("controlled", &self.controlled)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Accordion {
@@ -1952,6 +2103,7 @@ impl Accordion {
     }
 
     /// Intercepts requested changes. In controlled mode, the owner applies the new value.
+    #[must_use]
     pub fn with_change_handler(
         mut self,
         controlled: bool,
@@ -1963,6 +2115,7 @@ impl Accordion {
     }
 
     /// Returns the open panel keys in opening order.
+    #[must_use]
     pub fn open_items(&self) -> &[SharedString] {
         self.model.open_items()
     }
@@ -1993,7 +2146,7 @@ impl Accordion {
     }
 
     /// Proposes a replacement to item handlers and then the group. Returns false for
-    /// a veto or unchanged selection. Controlled owners apply requests with [Self::set_open_items].
+    /// a veto or unchanged selection. Controlled owners apply requests with [`Self::set_open_items`].
     pub fn change_open_items(
         &mut self,
         keys: impl IntoIterator<Item = SharedString>,
@@ -2243,6 +2396,23 @@ pub struct Pagination {
     page_href: Option<PageHref>,
 }
 
+impl std::fmt::Debug for Pagination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Pagination")
+            .field("model", &self.model)
+            .field("items", &self.items)
+            .field("page_count", &self.page_count)
+            .field("siblings", &self.siblings)
+            .field("boundaries", &self.boundaries)
+            .field("disabled", &self.disabled)
+            .field("show_endpoints", &self.show_endpoints)
+            .field("label", &self.label)
+            .field("previous_focus", &self.previous_focus)
+            .field("controlled", &self.controlled)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Pagination {
     /// Creates pagination with one sibling and one boundary on either side.
     pub fn new(page: usize, page_count: usize, cx: &mut Context<Self>) -> Self {
@@ -2269,6 +2439,7 @@ impl Pagination {
     }
 
     /// Returns the rendered range. It shares storage until the range changes.
+    #[must_use]
     pub fn items(&self) -> Rc<[PaginationItem]> {
         self.items.clone()
     }
@@ -2281,6 +2452,7 @@ impl Pagination {
     }
 
     /// Intercepts requested changes. In controlled mode, the owner applies the new value.
+    #[must_use]
     pub fn with_change_handler(
         mut self,
         controlled: bool,
@@ -2292,17 +2464,20 @@ impl Pagination {
     }
 
     /// Gives enabled page controls link semantics and opens their URL on accepted activation.
+    #[must_use]
     pub fn with_page_links(mut self, href: impl Fn(usize) -> SharedString + 'static) -> Self {
         self.page_href = Some(Box::new(href));
         self
     }
 
     /// Returns the current one-based page.
+    #[must_use]
     pub fn page(&self) -> usize {
         self.model.page()
     }
 
     /// Returns the number of available pages.
+    #[must_use]
     pub fn page_count(&self) -> usize {
         self.page_count
     }

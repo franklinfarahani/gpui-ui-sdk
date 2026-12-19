@@ -8,6 +8,12 @@
 //   bun tools/check_api.ts --list extra
 //   bun tools/check_api.ts --no-build         reuse target/doc/<crate>.json
 //   bun tools/check_api.ts --rustdoc FILE     read another rustdoc JSON, such as a fixture
+//   bun tools/check_api.ts --list aliases     Rust items that lack the upstream name as a doc alias
+//   bun tools/check_api.ts --write-aliases    add those aliases to the source
+//
+// Every present row whose Rust name differs from the upstream one needs
+// `#[doc(alias = "<upstream name>")]` on each Rust item it matched, so a
+// search for the upstream name finds it. Missing aliases fail every mode.
 import { readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Overrides, Row } from "./api-map/map"
@@ -45,7 +51,7 @@ const byId = new Map<number, RustItem>()
 for (const item of rust) if (!byId.has(item.id)) byId.set(item.id, item)
 
 type Status = "present" | "misplaced" | "missing" | "waived"
-type Result = { row: Row; status: Status; at?: string }
+type Result = { row: Row; status: Status; at?: string; hits: RustItem[] }
 
 const bare = (name: string) => name.replace(/^r#/, "")
 
@@ -80,7 +86,7 @@ function memberPool(owner: RustItem) {
 const ownerKinds = ["struct", "type", "enum", "trait", "union"]
 for (const row of map.rows) {
   if (row.waived) {
-    results.push({ row, status: "waived" })
+    results.push({ row, status: "waived", hits: [] })
     continue
   }
   const { module, name, kinds, owners } = row.rust
@@ -88,11 +94,17 @@ for (const row of map.rows) {
     const { placed, elsewhere } = lookup(module, name, kinds)
     const found = placed[0] ?? elsewhere[0]
     if (found) for (const item of [...placed, ...elsewhere]) accounted.add(item.id)
-    results.push({ row, status: placed.length ? "present" : elsewhere.length ? "misplaced" : "missing", at: found?.path })
+    results.push({
+      row,
+      status: placed.length ? "present" : elsewhere.length ? "misplaced" : "missing",
+      at: found?.path,
+      hits: placed.length ? placed : elsewhere,
+    })
     continue
   }
   let status: Status = "missing"
   let at: string | undefined
+  const hits: RustItem[] = []
   for (const ownerName of owners) {
     const { placed, elsewhere } = lookup(module, ownerName, ownerKinds)
     for (const [group, kind] of [[placed, "present"], [elsewhere, "misplaced"]] as const) {
@@ -100,6 +112,7 @@ for (const row of map.rows) {
         const hit = memberPool(owner).find((member) => member.name === bare(name) && kinds.includes(member.kind))
         if (!hit) continue
         accounted.add(hit.id)
+        if (kind === "present") hits.push(hit)
         if (status === "missing" || (status === "misplaced" && kind === "present")) {
           status = kind
           at = hit.path
@@ -107,8 +120,78 @@ for (const row of map.rows) {
       }
     }
   }
-  results.push({ row, status, at })
+  results.push({ row, status, at, hits: status === "present" ? hits : [] })
 }
+
+// Each present row whose Rust name differs from upstream's, and the definitions
+// that lack its upstream name as an alias. One definition can serve several
+// rows, and one row several definitions. Parts are skipped: their upstream
+// name is a slot path (`accordion.item`), and adapters export them under the
+// name the Rust part already has (`AccordionItem`).
+type MissingAlias = { item: RustItem; names: string[] }
+const missingAliases = new Map<number, MissingAlias>()
+for (const { row, status, hits } of results) {
+  if (status !== "present" || row.kind === "part" || row.name === bare(row.rust.name)) continue
+  for (const item of hits) {
+    if (item.aliases.includes(row.name) || item.name === row.name) continue
+    const entry = missingAliases.get(item.id) ?? { item, names: [] }
+    if (!entry.names.includes(row.name)) entry.names.push(row.name)
+    missingAliases.set(item.id, entry)
+  }
+}
+
+/** Puts `#[doc(alias = "...")]` above each definition, indented like it. */
+function writeAliases() {
+  const byFile = new Map<string, MissingAlias[]>()
+  const unplaced: MissingAlias[] = []
+  for (const entry of missingAliases.values()) {
+    const span = entry.item.span
+    if (!span || span.file.startsWith("/") || !span.file.endsWith(".rs")) {
+      unplaced.push(entry)
+      continue
+    }
+    if (!byFile.has(span.file)) byFile.set(span.file, [])
+    byFile.get(span.file)!.push(entry)
+  }
+  let written = 0
+  for (const [file, entries] of byFile) {
+    const path = resolve(repo, file)
+    const lines = readFileSync(path, "utf8").split("\n")
+    // Bottom-up, so earlier line numbers stay valid. One line can start several
+    // definitions only through a macro; those are listed instead.
+    const atLine = new Map<number, MissingAlias[]>()
+    for (const entry of entries) {
+      const line = entry.item.span!.line
+      if (!atLine.has(line)) atLine.set(line, [])
+      atLine.get(line)!.push(entry)
+    }
+    for (const line of [...atLine.keys()].sort((a, b) => b - a)) {
+      const group = atLine.get(line)!
+      if (group.length > 1) {
+        unplaced.push(...group)
+        continue
+      }
+      const [entry] = group
+      const text = lines[line - 1]
+      const indent = text.slice(0, entry.item.span!.column - 1)
+      if (indent.trim() !== "") {
+        unplaced.push(entry)
+        continue
+      }
+      lines.splice(line - 1, 0, `${indent}#[doc(${entry.names.map((name) => `alias = ${JSON.stringify(name)}`).join(", ")})]`)
+      written++
+    }
+    writeFileSync(path, lines.join("\n"))
+  }
+  console.log(`Added aliases to ${written} definitions.`)
+  for (const { item, names } of unplaced) {
+    const at = item.span ? `${item.span.file}:${item.span.line}` : "no span"
+    console.log(`  add by hand: ${item.path} (${at}) ${names.join(", ")}`)
+  }
+  return unplaced.length === 0
+}
+
+if (flag("write-aliases")) process.exit(writeAliases() ? 0 : 1)
 
 // An item that stands for an upstream item counts as accounted. So do the
 // owners of members that matched, since the member only exists there.
@@ -191,6 +274,11 @@ if (option("list")) {
   const module = option("module")
   if (what === "extra") {
     for (const path of extraPaths) console.log(path)
+  } else if (what === "aliases") {
+    for (const { item, names } of missingAliases.values()) {
+      const at = item.span ? `${item.span.file}:${item.span.line}` : "no span"
+      console.log(`${item.path}  ${names.join(", ")}  (${at})`)
+    }
   } else {
     for (const entry of results) {
       if (entry.status !== (what === "misplaced" ? "misplaced" : "missing")) continue
@@ -218,6 +306,10 @@ if (flag("write-baseline")) {
 }
 
 let failed = false
+if (missingAliases.size) {
+  failed = true
+  console.log(`\nFAIL ${missingAliases.size} Rust items lack their upstream name as a doc alias. List: --list aliases. Fix: --write-aliases`)
+}
 if (flag("strict")) {
   const missing = results.filter((entry) => entry.status === "missing" || entry.status === "misplaced").length
   if (missing || extras.length) {

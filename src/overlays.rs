@@ -170,6 +170,7 @@ pub struct Placement {
 
 impl Placement {
     /// Center on the bottom edge of the anchor with a four-pixel gap.
+    #[must_use]
     pub fn new(anchor: Bounds<Pixels>) -> Self {
         Self {
             anchor,
@@ -229,7 +230,7 @@ fn anchored_popup(placement: Placement, content: impl IntoElement) -> impl IntoE
         .child(content)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Presentation {
     Center,
     Anchored(Placement),
@@ -243,6 +244,7 @@ type ExitPaint = Rc<dyn Fn(Bounds<Pixels>, f32, &mut Window, &mut App)>;
 
 type CloseRequest = Rc<dyn Fn(DismissReason, Option<&str>) -> bool>;
 
+#[derive(Debug)]
 struct DrawerState {
     points: Vec<Pixels>,
     default_point: Pixels,
@@ -309,6 +311,43 @@ pub struct Popup {
     exit_paint: Option<ExitPaint>,
 }
 
+impl std::fmt::Debug for Popup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Popup")
+            .field("title", &self.title)
+            .field("description", &self.description)
+            .field("payload", &self.payload)
+            .field("open_reason", &self.open_reason)
+            .field("active_trigger", &self.active_trigger)
+            .field("trigger_modality", &self.trigger_modality)
+            .field("shared_trigger_group", &self.shared_trigger_group)
+            .field("shared_trigger_bounds", &self.shared_trigger_bounds)
+            .field("preserve_opening_focus", &self.preserve_opening_focus)
+            .field("action", &self.action)
+            .field("action_error", &self.action_error)
+            .field("role", &self.role)
+            .field("presentation", &self.presentation)
+            .field("modality", &self.modality)
+            .field("outside", &self.outside)
+            .field("outside_release", &self.outside_release)
+            .field("escape", &self.escape)
+            .field("blur", &self.blur)
+            .field("focus_out", &self.focus_out)
+            .field("dismissible", &self.dismissible)
+            .field("auto_focus", &self.auto_focus)
+            .field("initial_focus", &self.initial_focus)
+            .field("final_focus", &self.final_focus)
+            .field("controlled", &self.controlled)
+            .field("drawer", &self.drawer)
+            .field("mounted", &self.mounted)
+            .field("agent_binding", &self.agent_binding)
+            .field("agent_buttons", &self.agent_buttons)
+            .field("motion", &self.motion)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
 struct Mounted {
     host: WeakEntity<OverlayHost>,
     active: bool,
@@ -377,12 +416,14 @@ impl Popup {
     }
 
     /// Sets the payload available to the content on its first render.
+    #[must_use]
     pub fn with_payload(mut self, payload: impl Into<SharedString>) -> Self {
         self.payload = Some(payload.into());
         self
     }
 
     /// Renders content with the current payload.
+    #[must_use]
     pub fn payload_content(
         mut self,
         content: impl Fn(Option<&SharedString>, &mut Window, &mut Context<Self>) -> AnyElement + 'static,
@@ -392,6 +433,7 @@ impl Popup {
     }
 
     /// Returns the current content payload.
+    #[must_use]
     pub fn payload(&self) -> Option<&SharedString> {
         self.payload.as_ref()
     }
@@ -405,18 +447,21 @@ impl Popup {
     }
 
     /// Allows a live payload handover to be refused before its payload or anchor changes.
+    #[must_use]
     pub fn on_payload_request(mut self, allow: impl Fn(&str) -> bool + 'static) -> Self {
         self.allow_payload = Some(Rc::new(allow));
         self
     }
 
     /// Shares one mounted surface between triggers that build this popup with the same group.
+    #[must_use]
     pub fn shared_trigger_group(mut self, group: impl Into<ElementId>) -> Self {
         self.shared_trigger_group = Some(group.into());
         self
     }
 
     /// Includes sibling trigger bounds in the popup's pointer region so a press can take it over.
+    #[must_use]
     pub fn shared_trigger_bounds(
         mut self,
         bounds: impl IntoIterator<Item = Bounds<Pixels>>,
@@ -426,12 +471,14 @@ impl Popup {
     }
 
     /// Lets a trigger or controller refuse an opening request after inspecting its proposed payload.
+    #[must_use]
     pub fn on_open_request(mut self, allow: impl Fn(Option<&str>) -> bool + 'static) -> Self {
         self.allow_open = Some(Rc::new(allow));
         self
     }
 
     /// Observes payload changes accepted from a trigger or a controller.
+    #[must_use]
     pub fn on_payload_change(
         mut self,
         changed: impl Fn(Option<&str>, OpenReason) + 'static,
@@ -441,16 +488,19 @@ impl Popup {
     }
 
     /// Reports the cause of the opening, including after a trigger handover.
+    #[must_use]
     pub fn open_reason(&self) -> OpenReason {
         self.open_reason
     }
 
     /// Returns the identifier of the current trigger, when supplied.
+    #[must_use]
     pub fn active_trigger(&self) -> Option<&ElementId> {
         self.active_trigger.as_ref()
     }
 
     /// Reports the input most recently used at the popup's current trigger.
+    #[must_use]
     pub fn trigger_modality(&self) -> Option<TriggerModality> {
         self.trigger_modality
     }
@@ -481,11 +531,13 @@ impl Popup {
     }
 
     /// Reports whether a close control is waiting for its action to finish.
+    #[must_use]
     pub fn action_pending(&self) -> bool {
         self.action.is_some()
     }
 
     /// Returns the last action error until another action or close control is pressed.
+    #[must_use]
     pub fn action_error(&self) -> Option<&SharedString> {
         self.action_error.as_ref()
     }
@@ -601,6 +653,7 @@ impl Popup {
     }
 
     /// Adds accessible descriptive text.
+    #[must_use]
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
         self
@@ -608,6 +661,7 @@ impl Popup {
 
     /// Configures how the surface interacts with the rest of the window.
     /// Alert dialogs always retain full modality.
+    #[must_use]
     pub fn modality(mut self, modality: Modality) -> Self {
         if self.role != Role::AlertDialog {
             self.modality = modality;
@@ -630,12 +684,14 @@ impl Popup {
     }
 
     /// Sets whether normal dismissal gestures may close the surface.
+    #[must_use]
     pub fn dismissible(mut self, dismissible: bool) -> Self {
         self.dismissible = dismissible;
         self
     }
 
     /// Configures outside press dismissal. Alert dialogs always refuse it.
+    #[must_use]
     pub fn close_on_outside_press(mut self, enabled: bool) -> Self {
         if self.role != Role::AlertDialog {
             self.outside = Some(enabled);
@@ -644,30 +700,35 @@ impl Popup {
     }
 
     /// Configures dismissal via Escape.
+    #[must_use]
     pub fn close_on_escape(mut self, enabled: bool) -> Self {
         self.escape = enabled;
         self
     }
 
     /// Configures dismissal when the window loses activation.
+    #[must_use]
     pub fn close_on_blur(mut self, enabled: bool) -> Self {
         self.blur = enabled;
         self
     }
 
     /// Configures dismissal when focus moves outside a non-trapping surface.
+    #[must_use]
     pub fn close_on_focus_out(mut self, enabled: bool) -> Self {
         self.focus_out = enabled;
         self
     }
 
     /// Sets whether opening the layer automatically moves keyboard focus.
+    #[must_use]
     pub fn auto_focus(mut self, enabled: bool) -> Self {
         self.auto_focus = enabled;
         self
     }
 
     /// Sets the keyboard focus targets for opening and closing.
+    #[must_use]
     pub fn focus_targets(
         mut self,
         initial: Option<FocusHandle>,
@@ -679,12 +740,14 @@ impl Popup {
     }
 
     /// Adds a predicate for extra regions treated as inside, such as another trigger.
+    #[must_use]
     pub fn contains(mut self, contains: impl Fn(Point<Pixels>) -> bool + 'static) -> Self {
         self.contains = Some(Rc::new(contains));
         self
     }
 
     /// Vetoes any request to close. The second argument is the optional return value.
+    #[must_use]
     pub fn on_close_request(
         mut self,
         allow: impl Fn(DismissReason, Option<&str>) -> bool + 'static,
@@ -694,20 +757,23 @@ impl Popup {
     }
 
     /// Keeps the layer open after an accepted close request until its owner closes it
-    /// with [OverlayHost::apply_controlled_close]. Use [Self::on_close_request] to
+    /// with [`OverlayHost::apply_controlled_close`]. Use [`Self::on_close_request`] to
     /// observe or veto requests.
+    #[must_use]
     pub fn controlled(mut self) -> Self {
         self.controlled = true;
         self
     }
 
     /// Called when a dismissal gesture is refused.
+    #[must_use]
     pub fn on_dismiss_attempt(mut self, callback: impl Fn(DismissReason) + 'static) -> Self {
         self.on_refused = Some(Rc::new(callback));
         self
     }
 
     /// Positions a custom layer at a point in window coordinates.
+    #[must_use]
     pub fn at(mut self, origin: Point<Pixels>) -> Self {
         if matches!(self.presentation, Presentation::Custom(_)) {
             self.presentation = Presentation::Custom(Some(origin));
@@ -716,6 +782,7 @@ impl Popup {
     }
 
     /// Fades in the surface and fades out its modal backdrop, respecting reduced motion.
+    #[must_use]
     pub fn transition(mut self, motion: PresenceMotion) -> Self {
         self.motion = Some(motion);
         self
@@ -723,6 +790,7 @@ impl Popup {
 
     /// Supplies the surface's exit painting for an enabled transition.
     /// The painter receives the last panel bounds and its remaining opacity.
+    #[must_use]
     pub fn paint_exit(
         mut self,
         paint: impl Fn(Bounds<Pixels>, f32, &mut Window, &mut App) + 'static,
@@ -753,6 +821,7 @@ impl Popup {
     }
 
     /// Returns the configured drawer snap index, if this surface is a drawer.
+    #[must_use]
     pub fn snap_index(&self) -> Option<usize> {
         self.drawer.as_ref().map(|state| state.index)
     }
@@ -870,6 +939,7 @@ impl Popup {
 }
 
 /// A centered dialog configuration with modal behavior by default.
+#[derive(Debug)]
 pub struct Dialog;
 
 impl Dialog {
@@ -886,6 +956,7 @@ impl Dialog {
 }
 
 /// A modal confirmation surface that refuses outside dismissal.
+#[derive(Debug)]
 pub struct AlertDialog;
 
 impl AlertDialog {
@@ -902,6 +973,7 @@ impl AlertDialog {
 }
 
 /// An edge-aligned modal drawer configuration.
+#[derive(Debug)]
 pub struct Drawer;
 
 impl Drawer {
@@ -930,6 +1002,7 @@ impl Drawer {
 impl Popup {
     /// Sets drawer snap extents in ascending order, an initial index, and the largest
     /// index at which the drawer leaves the page interactive.
+    #[must_use]
     pub fn snap_points(
         mut self,
         points: impl IntoIterator<Item = Pixels>,
@@ -949,6 +1022,7 @@ impl Popup {
     }
 
     /// Configures the preferred extent, which can become available in a later update.
+    #[must_use]
     pub fn default_snap_point(mut self, extent: Pixels) -> Self {
         if let Some(drawer) = &mut self.drawer {
             drawer.default_point = extent;
@@ -967,6 +1041,7 @@ impl Popup {
 }
 
 /// An anchored non-modal overlay that closes when focus leaves.
+#[derive(Debug)]
 pub struct Popover;
 
 impl Popover {
@@ -981,6 +1056,11 @@ impl Popover {
 
     /// Binds a focused native trigger to a preview. Keep the returned subscriptions
     /// for as long as the trigger is available.
+    ///
+    /// # Panics
+    ///
+    /// The focus listener panics only on a broken internal invariant: a layer it
+    /// just opened or reused is mounted.
     pub fn focus_trigger(
         trigger: &FocusHandle,
         id: impl Into<ElementId>,
@@ -1081,8 +1161,8 @@ impl Popover {
     }
 }
 
-/// Configures arbitrary content as a stack layer. Call [OverlayHost::open] to
-/// bind it to that window, and [OverlayHost::close] to remove the binding.
+/// Configures arbitrary content as a stack layer. Call [`OverlayHost::open`] to
+/// bind it to that window, and [`OverlayHost::close`] to remove the binding.
 /// Its content positions itself inside a deferred, window-sized container.
 pub fn bind_layer(
     label: impl Into<SharedString>,
@@ -1377,6 +1457,7 @@ impl Render for Popup {
     }
 }
 
+#[derive(Debug)]
 struct Entry {
     id: LayerId,
     popup: Entity<Popup>,
@@ -1403,6 +1484,7 @@ impl Drop for Entry {
     }
 }
 
+#[derive(Debug)]
 struct HoverLayer {
     trigger: ElementId,
     close_delay: Duration,
@@ -1414,6 +1496,16 @@ struct ExitLayer {
     presence: Entity<Presence>,
     backdrop: bool,
     surface: Option<(Bounds<Pixels>, ExitPaint)>,
+}
+
+impl std::fmt::Debug for ExitLayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExitLayer")
+            .field("id", &self.id)
+            .field("presence", &self.presence)
+            .field("backdrop", &self.backdrop)
+            .finish_non_exhaustive()
+    }
 }
 
 struct AccessibleRegion {
@@ -1502,6 +1594,7 @@ fn hover_bridge(anchor: Bounds<Pixels>, panel: Bounds<Pixels>, pointer: Point<Pi
     first <= last
 }
 
+#[derive(Debug)]
 struct Press {
     layers: Vec<LayerId>,
     sequence: u64,
@@ -1523,12 +1616,39 @@ pub struct OverlayHost {
     _activation: Subscription,
 }
 
+impl std::fmt::Debug for OverlayHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OverlayHost")
+            .field("entries", &self.entries)
+            .field("descendants", &self.descendants)
+            .field("dialog_panels", &self.dialog_panels)
+            .field("exiting", &self.exiting)
+            .field("pending_hover", &self.pending_hover)
+            .field("restoring_trigger", &self.restoring_trigger)
+            .field("previous_payloads", &self.previous_payloads)
+            .field("sequence", &self.sequence)
+            .field("press", &self.press)
+            .field("consume_release", &self.consume_release)
+            .field("_activation", &self._activation)
+            .finish_non_exhaustive()
+    }
+}
+
 type EntityPage = Box<dyn Fn() -> AnyElement>;
 type Escape = Box<dyn Fn(&mut Window, &mut App) -> bool>;
 struct Descendant {
     owner: LayerId,
     bounds: Bounds<Pixels>,
     escape: Option<Escape>,
+}
+
+impl std::fmt::Debug for Descendant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Descendant")
+            .field("owner", &self.owner)
+            .field("bounds", &self.bounds)
+            .finish_non_exhaustive()
+    }
 }
 
 // A panel in the dialog layer knows its owner even when scrolling has
@@ -1667,6 +1787,10 @@ impl OverlayHost {
 
     /// Opens a surface and supplies a future for its eventual close reason and value.
     /// Dropping the receiver leaves the popup open.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: opening always mounts a layer.
     pub fn open_with_result(
         &mut self,
         popup: Popup,
@@ -1681,6 +1805,15 @@ impl OverlayHost {
 
     /// Opens a surface that requests programmatic closure when the caller sends an abort signal.
     /// An abort already sent returns its close outcome without opening the popup.
+    ///
+    /// # Errors
+    ///
+    /// Returns the programmatic close outcome, without opening, when `abort`
+    /// already fired.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: opening always mounts a layer.
     pub fn open_with_abort(
         &mut self,
         popup: Popup,

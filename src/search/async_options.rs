@@ -75,6 +75,19 @@ pub struct AsyncOptions<T> {
     task: Option<Task<()>>,
 }
 
+impl<T> std::fmt::Debug for AsyncOptions<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AsyncOptions")
+            .field("config", &self.config)
+            .field("items_current", &self.items_current)
+            .field("status", &self.status)
+            .field("next_page", &self.next_page)
+            .field("has_more", &self.has_more)
+            .field("task", &self.task)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T: 'static> AsyncOptions<T> {
     /// Creates an entity using an asynchronous loader. Dropping the request
     /// future cancels obsolete work before it can update the results.
@@ -104,11 +117,13 @@ impl<T: 'static> AsyncOptions<T> {
     }
 
     /// Returns the current query.
+    #[must_use]
     pub fn query(&self) -> &str {
         &self.config.query
     }
 
     /// Returns the last successful items, retained while a request is pending.
+    #[must_use]
     pub fn items(&self) -> &[T] {
         &self.items
     }
@@ -118,11 +133,13 @@ impl<T: 'static> AsyncOptions<T> {
     }
 
     /// Returns the current request status.
+    #[must_use]
     pub fn status(&self) -> &AsyncOptionsStatus {
         &self.status
     }
 
     /// Returns whether the loader advertised another page.
+    #[must_use]
     pub fn has_more(&self) -> bool {
         self.has_more
     }

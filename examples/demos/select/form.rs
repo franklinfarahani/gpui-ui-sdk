@@ -47,7 +47,7 @@ fn content<'a>(items: impl IntoIterator<Item = (&'a str, &'a str)>) -> SelectCon
         }))
 }
 
-pub fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     stack()
         .child(
             Form::new()

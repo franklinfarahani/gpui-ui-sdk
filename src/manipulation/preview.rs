@@ -36,7 +36,14 @@ pub struct PreviewOptions {
     pub announce: Option<Announce>,
 }
 
+impl std::fmt::Debug for PreviewOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreviewOptions").finish_non_exhaustive()
+    }
+}
+
 /// Option preview, separate from the selected value.
+#[derive(Debug)]
 pub struct Preview {
     options: PreviewOptions,
     value: Option<String>,
@@ -45,6 +52,7 @@ pub struct Preview {
 }
 
 /// Creates a preview model with the current chosen option.
+#[must_use]
 pub fn create_preview(value: Option<String>, options: PreviewOptions) -> Preview {
     Preview {
         options,
@@ -56,10 +64,12 @@ pub fn create_preview(value: Option<String>, options: PreviewOptions) -> Preview
 
 impl Preview {
     /// The committed key.
+    #[must_use]
     pub fn value(&self) -> Option<&str> {
         self.value.as_deref()
     }
     /// The previewed key.
+    #[must_use]
     pub fn current(&self) -> Option<&str> {
         self.current.as_deref()
     }
@@ -151,6 +161,7 @@ impl Preview {
     }
 
     /// Whether the pointer is pressed and can slide across options.
+    #[must_use]
     pub fn dragging(&self) -> bool {
         self.gesture.is_some()
     }
@@ -189,6 +200,10 @@ impl Preview {
     }
 
     /// Chooses the option under the release point, or clears outside the options.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the gesture was checked just before.
     pub fn pointer_up(&mut self, event: Pointer) -> bool {
         if self
             .gesture

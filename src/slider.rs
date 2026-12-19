@@ -1,3 +1,16 @@
+//! Upstream: `slider` in `@ui-sdk/core`, `packages/core/src/components/slider/slider.ts`.
+//!
+//! ```
+//! # use gpui::AppContext as _;
+//! # use gpui_ui_sdk::{Slider, controls::Number};
+//! # let mut cx = gpui::TestAppContext::single();
+//! # let range = Number::new(0.0, 100.0, 1.0).unwrap();
+//! let volume = cx.new(|cx| Slider::new("Volume", range, 50.0, cx));
+//! ```
+//!
+//! A focusable slider view with one thumb over a stepped or continuous
+//! numeric range. It has no parts yet.
+
 use crate::theme::Palette;
 use gpui::prelude::FluentBuilder;
 use std::{cell::Cell, rc::Rc};
@@ -25,12 +38,14 @@ pub struct ValueChanged(pub f64);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ValueCommitted(pub f64);
 
+#[derive(Debug)]
 struct Drag {
     start: f64,
     touch: bool,
 }
 
 /// A focusable slider with a stepped or continuous numeric range.
+#[derive(Debug)]
 pub struct Slider {
     label: SharedString,
     range: Number,
@@ -69,18 +84,21 @@ impl Slider {
     }
 
     /// Applies the same scale to the displayed thumb and pointer input.
+    #[must_use]
     pub fn with_scale(mut self, scale: NumberScale) -> Self {
         self.scale = scale;
         self
     }
 
     /// Sets the direction of increasing values for paint, pointer and keyboard interaction.
+    #[must_use]
     pub fn with_direction(mut self, direction: TrackDirection) -> Self {
         self.direction = direction;
         self
     }
 
     /// Returns the current snapped value.
+    #[must_use]
     pub fn value(&self) -> f64 {
         self.value
     }

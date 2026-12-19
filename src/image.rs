@@ -1,3 +1,30 @@
+//! Upstream: `image` in `@ui-sdk/core`, `packages/core/src/foundation/image/image.ts`.
+//!
+//! Upstream `cropImage(source, crop)` is:
+//!
+//! ```
+//! # use gpui_ui_sdk::image::*;
+//! # let photo = ::image::DynamicImage::new_rgba8(8, 8);
+//! # let crop = ImageCrop { width: 4.0, height: 4.0, ..Default::default() };
+//! let file = crop_image(ImageSource::Decoded(&photo), crop, CropImageOptions::default())?;
+//! # Ok::<(), ::image::ImageError>(())
+//! ```
+//!
+//! Forced adaptations:
+//!
+//! - `ImageRotation` `0 | 90 | 180 | 270` → variants `Deg0` to `Deg270`: a numeric
+//!   union becomes an enum.
+//! - `ImageSource`: Blob, File, URL or canvas source → `Bytes`, `Path` or
+//!   `Decoded`: no DOM. Encoding covers PNG, JPEG and WebP; others fall back to
+//!   PNG.
+//! - `cropImage` returns a `File` → [`CroppedImage`] `{ bytes, r#type, name }`:
+//!   no `File`.
+//! - A thrown `RangeError` → [`crop_image`] returns an `ImageError`: Rust has no
+//!   exceptions.
+//! - Optional options → [`CropImageOptions`] implements `Default`, and `Option`
+//!   fields mean upstream's default: Rust has no default parameters.
+//! - `type` → `r#type`: a Rust keyword, kept as a raw identifier.
+//!
 //! Cut a region out of an image into a new file, like the crop an Image
 //! Cropper hands back.
 
@@ -40,8 +67,10 @@ pub struct ImageCrop {
     /// Turns the image clockwise before the region is taken. Defaults to `Deg0`.
     pub rotation: ImageRotation,
     /// Mirrors the turned image left to right. Defaults to `false`.
+    #[doc(alias = "flipX")]
     pub flip_x: bool,
     /// Mirrors the turned image top to bottom. Defaults to `false`.
+    #[doc(alias = "flipY")]
     pub flip_y: bool,
 }
 
@@ -80,6 +109,7 @@ pub struct CropImageOptions {
 }
 
 /// What `crop_image` reads: an image file or decoded pixels.
+#[derive(Debug)]
 pub enum ImageSource<'a> {
     /// Decoded pixels, like anything a canvas draws.
     Decoded(&'a DynamicImage),
@@ -302,6 +332,12 @@ fn name_of(source: &ImageSource<'_>, r#type: &str, name: Option<String>) -> Stri
 /// region is in the image's own pixels, after `rotation` and the flips, as
 /// an Image Cropper hands it back.
 ///
+/// # Errors
+///
+/// Returns an [`ImageError`] when the crop has no area, when the source can't
+/// be read or decoded, when the crop or output size is too large (buffers
+/// over 512 MiB), or when encoding fails.
+///
 /// ```no_run
 /// # use gpui_ui_sdk::image::*;
 /// # let photo: &[u8] = &[];
@@ -316,6 +352,7 @@ fn name_of(source: &ImageSource<'_>, r#type: &str, name: Option<String>) -> Stri
 ///     },
 /// );
 /// ```
+#[doc(alias = "cropImage")]
 pub fn crop_image(
     source: ImageSource<'_>,
     crop: ImageCrop,

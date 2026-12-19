@@ -62,6 +62,17 @@ pub enum SelectFilter {
     Off,
 }
 
+impl std::fmt::Debug for SelectFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Contains => "Contains",
+            Self::StartsWith => "StartsWith",
+            Self::Custom(_) => "Custom(..)",
+            Self::Off => "Off",
+        })
+    }
+}
+
 /// What an outside press does while the list is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum SelectModal {
@@ -95,6 +106,7 @@ pub enum ListAnnouncement {
 
 /// What a list says by default, in English: "3 results", "No results",
 /// "Loading" or "Pear removed".
+#[must_use]
 pub fn describe_list(change: &ListAnnouncement) -> Option<SharedString> {
     Some(match change {
         ListAnnouncement::Removed { label } => format!("{label} removed").into(),
@@ -205,6 +217,38 @@ pub struct SelectOptions {
     pub(super) field: FieldProps,
 }
 
+impl std::fmt::Debug for SelectOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelectOptions")
+            .field("value", &self.value)
+            .field("default_value", &self.default_value)
+            .field("has_default", &self.has_default)
+            .field("open", &self.open)
+            .field("default_open", &self.default_open)
+            .field("query", &self.query)
+            .field("default_query", &self.default_query)
+            .field("filter", &self.filter)
+            .field("multiple", &self.multiple)
+            .field("items", &self.items)
+            .field("empty_items", &self.empty_items)
+            .field("status", &self.status)
+            .field("placeholder", &self.placeholder)
+            .field("loop", &self.r#loop)
+            .field("virtual_focus", &self.virtual_focus)
+            .field("modal", &self.modal)
+            .field("presentation", &self.presentation)
+            .field("disabled", &self.disabled)
+            .field("read_only", &self.read_only)
+            .field("required", &self.required)
+            .field("name", &self.name)
+            .field("form", &self.form)
+            .field("auto_complete", &self.auto_complete)
+            .field("dismissible", &self.dismissible)
+            .field("field", &self.field)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for SelectOptions {
     fn default() -> Self {
         Self {
@@ -279,13 +323,14 @@ pub(super) enum InitialHighlight {
     Last,
 }
 
+#[derive(Debug)]
 pub(super) struct Closing {
     pub how: Interaction,
     pub return_focus: bool,
 }
 
 /// What the content part was last given, which opening and closing read.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SelectContentProps {
     pub(super) at: PopupPosition,
     pub(super) align_item_with_trigger: bool,
@@ -296,12 +341,13 @@ pub struct SelectContentProps {
 }
 
 /// The text field behind the search part.
+#[derive(Debug)]
 pub(super) struct SearchField {
     pub input: Entity<TextInput>,
     pub _changes: Subscription,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct TriggerPress {
     pub at: Duration,
     pub position: Point<Pixels>,
@@ -347,6 +393,48 @@ pub struct SelectApi {
     loaded: Cell<Option<usize>>,
     scrolling: Cell<bool>,
     results: RefCell<Vec<Sender<Interaction>>>,
+}
+
+impl std::fmt::Debug for SelectApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelectApi")
+            .field("context", &self.context)
+            .field("value", &self.value)
+            .field("open", &self.open)
+            .field("query", &self.query)
+            .field("listing", &self.listing)
+            .field("layout", &self.layout)
+            .field("content", &self.content)
+            .field("typeahead", &self.typeahead)
+            .field("press", &self.press)
+            .field("pointer", &self.pointer)
+            .field("label", &self.label)
+            .field("groups", &self.groups)
+            .field("texts", &self.texts)
+            .field("members", &self.members)
+            .field("near_trigger", &self.near_trigger)
+            .field("shows_icon", &self.shows_icon)
+            .field("field", &self.field)
+            .field("touched", &self.touched)
+            .field("sheet", &self.sheet)
+            .field("announced", &self.announced)
+            .field("announcing", &self.announcing)
+            .field("this", &self.this)
+            .field("focus_out", &self.focus_out)
+            .field("started", &self.started)
+            .field("pending", &self.pending)
+            .field("closing", &self.closing)
+            .field("settled_open", &self.settled_open)
+            .field("ready", &self.ready)
+            .field("reveal", &self.reveal)
+            .field("revealed", &self.revealed)
+            .field("ends", &self.ends)
+            .field("item_offset", &self.item_offset)
+            .field("loaded", &self.loaded)
+            .field("scrolling", &self.scrolling)
+            .field("results", &self.results)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Primitive for SelectApi {
@@ -463,6 +551,7 @@ impl SelectApi {
     }
 
     /// Whether the list is open.
+    #[doc(alias = "isOpen")]
     pub fn is_open(&self) -> bool {
         self.open.get()
     }

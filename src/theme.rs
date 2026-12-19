@@ -96,6 +96,7 @@ impl Palette {
     }
 
     /// Selects the default palette matching a native window's appearance.
+    #[must_use]
     pub fn for_appearance(appearance: WindowAppearance) -> Self {
         match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::DARK,
@@ -106,13 +107,13 @@ impl Palette {
 
 // Media overlays need fixed contrast against arbitrary image data.
 pub(crate) mod media {
-    pub const CANVAS: u32 = 0x202124;
-    pub const HANDLE: u32 = 0xffffff;
-    pub const HANDLE_OUTLINE: u32 = 0x161616;
-    pub const FOCUS: u32 = 0x70baff;
-    pub const MASK: u32 = 0x00000099;
-    pub const GUIDE: u32 = 0xffffff80;
-    pub const CHECKER: u32 = 0xc7c7c7;
+    pub(crate) const CANVAS: u32 = 0x202124;
+    pub(crate) const HANDLE: u32 = 0xffffff;
+    pub(crate) const HANDLE_OUTLINE: u32 = 0x161616;
+    pub(crate) const FOCUS: u32 = 0x70baff;
+    pub(crate) const MASK: u32 = 0x00000099;
+    pub(crate) const GUIDE: u32 = 0xffffff80;
+    pub(crate) const CHECKER: u32 = 0xc7c7c7;
 }
 /// Translucent backdrop over arbitrary content (RGBA).
 pub(crate) const SCRIM: u32 = 0x00000066;

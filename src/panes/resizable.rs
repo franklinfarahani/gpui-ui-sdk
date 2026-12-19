@@ -15,6 +15,7 @@ const HANDLE_WIDTH: f32 = 8.;
 const LAYOUT_EPSILON: f32 = 0.0001;
 
 /// Panel content and constraints expressed as percentages of available panel space.
+#[derive(Debug)]
 pub struct ResizablePanel {
     /// Accessible panel name.
     pub label: SharedString,
@@ -173,6 +174,7 @@ pub struct ResizableLayoutChange {
     pub reason: LayoutReason,
 }
 
+#[derive(Debug)]
 struct Drag {
     splitter: usize,
     touch: bool,
@@ -212,6 +214,39 @@ pub struct Resizable {
     step: f32,
     large_step: f32,
     storage: Option<(Entity<ValueStorage>, String, String)>,
+}
+
+impl std::fmt::Debug for Resizable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Resizable")
+            .field("axis", &self.axis)
+            .field("rtl", &self.rtl)
+            .field("panels", &self.panels)
+            .field("sizes", &self.sizes)
+            .field("panel_sizing", &self.panel_sizing)
+            .field("measured_space", &self.measured_space)
+            .field("rem_size", &self.rem_size)
+            .field("use_measured_defaults", &self.use_measured_defaults)
+            .field("initial_layout", &self.initial_layout)
+            .field("pending_initial_layout", &self.pending_initial_layout)
+            .field("pending_pixel_bounds", &self.pending_pixel_bounds)
+            .field("restore_sizes", &self.restore_sizes)
+            .field("focus", &self.focus)
+            .field("handles", &self.handles)
+            .field("disabled", &self.disabled)
+            .field("locked_handles", &self.locked_handles)
+            .field("drag", &self.drag)
+            .field("controlled", &self.controlled)
+            .field("pending_commit", &self.pending_commit)
+            .field("keyboard", &self.keyboard)
+            .field("changed_bounds", &self.changed_bounds)
+            .field("blur", &self.blur)
+            .field("activation", &self.activation)
+            .field("step", &self.step)
+            .field("large_step", &self.large_step)
+            .field("storage", &self.storage)
+            .finish_non_exhaustive()
+    }
 }
 
 impl EventEmitter<ResizableLayout> for Resizable {}
@@ -317,12 +352,14 @@ impl Resizable {
     }
 
     /// Returns the current layout as panel size percentages.
+    #[must_use]
     pub fn layout(&self) -> &[f32] {
         &self.sizes
     }
 
     /// Reject a proposed layout by returning false. Acknowledgments from a controlled
     /// owner and initial layout restoration bypass the filter.
+    #[must_use]
     pub fn with_layout_filter(
         mut self,
         filter: impl Fn(&[f32], LayoutReason) -> bool + 'static,
@@ -566,6 +603,11 @@ impl Resizable {
     ///
     /// Use stable, unique panel IDs in the same order as the panel definitions.
     /// Returns false if the IDs do not match the panels.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: it serializes the panel IDs to JSON, which can't fail
+    /// for strings.
     pub fn set_auto_save(
         &mut self,
         storage: Entity<ValueStorage>,

@@ -96,6 +96,17 @@ pub struct BindHoldOptions {
     pub on_click: Option<ClickCallback>,
 }
 
+impl std::fmt::Debug for BindHoldOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BindHoldOptions")
+            .field("delay", &self.delay)
+            .field("repeat", &self.repeat)
+            .field("tolerance", &self.tolerance)
+            .field("keys", &self.keys)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for BindHoldOptions {
     fn default() -> Self {
         Self {
@@ -130,6 +141,16 @@ pub struct BindRepeatOptions {
     pub on_end: Option<EndCallback>,
 }
 
+impl std::fmt::Debug for BindRepeatOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BindRepeatOptions")
+            .field("delay", &self.delay)
+            .field("repeat", &self.repeat)
+            .field("keys", &self.keys)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for BindRepeatOptions {
     fn default() -> Self {
         Self {
@@ -144,6 +165,7 @@ impl Default for BindRepeatOptions {
     }
 }
 
+#[derive(Debug)]
 struct Press {
     input: HoldInput,
     count: usize,
@@ -152,6 +174,7 @@ struct Press {
 }
 
 /// Persistent event and timer state for a native hold or repeat binding.
+#[derive(Debug)]
 pub struct PressBinding {
     options: BindHoldOptions,
     repeats_on_press: bool,
@@ -164,7 +187,7 @@ pub struct PressBinding {
     _subscriptions: [Subscription; 3],
 }
 
-/// Creates a hold binding. Attach it with PressBinding::element.
+/// Creates a hold binding. Attach it with `PressBinding::element`.
 pub fn bind_hold(
     options: BindHoldOptions,
     window: &mut Window,
@@ -173,7 +196,7 @@ pub fn bind_hold(
     bind(options, false, window, cx)
 }
 
-/// Creates a repeat binding. Attach it with PressBinding::element.
+/// Creates a repeat binding. Attach it with `PressBinding::element`.
 pub fn bind_repeat(
     options: BindRepeatOptions,
     window: &mut Window,
@@ -260,11 +283,13 @@ impl Focusable for PressBinding {
 
 impl PressBinding {
     /// Whether a press is currently tracked.
+    #[must_use]
     pub fn holding(&self) -> bool {
         self.press.is_some()
     }
 
     /// Whether the current press crossed its hold delay.
+    #[must_use]
     pub fn held(&self) -> bool {
         self.press.as_ref().is_some_and(|press| press.held)
     }

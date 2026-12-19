@@ -123,6 +123,18 @@ pub struct ComboboxOptions<K> {
     pub custom_value: Option<CustomValue<K>>,
 }
 
+impl<K> std::fmt::Debug for ComboboxOptions<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ComboboxOptions")
+            .field("query", &self.query)
+            .field("open", &self.open)
+            .field("multiple", &self.multiple)
+            .field("max_selected", &self.max_selected)
+            .field("keep_query", &self.keep_query)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<K> Default for ComboboxOptions<K> {
     fn default() -> Self {
         Self {
@@ -234,6 +246,7 @@ pub enum SearchValueReason {
     ItemPress,
 }
 
+#[derive(Debug)]
 struct PopupExit<K> {
     rows: Vec<SearchItem<K>>,
     duration: Duration,
@@ -273,6 +286,7 @@ type Filter<K> = Box<dyn Fn(&SearchItem<K>, &str) -> f64>;
 type ActionGuard<K> = Box<dyn Fn(&K) -> bool>;
 
 /// A cancellable selection dispatched before a command opens a page or runs an action.
+#[derive(Debug)]
 pub struct CommandSelectEvent<'a, K> {
     key: &'a K,
     default_prevented: bool,
@@ -280,6 +294,7 @@ pub struct CommandSelectEvent<'a, K> {
 
 impl<'a, K> CommandSelectEvent<'a, K> {
     /// Returns the selected command's key.
+    #[must_use]
     pub fn key(&self) -> &'a K {
         self.key
     }
@@ -290,6 +305,7 @@ impl<'a, K> CommandSelectEvent<'a, K> {
     }
 
     /// Returns whether the command's default behavior was canceled.
+    #[must_use]
     pub fn default_prevented(&self) -> bool {
         self.default_prevented
     }
@@ -355,6 +371,45 @@ pub struct Search<K, Options> {
     committed_label: bool,
     _options: PhantomData<Options>,
     _subscriptions: Vec<Subscription>,
+}
+
+impl<K, Options> std::fmt::Debug for Search<K, Options> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Search")
+            .field("input", &self.input)
+            .field("focus", &self.focus)
+            .field("label", &self.label)
+            .field("scroll", &self.scroll)
+            .field("field_disabled", &self.field_disabled)
+            .field("mode", &self.mode)
+            .field("auto_highlight", &self.auto_highlight)
+            .field("query", &self.query)
+            .field("initial_query", &self.initial_query)
+            .field("open", &self.open)
+            .field("exit_duration", &self.exit_duration)
+            .field("input_placement", &self.input_placement)
+            .field("adaptive_popup", &self.adaptive_popup)
+            .field("trigger_focus", &self.trigger_focus)
+            .field("trigger_label", &self.trigger_label)
+            .field("highlight_moved", &self.highlight_moved)
+            .field("controlled_highlight", &self.controlled_highlight)
+            .field("controlled_query", &self.controlled_query)
+            .field("composing_query", &self.composing_query)
+            .field("proposed_query", &self.proposed_query)
+            .field("inline_eligible", &self.inline_eligible)
+            .field("close_on_focus_out", &self.close_on_focus_out)
+            .field("chips_label", &self.chips_label)
+            .field("status", &self.status)
+            .field("more", &self.more)
+            .field("async_results_pending", &self.async_results_pending)
+            .field("create_task", &self.create_task)
+            .field("create_highlighted", &self.create_highlighted)
+            .field("create_error", &self.create_error)
+            .field("popup_session", &self.popup_session)
+            .field("committed_label", &self.committed_label)
+            .field("_subscriptions", &self._subscriptions)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Editable single or multiple selection from a list of options.
@@ -597,6 +652,7 @@ impl Autocomplete {
     }
 
     /// Returns the text displayed in the input.
+    #[must_use]
     pub fn value(&self) -> &str {
         self.query()
     }
@@ -1195,7 +1251,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Search<K, O> {
         cx.notify();
     }
 
-    /// Connects an async loader. Set the filter to [MatchMode::Unfiltered] for server-side filtering.
+    /// Connects an async loader. Set the filter to [`MatchMode::Unfiltered`] for server-side filtering.
     pub fn connect_options(
         &mut self,
         source: Entity<AsyncOptions<SearchItem<K>>>,

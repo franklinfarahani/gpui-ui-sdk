@@ -53,6 +53,8 @@ fn aria_key(key: &str, platform: ShortcutPlatform) -> String {
 }
 
 /// Returns all alternatives formatted as accessibility shortcut metadata.
+#[doc(alias = "ariaKeyshortcuts")]
+#[must_use]
 pub fn aria_keyshortcuts(keys: &str, platform: ShortcutPlatform) -> String {
     keys.split_whitespace()
         .map(|one| {
@@ -90,6 +92,8 @@ fn apple_label(key: &str) -> (u8, &str) {
 }
 
 /// Formats the first alternative for display, isolated from surrounding RTL text.
+#[doc(alias = "formatShortcut")]
+#[must_use]
 pub fn format_shortcut(keys: &str, platform: ShortcutPlatform) -> String {
     let Some(first) = keys.split_whitespace().next() else {
         return String::new();
@@ -198,6 +202,8 @@ fn matches_chord(stroke: &Keystroke, chord: &str, platform: ShortcutPlatform) ->
 }
 
 /// Matches a native keystroke against whitespace-separated shortcut alternatives.
+#[doc(alias = "matchesShortcut")]
+#[must_use]
 pub fn matches_shortcut(stroke: &Keystroke, keys: &str, platform: ShortcutPlatform) -> bool {
     keys.split_whitespace()
         .any(|chord| matches_chord(stroke, chord, platform))
@@ -209,6 +215,15 @@ pub enum ShortcutKeys {
     Fixed(String),
     /// Resolves the current shortcuts. None disables the binding.
     Dynamic(Rc<dyn Fn() -> Option<String>>),
+}
+
+impl std::fmt::Debug for ShortcutKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fixed(keys) => f.debug_tuple("Fixed").field(keys).finish(),
+            Self::Dynamic(_) => f.write_str("Dynamic(..)"),
+        }
+    }
 }
 
 impl From<&str> for ShortcutKeys {
@@ -287,6 +302,17 @@ pub struct ShortcutOptions {
     pub description: Option<String>,
 }
 
+impl std::fmt::Debug for ShortcutOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShortcutOptions")
+            .field("scope", &self.scope)
+            .field("allow_in_input", &self.allow_in_input)
+            .field("repeat", &self.repeat)
+            .field("description", &self.description)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A command as shown in shortcut help.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ShortcutInfo {
@@ -315,8 +341,18 @@ struct Entry {
     handler: Rc<Handler>,
 }
 
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("id", &self.id)
+            .field("keys", &self.keys)
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A window or page's keyboard shortcut registry.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Shortcuts {
     platform: ShortcutPlatform,
     entries: Vec<Entry>,
@@ -326,6 +362,7 @@ pub struct Shortcuts {
 
 impl Shortcuts {
     /// Creates a registry using explicit platform conventions.
+    #[must_use]
     pub fn new(platform: ShortcutPlatform) -> Self {
         Self {
             platform,
@@ -425,6 +462,7 @@ impl Shortcuts {
     }
 
     /// Returns whether a named scope is active.
+    #[must_use]
     pub fn is_scope_active(&self, name: &str) -> bool {
         self.scopes.contains(name)
     }
@@ -462,6 +500,7 @@ impl Shortcuts {
     }
 
     /// Lists enabled shortcuts in registration order.
+    #[must_use]
     pub fn list(&self, context: ShortcutContext) -> Vec<ShortcutInfo> {
         self.entries
             .iter()
@@ -562,6 +601,7 @@ pub mod page {
 }
 
 /// Display metadata for the shortcut assigned to a component part.
+#[must_use]
 pub fn shortcut_of(keys: Option<&str>, platform: ShortcutPlatform) -> Option<ShortcutInfo> {
     let keys = keys.filter(|keys| !keys.trim().is_empty())?;
     Some(ShortcutInfo {

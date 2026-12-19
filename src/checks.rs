@@ -29,7 +29,7 @@ pub enum CheckedChangeReason {
 /// The old and requested checked states and the action that caused the request.
 ///
 /// The control emits this event after accepting a request. Owners of controlled
-/// values can subscribe and apply the requested value through [Toggle::set_options].
+/// values can subscribe and apply the requested value through [`Toggle::set_options`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckedChange<T> {
     /// The value currently displayed.
@@ -72,6 +72,16 @@ pub struct Toggle<T> {
     on_checked_change: Option<ChangeFilter<T>>,
 }
 
+impl<T> std::fmt::Debug for Toggle<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Toggle")
+            .field("label", &self.label)
+            .field("focus", &self.focus)
+            .field("form_disabled", &self.form_disabled)
+            .finish_non_exhaustive()
+    }
+}
+
 struct CheckedRequest<T>(CheckedChange<T>, crate::kernel::ChangeSource);
 impl<T: 'static> EventEmitter<CheckedRequest<T>> for Toggle<T> {}
 impl<T: 'static> EventEmitter<CheckedChange<T>> for Toggle<T> {}
@@ -99,6 +109,7 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
     }
 
     /// Installs a synchronous change callback. Returning false vetoes the request.
+    #[must_use]
     pub fn on_checked_change(
         mut self,
         callback: impl FnMut(CheckedChange<T>) -> bool + 'static,
@@ -589,6 +600,15 @@ enum ProgressFormatter {
     Number(NumberFormat),
     Custom(Box<dyn Fn(f64) -> SharedString>),
 }
+
+impl std::fmt::Debug for ProgressFormatter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(format) => f.debug_tuple("Number").field(format).finish(),
+            Self::Custom(_) => f.write_str("Custom(..)"),
+        }
+    }
+}
 type ProgressValueLabel = Box<dyn Fn(Option<f64>, ProgressLabelDetails) -> Option<SharedString>>;
 
 /// A read-only progress view with a visible and accessible label.
@@ -599,6 +619,18 @@ pub struct Progress {
     max: f64,
     format: ProgressFormatter,
     value_label: Option<ProgressValueLabel>,
+}
+
+impl std::fmt::Debug for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Progress")
+            .field("label", &self.label)
+            .field("value", &self.value)
+            .field("min", &self.min)
+            .field("max", &self.max)
+            .field("format", &self.format)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Progress {
@@ -618,6 +650,7 @@ impl Progress {
     }
 
     /// Configures the range. Nonfinite bounds default to 0 and 100, and max cannot fall below min.
+    #[must_use]
     pub fn with_range(mut self, min: f64, max: f64) -> Self {
         self.min = finite_or(min, 0.);
         self.max = finite_or(max, 100.).max(self.min);
@@ -625,6 +658,7 @@ impl Progress {
     }
 
     /// Formats the visible determinate reading. The default is the rounded percentage.
+    #[must_use]
     pub fn with_format(mut self, format: impl Fn(f64) -> SharedString + 'static) -> Self {
         self.format = ProgressFormatter::Custom(Box::new(format));
         self
@@ -632,12 +666,14 @@ impl Progress {
 
     /// Formats progress with a locale and number style. Percent style uses
     /// the share of the range. Other styles use the raw reading.
+    #[must_use]
     pub fn with_number_format(mut self, format: NumberFormat) -> Self {
         self.format = ProgressFormatter::Number(format);
         self
     }
 
     /// Overrides the accessible value text, including for an indeterminate reading.
+    #[must_use]
     pub fn with_value_label(
         mut self,
         label: impl Fn(Option<f64>, ProgressLabelDetails) -> Option<SharedString> + 'static,
@@ -669,6 +705,7 @@ impl Progress {
     }
 
     /// Returns the raw reading, clamped percentage, and phase.
+    #[must_use]
     pub fn state(&self) -> ProgressState {
         let percent = self.value.map(|value| {
             if value >= self.max {
@@ -694,6 +731,7 @@ impl Progress {
     }
 
     /// Returns the formatted visible reading. It is empty while indeterminate.
+    #[must_use]
     pub fn value_text(&self) -> SharedString {
         let state = self.state();
         let Some(value) = state.value else {

@@ -27,7 +27,7 @@ impl CheckboxOption {
 }
 
 /// Configuration for a checkbox group.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct CheckboxGroupOptions {
     /// Values selected at initialization and reset.
     pub default_value: Vec<SharedString>,
@@ -83,6 +83,24 @@ pub struct CheckboxGroup {
     before_change: Option<BeforeChange>,
 }
 
+impl std::fmt::Debug for CheckboxGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckboxGroup")
+            .field("label", &self.label)
+            .field("items", &self.items)
+            .field("options", &self.options)
+            .field("value", &self.value)
+            .field("controlled", &self.controlled)
+            .field("field_disabled", &self.field_disabled)
+            .field("has_default", &self.has_default)
+            .field("all_values", &self.all_values)
+            .field("focuses", &self.focuses)
+            .field("parent_focus", &self.parent_focus)
+            .field("group_focus", &self.group_focus)
+            .finish_non_exhaustive()
+    }
+}
+
 impl EventEmitter<CheckboxChanged> for CheckboxGroup {}
 
 impl CheckboxGroup {
@@ -119,6 +137,7 @@ impl CheckboxGroup {
     }
 
     /// Installs a callback that approves or cancels proposed changes.
+    #[must_use]
     pub fn on_before_change(
         mut self,
         approve: impl Fn(&CheckboxChanged) -> bool + 'static,
@@ -133,6 +152,7 @@ impl CheckboxGroup {
 
     /// Sets the initial controlled value. User actions request changes via
     /// `on_before_change` until the owner supplies a value via `sync_value`.
+    #[must_use]
     pub fn controlled_value(mut self, value: &[SharedString]) -> Self {
         self.controlled = true;
         self.value = self.order(value);
@@ -156,6 +176,7 @@ impl CheckboxGroup {
     }
 
     /// Sets the values covered by the parent and their selection order.
+    #[must_use]
     pub fn all_values(mut self, values: Vec<SharedString>) -> Self {
         let mut seen = std::collections::HashSet::new();
         self.all_values = Some(
@@ -195,6 +216,7 @@ impl CheckboxGroup {
     }
 
     /// Reports the effective checked state after the group accepts a child press or restore.
+    #[must_use]
     pub fn on_checked_change(
         mut self,
         callback: impl Fn(usize, bool, CheckboxChangeReason) + 'static,
@@ -204,6 +226,7 @@ impl CheckboxGroup {
     }
 
     /// Returns the checked values.
+    #[must_use]
     pub fn value(&self) -> &[SharedString] {
         &self.value
     }
@@ -280,6 +303,7 @@ impl CheckboxGroup {
     }
 
     /// Returns the parent's state over the values it covers.
+    #[must_use]
     pub fn parent_state(&self) -> Toggled {
         let all = self.parent_values();
         match all

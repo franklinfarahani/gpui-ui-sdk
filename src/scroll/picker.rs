@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use web_time::Instant;
 
 /// Converts a content coordinate into a fractional index among sorted centers.
+#[must_use]
 pub fn picker_position(centers: &[f64], at: f64) -> f64 {
     if centers.len() < 2 {
         return 0.0;
@@ -66,6 +67,7 @@ pub struct ScrollPickerSelection {
     pub index: usize,
 }
 
+#[derive(Debug)]
 struct PickerDrag {
     from: f64,
     offset: f64,
@@ -102,6 +104,7 @@ impl PickerDrag {
 }
 
 /// An accessible native wheel picker that centers the selected option.
+#[derive(Debug)]
 pub struct ScrollPicker {
     options: Vec<ScrollPickerOption>,
     selected: Option<usize>,
@@ -161,6 +164,7 @@ impl ScrollPicker {
     }
 
     /// The currently selected index.
+    #[must_use]
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
@@ -207,6 +211,7 @@ impl ScrollPicker {
     }
 
     /// The option's signed distance from the center in item units.
+    #[must_use]
     pub fn option_offset(&self, index: usize) -> f64 {
         index as f64 - self.position()
     }

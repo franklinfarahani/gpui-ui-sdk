@@ -16,6 +16,7 @@ use web_time::Instant;
 use super::PaneContent;
 
 /// One interval and any nested intervals in a waterfall timeline.
+#[derive(Debug)]
 pub struct WaterfallItem {
     /// Stable identifier used for selection and expansion.
     pub key: SharedString,
@@ -207,6 +208,26 @@ pub struct Waterfall {
     tick_count: usize,
 }
 
+impl std::fmt::Debug for Waterfall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Waterfall")
+            .field("label", &self.label)
+            .field("items", &self.items)
+            .field("range", &self.range)
+            .field("expanded", &self.expanded)
+            .field("selected", &self.selected)
+            .field("highlighted", &self.highlighted)
+            .field("focus", &self.focus)
+            .field("row_focus", &self.row_focus)
+            .field("column", &self.column)
+            .field("scroll", &self.scroll)
+            .field("search", &self.search)
+            .field("epoch", &self.epoch)
+            .field("tick_count", &self.tick_count)
+            .finish_non_exhaustive()
+    }
+}
+
 impl EventEmitter<WaterfallEvent> for Waterfall {}
 
 impl Waterfall {
@@ -349,6 +370,7 @@ impl Waterfall {
     }
 
     /// Returns the selected row key.
+    #[must_use]
     pub fn selection(&self) -> Option<&SharedString> {
         self.selected.as_ref()
     }

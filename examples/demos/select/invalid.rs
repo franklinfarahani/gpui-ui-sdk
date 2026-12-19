@@ -16,7 +16,7 @@ const METHODS: [(&str, &str); 3] = [
     ("overnight", "Overnight"),
 ];
 
-pub fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     Form::new()
         .w_full()
         .flex()

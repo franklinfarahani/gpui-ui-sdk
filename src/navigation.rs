@@ -68,6 +68,7 @@ impl Item {
 impl RovingFocus {
     /// Returns the remembered stop, the enabled preferred item, the first enabled
     /// item, or the first item, in that order.
+    #[must_use]
     pub fn tab_stop(
         items: &[Item],
         remembered: Option<usize>,
@@ -128,6 +129,7 @@ impl RovingFocus {
 
     /// Returns the destination for a handled key. Disabled items can receive
     /// focus. A bounded move at either end returns the current index.
+    #[must_use]
     pub fn navigate(self, items: &[Item], current: usize, key: NavigationKey) -> Option<usize> {
         use NavigationKey::*;
 
@@ -164,6 +166,7 @@ pub struct GridFocus {
 
 impl GridFocus {
     /// Creates a left-to-right grid with a page size of ten rows.
+    #[must_use]
     pub const fn new(columns: usize) -> Self {
         Self {
             columns,
@@ -173,6 +176,7 @@ impl GridFocus {
     }
 
     /// Returns the current stop if enabled, or the first enabled cell.
+    #[must_use]
     pub fn tab_stop(self, items: &[Item], current: Option<usize>) -> Option<usize> {
         if self.columns == 0 {
             return None;
@@ -187,6 +191,7 @@ impl GridFocus {
     /// use the row ends, and Ctrl or Command with Home and End uses the grid
     /// ends. Pass either shortcut modifier as `control`. Page keys skip disabled
     /// cells in the direction of movement after reaching the target row.
+    #[must_use]
     pub fn navigate(
         self,
         items: &[Item],
@@ -265,6 +270,7 @@ impl Default for Typeahead {
 
 impl Typeahead {
     /// Creates an empty buffer with the given idle timeout.
+    #[must_use]
     pub fn new(timeout: Duration) -> Self {
         Self {
             timeout,
@@ -284,6 +290,7 @@ impl Typeahead {
     }
 
     /// Reports whether the query is still active at a timestamp from the same clock.
+    #[must_use]
     pub fn active(&self, now: Duration) -> bool {
         self.last_input
             .and_then(|last| now.checked_sub(last))
@@ -409,6 +416,7 @@ pub struct Selection {
 
 impl Selection {
     /// Starts with an empty selection in the given mode.
+    #[must_use]
     pub fn new(mode: SelectionMode) -> Self {
         Self {
             mode,
@@ -417,21 +425,25 @@ impl Selection {
     }
 
     /// Returns whether this selection allows multiple items.
+    #[must_use]
     pub fn mode(&self) -> SelectionMode {
         self.mode
     }
 
     /// Returns selected indices in selection order.
+    #[must_use]
     pub fn selected(&self) -> &[usize] {
         &self.selected
     }
 
     /// Reports whether an index is selected.
+    #[must_use]
     pub fn is_selected(&self, index: usize) -> bool {
         self.selected.contains(&index)
     }
 
     /// Returns the starting index of the next Shift range.
+    #[must_use]
     pub fn anchor(&self) -> Option<usize> {
         self.anchor.as_ref().map(|(index, _)| *index)
     }
@@ -476,6 +488,10 @@ impl Selection {
     /// Selects the enabled items between the anchor and `to`, inclusive.
     /// Without an anchor, uses `from` or `to`. Additive ranges keep the saved
     /// base and replace the previous range. In single mode this chooses `to`.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: an anchor is set just before it's read.
     pub fn extend(&mut self, items: &[Item], to: usize, from: Option<usize>, additive: bool) {
         if self.mode == SelectionMode::Single {
             self.choose(items, to);

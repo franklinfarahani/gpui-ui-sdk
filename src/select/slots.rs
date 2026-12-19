@@ -36,6 +36,7 @@ pub struct SelectTriggerState {
     /// Whether the select is disabled, by itself or by a field.
     pub disabled: bool,
     /// Whether the select keeps its value but refuses changes.
+    #[doc(alias = "readOnly")]
     pub read_only: bool,
     /// Whether a value must be selected before its form submits.
     pub required: bool,
@@ -46,7 +47,7 @@ pub struct SelectTriggerState {
 }
 
 /// The trigger's props.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct SelectTriggerProps {
     pub(super) disabled: bool,
     pub(super) controller: Option<Controller<SelectApi>>,
@@ -167,6 +168,15 @@ pub struct SelectValueProps {
     pub(super) more_label: Option<MoreLabel>,
 }
 
+impl std::fmt::Debug for SelectValueProps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelectValueProps")
+            .field("placeholder", &self.placeholder)
+            .field("max_labels", &self.max_labels)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What [`SelectValue`](super::SelectValue) shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectValueState {
@@ -203,7 +213,7 @@ pub(super) fn value() -> Slot<SelectApi, SelectValueProps, SelectValueState> {
 }
 
 /// What [`SelectContent`](super::SelectContent) shows.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct SelectContentState {
     /// Whether the list is open.
     pub open: bool,
@@ -269,7 +279,7 @@ pub(super) fn list() -> Slot<SelectApi, (), SelectContentState> {
 }
 
 /// The search field's props.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct SelectInputProps {
     pub(super) placeholder: SharedString,
     pub(super) label: SharedString,
@@ -329,6 +339,7 @@ pub(super) fn join_input(part: &Part<SelectInputProps>, window: &mut Window, cx:
 }
 
 /// An item's props.
+#[derive(Debug)]
 pub struct SelectItemProps {
     pub(super) value: Value,
     pub(super) label: Option<SharedString>,
@@ -446,7 +457,7 @@ fn around_item<Props>(part: &Part<Props>) -> Rc<AroundItem> {
 }
 
 /// The indicator's props.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct SelectItemIndicatorProps {
     pub(super) keep_mounted: bool,
 }
@@ -521,6 +532,14 @@ pub struct SelectIconState {
 pub struct SelectItemIconProps {
     pub(super) icon: Option<super::core::IconRender>,
     pub(super) mirror: bool,
+}
+
+impl std::fmt::Debug for SelectItemIconProps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SelectItemIconProps")
+            .field("mirror", &self.mirror)
+            .finish_non_exhaustive()
+    }
 }
 
 pub(super) fn item_icon() -> Slot<SelectApi, SelectItemIconProps, SelectIconState> {
@@ -611,7 +630,7 @@ pub(super) fn status() -> Slot<SelectApi, (), SelectStatusState> {
 }
 
 /// The clear button's props.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct SelectClearProps {
     pub(super) keep_mounted: bool,
 }

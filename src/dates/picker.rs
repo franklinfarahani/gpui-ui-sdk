@@ -76,6 +76,22 @@ pub struct DatePickerOptions {
     pub required: bool,
 }
 
+impl std::fmt::Debug for DatePickerOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DatePickerOptions")
+            .field("mode", &self.mode)
+            .field("format", &self.format)
+            .field("bounds", &self.bounds)
+            .field("range_rules", &self.range_rules)
+            .field("presets", &self.presets)
+            .field("close_on_select", &self.close_on_select)
+            .field("disabled", &self.disabled)
+            .field("read_only", &self.read_only)
+            .field("required", &self.required)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for DatePickerOptions {
     fn default() -> Self {
         Self {
@@ -95,6 +111,7 @@ impl Default for DatePickerOptions {
 
 impl DatePickerOptions {
     /// Selects the numeric date pattern for a common BCP 47 language tag.
+    #[must_use]
     pub fn for_locale(locale: &str) -> Self {
         Self {
             format: DateFormat::for_locale(locale),
@@ -159,7 +176,7 @@ pub struct DatePickerOpenChanged {
     pub reason: DatePickerOpenChangeReason,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Draft {
     text: String,
     cursor: usize,
@@ -211,6 +228,7 @@ impl Draft {
 }
 
 /// Date or range fields combined with an anchored [Calendar] popup.
+#[derive(Debug)]
 pub struct DatePicker {
     label: SharedString,
     options: DatePickerOptions,
@@ -367,16 +385,19 @@ impl DatePicker {
     }
 
     /// Returns the last committed value. A partial range remains a draft.
+    #[must_use]
     pub fn value(&self) -> Option<DatePickerValue> {
         self.value
     }
 
     /// Whether the calendar popup is open.
+    #[must_use]
     pub fn is_open(&self) -> bool {
         self.calendar.is_some()
     }
 
     /// Text displayed in the chosen endpoint field.
+    #[must_use]
     pub fn text(&self, index: usize) -> Option<String> {
         if index >= self.field_count() {
             return None;
@@ -394,6 +415,7 @@ impl DatePicker {
     }
 
     /// Whether the given field has invalid text or an unavailable selected date.
+    #[must_use]
     pub fn invalid(&self, index: usize) -> bool {
         if index >= self.field_count() {
             return false;
@@ -418,7 +440,7 @@ impl DatePicker {
     }
 
     /// Makes the supplied value authoritative. Subsequent user and controller changes
-    /// emit proposals via [DatePickerChanged]. Pass the retained value back here to
+    /// emit proposals via [`DatePickerChanged`]. Pass the retained value back here to
     /// accept, replace, or reject a proposal.
     pub fn set_controlled_value(
         &mut self,
@@ -505,7 +527,7 @@ impl DatePicker {
         cx.notify();
     }
 
-    /// Replaces one field's draft. Commit it with [DatePicker::commit_text].
+    /// Replaces one field's draft. Commit it with [`DatePicker::commit_text`].
     pub fn set_text(&mut self, index: usize, text: impl Into<String>, cx: &mut Context<Self>) {
         if self.editable() && index < self.field_count() {
             self.drafts[index] = Some(Draft {

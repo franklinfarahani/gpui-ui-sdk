@@ -56,6 +56,7 @@ pub enum MoveReason {
 }
 
 /// Information used to announce a move.
+#[derive(Debug)]
 pub struct MoveMessage<'a> {
     /// Keys in movement order.
     pub keys: &'a [String],
@@ -66,6 +67,7 @@ pub struct MoveMessage<'a> {
 }
 
 /// Returns the default English announcement for a move.
+#[must_use]
 pub fn move_message(message: MoveMessage<'_>) -> String {
     let subject = if message.keys.len() > 1 {
         format!("{} items", message.keys.len())
@@ -110,7 +112,14 @@ pub struct MoveOptions {
     pub announce: Option<Announce>,
 }
 
+impl std::fmt::Debug for MoveOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MoveOptions").finish_non_exhaustive()
+    }
+}
+
 /// Group movement and pointer draft state.
+#[derive(Debug)]
 pub struct Move {
     positions: Positions,
     options: MoveOptions,
@@ -119,6 +128,7 @@ pub struct Move {
 }
 
 /// Creates a movement model from current positions and interaction policy.
+#[must_use]
 pub fn create_move(positions: Positions, options: MoveOptions) -> Move {
     Move {
         positions,
@@ -130,6 +140,7 @@ pub fn create_move(positions: Positions, options: MoveOptions) -> Move {
 
 impl Move {
     /// Current committed positions.
+    #[must_use]
     pub fn positions(&self) -> &Positions {
         &self.positions
     }
@@ -140,16 +151,19 @@ impl Move {
     }
 
     /// Current active drag draft, once past the movement threshold.
+    #[must_use]
     pub fn draft(&self) -> Option<&MoveDraft> {
         self.draft.as_ref()
     }
 
     /// Whether this item is in the moving group.
+    #[must_use]
     pub fn dragging(&self, key: &str) -> bool {
         self.style(key).is_some()
     }
 
     /// Live translation for this item's native view.
+    #[must_use]
     pub fn style(&self, key: &str) -> Option<Point> {
         self.draft
             .as_ref()
@@ -327,6 +341,10 @@ impl Move {
     }
 
     /// Updates the live displacement from the initial press.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: a moving gesture always has a draft.
     pub fn pointer_move(&mut self, event: Pointer) {
         let Some((gesture, key)) = self.gesture.as_mut() else {
             return;

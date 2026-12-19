@@ -19,7 +19,7 @@ use std::cell::Cell;
 
 /// The colors in `tokens.css`.
 #[derive(Clone, Copy)]
-pub struct Colors {
+pub(crate) struct Colors {
     pub ink: Rgba,
     pub paper: Rgba,
     surface_1: Rgba,
@@ -36,11 +36,11 @@ thread_local!(static DARK: Cell<bool> = const { Cell::new(false) });
 
 /// Picks light or dark for the rest of the frame, as the page around the demo
 /// does. Style functions have no `cx`, as CSS has none.
-pub fn begin_frame(cx: &App) {
+pub(crate) fn begin_frame(cx: &App) {
     DARK.set(Palette::get(cx).background & 0xff < 0x80);
 }
 
-pub fn colors() -> Colors {
+pub(crate) fn colors() -> Colors {
     let pick = |light, dark| rgb(if DARK.get() { dark } else { light });
     Colors {
         ink: pick(0x171717, 0xdedcd7),
@@ -65,7 +65,7 @@ fn shadow(y: f32, blur: f32, spread: f32, alpha: f32) -> BoxShadow {
 
 /// A Lucide icon, in the color of the text around it.
 #[derive(IntoElement)]
-pub struct Icon(&'static str, f32);
+pub(crate) struct Icon(&'static str, f32);
 
 impl RenderOnce for Icon {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
@@ -81,48 +81,48 @@ impl RenderOnce for Icon {
     }
 }
 
-pub fn check_icon() -> Icon {
+pub(crate) fn check_icon() -> Icon {
     Icon("M20 6 9 17l-5-5", 14.)
 }
-pub fn minus_icon() -> Icon {
+pub(crate) fn minus_icon() -> Icon {
     Icon("M5 12h14", 14.)
 }
-pub fn x_icon() -> Icon {
+pub(crate) fn x_icon() -> Icon {
     Icon("M18 6 6 18M6 6l12 12", 14.)
 }
-pub fn chevron_down_icon() -> Icon {
+pub(crate) fn chevron_down_icon() -> Icon {
     Icon("m6 9 6 6 6-6", 16.)
 }
-pub fn chevron_up_icon() -> Icon {
+pub(crate) fn chevron_up_icon() -> Icon {
     Icon("m18 15-6-6-6 6", 16.)
 }
-pub fn text_align_start_icon() -> Icon {
+pub(crate) fn text_align_start_icon() -> Icon {
     Icon("M21 5H3M15 12H3M17 19H3", 14.)
 }
-pub fn text_align_center_icon() -> Icon {
+pub(crate) fn text_align_center_icon() -> Icon {
     Icon("M21 5H3M17 12H7M19 19H5", 14.)
 }
-pub fn text_align_end_icon() -> Icon {
+pub(crate) fn text_align_end_icon() -> Icon {
     Icon("M21 5H3M21 12H9M21 19H7", 14.)
 }
 
-pub fn stack() -> Div {
+pub(crate) fn stack() -> Div {
     div().w_full().flex().flex_col().gap_3()
 }
 
-pub fn row() -> Div {
+pub(crate) fn row() -> Div {
     div().flex().items_center().gap_2()
 }
 
-pub fn hint() -> Div {
+pub(crate) fn hint() -> Div {
     div().text_size(px(13.)).text_color(colors().muted)
 }
 
-pub fn field(field: Field) -> Field {
+pub(crate) fn field(field: Field) -> Field {
     field.w_full().flex().flex_col().gap_2()
 }
 
-pub fn field_label(label: FieldLabel) -> FieldLabel {
+pub(crate) fn field_label(label: FieldLabel) -> FieldLabel {
     label
         .font_weight(gpui::FontWeight::MEDIUM)
         .with_state(|label, state| {
@@ -132,16 +132,16 @@ pub fn field_label(label: FieldLabel) -> FieldLabel {
         })
 }
 
-pub fn field_description(description: FieldDescription) -> FieldDescription {
+pub(crate) fn field_description(description: FieldDescription) -> FieldDescription {
     description.text_size(px(13.)).text_color(colors().muted)
 }
 
-pub fn field_error(error: FieldError) -> FieldError {
+pub(crate) fn field_error(error: FieldError) -> FieldError {
     error.text_size(px(13.)).text_color(colors().danger)
 }
 
 /// `button` in `base.css`, plain or `data-variant="solid"`.
-pub fn button(button: Button, solid: bool) -> Button {
+pub(crate) fn button(button: Button, solid: bool) -> Button {
     let c = colors();
     button
         .h(px(34.))
@@ -167,7 +167,7 @@ pub fn button(button: Button, solid: bool) -> Button {
 }
 
 /// `checkbox.css`.
-pub fn checkbox(checkbox: Checkbox) -> Checkbox {
+pub(crate) fn checkbox(checkbox: Checkbox) -> Checkbox {
     let c = colors();
     checkbox
         .size(px(16.))
@@ -186,16 +186,16 @@ pub fn checkbox(checkbox: Checkbox) -> Checkbox {
         })
 }
 
-pub fn checkbox_indicator(indicator: CheckboxIndicator) -> CheckboxIndicator {
+pub(crate) fn checkbox_indicator(indicator: CheckboxIndicator) -> CheckboxIndicator {
     indicator.flex().items_center().justify_center()
 }
 
 /// A `label` around a checkbox and its text.
-pub fn check_label(label: Label) -> Label {
+pub(crate) fn check_label(label: Label) -> Label {
     label.flex().items_center().gap_2()
 }
 
-pub fn trigger(trigger: SelectTrigger) -> SelectTrigger {
+pub(crate) fn trigger(trigger: SelectTrigger) -> SelectTrigger {
     let c = colors();
     trigger
         .h(px(34.))
@@ -232,11 +232,11 @@ pub fn trigger(trigger: SelectTrigger) -> SelectTrigger {
 }
 
 /// The chevron at the trigger's end.
-pub fn trigger_icon() -> Div {
+pub(crate) fn trigger_icon() -> Div {
     div().text_color(colors().muted).child(chevron_down_icon())
 }
 
-pub fn value(value: SelectValue) -> SelectValue {
+pub(crate) fn value(value: SelectValue) -> SelectValue {
     value
         .flex_1()
         .min_w_0()
@@ -248,7 +248,7 @@ pub fn value(value: SelectValue) -> SelectValue {
         })
 }
 
-pub fn value_icon(icon: SelectValueIcon) -> SelectValueIcon {
+pub(crate) fn value_icon(icon: SelectValueIcon) -> SelectValueIcon {
     icon.text_color(colors().muted)
 }
 
@@ -273,20 +273,20 @@ fn surface(content: SelectContent) -> SelectContent {
 }
 
 /// A popup that scrolls.
-pub fn content(content: SelectContent) -> SelectContent {
+pub(crate) fn content(content: SelectContent) -> SelectContent {
     surface(content).overflow_y_scroll()
 }
 
 /// A popup around a `SelectList`, which scrolls instead.
-pub fn content_with_list(content: SelectContent) -> SelectContent {
+pub(crate) fn content_with_list(content: SelectContent) -> SelectContent {
     surface(content).gap_1().overflow_hidden()
 }
 
-pub fn list(list: SelectList) -> SelectList {
+pub(crate) fn list(list: SelectList) -> SelectList {
     list.min_h_0().flex().flex_col().overflow_y_scroll()
 }
 
-pub fn input(input: SelectInput) -> SelectInput {
+pub(crate) fn input(input: SelectInput) -> SelectInput {
     let c = colors();
     input
         .flex_none()
@@ -324,32 +324,32 @@ fn option<P: Styled + FluentBuilder>(option: P, highlighted: bool, disabled: boo
     })
 }
 
-pub fn item(item: SelectItem) -> SelectItem {
+pub(crate) fn item(item: SelectItem) -> SelectItem {
     item.mt(px(1.))
         .with_state(|item, state| option(item, state.highlighted, state.disabled))
 }
 
-pub fn select_all(all: SelectSelectAll) -> SelectSelectAll {
+pub(crate) fn select_all(all: SelectSelectAll) -> SelectSelectAll {
     all.with_state(|all, state| option(all, state.highlighted, state.disabled))
 }
 
-pub fn item_indicator(indicator: SelectItemIndicator) -> SelectItemIndicator {
+pub(crate) fn item_indicator(indicator: SelectItemIndicator) -> SelectItemIndicator {
     indicator.absolute().right(px(9.))
 }
 
 /// The select-all option's check or dash, where an item has its indicator.
-pub fn select_all_icon(icon: Icon) -> Div {
+pub(crate) fn select_all_icon(icon: Icon) -> Div {
     div().absolute().right(px(9.)).child(icon)
 }
 
-pub fn item_icon(icon: SelectItemIcon) -> SelectItemIcon {
+pub(crate) fn item_icon(icon: SelectItemIcon) -> SelectItemIcon {
     icon.with_state(|icon, state| {
         icon.when(!state.highlighted, |icon| icon.text_color(colors().muted))
     })
 }
 
 /// Shows the text that matched the search stronger than the rest.
-pub fn item_text(text: SelectItemText) -> SelectItemText {
+pub(crate) fn item_text(text: SelectItemText) -> SelectItemText {
     text.flex().with_state(|text, state| {
         let c = colors();
         text.when(state.matched && !state.highlighted, |text| {
@@ -365,11 +365,11 @@ pub fn item_text(text: SelectItemText) -> SelectItemText {
     })
 }
 
-pub fn group(group: SelectGroup) -> SelectGroup {
+pub(crate) fn group(group: SelectGroup) -> SelectGroup {
     group.flex_none().flex().flex_col()
 }
 
-pub fn group_label(label: SelectGroupLabel) -> SelectGroupLabel {
+pub(crate) fn group_label(label: SelectGroupLabel) -> SelectGroupLabel {
     label
         .pt_2()
         .px(px(10.))
@@ -380,7 +380,7 @@ pub fn group_label(label: SelectGroupLabel) -> SelectGroupLabel {
         .text_color(colors().line)
 }
 
-pub fn separator(separator: SelectSeparator) -> SelectSeparator {
+pub(crate) fn separator(separator: SelectSeparator) -> SelectSeparator {
     separator
         .flex_none()
         .h(px(1.))
@@ -389,7 +389,7 @@ pub fn separator(separator: SelectSeparator) -> SelectSeparator {
         .bg(colors().line_faint)
 }
 
-pub fn empty(empty: SelectEmpty) -> SelectEmpty {
+pub(crate) fn empty(empty: SelectEmpty) -> SelectEmpty {
     empty
         .px_2()
         .py_3()
@@ -399,7 +399,7 @@ pub fn empty(empty: SelectEmpty) -> SelectEmpty {
         .text_color(colors().muted)
 }
 
-pub fn status(status: SelectStatus) -> SelectStatus {
+pub(crate) fn status(status: SelectStatus) -> SelectStatus {
     status
         .px(px(10.))
         .py(px(6.))
@@ -407,7 +407,7 @@ pub fn status(status: SelectStatus) -> SelectStatus {
         .text_color(colors().muted)
 }
 
-pub fn clear(clear: SelectClear) -> SelectClear {
+pub(crate) fn clear(clear: SelectClear) -> SelectClear {
     let c = colors();
     clear
         .absolute()
@@ -422,7 +422,7 @@ pub fn clear(clear: SelectClear) -> SelectClear {
         .hover(|style| style.bg(c.tint).text_color(c.ink))
 }
 
-pub fn scroll_up_arrow(arrow: SelectScrollUpArrow) -> SelectScrollUpArrow {
+pub(crate) fn scroll_up_arrow(arrow: SelectScrollUpArrow) -> SelectScrollUpArrow {
     arrow
         .flex_none()
         .flex()
@@ -430,7 +430,7 @@ pub fn scroll_up_arrow(arrow: SelectScrollUpArrow) -> SelectScrollUpArrow {
         .text_color(colors().muted)
 }
 
-pub fn scroll_down_arrow(arrow: SelectScrollDownArrow) -> SelectScrollDownArrow {
+pub(crate) fn scroll_down_arrow(arrow: SelectScrollDownArrow) -> SelectScrollDownArrow {
     arrow
         .flex_none()
         .flex()

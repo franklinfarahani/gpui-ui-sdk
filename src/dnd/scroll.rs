@@ -56,6 +56,7 @@ impl Default for AutoScrollOptions {
 type HitPath = dyn Fn(Point<Pixels>, &Window, &App) -> Option<Vec<ScrollTarget>>;
 type ScrollCallback = dyn Fn(&[Scrolled], &mut Window, &mut App);
 
+#[derive(Debug)]
 struct ScrollState {
     point: Point<Pixels>,
     targets: Vec<ScrollTarget>,
@@ -71,6 +72,15 @@ pub struct AutoScroll {
     state: Rc<RefCell<ScrollState>>,
     callback: Rc<ScrollCallback>,
     hit_path: Option<Rc<HitPath>>,
+}
+
+impl std::fmt::Debug for AutoScroll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AutoScroll")
+            .field("options", &self.options)
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Creates an edge scroller that reports cumulative offsets after each moving frame.
@@ -96,6 +106,7 @@ impl AutoScroll {
     /// Resolves scrollports on each frame using the current window geometry.
     /// Return `None` when the pointer is past the previous target's edge and
     /// an empty path when it is over a different, non-scrolling target.
+    #[must_use]
     pub fn with_hit_path(
         mut self,
         resolve: impl Fn(Point<Pixels>, &Window, &App) -> Option<Vec<ScrollTarget>> + 'static,

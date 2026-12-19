@@ -10,7 +10,7 @@ use gpui::{
 };
 use std::collections::BTreeMap;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct CanvasManipulation {
     pub(super) lasso: Option<Lasso>,
     connect: Option<Connect>,
@@ -97,6 +97,7 @@ impl CanvasView {
     }
 
     /// Returns the rectangle selection model, if enabled.
+    #[must_use]
     pub fn lasso(&self) -> Option<&Lasso> {
         self.manipulation.lasso.as_ref()
     }
@@ -138,6 +139,7 @@ impl CanvasView {
     }
 
     /// Returns the connection model for the surface, if enabled.
+    #[must_use]
     pub fn connection(&self) -> Option<&Connect> {
         self.manipulation.connect.as_ref()
     }

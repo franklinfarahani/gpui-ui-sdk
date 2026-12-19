@@ -170,6 +170,7 @@ pub struct CropDragChanged {
     pub event: MouseMoveEvent,
 }
 
+#[derive(Debug)]
 struct Drag {
     start: Point<Pixels>,
     crop: ImageCrop,
@@ -181,6 +182,7 @@ struct Drag {
 
 /// A focusable native image crop editor. Use its GPUI entity to drive it from
 /// external controls and subscribe to crop changes and commits.
+#[derive(Debug)]
 pub struct ImageCropper {
     label: SharedString,
     focus: FocusHandle,
@@ -230,6 +232,11 @@ impl ImageCropper {
     }
 
     /// Loads a native image, clears the crop on failure, and returns the decode result.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ImageError`] when the source can't be read or decoded, or
+    /// when the image is empty.
     pub fn set_source(
         &mut self,
         source: ImageSource<'_>,
@@ -250,6 +257,10 @@ impl ImageCropper {
     }
 
     /// Replaces the image with decoded pixels and initializes the crop.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ImageError`] when the image has zero width or height.
     pub fn set_image(
         &mut self,
         image: DynamicImage,
@@ -303,16 +314,19 @@ impl ImageCropper {
     }
 
     /// Returns true if the last source could not be loaded.
+    #[must_use]
     pub fn has_error(&self) -> bool {
         self.load_error
     }
 
     /// Returns the crop as it appears after rotation and flips.
+    #[must_use]
     pub fn crop(&self) -> Option<ImageCrop> {
         self.crop
     }
 
     /// Returns the current settings.
+    #[must_use]
     pub fn options(&self) -> ImageCropperOptions {
         self.options
     }
@@ -372,6 +386,7 @@ impl ImageCropper {
     }
 
     /// Returns magnification relative to the largest selection of the same ratio.
+    #[must_use]
     pub fn zoom(&self) -> f64 {
         self.current()
             .map_or(1.0, |(crop, natural)| geometry::zoom_of(crop, natural))
@@ -466,11 +481,17 @@ impl ImageCropper {
     }
 
     /// Returns true during a pointer drag.
+    #[must_use]
     pub fn is_dragging(&self) -> bool {
         self.drag.is_some()
     }
 
     /// Encodes the currently selected region. Pass the selection's shape to mask it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`ImageError`] when there is no image or crop, or for the
+    /// reasons [`crop_image`] fails.
     pub fn export(&self, options: CropImageOptions) -> Result<CroppedImage, ImageError> {
         let Some((image, crop)) = self.source.as_ref().zip(self.crop) else {
             return Err(image::invalid("There is no crop to export"));

@@ -42,7 +42,13 @@ struct Effect {
     stop: Option<Cleanup>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+impl std::fmt::Debug for Effect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Effect").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Lifecycle {
     Released,
     Kept,
@@ -67,7 +73,19 @@ struct Shared<P: Primitive> {
     lifecycle: Cell<Lifecycle>,
 }
 
+impl<P: Primitive> std::fmt::Debug for Shared<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shared")
+            .field("parts", &self.parts)
+            .field("view", &self.view)
+            .field("effects", &self.effects)
+            .field("lifecycle", &self.lifecycle)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What an instance's API works with: its options, state and parts.
+#[derive(Debug)]
 pub struct PrimitiveContext<P: Primitive>(Rc<Shared<P>>);
 
 impl<P: Primitive> Clone for PrimitiveContext<P> {
@@ -78,16 +96,19 @@ impl<P: Primitive> Clone for PrimitiveContext<P> {
 
 impl<P: Primitive> PrimitiveContext<P> {
     /// The options the renderer supplied most recently.
+    #[must_use]
     pub fn options(&self) -> Rc<P::Options> {
         self.0.options.borrow().clone()
     }
 
     /// The state shared by the instance's parts.
+    #[must_use]
     pub fn store(&self) -> &Store<P::State, P::Key> {
         &self.0.store
     }
 
     /// The parts that rendered, for focus and measured bounds.
+    #[must_use]
     pub fn parts(&self) -> &Parts {
         &self.0.parts
     }
@@ -122,6 +143,7 @@ impl<P: Primitive> PrimitiveContext<P> {
     }
 
     /// Registers a cleanup owned by the instance.
+    #[doc(alias = "onDestroy")]
     pub fn on_destroy(&self, cleanup: impl FnOnce() + 'static) {
         if self.0.lifecycle.get() != Lifecycle::Destroyed {
             self.0.cleanups.borrow_mut().push(Box::new(cleanup));
@@ -149,6 +171,7 @@ impl<P: Primitive> PrimitiveContext<P> {
 }
 
 /// One renderer's instance of a primitive. It dereferences to the API.
+#[derive(Debug)]
 pub struct Instance<P: Primitive> {
     api: P,
     context: PrimitiveContext<P>,

@@ -76,6 +76,7 @@ impl TriggerSuggestion {
 }
 
 /// Suggestions displayed under a common heading.
+#[derive(Debug)]
 pub struct TriggerSuggestionGroup {
     /// The heading displayed above the group's visible suggestions.
     pub label: SharedString,
@@ -151,6 +152,16 @@ pub struct TriggerSelectDetails {
     pending: Option<PendingToken>,
 }
 
+impl std::fmt::Debug for TriggerSelectDetails {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TriggerSelectDetails")
+            .field("selection", &self.selection)
+            .field("arguments", &self.arguments)
+            .field("prevented", &self.prevented)
+            .finish_non_exhaustive()
+    }
+}
+
 impl TriggerSelectDetails {
     /// Leaves the matched text in place when the menu closes.
     pub fn prevent_default(&mut self) {
@@ -166,7 +177,7 @@ impl TriggerSelectDetails {
     }
 }
 
-/// One ordered argument of a TriggerMenu command.
+/// One ordered argument of a `TriggerMenu` command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TriggerArgument {
     /// Name used in the completed command's argument map.
@@ -203,20 +214,22 @@ pub struct TriggerArgumentEdit {
     pub replacement: String,
 }
 
-/// A completed TriggerMenu command with its accepted argument values.
+/// A completed `TriggerMenu` command with its accepted argument values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TriggerCommandSelected {
-    /// The final whole-command editor edit, also emitted as a TriggerSelected event.
+    /// The final whole-command editor edit, also emitted as a `TriggerSelected` event.
     pub selection: TriggerSelected,
     /// Nonempty argument values, keyed by argument name.
     pub arguments: BTreeMap<String, String>,
 }
 
+#[derive(Debug)]
 struct ArgumentFrame {
     prefix: String,
     value: Option<String>,
 }
 
+#[derive(Debug)]
 struct Command {
     rule: usize,
     matched: TriggerMatch,
@@ -262,6 +275,7 @@ use matching::{Dismissed, accepts, default_pattern, find, snapshot_edit};
 type TriggerLoad = Pin<Box<dyn Future<Output = Result<Vec<TriggerSuggestion>, SharedString>>>>;
 type TriggerLoader = Rc<dyn Fn(String) -> TriggerLoad>;
 
+#[derive(Debug)]
 struct TriggerExit {
     anchor: Bounds<Pixels>,
     labels: Vec<SharedString>,
@@ -269,8 +283,8 @@ struct TriggerExit {
 
 /// Caret-anchored suggestions for an external GPUI editor.
 ///
-/// Forward editor updates through [Self::update_editor] and key events through
-/// [Self::handle_key]. Apply [TriggerSelected] edits in the editor. Mount the view
+/// Forward editor updates through [`Self::update_editor`] and key events through
+/// [`Self::handle_key`]. Apply [`TriggerSelected`] edits in the editor. Mount the view
 /// alongside the editor to render suggestions without transferring focus.
 pub struct TriggerMenu {
     label: SharedString,
@@ -308,6 +322,46 @@ pub struct TriggerMenu {
     wrap: bool,
     auto_highlight: bool,
     announce_highlight: bool,
+}
+
+impl std::fmt::Debug for TriggerMenu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TriggerMenu")
+            .field("label", &self.label)
+            .field("command_arguments", &self.command_arguments)
+            .field("command", &self.command)
+            .field("rules", &self.rules)
+            .field("load_task", &self.load_task)
+            .field("groups", &self.groups)
+            .field("empty_part", &self.empty_part)
+            .field("unindexed", &self.unindexed)
+            .field("unfiltered", &self.unfiltered)
+            .field("controlled_open", &self.controlled_open)
+            .field("requested_open", &self.requested_open)
+            .field("exit_duration", &self.exit_duration)
+            .field("exit", &self.exit)
+            .field("exit_task", &self.exit_task)
+            .field("load_status", &self.load_status)
+            .field("external_status", &self.external_status)
+            .field("token_editor", &self.token_editor)
+            .field("editor_subscription", &self.editor_subscription)
+            .field("token_kinds", &self.token_kinds)
+            .field("matched", &self.matched)
+            .field("dismissed", &self.dismissed)
+            .field("patterns", &self.patterns)
+            .field("continuation", &self.continuation)
+            .field("anchor", &self.anchor)
+            .field("editor_text", &self.editor_text)
+            .field("editor_caret", &self.editor_caret)
+            .field("visible", &self.visible)
+            .field("active", &self.active)
+            .field("focus", &self.focus)
+            .field("scroll", &self.scroll)
+            .field("wrap", &self.wrap)
+            .field("auto_highlight", &self.auto_highlight)
+            .field("announce_highlight", &self.announce_highlight)
+            .finish_non_exhaustive()
+    }
 }
 
 impl EventEmitter<TriggerHighlightChanged> for TriggerMenu {}
@@ -370,6 +424,7 @@ impl TriggerMenu {
     }
 
     /// Replaces a marker's static suggestions with groups sharing one visible-item limit.
+    #[must_use]
     pub fn with_groups(mut self, marker: &str, groups: Vec<TriggerSuggestionGroup>) -> Self {
         if let Some(rule) = self
             .rules
@@ -391,6 +446,7 @@ impl TriggerMenu {
     }
 
     /// Retains the filtered rows for this long after the menu closes.
+    #[must_use]
     pub fn with_exit_duration(mut self, duration: Duration) -> Self {
         self.exit_duration = duration;
         self
@@ -427,12 +483,14 @@ impl TriggerMenu {
     }
 
     /// Keeps all static suggestions visible while a marker's query changes.
+    #[must_use]
     pub fn without_filter(mut self, marker: impl Into<SharedString>) -> Self {
         self.unfiltered.insert(marker.into());
         self
     }
 
     /// Lets the caller approve requests to open and close.
+    #[must_use]
     pub fn with_controlled_open(mut self, open: bool) -> Self {
         self.controlled_open = Some(open);
         self
@@ -462,6 +520,7 @@ impl TriggerMenu {
     }
 
     /// Sets the stateless per-character predicate for a trigger's query.
+    #[must_use]
     pub fn with_query_pattern(
         mut self,
         marker: impl Into<SharedString>,
@@ -472,6 +531,7 @@ impl TriggerMenu {
     }
 
     /// Applies token selections directly to this editor. Continue forwarding editor snapshots and keys.
+    #[must_use]
     pub fn with_token_editor(mut self, editor: &Entity<TokenInput>) -> Self {
         self.token_editor = Some(editor.downgrade());
         self
@@ -533,6 +593,7 @@ impl TriggerMenu {
     }
 
     /// Overrides the token kind for a marker. The default kind is "mention".
+    #[must_use]
     pub fn with_token_kind(
         mut self,
         marker: impl Into<SharedString>,
@@ -543,6 +604,7 @@ impl TriggerMenu {
     }
 
     /// Handles a selection before its default insertion, with optional asynchronous token resolution.
+    #[must_use]
     pub fn on_select(mut self, handler: impl Fn(&mut TriggerSelectDetails) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
         self
@@ -564,6 +626,7 @@ impl TriggerMenu {
 
     /// Loads results for the given trigger marker after 150 ms of debounce.
     /// A superseding query or dismissal drops the outstanding loader future.
+    #[must_use]
     pub fn with_loader<F>(
         mut self,
         marker: impl Into<SharedString>,
@@ -578,6 +641,7 @@ impl TriggerMenu {
     }
 
     /// Returns the current trigger's loader status.
+    #[must_use]
     pub fn loading(&self) -> &AsyncOptionsStatus {
         if self.external_status == AsyncOptionsStatus::Idle {
             &self.load_status
@@ -630,6 +694,7 @@ impl TriggerMenu {
     }
 
     /// Sets whether arrow movement wraps and the first enabled match starts highlighted.
+    #[must_use]
     pub fn with_keyboard_options(mut self, wrap: bool, auto_highlight: bool) -> Self {
         self.wrap = wrap;
         self.auto_highlight = auto_highlight;
@@ -638,8 +703,9 @@ impl TriggerMenu {
 
     /// Assigns ordered arguments to the suggestion with this marker and value.
     ///
-    /// Apply [TriggerArgumentEdit] immediately in the editor, then forward the updated
-    /// caret snapshot. Apply the final edit from [TriggerSelected].
+    /// Apply [`TriggerArgumentEdit`] immediately in the editor, then forward the updated
+    /// caret snapshot. Apply the final edit from [`TriggerSelected`].
+    #[must_use]
     pub fn with_command_arguments(
         mut self,
         marker: impl Into<SharedString>,
@@ -660,6 +726,11 @@ impl TriggerMenu {
     }
 
     /// Replaces the current argument's suggestions if the query snapshot still matches.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: a current argument always belongs
+    /// to an active command.
     pub fn set_argument_items(
         &mut self,
         name: &str,
@@ -710,6 +781,7 @@ impl TriggerMenu {
     }
 
     /// Returns the match currently offering suggestions.
+    #[must_use]
     pub fn matched(&self) -> Option<&TriggerMatch> {
         self.matched
             .as_ref()
@@ -730,6 +802,7 @@ impl TriggerMenu {
     }
 
     /// Whether the current match is showing suggestions, argument input, or an empty or loading state.
+    #[must_use]
     pub fn is_open(&self) -> bool {
         self.controlled_open != Some(false) && self.wants_open()
     }

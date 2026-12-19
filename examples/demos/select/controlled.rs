@@ -17,7 +17,7 @@ const ROLES: [(&str, &str); 5] = [
     ("owner", "Owner"),
 ];
 
-pub fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let value = window.use_state(cx, |_, _| Some(SharedString::from("viewer")));
     let open = window.use_state(cx, |_, _| false);
     stack()

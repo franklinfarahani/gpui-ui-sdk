@@ -37,13 +37,14 @@ pub struct OtpCompleted(pub OtpChanged);
 type OtpChangeHandler = dyn Fn(&OtpChanged) -> bool;
 type SlotRenderer = dyn Fn(usize, OtpSlot) -> AnyElement;
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct Snapshot {
     shift_selection: Option<(usize, usize)>,
     model: Model,
     deletion_caret: Option<usize>,
 }
 
+#[derive(Debug)]
 struct Composition {
     original: Snapshot,
     base: Model,
@@ -73,6 +74,31 @@ pub struct OtpInput {
     on_change: Option<Box<OtpChangeHandler>>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+}
+
+impl std::fmt::Debug for OtpInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OtpInput")
+            .field("model", &self.model)
+            .field("initial", &self.initial)
+            .field("label", &self.label)
+            .field("focus", &self.focus)
+            .field("focused", &self.focused)
+            .field("disabled", &self.disabled)
+            .field("owner_disabled", &self.owner_disabled)
+            .field("form_disabled", &self.form_disabled)
+            .field("read_only", &self.read_only)
+            .field("required", &self.required)
+            .field("rtl", &self.rtl)
+            .field("pressed_slot", &self.pressed_slot)
+            .field("composition", &self.composition)
+            .field("geometry", &self.geometry)
+            .field("shift_selection", &self.shift_selection)
+            .field("deletion_caret", &self.deletion_caret)
+            .field("undo", &self.undo)
+            .field("redo", &self.redo)
+            .finish_non_exhaustive()
+    }
 }
 
 impl OtpInput {
@@ -130,6 +156,7 @@ impl OtpInput {
     }
 
     /// Supplies the initial code, also used by reset.
+    #[must_use]
     pub fn with_value(mut self, value: &str) -> Self {
         self.initial = self.model.clean_code(value);
         self.model.set_value(&self.initial);
@@ -137,6 +164,7 @@ impl OtpInput {
     }
 
     /// Sets whether the input can receive focus or user edits.
+    #[must_use]
     pub fn with_disabled(mut self, disabled: bool) -> Self {
         self.owner_disabled = disabled;
         self.disabled = disabled || self.form_disabled;
@@ -144,24 +172,28 @@ impl OtpInput {
     }
 
     /// Sets whether the input accepts user edits.
+    #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
         self
     }
 
     /// Requires a complete code before the form can submit.
+    #[must_use]
     pub fn with_required(mut self, required: bool) -> Self {
         self.required = required;
         self
     }
 
     /// Sets right-to-left slot order and arrow navigation.
+    #[must_use]
     pub fn with_rtl(mut self, rtl: bool) -> Self {
         self.rtl = rtl;
         self
     }
 
     /// Supplies custom contents for each slot.
+    #[must_use]
     pub fn with_slot<E: IntoElement>(
         mut self,
         render: impl Fn(usize, OtpSlot) -> E + 'static,
@@ -173,16 +205,19 @@ impl OtpInput {
     }
 
     /// Returns the current code.
+    #[must_use]
     pub fn value(&self) -> String {
         self.model.value()
     }
 
     /// Returns whether every slot is filled.
+    #[must_use]
     pub fn is_complete(&self) -> bool {
         self.model.is_complete()
     }
 
     /// Returns the slot offsets selected in the current code.
+    #[must_use]
     pub fn selection(&self) -> Range<usize> {
         self.deletion_caret
             .map_or_else(|| self.model.selection(), |at| at..at)
@@ -211,6 +246,7 @@ impl OtpInput {
     }
 
     /// Consults the callback before committing a proposed change. Returning false cancels it.
+    #[must_use]
     pub fn with_change_handler(mut self, handler: impl Fn(&OtpChanged) -> bool + 'static) -> Self {
         self.on_change = Some(Box::new(handler));
         self

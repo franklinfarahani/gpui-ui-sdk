@@ -127,7 +127,7 @@ pub(super) struct Dismissed {
 }
 
 impl Dismissed {
-    pub fn map_edit(mut self, edit: Range<usize>, inserted: usize) -> Option<Self> {
+    pub(super) fn map_edit(mut self, edit: Range<usize>, inserted: usize) -> Option<Self> {
         let removed = edit.len();
         let shift = |position: usize| position.saturating_sub(removed).saturating_add(inserted);
         let marker_end = self.range.start + self.marker_len;

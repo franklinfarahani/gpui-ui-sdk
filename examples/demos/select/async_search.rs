@@ -92,7 +92,7 @@ impl Results {
     }
 }
 
-pub fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let results = window.use_state(cx, |_, cx| Results::new(cx));
     let (search, more) = (results.clone(), results.clone());
     let Results {

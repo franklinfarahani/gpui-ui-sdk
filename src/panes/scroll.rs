@@ -25,7 +25,7 @@ pub enum ScrollbarVisibility {
     Hover,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct AxisVisibility {
     shown: bool,
     scrolling: bool,
@@ -34,6 +34,7 @@ struct AxisVisibility {
 }
 
 /// A native overflow viewport with a draggable scrollbar.
+#[derive(Debug)]
 pub struct ScrollArea {
     label: SharedString,
     content: PaneContent,
@@ -243,6 +244,7 @@ impl ScrollArea {
     }
 
     /// Returns the native handle for reading metrics or scrolling to a child.
+    #[must_use]
     pub fn scroll_handle(&self) -> ScrollHandle {
         self.scroll.clone()
     }
@@ -257,27 +259,32 @@ impl ScrollArea {
     }
 
     /// Whether the viewport is at its leading edge.
+    #[must_use]
     pub fn is_at_start(&self) -> bool {
         self.distance_to_start() < EDGE_TOLERANCE
     }
 
     /// Whether the viewport is at its trailing edge.
+    #[must_use]
     pub fn is_at_end(&self) -> bool {
         self.distance_to_end() < EDGE_TOLERANCE
     }
 
     /// Returns the scrollable distance from the leading edge.
+    #[must_use]
     pub fn distance_to_start(&self) -> Pixels {
         self.position(self.axis)
             .clamp(px(0.), self.maximum(self.axis))
     }
 
     /// Returns the scrollable distance to the trailing edge.
+    #[must_use]
     pub fn distance_to_end(&self) -> Pixels {
         self.scroll_extent() - self.distance_to_start()
     }
 
     /// Returns the fraction of the scroll extent already traversed.
+    #[must_use]
     pub fn progress(&self) -> f32 {
         let maximum = self.scroll_extent();
         if maximum > px(0.) {

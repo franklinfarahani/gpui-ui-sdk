@@ -8,6 +8,7 @@ use gpui::{
 use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
 
 /// A removed focus part, including its last bound properties.
+#[derive(Debug)]
 pub struct LostFocus<P> {
     /// Stable part key.
     pub key: String,
@@ -25,7 +26,16 @@ struct RecoveryState<P> {
     fallback: Box<FocusFallback<P>>,
 }
 
+impl<P> std::fmt::Debug for RecoveryState<P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RecoveryState")
+            .field("holder", &self.holder)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Tracks focus ownership across removal and rebinding of native parts.
+#[derive(Debug)]
 pub struct FocusRecovery<P>(Rc<RefCell<RecoveryState<P>>>);
 
 /// Creates a recovery group with a caller-supplied fallback resolver.
@@ -191,6 +201,7 @@ fn after_redraw(window: &Window, callback: impl FnOnce(&mut Window, &mut App) + 
 }
 
 /// Events emitted by the native range grid.
+#[derive(Debug)]
 pub enum CellRangeEvent {
     /// The active cell or explicit range changed.
     Changed {
@@ -210,6 +221,7 @@ pub enum CellRangeEvent {
     },
 }
 
+#[derive(Debug)]
 struct PendingCellFocus {
     target: GridCell,
     previous: Option<GridCell>,
@@ -223,6 +235,7 @@ struct CellPresentation {
 }
 
 /// A scrollable GPUI grid using the selection model and native focus handles.
+#[derive(Debug)]
 pub struct CellRangeGrid {
     selection: CellRangeSelection,
     items: Vec<Item>,
@@ -282,6 +295,7 @@ impl CellRangeGrid {
     }
 
     /// Returns the range model.
+    #[must_use]
     pub fn selection(&self) -> &CellRangeSelection {
         &self.selection
     }

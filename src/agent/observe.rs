@@ -102,6 +102,10 @@ impl Agent {
 
     /// Register a password field for redacted change notifications only.
     /// It exposes no actions and neither reads nor retains the password.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: registering always adds an entry.
     pub fn track_password(
         &mut self,
         view: &Entity<crate::text::PasswordInput>,

@@ -39,6 +39,7 @@ impl Default for Viewport {
 impl Viewport {
     /// Creates a viewport, clamping the initial zoom. Bounds must be finite,
     /// positive and ordered. Offset and initial zoom must be finite.
+    #[must_use]
     pub fn new(offset: Point, zoom: f64, min_zoom: f64, max_zoom: f64) -> Option<Self> {
         if !offset.finite()
             || !zoom.is_finite()
@@ -58,16 +59,19 @@ impl Viewport {
     }
 
     /// The position of the canvas origin in surface-local pixels.
+    #[must_use]
     pub fn offset(&self) -> Point {
         self.offset
     }
 
     /// The current scale in pixels per canvas unit.
+    #[must_use]
     pub fn zoom(&self) -> f64 {
         self.zoom
     }
 
     /// Maps a surface-local pixel point to canvas units.
+    #[must_use]
     pub fn to_canvas(&self, point: Point) -> Point {
         Point {
             x: (point.x - self.offset.x) / self.zoom,
@@ -76,6 +80,7 @@ impl Viewport {
     }
 
     /// Maps a canvas point to surface-local pixels.
+    #[must_use]
     pub fn to_screen(&self, point: Point) -> Point {
         Point {
             x: point.x.mul_add(self.zoom, self.offset.x),
@@ -143,6 +148,7 @@ pub struct ViewportPadding {
 
 impl ViewportPadding {
     /// Uses the same inset on every side.
+    #[must_use]
     pub fn uniform(inset: f64) -> Self {
         Self {
             top: inset,
@@ -183,6 +189,7 @@ pub struct ViewportChange {
 
 impl ViewportChange {
     /// Default English announcement for keyboard zoom.
+    #[must_use]
     pub fn message(self) -> Option<String> {
         (self.reason == ViewportReason::ZoomKey)
             .then(|| format!("Zoom {}%", (self.viewport.zoom() * 100.).round()))
@@ -208,6 +215,7 @@ pub struct CanvasViewport {
 }
 
 /// Creates canvas controls for a viewport and its window-relative surface.
+#[must_use]
 pub fn create_viewport(viewport: Viewport, surface: ResizeBox) -> Option<CanvasViewport> {
     surface.valid().then(|| CanvasViewport {
         viewport,
@@ -221,6 +229,7 @@ pub fn create_viewport(viewport: Viewport, surface: ResizeBox) -> Option<CanvasV
 
 impl CanvasViewport {
     /// The current surface-local transform.
+    #[must_use]
     pub fn viewport(&self) -> Viewport {
         self.viewport
     }
@@ -236,11 +245,13 @@ impl CanvasViewport {
     }
 
     /// Converts a window point to canvas units.
+    #[must_use]
     pub fn to_canvas(&self, screen: Point) -> Point {
         self.viewport.to_canvas(self.local(screen))
     }
 
     /// Converts a canvas point to window-relative pixels.
+    #[must_use]
     pub fn to_screen(&self, point: Point) -> Point {
         let local = self.viewport.to_screen(point);
         Point {
@@ -250,6 +261,7 @@ impl CanvasViewport {
     }
 
     /// Converts a window-relative rectangle to a canvas rectangle.
+    #[must_use]
     pub fn rect_of(&self, screen: ResizeBox) -> ResizeBox {
         ResizeBox::between(
             self.to_canvas(screen.origin()),
@@ -258,6 +270,7 @@ impl CanvasViewport {
     }
 
     /// The part of the canvas currently visible.
+    #[must_use]
     pub fn visible(&self) -> ResizeBox {
         self.rect_of(self.surface)
     }
@@ -426,6 +439,7 @@ impl CanvasViewport {
     }
 
     /// Whether a pan is active or armed.
+    #[must_use]
     pub fn is_panning(&self) -> bool {
         self.panning || self.space_held
     }
@@ -576,6 +590,7 @@ impl Resize {
     /// Creates a split over usable space, excluding the handle. Returns
     /// `None` for non-finite inputs, negative dimensions, or incompatible minima.
     /// The initial leading size is clamped to the feasible range.
+    #[must_use]
     pub fn new(total: f64, leading: f64, min_leading: f64, min_trailing: f64) -> Option<Self> {
         let max = total - min_trailing;
         if ![total, leading, min_leading, min_trailing]
@@ -597,6 +612,7 @@ impl Resize {
     }
 
     /// The sizes to render, including the pointer preview while dragging.
+    #[must_use]
     pub fn sizes(&self) -> (f64, f64) {
         let leading = self.draft.unwrap_or(self.leading);
         (leading, self.total - leading)
@@ -917,6 +933,7 @@ pub struct ResizeChange {
 
 impl ResizeChange {
     /// Default English announcement using the accessible name of the box.
+    #[must_use]
     pub fn message(&self, label: &str) -> String {
         let ResizeBox {
             x,
@@ -959,11 +976,13 @@ pub fn create_resize(boxes: impl IntoIterator<Item = (String, ResizeBox)>) -> Bo
 
 impl BoxResize {
     /// The committed boxes.
+    #[must_use]
     pub fn boxes(&self) -> &std::collections::BTreeMap<String, ResizeBox> {
         &self.boxes
     }
 
     /// A box as shown, including any gesture preview.
+    #[must_use]
     pub fn displayed(&self, key: &str) -> Option<ResizeBox> {
         match &self.draft {
             Some(draft) if draft.key == key => Some(draft.rect),
@@ -972,6 +991,7 @@ impl BoxResize {
     }
 
     /// The pending preview, including snap guides.
+    #[must_use]
     pub fn draft(&self) -> Option<&ResizeDraft> {
         self.draft.as_ref()
     }
@@ -1259,6 +1279,7 @@ fn box_handle_offset(handle: ResizeHandle, width: f64, height: f64) -> Point {
 }
 
 /// Native canvas surface combining viewport controls and arbitrary box handles.
+#[derive(Debug)]
 pub struct CanvasView {
     viewport: CanvasViewport,
     resize: BoxResize,
@@ -1294,6 +1315,15 @@ pub struct CanvasResizeOptions {
     pub large_step: f64,
 }
 
+impl std::fmt::Debug for CanvasResizeOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CanvasResizeOptions")
+            .field("step", &self.step)
+            .field("large_step", &self.large_step)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for CanvasResizeOptions {
     fn default() -> Self {
         Self {
@@ -1324,6 +1354,10 @@ impl gpui::Focusable for CanvasView {
 
 impl CanvasView {
     /// Creates a surface that fills its parent. Box content is positioned in canvas coordinates.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the empty starting surface is valid.
     pub fn new(
         viewport: Viewport,
         resize: BoxResize,
@@ -1365,6 +1399,7 @@ impl CanvasView {
     }
 
     /// The committed boxes and any current preview.
+    #[must_use]
     pub fn resize(&self) -> &BoxResize {
         &self.resize
     }
@@ -1942,6 +1977,7 @@ pub struct Reorder<T> {
 
 impl<T> Reorder<T> {
     /// Takes ownership of the initial committed order.
+    #[must_use]
     pub fn new(order: Vec<T>) -> Self {
         Self {
             order,
@@ -1950,6 +1986,7 @@ impl<T> Reorder<T> {
     }
 
     /// The committed order.
+    #[must_use]
     pub fn order(&self) -> &[T] {
         &self.order
     }
@@ -2084,6 +2121,7 @@ pub struct Virtualizer {
 impl Virtualizer {
     /// Creates a virtualizer at offset zero. The row size must be positive,
     /// the viewport size nonnegative, and the content size finite.
+    #[must_use]
     pub fn new(count: usize, row_size: f64, viewport_size: f64, overscan: usize) -> Option<Self> {
         if !row_size.is_finite()
             || row_size <= 0.0
@@ -2103,11 +2141,13 @@ impl Virtualizer {
     }
 
     /// Total scrollable content extent in pixels, including rows outside the window.
+    #[must_use]
     pub fn content_size(&self) -> f64 {
         self.count as f64 * self.row_size
     }
 
     /// Current scroll offset in pixels.
+    #[must_use]
     pub fn offset(&self) -> f64 {
         self.offset
     }
@@ -2136,6 +2176,7 @@ impl Virtualizer {
 
     /// The half-open render window, including overscan on each side.
     /// A zero-sized viewport includes its current row, if any.
+    #[must_use]
     pub fn window(&self) -> Range<usize> {
         if self.count == 0 {
             return 0..0;
@@ -2147,6 +2188,7 @@ impl Virtualizer {
     }
 
     /// The row's position in content pixels, or `None` for an invalid index.
+    #[must_use]
     pub fn row_start(&self, index: usize) -> Option<f64> {
         (index < self.count).then_some(index as f64 * self.row_size)
     }

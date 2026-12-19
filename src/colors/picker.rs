@@ -194,19 +194,20 @@ pub struct ColorCommitted(pub ColorChanged);
 
 type ChangeFilter = Box<dyn Fn(&ColorChanged) -> bool>;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Surface {
     Area,
     Primary(ColorChannel),
     AlphaTrack,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Field {
     Css,
     Channel(ColorChannel),
 }
 
+#[derive(Debug)]
 struct Draft {
     field: Field,
     text: String,
@@ -272,6 +273,39 @@ pub struct ColorPicker {
     slider: Option<ColorChannel>,
 }
 
+impl std::fmt::Debug for ColorPicker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ColorPicker")
+            .field("initial", &self.initial)
+            .field("sampling", &self.sampling)
+            .field("color", &self.color)
+            .field("controlled_value", &self.controlled_value)
+            .field("proposed_color", &self.proposed_color)
+            .field("interaction_change", &self.interaction_change)
+            .field("space", &self.space)
+            .field("format", &self.format)
+            .field("gamut", &self.gamut)
+            .field("rtl", &self.rtl)
+            .field("track_orientations", &self.track_orientations)
+            .field("disabled", &self.disabled)
+            .field("field_disabled", &self.field_disabled)
+            .field("read_only", &self.read_only)
+            .field("swatches", &self.swatches)
+            .field("swatch_focus", &self.swatch_focus)
+            .field("swatch_stop", &self.swatch_stop)
+            .field("focus", &self.focus)
+            .field("button_focus", &self.button_focus)
+            .field("fields", &self.fields)
+            .field("blur_subscriptions", &self.blur_subscriptions)
+            .field("draft", &self.draft)
+            .field("pressed", &self.pressed)
+            .field("interaction_start", &self.interaction_start)
+            .field("area_axes", &self.area_axes)
+            .field("slider", &self.slider)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ColorPicker {
     /// Initializes a black HSV picker that serializes to hex.
     pub fn with_defaults(cx: &mut Context<Self>) -> Self {
@@ -331,11 +365,13 @@ impl ColorPicker {
     }
 
     /// Returns the current editable color.
+    #[must_use]
     pub fn color(&self) -> Color {
         self.color
     }
 
     /// Returns the serialized color after applying output gamut mapping.
+    #[must_use]
     pub fn value(&self) -> String {
         self.controlled_value
             .clone()
@@ -357,6 +393,7 @@ impl ColorPicker {
     }
 
     /// Previews an incoming owner value without applying it or consuming a pending edit.
+    #[must_use]
     pub fn preview_controlled_value(&self, value: &str) -> Color {
         self.shown(self.controlled_color_for(value))
     }
@@ -376,6 +413,7 @@ impl ColorPicker {
     }
 
     /// Checks a proposed value synchronously before applying or emitting it.
+    #[must_use]
     pub fn with_change_filter(mut self, accept: impl Fn(&ColorChanged) -> bool + 'static) -> Self {
         self.accept_change = Some(Box::new(accept));
         self
@@ -456,6 +494,7 @@ impl ColorPicker {
     }
 
     /// Returns the gamut-fitted color displayed in the preview.
+    #[must_use]
     pub fn preview_color(&self) -> Color {
         self.shown(self.color)
     }
@@ -528,6 +567,7 @@ impl ColorPicker {
     }
 
     /// Add a screen picker. The host returns a color or None on cancellation.
+    #[must_use]
     pub fn with_eyedropper<F: Future<Output = Option<Color>> + 'static>(
         mut self,
         sample: impl Fn() -> F + 'static,
@@ -539,6 +579,7 @@ impl ColorPicker {
     /// Add an eyedropper using the Linux desktop portal's interactive color request.
     /// Cancellation and unavailable portals leave the current color unchanged.
     #[cfg(all(feature = "desktop-portal", target_os = "linux"))]
+    #[must_use]
     pub fn with_portal_eyedropper(self) -> Self {
         self.with_eyedropper(|| async {
             let color = ashpd::desktop::Color::pick()

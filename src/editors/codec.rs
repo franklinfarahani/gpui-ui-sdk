@@ -1,7 +1,7 @@
 use crate::inputs::{Token, TokenSegment};
 
 /// Converts an editor value to clipboard text and back.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct TokenCodec {
     /// Encodes a token.
     pub format: fn(&Token) -> String,
@@ -23,6 +23,7 @@ impl Default for TokenCodec {
 
 impl TokenCodec {
     /// Encodes a sequence of text and tokens.
+    #[must_use]
     pub fn encode(self, value: &[TokenSegment]) -> String {
         value
             .iter()

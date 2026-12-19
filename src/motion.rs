@@ -1,3 +1,10 @@
+//! Upstream: `motion` in `@ui-sdk/core`, `packages/core/src/foundation/motion/index.ts`.
+//!
+//! ```
+//! # use gpui_ui_sdk::motion::*;
+//! let shown = rubber_band(120.0, 400.0);
+//! ```
+//!
 //! Gesture physics and native GPUI interaction bindings.
 
 pub mod gesture;

@@ -8,145 +8,214 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChangeReason {
     /// The `trigger-press` reason.
+    #[doc(alias = "trigger-press")]
     TriggerPress,
     /// The `trigger-hover` reason.
+    #[doc(alias = "trigger-hover")]
     TriggerHover,
     /// The `trigger-focus` reason.
+    #[doc(alias = "trigger-focus")]
     TriggerFocus,
     /// The `item-press` reason.
+    #[doc(alias = "item-press")]
     ItemPress,
     /// The `close-press` reason.
+    #[doc(alias = "close-press")]
     ClosePress,
     /// The `press` reason.
+    #[doc(alias = "press")]
     Press,
     /// The `list-navigation` reason.
+    #[doc(alias = "list-navigation")]
     ListNavigation,
     /// The `link-press` reason.
+    #[doc(alias = "link-press")]
     LinkPress,
     /// The `item-hover` reason.
+    #[doc(alias = "item-hover")]
     ItemHover,
     /// The `outside-press` reason.
+    #[doc(alias = "outside-press")]
     OutsidePress,
     /// The `escape-key` reason.
+    #[doc(alias = "escape-key")]
     EscapeKey,
     /// The `focus-out` reason.
+    #[doc(alias = "focus-out")]
     FocusOut,
     /// The `focus-in` reason.
+    #[doc(alias = "focus-in")]
     FocusIn,
     /// The `window-blur` reason.
+    #[doc(alias = "window-blur")]
     WindowBlur,
     /// The `submenu-switch` reason.
+    #[doc(alias = "submenu-switch")]
     SubmenuSwitch,
     /// The `parent-close` reason.
+    #[doc(alias = "parent-close")]
     ParentClose,
     /// The `anchor-hidden` reason.
+    #[doc(alias = "anchor-hidden")]
     AnchorHidden,
     /// The `trigger-release` reason.
+    #[doc(alias = "trigger-release")]
     TriggerRelease,
     /// The `find-in-page` reason.
+    #[doc(alias = "find-in-page")]
     FindInPage,
     /// The `item-removed` reason.
+    #[doc(alias = "item-removed")]
     ItemRemoved,
     /// The `reset` reason.
+    #[doc(alias = "reset")]
     Reset,
     /// The `restore` reason.
+    #[doc(alias = "restore")]
     Restore,
     /// The `storage-sync` reason.
+    #[doc(alias = "storage-sync")]
     StorageSync,
     /// The `swipe` reason.
+    #[doc(alias = "swipe")]
     Swipe,
     /// The `scroll` reason.
+    #[doc(alias = "scroll")]
     Scroll,
     /// The `handle-press` reason.
+    #[doc(alias = "handle-press")]
     HandlePress,
     /// The `handle-key` reason.
+    #[doc(alias = "handle-key")]
     HandleKey,
     /// The `content-resize` reason.
+    #[doc(alias = "content-resize")]
     ContentResize,
     /// The `back` reason.
+    #[doc(alias = "back")]
     Back,
     /// The `imperative` reason.
+    #[doc(alias = "imperative")]
     Imperative,
     /// The `shortcut` reason.
+    #[doc(alias = "shortcut")]
     Shortcut,
     /// The `timeout` reason.
+    #[doc(alias = "timeout")]
     Timeout,
     /// The `action` reason.
+    #[doc(alias = "action")]
     Action,
     /// The `unmount` reason.
+    #[doc(alias = "unmount")]
     Unmount,
     /// The `clear-press` reason.
+    #[doc(alias = "clear-press")]
     ClearPress,
     /// The `input-change` reason.
+    #[doc(alias = "input-change")]
     InputChange,
     /// The `history-key` reason.
+    #[doc(alias = "history-key")]
     HistoryKey,
     /// The `remove-press` reason.
+    #[doc(alias = "remove-press")]
     RemovePress,
     /// The `input-commit` reason.
+    #[doc(alias = "input-commit")]
     InputCommit,
     /// The `step-key` reason.
+    #[doc(alias = "step-key")]
     StepKey,
     /// The `track-press` reason.
+    #[doc(alias = "track-press")]
     TrackPress,
     /// The `drag` reason.
+    #[doc(alias = "drag")]
     Drag,
     /// The `move-key` reason.
+    #[doc(alias = "move-key")]
     MoveKey,
     /// The `collapse` reason.
+    #[doc(alias = "collapse")]
     Collapse,
     /// The `handle-reset` reason.
+    #[doc(alias = "handle-reset")]
     HandleReset,
     /// The `resize` reason.
+    #[doc(alias = "resize")]
     Resize,
     /// The `increment-press` reason.
+    #[doc(alias = "increment-press")]
     IncrementPress,
     /// The `decrement-press` reason.
+    #[doc(alias = "decrement-press")]
     DecrementPress,
     /// The `wheel` reason.
+    #[doc(alias = "wheel")]
     Wheel,
     /// The `scrub` reason.
+    #[doc(alias = "scrub")]
     Scrub,
     /// The `accessibility-adjust` reason.
+    #[doc(alias = "accessibility-adjust")]
     AccessibilityAdjust,
     /// The `drop` reason.
+    #[doc(alias = "drop")]
     Drop,
     /// The `paste` reason.
+    #[doc(alias = "paste")]
     Paste,
     /// The `picker` reason.
+    #[doc(alias = "picker")]
     Picker,
     /// The `caret-move` reason.
+    #[doc(alias = "caret-move")]
     CaretMove,
     /// The `cut` reason.
+    #[doc(alias = "cut")]
     Cut,
     /// The `undo` reason.
+    #[doc(alias = "undo")]
     Undo,
     /// The `redo` reason.
+    #[doc(alias = "redo")]
     Redo,
     /// The `image-load` reason.
+    #[doc(alias = "image-load")]
     ImageLoad,
     /// The `image-error` reason.
+    #[doc(alias = "image-error")]
     ImageError,
     /// The `src-change` reason.
+    #[doc(alias = "src-change")]
     SrcChange,
     /// The `toggle-press` reason.
+    #[doc(alias = "toggle-press")]
     TogglePress,
     /// The `form-submit` reason.
+    #[doc(alias = "form-submit")]
     FormSubmit,
     /// The `page-hide` reason.
+    #[doc(alias = "page-hide")]
     PageHide,
     /// The `previous-press` reason.
+    #[doc(alias = "previous-press")]
     PreviousPress,
     /// The `next-press` reason.
+    #[doc(alias = "next-press")]
     NextPress,
     /// The `first-press` reason.
+    #[doc(alias = "first-press")]
     FirstPress,
     /// The `last-press` reason.
+    #[doc(alias = "last-press")]
     LastPress,
 }
 
 impl ChangeReason {
     /// Returns the shared SDK name for this reason.
+    #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
             Self::TriggerPress => "trigger-press",
@@ -221,6 +290,7 @@ impl ChangeReason {
     }
 
     /// Whether this interaction dismissed a layer.
+    #[must_use]
     pub fn is_dismissal(self) -> bool {
         matches!(
             self,
@@ -234,6 +304,7 @@ impl ChangeReason {
     }
 
     /// Resolves this reason using the native event and an explicitly propagated cause.
+    #[must_use]
     pub fn source(self, event: Option<ChangeSource>, cause: Cause) -> ChangeSource {
         let cause = if cause.source.is_some() {
             cause
@@ -271,18 +342,25 @@ impl ChangeReason {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChangeSource {
     /// A mouse or trackpad.
+    #[doc(alias = "mouse")]
     Mouse,
     /// A finger on a touchscreen.
+    #[doc(alias = "touch")]
     Touch,
     /// A pen or stylus.
+    #[doc(alias = "pen")]
     Pen,
     /// A keyboard.
+    #[doc(alias = "keyboard")]
     Keyboard,
     /// A virtual input, such as assistive technology.
+    #[doc(alias = "virtual")]
     Virtual,
     /// A direct call or an automatic update.
+    #[doc(alias = "programmatic")]
     Programmatic,
     /// An agent.
+    #[doc(alias = "agent")]
     Agent,
 }
 
@@ -304,6 +382,7 @@ thread_local! {
 
 impl Cause {
     /// Returns the cause carried by the currently running interaction callback.
+    #[must_use]
     pub fn current() -> Self {
         CURRENT_CAUSE.get()
     }
@@ -355,6 +434,7 @@ pub enum InputEvent {
 
 impl InputEvent {
     /// What made the event.
+    #[must_use]
     pub fn source(&self) -> ChangeSource {
         match self {
             Self::Key(_) | Self::Click(gpui::ClickEvent::Keyboard(_)) => ChangeSource::Keyboard,
@@ -422,6 +502,7 @@ pub fn dispatch<T, R, E>(
 }
 
 /// A typed writer for one field of a primitive's store.
+#[derive(Debug)]
 pub struct Change<S, K, T> {
     store: Store<S, K>,
     key: K,
@@ -430,6 +511,7 @@ pub struct Change<S, K, T> {
     channel: RefCell<Channel<T>>,
 }
 
+#[derive(Debug)]
 struct Channel<T> {
     sequence: u64,
     control_revision: u64,

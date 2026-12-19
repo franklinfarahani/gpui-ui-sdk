@@ -6,8 +6,10 @@ use super::{Color, ColorSpace, color_distance, convert_color, js};
 pub enum ColorGamut {
     /// `"srgb"`.
     #[default]
+    #[doc(alias = "srgb")]
     Srgb,
     /// `"p3"`.
+    #[doc(alias = "p3")]
     P3,
 }
 
@@ -34,6 +36,8 @@ fn clip(color: Color) -> Color {
 }
 
 /// Whether a screen with this gamut can show the color.
+#[doc(alias = "isInGamut")]
+#[must_use]
 pub fn is_in_gamut(color: Color, gamut: ColorGamut) -> bool {
     convert_color(color, space_of(gamut))
         .coords
@@ -44,6 +48,8 @@ pub fn is_in_gamut(color: Color, gamut: ColorGamut) -> bool {
 /// The closest color the gamut holds, in the color's own space. It keeps the
 /// lightness and hue and lowers the chroma in OKLCH until the color fits, the
 /// way CSS Color 4 maps colors (binary search with local MINDE).
+#[doc(alias = "toGamut")]
+#[must_use]
 pub fn to_gamut(color: Color, gamut: ColorGamut) -> Color {
     convert_color(map_to_gamut(color, gamut), color.space)
 }

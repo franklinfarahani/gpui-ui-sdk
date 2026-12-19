@@ -1,3 +1,19 @@
+//! Upstream: `text` in `@ui-sdk/core`, `packages/core/src/foundation/text/index.ts`.
+//!
+//! ```
+//! # use gpui::AppContext as _;
+//! # use gpui_ui_sdk::text::*;
+//! # let mut cx = gpui::TestAppContext::single();
+//! # cx.add_empty_window().update(|window, cx| {
+//! let name = cx.new(|cx| TextInput::new("Name", window, cx));
+//! # });
+//! ```
+//!
+//! Forced adaptations:
+//!
+//! - `<input>` → [`TextInput`] and [`PasswordInput`], drawn by this crate: GPUI
+//!   has no text field.
+//!
 //! Single-line text and password fields backed by the native input method.
 use std::ops::Range;
 
@@ -46,6 +62,14 @@ pub(crate) struct FormSubmission {
     on_result: FormSubmitHandler,
 }
 
+impl std::fmt::Debug for FormSubmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FormSubmission")
+            .field("form", &self.form)
+            .finish_non_exhaustive()
+    }
+}
+
 impl FormSubmission {
     pub(crate) fn new(
         form: &std::rc::Rc<crate::forms::Form>,
@@ -84,6 +108,7 @@ pub enum PasswordVisibilityReason {
 }
 
 /// Details available synchronously before a requested change is applied.
+#[derive(Debug)]
 pub struct ChangeDetails<R> {
     /// The interaction that proposed the change.
     pub reason: R,
@@ -115,7 +140,7 @@ pub(crate) fn allows_text_change(
     !details.canceled
 }
 
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 struct Edit {
     text: String,
     anchor: usize,
@@ -133,6 +158,7 @@ impl Edit {
     }
 }
 
+#[derive(Debug)]
 struct Composition {
     before: Edit,
     range: Range<usize>,
@@ -147,6 +173,17 @@ pub(crate) struct InputHistory {
     at: usize,
     suspended: bool,
     filter: Option<RecallFilter>,
+}
+
+impl std::fmt::Debug for InputHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InputHistory")
+            .field("entries", &self.entries)
+            .field("edits", &self.edits)
+            .field("at", &self.at)
+            .field("suspended", &self.suspended)
+            .finish_non_exhaustive()
+    }
 }
 
 impl InputHistory {
@@ -219,7 +256,7 @@ impl InputHistory {
 
 type Validator = Box<dyn Fn(&str) -> Result<(), SharedString>>;
 
-/// The shared editor behind [Input] and [PasswordInput].
+/// The shared editor behind [Input] and [`PasswordInput`].
 pub struct TextField<const PASSWORD: bool> {
     focus: FocusHandle,
     label: SharedString,
@@ -250,6 +287,39 @@ pub struct TextField<const PASSWORD: bool> {
     validator: Option<Validator>,
     validation_message: Option<SharedString>,
     described: Option<SharedString>,
+}
+
+impl<const PASSWORD: bool> std::fmt::Debug for TextField<PASSWORD> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextField")
+            .field("focus", &self.focus)
+            .field("label", &self.label)
+            .field("placeholder", &self.placeholder)
+            .field("edit", &self.edit)
+            .field("inline_original", &self.inline_original)
+            .field("default_value", &self.default_value)
+            .field("composition", &self.composition)
+            .field("undo", &self.undo)
+            .field("redo", &self.redo)
+            .field("recall", &self.recall)
+            .field("form", &self.form)
+            .field("geometry", &self.geometry)
+            .field("scroll", &self.scroll)
+            .field("_blur", &self._blur)
+            .field("dragging", &self.dragging)
+            .field("revealed", &self.revealed)
+            .field("visibility_controlled", &self.visibility_controlled)
+            .field("controlled", &self.controlled)
+            .field("clear_button", &self.clear_button)
+            .field("bare", &self.bare)
+            .field("disabled", &self.disabled)
+            .field("form_disabled", &self.form_disabled)
+            .field("read_only", &self.read_only)
+            .field("required", &self.required)
+            .field("validation_message", &self.validation_message)
+            .field("described", &self.described)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<const PASSWORD: bool> TextField<PASSWORD> {
@@ -319,6 +389,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     }
 
     /// Sets both the initial value and the value restored by a form reset.
+    #[must_use]
     pub fn with_default_value(mut self, value: impl AsRef<str>) -> Self {
         self.default_value = single_line(value.as_ref());
         if self.controlled {
@@ -342,6 +413,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     }
 
     /// Whether the native input method is editing marked text.
+    #[must_use]
     pub fn is_composing(&self) -> bool {
         self.composition.is_some()
     }
@@ -355,6 +427,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     }
 
     /// Returns the current value.
+    #[must_use]
     pub fn value(&self) -> &str {
         &self.edit.text
     }
@@ -391,12 +464,14 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     }
 
     /// Enables a clear button while the field holds editable text.
+    #[must_use]
     pub fn with_clear_button(mut self) -> Self {
         self.clear_button = true;
         self
     }
 
     /// Indicates whether the clear button is currently shown.
+    #[must_use]
     pub fn shows_clear_button(&self) -> bool {
         self.clear_button && self.editable() && !self.committed_value().is_empty()
     }
@@ -547,6 +622,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     }
 
     /// Returns the current validation error, if any.
+    #[must_use]
     pub fn validation_message(&self) -> Option<&str> {
         self.validation_message.as_deref()
     }
@@ -970,6 +1046,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
 
 impl PasswordInput {
     /// Reports whether the password is currently visible.
+    #[must_use]
     pub fn is_revealed(&self) -> bool {
         self.revealed
     }
@@ -980,6 +1057,7 @@ impl PasswordInput {
     }
 
     /// Sets the initial visibility.
+    #[must_use]
     pub fn with_default_visible(mut self, visible: bool) -> Self {
         self.revealed = visible;
         self
@@ -1193,6 +1271,7 @@ impl<const PASSWORD: bool> EntityInputHandler for TextField<PASSWORD> {
     }
 }
 
+#[derive(Debug)]
 struct Geometry {
     // The text color, which GPUI no longer has when it paints a deferred element.
     ink: gpui::Hsla,

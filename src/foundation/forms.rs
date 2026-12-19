@@ -15,24 +15,34 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ValidityKey {
     /// A required control has no value.
+    #[doc(alias = "valueMissing")]
     ValueMissing,
     /// The value isn't of the control's type, like an email address.
+    #[doc(alias = "typeMismatch")]
     TypeMismatch,
     /// The value doesn't match the control's pattern.
+    #[doc(alias = "patternMismatch")]
     PatternMismatch,
     /// The value is longer than its maximum length.
+    #[doc(alias = "tooLong")]
     TooLong,
     /// The value is shorter than its minimum length.
+    #[doc(alias = "tooShort")]
     TooShort,
     /// The value is below its minimum.
+    #[doc(alias = "rangeUnderflow")]
     RangeUnderflow,
     /// The value is above its maximum.
+    #[doc(alias = "rangeOverflow")]
     RangeOverflow,
     /// The value isn't a whole number of steps.
+    #[doc(alias = "stepMismatch")]
     StepMismatch,
     /// The control can't read what was entered.
+    #[doc(alias = "badInput")]
     BadInput,
     /// The app or a component said the value is invalid.
+    #[doc(alias = "customError")]
     CustomError,
 }
 
@@ -44,15 +54,15 @@ pub(crate) struct Validity {
 }
 
 impl Validity {
-    pub fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.flags.is_empty()
     }
 
-    pub fn has(&self, key: ValidityKey) -> bool {
+    pub(crate) fn has(&self, key: ValidityKey) -> bool {
         self.flags.contains(&key)
     }
 
-    pub fn missing(kind: Missing) -> Self {
+    pub(crate) fn missing(kind: Missing) -> Self {
         Self {
             flags: vec![ValidityKey::ValueMissing],
             message: kind.message().into(),
@@ -90,6 +100,7 @@ impl FormData {
     }
 
     /// The first value submitted under `name`.
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<&SharedString> {
         self.0
             .iter()
@@ -98,6 +109,7 @@ impl FormData {
     }
 
     /// Every value submitted under `name`.
+    #[must_use]
     pub fn get_all(&self, name: &str) -> Vec<&SharedString> {
         let entries = self.0.iter().filter(|(entry, _)| entry == name);
         entries.map(|(_, value)| value).collect()
@@ -109,6 +121,7 @@ impl FormData {
     }
 
     /// Whether nothing is submitted.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -203,6 +216,7 @@ thread_local! {
 
 /// Members in the order they last rendered, which is the page's order. A
 /// member leaves when GPUI drops it.
+#[derive(Debug)]
 pub(crate) struct Members<T: ?Sized>(RefCell<Vec<(Weak<T>, u64)>>);
 
 impl<T: ?Sized> Default for Members<T> {
@@ -212,7 +226,7 @@ impl<T: ?Sized> Default for Members<T> {
 }
 
 impl<T: ?Sized> Members<T> {
-    pub fn join(&self, member: &Rc<T>) {
+    pub(crate) fn join(&self, member: &Rc<T>) {
         let order = DRAWN.with(|drawn| {
             drawn.set(drawn.get() + 1);
             drawn.get()
@@ -228,7 +242,7 @@ impl<T: ?Sized> Members<T> {
         }
     }
 
-    pub fn live(&self) -> Vec<Rc<T>> {
+    pub(crate) fn live(&self) -> Vec<Rc<T>> {
         let mut members = self.0.borrow().clone();
         members.sort_by_key(|(_, order)| *order);
         members

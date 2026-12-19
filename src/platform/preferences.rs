@@ -17,7 +17,7 @@ struct LocalStores(BTreeMap<PathBuf, WeakEntity<ValueStorage>>);
 impl Global for LocalStores {}
 
 /// An observable set of values shared by preferences in an app.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct ValueStorage {
     path: Option<PathBuf>,
     values: BTreeMap<String, Value>,
@@ -32,6 +32,11 @@ impl ValueStorage {
     /// Opens a JSON preference file, starting empty if it does not exist.
     ///
     /// Opens of the same file in an app share one observable store.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the path can't be resolved, the file can't be
+    /// read, or its contents aren't a JSON object.
     pub fn local(path: impl Into<PathBuf>, cx: &mut App) -> io::Result<Entity<Self>> {
         let path = std::path::absolute(path.into())?;
         let path = match (path.parent(), path.file_name()) {
@@ -76,11 +81,17 @@ impl ValueStorage {
     }
 
     /// Deserializes a stored value, returning none for absent or incompatible data.
+    #[must_use]
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         serde_json::from_value(self.values.get(key)?.clone()).ok()
     }
 
     /// Saves a value and notifies observers after a successful change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the value can't be serialized or a file-backed
+    /// store can't be written. The value isn't changed then.
     pub fn set(
         &mut self,
         key: &str,
@@ -91,11 +102,20 @@ impl ValueStorage {
     }
 
     /// Removes a value and notifies observers after a successful change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when a file-backed store can't be written. The value
+    /// isn't changed then.
     pub fn remove(&mut self, key: &str, cx: &mut Context<Self>) -> io::Result<bool> {
         self.change(key, None, cx)
     }
 
     /// Reloads a persistent store after the platform reports an external file change.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the file can't be read or isn't a JSON object.
     pub fn reload(&mut self, cx: &mut Context<Self>) -> io::Result<bool> {
         let Some(path) = &self.path else {
             return Ok(false);
@@ -187,6 +207,16 @@ pub struct Preference<T> {
     _subscription: Option<Subscription>,
 }
 
+impl<T> std::fmt::Debug for Preference<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Preference")
+            .field("storage", &self.storage)
+            .field("saved", &self.saved)
+            .field("_subscription", &self._subscription)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T> {
     /// Creates a preference and restores its saved value if it is allowed.
     ///
@@ -243,6 +273,10 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
 
     /// Publishes an allowed choice and attempts to persist it.
     /// A persistence error leaves the new choice active in memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the storage can't save the choice.
     pub fn set(&mut self, next: T, cx: &mut Context<Self>) -> io::Result<bool> {
         if !self.accepts(&next, PreferenceChange::Imperative) {
             return Ok(false);
@@ -332,6 +366,7 @@ pub struct ColorSchemeState {
 }
 
 /// A preference followed in one GPUI window.
+#[derive(Debug)]
 pub struct ColorScheme {
     preference: Entity<Preference<ColorSchemeValue>>,
     system: SystemColorScheme,
@@ -341,6 +376,10 @@ pub struct ColorScheme {
 
 impl ColorScheme {
     /// Creates a shareable color scheme preference, possibly backed by storage.
+    ///
+    /// # Panics
+    ///
+    /// Never in practice: every scheme, including `default`, is allowed.
     pub fn preference(
         default: ColorSchemeValue,
         storage: Option<(Entity<ValueStorage>, String)>,
@@ -391,6 +430,11 @@ impl ColorScheme {
     }
 
     /// Changes the color scheme preference shared by bound windows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error when the storage can't save the scheme. The new
+    /// scheme stays active in memory.
     pub fn set(&self, value: ColorSchemeValue, cx: &mut App) -> io::Result<bool> {
         self.preference
             .update(cx, |preference, cx| preference.set(value, cx))

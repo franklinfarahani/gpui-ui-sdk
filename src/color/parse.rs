@@ -254,6 +254,8 @@ fn parse_function(name: &str, body: &str) -> Option<Color> {
 /// `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()` and `color()` in the
 /// `srgb`, `srgb-linear`, `display-p3` and `xyz` spaces. The color keeps the
 /// space it was written in. Returns `None` for anything else.
+#[doc(alias = "parseColor")]
+#[must_use]
 pub fn parse_color(text: &str) -> Option<Color> {
     read_color(&js::trim(text).to_lowercase())
 }

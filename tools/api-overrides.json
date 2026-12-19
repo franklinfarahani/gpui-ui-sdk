@@ -150,6 +150,10 @@
     {
       "path": "image::ImageSource",
       "reason": "design.md forced adaptations: no Blob, URL or canvas, so a source is bytes, a path or a decoded image"
+    },
+    {
+      "path": "forms::FileRejectionReason::Other",
+      "reason": "Upstream reasons are `FileRejectionReason | (string & {})`. A Rust enum can't also be any string, so the open half is a variant"
     }
   ]
 }

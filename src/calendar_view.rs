@@ -79,6 +79,33 @@ pub struct CalendarOptions {
     pub today: Option<Date>,
 }
 
+impl std::fmt::Debug for CalendarOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CalendarOptions")
+            .field("week_start", &self.week_start)
+            .field("fixed_weeks", &self.fixed_weeks)
+            .field("show_outside_days", &self.show_outside_days)
+            .field("months", &self.months)
+            .field("page_by_view", &self.page_by_view)
+            .field("rtl", &self.rtl)
+            .field("disabled", &self.disabled)
+            .field("read_only", &self.read_only)
+            .field("deselectable", &self.deselectable)
+            .field("range_rules", &self.range_rules)
+            .field("weekday_label", &self.weekday_label)
+            .field("month_year_selects", &self.month_year_selects)
+            .field("month_option", &self.month_option)
+            .field("month_label", &self.month_label)
+            .field("date_label", &self.date_label)
+            .field("weekday_name", &self.weekday_name)
+            .field("month_name", &self.month_name)
+            .field("previous_label", &self.previous_label)
+            .field("next_label", &self.next_label)
+            .field("today", &self.today)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for CalendarOptions {
     fn default() -> Self {
         Self {
@@ -109,6 +136,7 @@ impl Default for CalendarOptions {
 
 impl CalendarOptions {
     /// Marks a day unavailable when it matches any of the supplied rules.
+    #[must_use]
     pub fn with_unavailable_dates(mut self, rules: impl IntoIterator<Item = DateMatcher>) -> Self {
         let rules: Vec<_> = rules.into_iter().collect();
         self.unavailable = (!rules.is_empty())
@@ -248,6 +276,7 @@ pub struct CalendarDayState {
     pub text: SharedString,
 }
 
+#[derive(Debug)]
 struct MonthSelectors {
     month: gpui::Entity<Select>,
     year: gpui::Entity<Select>,
@@ -279,6 +308,31 @@ pub struct Calendar {
     on_value_change: Option<CalendarChange<Selection>>,
     on_focused_change: Option<CalendarChange<Date>>,
     on_anchor_change: Option<CalendarChange<Option<Date>>>,
+}
+
+impl std::fmt::Debug for Calendar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Calendar")
+            .field("focused_date", &self.focused_date)
+            .field("first_month", &self.first_month)
+            .field("selectors", &self.selectors)
+            .field("hovered", &self.hovered)
+            .field("options", &self.options)
+            .field("field_disabled", &self.field_disabled)
+            .field("locale", &self.locale)
+            .field("week_start_override", &self.week_start_override)
+            .field("label", &self.label)
+            .field("required", &self.required)
+            .field("initial", &self.initial)
+            .field("selection", &self.selection)
+            .field("bounds", &self.bounds)
+            .field("focus", &self.focus)
+            .field("day_focus", &self.day_focus)
+            .field("controlled_month", &self.controlled_month)
+            .field("controlled_value", &self.controlled_value)
+            .field("pending_focus", &self.pending_focus)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Calendar {
@@ -321,6 +375,7 @@ impl Calendar {
     }
 
     /// Intercepts month proposals. In controlled mode, apply the month with `set_month`.
+    #[must_use]
     pub fn with_month_change_handler(
         mut self,
         controlled: bool,
@@ -332,6 +387,7 @@ impl Calendar {
     }
 
     /// Intercepts selection proposals. In controlled mode, apply the value with `set_selection`.
+    #[must_use]
     pub fn with_value_change_handler(
         mut self,
         controlled: bool,
@@ -343,6 +399,7 @@ impl Calendar {
     }
 
     /// Intercepts changes to the date targeted by keyboard navigation.
+    #[must_use]
     pub fn with_focused_change_handler(
         mut self,
         handler: impl Fn(&Date, &mut ChangeDetails<ChangeReason>, &mut App) + 'static,
@@ -352,6 +409,7 @@ impl Calendar {
     }
 
     /// Intercepts changes to the start of a pending range.
+    #[must_use]
     pub fn with_anchor_change_handler(
         mut self,
         handler: impl Fn(&Option<Date>, &mut ChangeDetails<ChangeReason>, &mut App) + 'static,
@@ -361,6 +419,7 @@ impl Calendar {
     }
 
     /// Returns the current selection, including a pending range anchor.
+    #[must_use]
     pub fn selection(&self) -> Selection {
         self.selection.clone()
     }
@@ -569,11 +628,13 @@ impl Calendar {
     }
 
     /// Returns the date currently targeted by keyboard navigation.
+    #[must_use]
     pub fn focused_date(&self) -> Date {
         self.focused_date
     }
 
     /// Returns the first displayed month as its first day.
+    #[must_use]
     pub fn month(&self) -> Date {
         date_in_month(self.first_month, 1)
     }

@@ -81,6 +81,7 @@ impl Default for StickToBottom {
 
 impl StickToBottom {
     /// Creates a tracker with the initial follow mode and bottom tolerance.
+    #[must_use]
     pub fn new(initial: bool, threshold: f64) -> Self {
         Self {
             state: StickToBottomState {
@@ -98,6 +99,7 @@ impl StickToBottom {
     }
 
     /// Returns the current following, bottom, and unseen flags.
+    #[must_use]
     pub fn state(&self) -> StickToBottomState {
         self.state
     }

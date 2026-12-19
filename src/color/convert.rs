@@ -6,28 +6,40 @@ use super::js;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColorSpace {
     /// `"srgb"`.
+    #[doc(alias = "srgb")]
     Srgb,
     /// `"srgb-linear"`.
+    #[doc(alias = "srgb-linear")]
     SrgbLinear,
     /// `"display-p3"`.
+    #[doc(alias = "display-p3")]
     DisplayP3,
     /// `"hsl"`.
+    #[doc(alias = "hsl")]
     Hsl,
     /// `"hsv"`.
+    #[doc(alias = "hsv")]
     Hsv,
     /// `"hwb"`.
+    #[doc(alias = "hwb")]
     Hwb,
     /// `"lab"`.
+    #[doc(alias = "lab")]
     Lab,
     /// `"lch"`.
+    #[doc(alias = "lch")]
     Lch,
     /// `"oklab"`.
+    #[doc(alias = "oklab")]
     Oklab,
     /// `"oklch"`.
+    #[doc(alias = "oklch")]
     Oklch,
     /// `"xyz-d65"`.
+    #[doc(alias = "xyz-d65")]
     XyzD65,
     /// `"xyz-d50"`.
+    #[doc(alias = "xyz-d50")]
     XyzD50,
 }
 
@@ -388,6 +400,12 @@ fn lineage(space: ColorSpace) -> Vec<ColorSpace> {
 
 /// The same color in another space. A missing channel counts as 0, and a hue
 /// that doesn't show, like a grey's, comes back missing.
+///
+/// # Panics
+///
+/// Only on a broken internal invariant: every space converts through XYZ D65.
+#[doc(alias = "convertColor")]
+#[must_use]
 pub fn convert_color(color: Color, space: ColorSpace) -> Color {
     if color.space == space {
         return color;

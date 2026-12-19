@@ -4,9 +4,10 @@ use std::{any::Any, cell::RefCell, rc::Rc};
 ///
 /// Upstream's renderers have a component context. GPUI has none, so a part's
 /// element makes its scope current while GPUI works on what is inside it.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Scope(Option<Rc<Provided>>);
 
+#[derive(Debug)]
 struct Provided {
     value: Rc<dyn Any>,
     outer: Scope,
@@ -23,11 +24,13 @@ impl Scope {
     }
 
     /// This scope with one more value in it. The nearest value of a type wins.
+    #[must_use]
     pub fn with<T: 'static>(self, value: Rc<T>) -> Self {
         Self(Some(Rc::new(Provided { value, outer: self })))
     }
 
     /// The nearest value of a type.
+    #[must_use]
     pub fn find<T: 'static>(&self) -> Option<Rc<T>> {
         self.find_where(|_: &T| true)
     }

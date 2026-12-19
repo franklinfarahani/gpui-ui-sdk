@@ -82,6 +82,13 @@ pub struct ConnectOptions {
     pub announce: Option<Announce>,
 }
 
+impl std::fmt::Debug for ConnectOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectOptions").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
 struct ConnectGesture {
     input: Gesture,
     targets: Vec<(String, Point)>,
@@ -89,6 +96,7 @@ struct ConnectGesture {
 }
 
 /// Pointer and keyboard connection drawing.
+#[derive(Debug)]
 pub struct Connect {
     draft: Option<ConnectDraft>,
     options: ConnectOptions,
@@ -97,6 +105,7 @@ pub struct Connect {
 }
 
 /// Creates a connection model with no active connection.
+#[must_use]
 pub fn create_connect(options: ConnectOptions) -> Connect {
     Connect {
         draft: None,
@@ -108,6 +117,7 @@ pub fn create_connect(options: ConnectOptions) -> Connect {
 
 impl Connect {
     /// Whether a connection is being drawn.
+    #[must_use]
     pub fn active(&self) -> bool {
         self.draft.is_some()
     }
@@ -121,6 +131,7 @@ impl Connect {
     }
 
     /// The current loose line.
+    #[must_use]
     pub fn draft(&self) -> Option<&ConnectDraft> {
         self.draft.as_ref()
     }
@@ -231,6 +242,7 @@ impl Connect {
     }
 
     /// The role of a port in the active drawing.
+    #[must_use]
     pub fn role(&self, key: &str) -> Option<ConnectRole> {
         let draft = self.draft.as_ref()?;
         if draft.from == key {

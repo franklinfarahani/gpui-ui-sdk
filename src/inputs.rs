@@ -31,6 +31,7 @@ pub enum OtpPattern {
 
 impl OtpPattern {
     /// Tests whether every character is accepted.
+    #[must_use]
     pub fn accepts(self, text: &str) -> bool {
         text.chars().all(|ch| match self {
             Self::Digits => ch.is_ascii_digit(),
@@ -105,6 +106,7 @@ pub struct OtpInput {
 
 impl OtpInput {
     /// Creates an empty, unfocused editor.
+    #[must_use]
     pub fn new(capacity: usize, pattern: OtpPattern) -> Self {
         Self {
             value: Vec::new(),
@@ -116,16 +118,19 @@ impl OtpInput {
     }
 
     /// Returns the current code.
+    #[must_use]
     pub fn value(&self) -> String {
         self.value.iter().collect()
     }
 
     /// Returns whether every slot has a character.
+    #[must_use]
     pub fn is_complete(&self) -> bool {
         self.capacity != 0 && self.value.len() == self.capacity
     }
 
     /// Returns the current selection in slot offsets.
+    #[must_use]
     pub fn selection(&self) -> Range<usize> {
         self.selection.clone()
     }
@@ -344,6 +349,7 @@ pub struct TokenInput {
 
 impl TokenInput {
     /// Constructs an editor with the caret after its initial content.
+    #[must_use]
     pub fn new(segments: Vec<TokenSegment>) -> Self {
         let mut editor = Self::default();
         editor.replace_selection(segments);
@@ -351,6 +357,7 @@ impl TokenInput {
     }
 
     /// Returns the current value, merging adjacent text and omitting empty text.
+    #[must_use]
     pub fn value(&self) -> Vec<TokenSegment> {
         let mut segments = Vec::new();
         for unit in &self.units {
@@ -369,6 +376,7 @@ impl TokenInput {
     }
 
     /// Returns the selection in text and token offsets.
+    #[must_use]
     pub fn selection(&self) -> Range<usize> {
         self.selection.clone()
     }
@@ -384,6 +392,7 @@ impl TokenInput {
     }
 
     /// Returns whether the editor has focus.
+    #[must_use]
     pub fn is_focused(&self) -> bool {
         self.focused
     }

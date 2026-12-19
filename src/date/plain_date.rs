@@ -21,11 +21,13 @@ const FIRST_DAY: i64 = to_days(1, 1, 1);
 const LAST_DAY: i64 = to_days(9999, 12, 31);
 
 /// Whether a value is a real ISO date, like `"2026-10-16"`. `"2026-02-30"` isn't.
+#[doc(alias = "isISODate")]
 pub fn is_iso_date<'a>(value: impl Into<Option<&'a str>>) -> bool {
     date_parts(value).is_some()
 }
 
 /// The year, month and day of an ISO date, or None when it isn't a real date.
+#[doc(alias = "dateParts")]
 pub fn date_parts<'a>(date: impl Into<Option<&'a str>>) -> Option<DateParts> {
     let date = date.into().filter(|date| !date.is_empty())?;
     let bytes = date.as_bytes();
@@ -47,6 +49,8 @@ pub fn date_parts<'a>(date: impl Into<Option<&'a str>>) -> Option<DateParts> {
 }
 
 /// The ISO date of a year, a month from 1 to 12 and a day, or None when there's no such date.
+#[doc(alias = "isoDate")]
+#[must_use]
 pub fn iso_date(year: i32, month: i32, day: i32) -> Option<ISODate> {
     let parts = DateParts { year, month, day };
     is_real_date(parts).then(|| format(parts))
@@ -55,6 +59,12 @@ pub fn iso_date(year: i32, month: i32, day: i32) -> Option<ISODate> {
 /// A value `to_iso_date` converts: an ISO string, a date and time (its own
 /// year, month and day, as its user saw them) or anything with a year, month
 /// and day.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be read as an ISO date",
+    label = "not an ISO string, a date or `DateParts`",
+    note = "upstream `toISODate` takes an `ISODate` string, a `Date` or `{{ year, month, day }}`, or null",
+    note = "pass a `&str` or `String`, `DateParts`, a `time` or `jiff` date, or an `Option` of one"
+)]
 pub trait ToISODate {
     /// The ISO date of the value, or None.
     fn to_iso_date(&self) -> Option<ISODate>;
@@ -127,11 +137,14 @@ impl<T: ToISODate> ToISODate for Option<T> {
 /// The ISO date of an ISO string, a date and time (its own year, month and
 /// day, as the user saw them) or anything with `year`, `month` and `day`.
 /// None for anything else.
+#[doc(alias = "toISODate")]
 pub fn to_iso_date(value: impl ToISODate) -> Option<ISODate> {
     value.to_iso_date()
 }
 
 /// The number of days in a month, from 1 to 12, of a year. 0 for a month that doesn't exist.
+#[doc(alias = "daysInMonth")]
+#[must_use]
 pub fn days_in_month(year: i32, month: i32) -> i32 {
     if month == 2 && is_leap_year(year) {
         29
@@ -147,11 +160,15 @@ pub fn days_in_month(year: i32, month: i32) -> i32 {
 const MONTH_LENGTHS: [i32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 /// The date `days` days later, or earlier when negative, kept between years 1 and 9999.
+#[doc(alias = "addDays")]
+#[must_use]
 pub fn add_days(date: &str, days: i64) -> ISODate {
     from_days(clamp_days(days_of(date).saturating_add(days)))
 }
 
 /// The date `months` months later, or earlier, keeping the day where it can: January 31 plus a month is the last day of February.
+#[doc(alias = "addMonths")]
+#[must_use]
 pub fn add_months(date: &str, months: i64) -> ISODate {
     let DateParts { year, month, day } = parts_of(date);
     let index = (i64::from(year) * 12 + i64::from(month) - 1).saturating_add(months);
@@ -172,22 +189,29 @@ pub fn add_months(date: &str, months: i64) -> ISODate {
 }
 
 /// The date `years` years later, or earlier: February 29 becomes February 28 in a common year.
+#[doc(alias = "addYears")]
+#[must_use]
 pub fn add_years(date: &str, years: i64) -> ISODate {
     add_months(date, years.saturating_mul(12))
 }
 
 /// Days from `from` to `to`: positive when `to` is later.
+#[doc(alias = "daysBetween")]
+#[must_use]
 pub fn days_between(from: &str, to: &str) -> i64 {
     days_of(to) - days_of(from)
 }
 
 /// The day of the week, 0 for Sunday to 6 for Saturday, as `Date#getDay` counts.
+#[must_use]
 pub fn weekday(date: &str) -> u32 {
     // Day 0, January 1 1970, was a Thursday.
     (((days_of(date) + 4) % 7 + 7) % 7) as u32
 }
 
 /// The first day of the week `date` is in, for weeks starting on `week_starts_on` (0 for Sunday).
+#[doc(alias = "startOfWeek")]
+#[must_use]
 pub fn start_of_week(date: &str, week_starts_on: u32) -> ISODate {
     add_days(
         date,
@@ -196,16 +220,22 @@ pub fn start_of_week(date: &str, week_starts_on: u32) -> ISODate {
 }
 
 /// The last day of the week `date` is in, for weeks starting on `week_starts_on` (0 for Sunday).
+#[doc(alias = "endOfWeek")]
+#[must_use]
 pub fn end_of_week(date: &str, week_starts_on: u32) -> ISODate {
     add_days(&start_of_week(date, week_starts_on), 6)
 }
 
 /// The first day of the month `date` is in.
+#[doc(alias = "startOfMonth")]
+#[must_use]
 pub fn start_of_month(date: &str) -> ISODate {
     format!("{}01", date.chars().take(8).collect::<String>())
 }
 
 /// The last day of the month `date` is in.
+#[doc(alias = "endOfMonth")]
+#[must_use]
 pub fn end_of_month(date: &str) -> ISODate {
     let DateParts { year, month, .. } = parts_of(date);
     format(DateParts {
@@ -216,11 +246,15 @@ pub fn end_of_month(date: &str) -> ISODate {
 }
 
 /// Whether two dates are in the same month of the same year.
+#[doc(alias = "isSameMonth")]
+#[must_use]
 pub fn is_same_month(a: &str, b: &str) -> bool {
     a.chars().take(7).eq(b.chars().take(7))
 }
 
 /// `date`, moved onto `min` or `max` when it's outside them. Either bound may be missing.
+#[doc(alias = "clampDate")]
+#[must_use]
 pub fn clamp_date(date: &str, min: Option<&str>, max: Option<&str>) -> ISODate {
     if let Some(min) = min.filter(|min| !min.is_empty() && date < *min) {
         return min.to_owned();
@@ -244,6 +278,8 @@ pub struct MonthGridOptions {
 /// `week_starts_on` (0 for Sunday). Days of the months around it fill the first
 /// and last weeks. With `fixed_weeks`, the default, there are always six, so a
 /// calendar keeps its height from month to month.
+#[doc(alias = "monthGrid")]
+#[must_use]
 pub fn month_grid(month: &str, options: MonthGridOptions) -> Vec<Vec<ISODate>> {
     let first = start_of_month(month);
     let start = days_of(&start_of_week(&first, options.week_starts_on.unwrap_or(0)));

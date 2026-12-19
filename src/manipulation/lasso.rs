@@ -30,6 +30,13 @@ pub struct LassoOptions {
     pub announce: Option<Announce>,
 }
 
+impl std::fmt::Debug for LassoOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LassoOptions").finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
 struct LassoGesture {
     input: Gesture,
     origin: Point,
@@ -38,6 +45,7 @@ struct LassoGesture {
 }
 
 /// Rectangle selection behavior.
+#[derive(Debug)]
 pub struct Lasso {
     options: LassoOptions,
     gesture: Option<LassoGesture>,
@@ -46,6 +54,7 @@ pub struct Lasso {
 }
 
 /// Creates a rectangle selection model with the given current selection.
+#[must_use]
 pub fn create_lasso(selection: Vec<String>, options: LassoOptions) -> Lasso {
     Lasso {
         options,
@@ -61,6 +70,7 @@ impl Lasso {
     }
 
     /// The currently committed selection.
+    #[must_use]
     pub fn selection(&self) -> &[String] {
         &self.selection
     }
@@ -71,11 +81,13 @@ impl Lasso {
     }
 
     /// The rectangle and proposed selection, once the drag passes the threshold.
+    #[must_use]
     pub fn draft(&self) -> Option<&LassoDraft> {
         self.draft.as_ref()
     }
 
     /// Whether a key is included in the proposed selection.
+    #[must_use]
     pub fn touches(&self, key: &str) -> bool {
         self.draft
             .as_ref()
@@ -83,6 +95,7 @@ impl Lasso {
     }
 
     /// Visible rectangle geometry for the lasso part.
+    #[must_use]
     pub fn style(&self) -> Option<Rect> {
         self.draft.as_ref().map(|draft| draft.rect)
     }

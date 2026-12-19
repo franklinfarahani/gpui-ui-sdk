@@ -28,6 +28,16 @@ struct TabPanel {
     render: Box<dyn Fn() -> AnyElement>,
 }
 
+impl std::fmt::Debug for TabPanel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TabPanel")
+            .field("focus", &self.focus)
+            .field("keep_mounted", &self.keep_mounted)
+            .field("kept_by_agent", &self.kept_by_agent)
+            .finish_non_exhaustive()
+    }
+}
+
 type ChangeHandler = dyn Fn(Option<usize>, &mut ChangeDetails<ChangeReason>);
 
 /// A row of tabs or mutually exclusive options with wrapping arrow navigation.
@@ -49,6 +59,29 @@ pub struct ChoiceGroup {
     navigation: RovingFocus,
     manual: bool,
     blur: Option<gpui::Subscription>,
+}
+
+impl std::fmt::Debug for ChoiceGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChoiceGroup")
+            .field("label", &self.label)
+            .field("items", &self.items)
+            .field("item_focus", &self.item_focus)
+            .field("panels", &self.panels)
+            .field("owner_disabled", &self.owner_disabled)
+            .field("field_disabled", &self.field_disabled)
+            .field("controlled", &self.controlled)
+            .field("agent_on", &self.agent_on)
+            .field("selected", &self.selected)
+            .field("initial", &self.initial)
+            .field("style", &self.style)
+            .field("focus", &self.focus)
+            .field("current", &self.current)
+            .field("navigation", &self.navigation)
+            .field("manual", &self.manual)
+            .field("blur", &self.blur)
+            .finish_non_exhaustive()
+    }
 }
 
 impl EventEmitter<ChoiceChanged> for ChoiceGroup {}
@@ -104,12 +137,14 @@ impl ChoiceGroup {
     }
 
     /// Configure wrapping, arrow direction and orientation.
+    #[must_use]
     pub fn navigation(mut self, navigation: RovingFocus) -> Self {
         self.navigation = navigation;
         self
     }
 
     /// Move focus independently of activation until Space or Enter.
+    #[must_use]
     pub fn manual(mut self, manual: bool) -> Self {
         self.manual = manual;
         self
@@ -146,12 +181,14 @@ impl ChoiceGroup {
     }
 
     /// Requests changes without committing them until the owner calls `set_value`.
+    #[must_use]
     pub fn controlled(mut self, controlled: bool) -> Self {
         self.controlled = controlled;
         self
     }
 
     /// Installs a synchronous, cancelable callback for proposed selections.
+    #[must_use]
     pub fn on_value_change(
         mut self,
         callback: impl Fn(Option<usize>, &mut ChangeDetails<ChangeReason>) + 'static,
@@ -298,11 +335,13 @@ impl ChoiceGroup {
     }
 
     /// Index targeted by keyboard navigation, including an uncommitted tab.
+    #[must_use]
     pub fn focused_index(&self) -> Option<usize> {
         self.current
     }
 
     /// The active index, or none if there are no enabled options.
+    #[must_use]
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }

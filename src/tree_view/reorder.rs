@@ -46,6 +46,7 @@ pub struct TreeReordered<K> {
     pub reason: TreeReorderReason,
 }
 
+#[derive(Debug)]
 struct Draft<K> {
     key: K,
     rows: Vec<TreeReorderRow<K>>,
@@ -55,6 +56,7 @@ struct Draft<K> {
 }
 
 /// Reorders whole subtrees with a provisional draft and a validated commit.
+#[derive(Debug)]
 pub struct TreeReorder<K> {
     rows: Vec<TreeReorderRow<K>>,
     draft: Option<Draft<K>>,
@@ -62,6 +64,11 @@ pub struct TreeReorder<K> {
 }
 
 /// Creates a reorder model from a validated depth-first sequence.
+///
+/// # Errors
+///
+/// Returns [`InvalidTreeRows`] when a key repeats or a row is more than one
+/// level deeper than the row before it.
 pub fn create_tree_reorder<K: Clone + Eq + Hash>(
     rows: Vec<TreeReorderRow<K>>,
     max_depth: Option<usize>,
@@ -207,6 +214,15 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
     }
 
     /// Replaces the committed rows and rebases a provisional move by sibling identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidTreeRows`] when `rows` isn't a valid depth-first
+    /// sequence, as [`create_tree_reorder`] checks.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: a draft always contains its grabbed row.
     pub fn set_rows(&mut self, rows: Vec<TreeReorderRow<K>>) -> Result<(), InvalidTreeRows> {
         let next = create_tree_reorder(rows, self.max_depth)?;
         let mut previous = std::mem::replace(self, next);

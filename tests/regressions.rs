@@ -1,3 +1,5 @@
+//! Regression tests for bugs found in mounted components.
+
 use gpui::{
     AppContext, Bounds, Focusable, KeyUpEvent, Keystroke, TestAppContext, VisualContext, point, px,
     size,

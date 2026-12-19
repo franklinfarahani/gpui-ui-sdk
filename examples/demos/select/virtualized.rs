@@ -15,7 +15,7 @@ fn many_items() -> Vec<ListItem> {
         .collect()
 }
 
-pub fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let items = window.use_state(cx, |_, _| Rc::new(many_items()));
     let items = items.read(cx).clone();
     let scroller = window.use_state(cx, |_, _| UniformListScrollHandle::new());

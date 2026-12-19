@@ -1,3 +1,14 @@
+//! Upstream: `listbox` in `@ui-sdk/core`,
+//! `packages/core/src/components/listbox/listbox-root.ts`.
+//!
+//! ```
+//! # use gpui::AppContext as _;
+//! # use gpui_ui_sdk::{ListBox, navigation::{Item, SelectionMode}};
+//! # let mut cx = gpui::TestAppContext::single();
+//! # let items = vec![Item::new("Apple"), Item::new("Pear")];
+//! let fruit = cx.new(|cx| ListBox::new("Fruit", items, SelectionMode::Single, cx));
+//! ```
+//!
 //! Scrollable listbox with roving focus and selection by item index.
 
 use crate::forms::{FormControl, FormValue, Violation};
@@ -52,6 +63,42 @@ pub struct ListBox {
     scroll: ScrollHandle,
 }
 
+impl std::fmt::Debug for ListBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ListBox")
+            .field("label", &self.label)
+            .field("items", &self.items)
+            .field("metadata", &self.metadata)
+            .field("listing", &self.listing)
+            .field("filter", &self.filter)
+            .field("query", &self.query)
+            .field("selection", &self.selection)
+            .field("initial", &self.initial)
+            .field("restored", &self.restored)
+            .field("has_default_value", &self.has_default_value)
+            .field("controlled_value", &self.controlled_value)
+            .field("pending_selection", &self.pending_selection)
+            .field("current", &self.current)
+            .field("automatic", &self.automatic)
+            .field("arrow_wrap", &self.arrow_wrap)
+            .field("deselectable", &self.deselectable)
+            .field("owner_disabled", &self.owner_disabled)
+            .field("field_disabled", &self.field_disabled)
+            .field("read_only", &self.read_only)
+            .field("groups", &self.groups)
+            .field("separators", &self.separators)
+            .field("skip_disabled", &self.skip_disabled)
+            .field("empty", &self.empty)
+            .field("search", &self.search)
+            .field("epoch", &self.epoch)
+            .field("focus", &self.focus)
+            .field("option_focus", &self.option_focus)
+            .field("virtual_focus", &self.virtual_focus)
+            .field("scroll", &self.scroll)
+            .finish_non_exhaustive()
+    }
+}
+
 impl EventEmitter<ListChanged> for ListBox {}
 
 impl Focusable for ListBox {
@@ -104,6 +151,7 @@ impl ListBox {
     }
 
     /// Starts with the supplied enabled choices and restores them on form reset.
+    #[must_use]
     pub fn with_default_selection(mut self, indices: &[usize]) -> Self {
         for &index in indices {
             if !self.selection.is_selected(index) {
@@ -117,6 +165,7 @@ impl ListBox {
     }
 
     /// Intercepts proposed changes. In controlled mode, the owner applies accepted values.
+    #[must_use]
     pub fn with_value_change_handler(
         mut self,
         controlled: bool,
@@ -151,6 +200,7 @@ impl ListBox {
     }
 
     /// Returns selected indices in selection order.
+    #[must_use]
     pub fn selected(&self) -> &[usize] {
         self.selection.selected()
     }
@@ -204,16 +254,19 @@ impl ListBox {
 
     /// Revision of the searchable keys, labels and keywords in display order.
     /// Changing only application values or disabled states leaves it unchanged.
+    #[must_use]
     pub fn labels_version(&self) -> u64 {
         self.metadata.labels_version
     }
 
     /// Returns the application value at an original option index.
+    #[must_use]
     pub fn option_value(&self, index: usize) -> Option<serde_json::Value> {
         self.metadata.value(&self.items, index)
     }
 
     /// Returns the focus handle for a visible, enabled option in real focus mode.
+    #[must_use]
     pub fn option_focus_handle(&self, index: usize) -> Option<&FocusHandle> {
         if self.virtual_focus || self.is_disabled() || !self.listing.contains(&index) {
             return None;
@@ -222,6 +275,7 @@ impl ListBox {
     }
 
     /// Returns the key at an original option index.
+    #[must_use]
     pub fn option_key(&self, index: usize) -> Option<&str> {
         self.items
             .get(index)
@@ -250,6 +304,7 @@ impl ListBox {
     }
 
     /// Original indices of the visible options, in display order.
+    #[must_use]
     pub fn visible_indices(&self) -> &[usize] {
         &self.listing
     }

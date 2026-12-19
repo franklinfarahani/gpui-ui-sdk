@@ -30,7 +30,7 @@ pub type SpanRenderer<T> = Rc<dyn Fn(&Span<T>, &mut Window, &mut App) -> AnyElem
 pub struct SpanAnnounced(pub String);
 
 /// Edge scrolling relative to the bounds of a GPUI scroll container.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct SpanAutoScroll {
     /// Handle of the scroll container that wraps the editor.
     pub handle: ScrollHandle,
@@ -58,6 +58,27 @@ pub struct SpanEditor<T = ()> {
     pointer: Option<Point<Pixels>>,
     touch: bool,
     scroll_scheduled: bool,
+}
+
+impl<T> std::fmt::Debug for SpanEditor<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpanEditor")
+            .field("tracks", &self.tracks)
+            .field("focus", &self.focus)
+            .field("handles", &self.handles)
+            .field("extent", &self.extent)
+            .field("track_size", &self.track_size)
+            .field("announcement", &self.announcement)
+            .field("announcement_version", &self.announcement_version)
+            .field("settle", &self.settle)
+            .field("activation", &self.activation)
+            .field("geometry", &self.geometry)
+            .field("auto_scroll", &self.auto_scroll)
+            .field("pointer", &self.pointer)
+            .field("touch", &self.touch)
+            .field("scroll_scheduled", &self.scroll_scheduled)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +111,7 @@ impl<T: Clone + 'static> SpanEditor<T> {
     }
 
     /// Sets the track length and cross-axis size, in pixels.
+    #[must_use]
     pub fn with_track_size(mut self, length: Pixels, breadth: Pixels) -> Self {
         self.extent = length;
         self.track_size = breadth;
@@ -97,12 +119,14 @@ impl<T: Clone + 'static> SpanEditor<T> {
     }
 
     /// Enables edge scrolling in the caller's scroll container.
+    #[must_use]
     pub fn with_auto_scroll(mut self, options: SpanAutoScroll) -> Self {
         self.auto_scroll = Some(options);
         self
     }
 
     /// Supplies a custom body for each span.
+    #[must_use]
     pub fn with_renderer(mut self, renderer: SpanRenderer<T>) -> Self {
         self.renderer = Some(renderer);
         self

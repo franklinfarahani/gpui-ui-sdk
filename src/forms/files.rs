@@ -66,6 +66,7 @@ pub struct SelectedFile {
 
 impl SelectedFile {
     /// Returns the file name as display text.
+    #[must_use]
     pub fn name(&self) -> &str {
         self.path
             .file_name()
@@ -74,6 +75,7 @@ impl SelectedFile {
     }
 
     /// Returns the path within a picked directory, or the bare file name.
+    #[must_use]
     pub fn relative_path(&self) -> &Path {
         self.relative_path
             .as_deref()
@@ -82,13 +84,37 @@ impl SelectedFile {
     }
 }
 
+/// Why a file was rejected.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum FileRejectionReason {
+    /// `"file-type"`: it matches nothing in `accept`.
+    #[doc(alias = "file-type")]
+    FileType,
+    /// `"file-too-large"`: it's bigger than `max_size`.
+    #[doc(alias = "file-too-large")]
+    FileTooLarge,
+    /// `"file-too-small"`: it's smaller than `min_size`.
+    #[doc(alias = "file-too-small")]
+    FileTooSmall,
+    /// `"too-many-files"`: more files came than `max_files` allows, or more
+    /// than one without `multiple`.
+    #[doc(alias = "too-many-files")]
+    TooManyFiles,
+    /// Any other string, such as one from `validate`, which is its own reason.
+    ///
+    /// Upstream types the reasons as `FileRejectionReason | (string & {})`.
+    /// A Rust enum can't also be any string, so the open half is this variant.
+    Other(SharedString),
+}
+
 /// A file rejected during selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileRejection {
     /// The rejected path.
     pub path: PathBuf,
-    /// All applicable rejection codes, in validation order.
-    pub reasons: Vec<SharedString>,
+    /// Every reason, in the order they're checked: type, size, `validate`,
+    /// then the count.
+    pub reasons: Vec<FileRejectionReason>,
 }
 
 type FileValidator = Box<dyn Fn(&SelectedFile, &[SelectedFile]) -> Option<SharedString>>;
@@ -116,6 +142,22 @@ pub struct FileInputOptions {
     pub required: bool,
     /// Prevents interaction, validation, and submission.
     pub disabled: bool,
+}
+
+impl std::fmt::Debug for FileInputOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileInputOptions")
+            .field("default_value", &self.default_value)
+            .field("accept", &self.accept)
+            .field("multiple", &self.multiple)
+            .field("directory", &self.directory)
+            .field("max_files", &self.max_files)
+            .field("max_size", &self.max_size)
+            .field("min_size", &self.min_size)
+            .field("required", &self.required)
+            .field("disabled", &self.disabled)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The operation producing a file change.
@@ -183,6 +225,29 @@ pub struct FileInput {
     paste_target: Option<gpui::Subscription>,
 }
 
+impl std::fmt::Debug for FileInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileInput")
+            .field("label", &self.label)
+            .field("options", &self.options)
+            .field("focus", &self.focus)
+            .field("value", &self.value)
+            .field("controlled", &self.controlled)
+            .field("has_default", &self.has_default)
+            .field("form_disabled", &self.form_disabled)
+            .field("pending_value", &self.pending_value)
+            .field("remove_focus", &self.remove_focus)
+            .field("active_item", &self.active_item)
+            .field("removed_item", &self.removed_item)
+            .field("picking", &self.picking)
+            .field("pending", &self.pending)
+            .field("announcement", &self.announcement)
+            .field("memory_files", &self.memory_files)
+            .field("paste_target", &self.paste_target)
+            .finish_non_exhaustive()
+    }
+}
+
 impl EventEmitter<FileChanged> for FileInput {}
 impl EventEmitter<FilesRejected> for FileInput {}
 
@@ -221,6 +286,7 @@ impl FileInput {
     }
 
     /// Sets the owner-provided selection. Later actions emit proposals until synced.
+    #[must_use]
     pub fn controlled_value(mut self, value: Vec<SelectedFile>, cx: &mut Context<Self>) -> Self {
         self.sync_value(value, cx);
         self
@@ -262,6 +328,7 @@ impl FileInput {
     }
 
     /// Installs a callback that approves or cancels selection changes.
+    #[must_use]
     pub fn on_before_change(mut self, approve: impl Fn(&FileChanged) -> bool + 'static) -> Self {
         self.before_change = Some(Box::new(approve));
         self
@@ -269,6 +336,7 @@ impl FileInput {
 
     /// Uses a host-provided camera adapter when the picker is opened.
     /// The adapter returns encoded images or `None` when capture is cancelled.
+    #[must_use]
     pub fn with_capture(
         mut self,
         camera: FileCapture,
@@ -308,11 +376,13 @@ impl FileInput {
     }
 
     /// Returns the in-memory contents of a selected file, if it has no local path.
+    #[must_use]
     pub fn in_memory_file(&self, file: &SelectedFile) -> Option<&InMemoryFile> {
         self.memory_files.get(&file.path)
     }
 
     /// Returns the selected file metadata.
+    #[must_use]
     pub fn value(&self) -> &[SelectedFile] {
         &self.value
     }
@@ -609,13 +679,13 @@ impl FileInput {
             }
             let mut reasons = Vec::new();
             if !tokens.is_empty() && !accepts(&file, &tokens) {
-                reasons.push("file-type".into());
+                reasons.push(FileRejectionReason::FileType);
             }
             if self.options.max_size.is_some_and(|max| file.size > max) {
-                reasons.push("file-too-large".into());
+                reasons.push(FileRejectionReason::FileTooLarge);
             }
             if self.options.min_size.is_some_and(|min| file.size < min) {
-                reasons.push("file-too-small".into());
+                reasons.push(FileRejectionReason::FileTooSmall);
             }
             if reasons.is_empty()
                 && let Some(reason) = self
@@ -625,10 +695,10 @@ impl FileInput {
                     .and_then(|validate| validate(&file, &accepted))
                 && !reason.is_empty()
             {
-                reasons.push(reason);
+                reasons.push(FileRejectionReason::Other(reason));
             }
             if reasons.is_empty() && accepted.len() >= limit {
-                reasons.push("too-many-files".into());
+                reasons.push(FileRejectionReason::TooManyFiles);
             }
             if reasons.is_empty() {
                 accepted.push(file);
@@ -849,7 +919,7 @@ fn collect_paths(paths: Vec<PathBuf>, directory: bool) -> Vec<Result<SelectedFil
 fn inaccessible(path: PathBuf) -> FileRejection {
     FileRejection {
         path,
-        reasons: vec!["file-unreadable".into()],
+        reasons: vec![FileRejectionReason::Other("file-unreadable".into())],
     }
 }
 
@@ -1179,7 +1249,7 @@ mod tests {
             changes[0].rejected,
             [FileRejection {
                 path: c.path,
-                reasons: vec!["too-many-files".into()],
+                reasons: vec![FileRejectionReason::TooManyFiles],
             }]
         );
         assert_eq!(changes[2].reason, FileChangeReason::Reset);

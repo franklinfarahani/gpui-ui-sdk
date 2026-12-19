@@ -112,7 +112,7 @@ pub struct TextareaSubmitDetails {
 
 type Submit = Box<dyn Fn(&TextareaSubmitDetails, &mut Window, &mut Context<Textarea>)>;
 
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 struct Document {
     text: String,
     anchor: usize,
@@ -189,6 +189,7 @@ fn utf16_range(text: &str, range: Range<usize>) -> Range<usize> {
     text[..range.start].encode_utf16().count()..text[..range.end].encode_utf16().count()
 }
 
+#[derive(Debug)]
 struct Composition {
     original: Document,
     marked: Range<usize>,
@@ -217,6 +218,32 @@ pub struct Textarea {
     submit: Option<Submit>,
     form: Option<FormSubmission>,
     blur_subscription: Option<gpui::Subscription>,
+}
+
+impl std::fmt::Debug for Textarea {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Textarea")
+            .field("options", &self.options)
+            .field("initial", &self.initial)
+            .field("form_disabled", &self.form_disabled)
+            .field("window", &self.window)
+            .field("focus", &self.focus)
+            .field("document", &self.document)
+            .field("composition", &self.composition)
+            .field("controlled", &self.controlled)
+            .field("undo", &self.undo)
+            .field("redo", &self.redo)
+            .field("recall", &self.recall)
+            .field("layout", &self.layout)
+            .field("scroll", &self.scroll)
+            .field("preferred_x", &self.preferred_x)
+            .field("upstream_caret", &self.upstream_caret)
+            .field("reveal_caret", &self.reveal_caret)
+            .field("dragging", &self.dragging)
+            .field("form", &self.form)
+            .field("blur_subscription", &self.blur_subscription)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Textarea {
@@ -274,11 +301,13 @@ impl Textarea {
     }
 
     /// Returns the current text, including any visible IME preedit.
+    #[must_use]
     pub fn value(&self) -> &str {
         &self.document.text
     }
 
     /// Returns presentation state for the current field.
+    #[must_use]
     pub fn state(&self) -> TextareaState {
         TextareaState {
             filled: !self.value().is_empty(),
@@ -770,6 +799,7 @@ impl Focusable for Textarea {
     }
 }
 
+#[derive(Debug)]
 struct VisualRow {
     line: usize,
     local_row: usize,
@@ -779,6 +809,7 @@ struct VisualRow {
     hard_break: bool,
 }
 
+#[derive(Debug)]
 struct EditorLayout {
     lines: Vec<WrappedLine>,
     rows: Vec<VisualRow>,

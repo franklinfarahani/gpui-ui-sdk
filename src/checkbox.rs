@@ -1,3 +1,13 @@
+//! Upstream: `checkbox` in `@ui-sdk/core`, `packages/core/src/components/checkbox/checkbox.ts`.
+//!
+//! ```
+//! # use gpui::prelude::*;
+//! # use gpui_ui_sdk::checkbox::*;
+//! # fn terms() -> impl IntoElement {
+//! Checkbox::new().name("terms").default_checked(true).child(CheckboxIndicator::new())
+//! # }
+//! ```
+//!
 //! Checkbox: checked, unchecked or indeterminate, and submitted with its form
 //! while checked. A [`CheckboxGroup`] holds the values of the checkboxes in it,
 //! and a parent checkbox checks or unchecks them all.
@@ -80,6 +90,25 @@ pub struct CheckboxOptions {
     group: Option<Rc<Instance<CheckboxGroupApi>>>,
 }
 
+impl std::fmt::Debug for CheckboxOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckboxOptions")
+            .field("checked", &self.checked)
+            .field("default_checked", &self.default_checked)
+            .field("disabled", &self.disabled)
+            .field("read_only", &self.read_only)
+            .field("required", &self.required)
+            .field("name", &self.name)
+            .field("value", &self.value)
+            .field("form", &self.form)
+            .field("parent", &self.parent)
+            .field("controller", &self.controller)
+            .field("field", &self.field)
+            .field("group", &self.group)
+            .finish_non_exhaustive()
+    }
+}
+
 impl CheckboxOptions {
     fn value(&self) -> SharedString {
         self.value.clone().unwrap_or_else(|| "on".into())
@@ -103,12 +132,14 @@ pub struct CheckboxState {
     /// Whether it's disabled, by itself, its group or a field.
     pub disabled: bool,
     /// Whether it stays focusable and submitted, but presses don't change it.
+    #[doc(alias = "readOnly")]
     pub read_only: bool,
     /// Whether a form won't submit until it's checked.
     pub required: bool,
 }
 
 /// The checkbox's API, which its parts and controller call.
+#[derive(Debug)]
 pub struct CheckboxApi {
     context: PrimitiveContext<Self>,
     checked: Change<CheckboxStore, (), CheckedState>,
@@ -201,6 +232,7 @@ impl CheckboxApi {
     }
 
     /// Whether it's checked.
+    #[doc(alias = "getChecked")]
     pub fn get_checked(&self) -> CheckedState {
         self.checked.get()
     }
@@ -403,6 +435,7 @@ fn described(api: &CheckboxApi) -> Option<SharedString> {
 }
 
 /// The part behind [`Checkbox`].
+#[derive(Debug)]
 pub struct CheckboxPart;
 
 impl PartSpec for CheckboxPart {
@@ -503,17 +536,21 @@ impl Checkbox {
     /// Makes a checkbox.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
+    #[must_use]
     pub fn new() -> Self {
         Self::make(CheckboxOptions::default())
     }
 
     /// Whether it's checked. Pass it to control the checkbox.
+    #[must_use]
     pub fn checked(self, checked: impl Into<CheckedState>) -> Self {
         let checked = checked.into();
         self.set(|options| options.checked = Some(checked))
     }
 
     /// Whether it's checked at first, when uncontrolled. A form reset returns to it.
+    #[doc(alias = "defaultChecked")]
+    #[must_use]
     pub fn default_checked(self, checked: impl Into<CheckedState>) -> Self {
         let checked = checked.into();
         self.set(|options| options.default_checked = Some(checked))
@@ -521,6 +558,8 @@ impl Checkbox {
 
     /// Runs when a user or a form reset wants to change it. The details say
     /// why, and `cancel` stops it.
+    #[doc(alias = "onCheckedChange")]
+    #[must_use]
     pub fn on_checked_change(
         self,
         change: impl Fn(&CheckedState, &mut CheckboxDetails, &mut Window, &mut App) + 'static,
@@ -530,21 +569,26 @@ impl Checkbox {
 
     /// Disables it like a native control: it can't be focused or changed, and
     /// isn't submitted.
+    #[must_use]
     pub fn disabled(self, disabled: bool) -> Self {
         self.set(|options| options.disabled = disabled)
     }
 
     /// Keeps it focusable and submitted, but stops changes.
+    #[doc(alias = "readOnly")]
+    #[must_use]
     pub fn read_only(self, read_only: bool) -> Self {
         self.set(|options| options.read_only = read_only)
     }
 
     /// Blocks its form's submission until it's checked.
+    #[must_use]
     pub fn required(self, required: bool) -> Self {
         self.set(|options| options.required = required)
     }
 
     /// The name it submits under. Without one, it submits nothing.
+    #[must_use]
     pub fn name(self, name: impl Into<SharedString>) -> Self {
         let name = name.into();
         self.set(|options| options.name = Some(name))
@@ -552,12 +596,14 @@ impl Checkbox {
 
     /// What it submits while checked, `"on"` by default. In a group, the value
     /// the group holds for it.
+    #[must_use]
     pub fn value(self, value: impl Into<SharedString>) -> Self {
         let value = value.into();
         self.set(|options| options.value = Some(value))
     }
 
     /// The [`Form`](crate::form::Form) it belongs to, by its id, when it is outside it.
+    #[must_use]
     pub fn form(self, form: impl Into<SharedString>) -> Self {
         let form = form.into();
         self.set(|options| options.form = Some(form))
@@ -565,11 +611,13 @@ impl Checkbox {
 
     /// Makes it the parent of its group: it checks or unchecks every checkbox
     /// in the group, and shows checked, unchecked or indeterminate from them.
+    #[must_use]
     pub fn parent(self, parent: bool) -> Self {
         self.set(|options| options.parent = parent)
     }
 
     /// Toggles and reads it from outside.
+    #[must_use]
     pub fn controller(self, controller: &CheckboxController) -> Self {
         let controller = controller.clone();
         self.set(|options| options.controller = Some(controller))
@@ -577,12 +625,13 @@ impl Checkbox {
 }
 
 /// The indicator's props.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CheckboxIndicatorProps {
     keep_mounted: bool,
 }
 
 /// The part behind [`CheckboxIndicator`].
+#[derive(Debug)]
 pub struct IndicatorPart;
 
 impl PartSpec for IndicatorPart {
@@ -604,11 +653,14 @@ pub type CheckboxIndicator = PartElement<IndicatorPart>;
 impl CheckboxIndicator {
     /// Makes an indicator.
     #[expect(clippy::new_without_default, reason = "a part is always a child")]
+    #[must_use]
     pub fn new() -> Self {
         Self::with_props(CheckboxIndicatorProps::default())
     }
 
     /// Keeps it while unchecked too, so it can be styled in both states.
+    #[doc(alias = "keepMounted")]
+    #[must_use]
     pub fn keep_mounted(self, keep_mounted: bool) -> Self {
         self.map_props(|props| props.keep_mounted = keep_mounted)
     }
@@ -616,11 +668,12 @@ impl CheckboxIndicator {
 
 /// Toggles and reads a checkbox from outside it. Its methods do nothing until
 /// the checkbox it is passed to has rendered.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CheckboxController(Controller<CheckboxApi>);
 
 impl CheckboxController {
     /// Makes a controller to pass to [`Checkbox::controller`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
@@ -632,12 +685,14 @@ impl CheckboxController {
     }
 
     /// Whether it's checked.
+    #[doc(alias = "getChecked")]
     pub fn get_checked(&self) -> CheckedState {
         let checkbox = self.0.instance();
         checkbox.map_or_else(CheckedState::default, |checkbox| checkbox.get_checked())
     }
 
     /// Sets whether it's checked, as a user would.
+    #[doc(alias = "setChecked")]
     pub fn set_checked(
         &self,
         checked: impl Into<CheckedState>,
@@ -675,6 +730,23 @@ pub struct CheckboxGroupOptions {
     set_disabled: bool,
 }
 
+impl std::fmt::Debug for CheckboxGroupOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckboxGroupOptions")
+            .field("value", &self.value)
+            .field("default_value", &self.default_value)
+            .field("all_values", &self.all_values)
+            .field("disabled", &self.disabled)
+            .field("read_only", &self.read_only)
+            .field("required", &self.required)
+            .field("name", &self.name)
+            .field("form", &self.form)
+            .field("controller", &self.controller)
+            .field("set_disabled", &self.set_disabled)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a group remembers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckboxGroupStore {
@@ -690,12 +762,14 @@ pub struct CheckboxGroupState {
     /// Whether the group is disabled.
     pub disabled: bool,
     /// Whether the group refuses changes.
+    #[doc(alias = "readOnly")]
     pub read_only: bool,
     /// Whether one must be checked before its form submits.
     pub required: bool,
 }
 
 /// The group's API.
+#[derive(Debug)]
 pub struct CheckboxGroupApi {
     context: PrimitiveContext<Self>,
     value: Change<CheckboxGroupStore, (), Vec<SharedString>>,
@@ -789,6 +863,7 @@ impl CheckboxGroupApi {
     }
 
     /// The values of the checked checkboxes.
+    #[doc(alias = "getValue")]
     pub fn get_value(&self) -> Vec<SharedString> {
         self.value.get()
     }
@@ -948,6 +1023,7 @@ impl Control for Instance<CheckboxGroupApi> {
 }
 
 /// The part behind [`CheckboxGroup`].
+#[derive(Debug)]
 pub struct GroupPart;
 
 impl PartSpec for GroupPart {
@@ -1004,17 +1080,21 @@ impl CheckboxGroup {
     /// Makes a group.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
+    #[must_use]
     pub fn new() -> Self {
         Self::make(CheckboxGroupOptions::default())
     }
 
     /// The values of the checked checkboxes. Pass it to control the group.
+    #[must_use]
     pub fn value<V: Into<SharedString>>(self, value: impl IntoIterator<Item = V>) -> Self {
         let value = value.into_iter().map(Into::into).collect();
         self.set(|options| options.value = Some(value))
     }
 
     /// The values checked at first, when uncontrolled. A form reset returns to them.
+    #[doc(alias = "defaultValue")]
+    #[must_use]
     pub fn default_value<V: Into<SharedString>>(self, value: impl IntoIterator<Item = V>) -> Self {
         let value = value.into_iter().map(Into::into).collect();
         self.set(|options| options.default_value = Some(value))
@@ -1022,6 +1102,8 @@ impl CheckboxGroup {
 
     /// Runs when a user, a parent checkbox or a form reset wants to change the
     /// value. The details say why, and `cancel` stops it.
+    #[doc(alias = "onValueChange")]
+    #[must_use]
     pub fn on_value_change(
         self,
         change: impl Fn(&Vec<SharedString>, &mut CheckboxDetails, &mut Window, &mut App) + 'static,
@@ -1030,39 +1112,48 @@ impl CheckboxGroup {
     }
 
     /// Every value a parent checkbox checks, when not all are rendered.
+    #[doc(alias = "allValues")]
+    #[must_use]
     pub fn all_values<V: Into<SharedString>>(self, values: impl IntoIterator<Item = V>) -> Self {
         let values = values.into_iter().map(Into::into).collect();
         self.set(|options| options.all_values = Some(values))
     }
 
     /// Disables every checkbox in it.
+    #[must_use]
     pub fn disabled(self, disabled: bool) -> Self {
         self.set(|options| options.disabled = disabled)
     }
 
     /// Keeps the checkboxes focusable and submitted, but stops changes.
+    #[doc(alias = "readOnly")]
+    #[must_use]
     pub fn read_only(self, read_only: bool) -> Self {
         self.set(|options| options.read_only = read_only)
     }
 
     /// Blocks its form's submission until one is checked.
+    #[must_use]
     pub fn required(self, required: bool) -> Self {
         self.set(|options| options.required = required)
     }
 
     /// The name its checkboxes submit under, when they have none of their own.
+    #[must_use]
     pub fn name(self, name: impl Into<SharedString>) -> Self {
         let name = name.into();
         self.set(|options| options.name = Some(name))
     }
 
     /// The [`Form`](crate::form::Form) it belongs to, by its id, when it is outside it.
+    #[must_use]
     pub fn form(self, form: impl Into<SharedString>) -> Self {
         let form = form.into();
         self.set(|options| options.form = Some(form))
     }
 
     /// Reads and sets the group from outside.
+    #[must_use]
     pub fn controller(self, controller: &CheckboxGroupController) -> Self {
         let controller = controller.clone();
         self.set(|options| options.controller = Some(controller))
@@ -1070,16 +1161,19 @@ impl CheckboxGroup {
 }
 
 /// Reads and sets a group from outside it.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CheckboxGroupController(Controller<CheckboxGroupApi>);
 
 impl CheckboxGroupController {
     /// Makes a controller to pass to [`CheckboxGroup::controller`].
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// The values of the checked checkboxes.
+    #[doc(alias = "getValue")]
+    #[must_use]
     pub fn get_value(&self) -> Vec<SharedString> {
         self.0
             .instance()
@@ -1088,6 +1182,7 @@ impl CheckboxGroupController {
     }
 
     /// Sets the checked values.
+    #[doc(alias = "setValue")]
     pub fn set_value<V: Into<SharedString>>(
         &self,
         value: impl IntoIterator<Item = V>,

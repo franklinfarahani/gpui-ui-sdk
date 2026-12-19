@@ -22,6 +22,7 @@ pub enum AvatarStatus {
 pub struct AvatarStatusChanged(pub AvatarStatus);
 
 /// An image with delayed fallback content and observable loading status.
+#[derive(Debug)]
 pub struct Avatar {
     label: SharedString,
     fallback: SharedString,
@@ -57,17 +58,20 @@ impl Avatar {
     }
 
     /// Sets the width and height of the avatar.
+    #[must_use]
     pub fn size(mut self, size: gpui::Pixels) -> Self {
         self.size = size;
         self
     }
 
     /// Returns the latest image status.
+    #[must_use]
     pub fn status(&self) -> AvatarStatus {
         self.status
     }
 
     /// Reports whether fallback content is currently shown.
+    #[must_use]
     pub fn shows_fallback(&self) -> bool {
         self.image.is_none() && self.fallback_ready
     }

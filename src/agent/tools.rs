@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 /// JSON schemas for hosts that expose an in-process agent to a tool client.
 /// Labels and values in the results are application data.
+#[must_use]
 pub fn agent_tools() -> Value {
     json!([
         {"name":"act","description":"Run ordered steps on registered controls. Use expect to check a value before changing it. A runtime error stops later steps.",
@@ -126,7 +127,7 @@ fn describe(info: &Component, query: Option<&Query>) -> Option<Value> {
 }
 
 impl Agent {
-    /// Dispatch a local JSON tool request. Confirmed writes require [Self::call_with].
+    /// Dispatch a local JSON tool request. Confirmed writes require [`Self::call_with`].
     pub fn call(&mut self, name: &str, input: &Value, cx: &mut Context<Self>) -> Value {
         self.call_with(name, input, |info, _| info.confirm.is_none(), cx)
     }
@@ -349,7 +350,7 @@ impl Agent {
         self.call_in_with(name, input, |info, _| info.confirm.is_none(), window, cx)
     }
 
-    /// Like [Self::call_in], with a host approval callback for each write.
+    /// Like [`Self::call_in`], with a host approval callback for each write.
     pub fn call_in_with(
         &mut self,
         name: &str,
@@ -579,6 +580,14 @@ type Waiter = std::rc::Rc<std::cell::Cell<Option<std::task::Waker>>>;
 
 #[derive(Clone, Default)]
 pub(super) struct CallQueue(std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<Waiter>>>);
+
+impl std::fmt::Debug for CallQueue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallQueue")
+            .field("waiting", &self.0.borrow().len())
+            .finish_non_exhaustive()
+    }
+}
 
 impl CallQueue {
     pub(super) fn check_idle(&self) -> Result<(), Failure> {

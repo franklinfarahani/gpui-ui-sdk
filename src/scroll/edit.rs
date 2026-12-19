@@ -50,6 +50,7 @@ pub struct InlineDraft {
 
 impl InlineDraft {
     /// Initial byte selection for a bound input. Typed starts use an end caret.
+    #[must_use]
     pub fn initial_selection(&self) -> Range<usize> {
         if self.select_all {
             0..self.text.len()
@@ -63,7 +64,7 @@ impl InlineDraft {
 ///
 /// Bind the draft to the application's text input, and pass its key and
 /// focus-out events to this controller along with its current saved value.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct InlineEdit {
     draft: Option<InlineDraft>,
     origin: Option<FocusHandle>,
@@ -73,6 +74,7 @@ pub struct InlineEdit {
 
 impl InlineEdit {
     /// The active draft, if any.
+    #[must_use]
     pub fn draft(&self) -> Option<&InlineDraft> {
         self.draft.as_ref()
     }

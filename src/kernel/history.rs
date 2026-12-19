@@ -11,6 +11,7 @@ pub enum HistoryDirection {
 }
 
 /// A history cursor that preserves temporary edits and the current typing draft.
+#[derive(Debug)]
 pub struct InputHistory<T> {
     entries: Vec<T>,
     at: usize,
@@ -120,6 +121,7 @@ pub struct UndoStackOptions {
     /// Maximum number of edits that can be undone.
     pub limit: usize,
     /// Maximum pause between edits in a group.
+    #[doc(alias = "groupDelay")]
     pub group_delay: Duration,
 }
 
@@ -133,6 +135,7 @@ impl Default for UndoStackOptions {
 }
 
 /// A grouped undo and redo stack for arbitrary snapshots.
+#[derive(Debug)]
 pub struct UndoStack<S, G = String> {
     entries: Vec<S>,
     index: usize,
@@ -242,10 +245,12 @@ pub const LATE_VALUE_WAIT: Duration = Duration::from_secs(1);
 
 /// A preview kept on screen while a controlled value catches up. The caller drives
 /// observations from store notifications and calls `observe` again at the deadline.
+#[derive(Debug)]
 pub struct DraftSettlement<T> {
     resting: Option<Resting<T>>,
 }
 
+#[derive(Debug)]
 struct Resting<T> {
     shown: T,
     stale: T,

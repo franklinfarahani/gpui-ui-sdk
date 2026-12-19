@@ -125,6 +125,11 @@ impl Element for Scoped {
 }
 
 /// How one slot renders as an element. A component implements it once per part.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` isn't a part",
+    note = "upstream parts are a primitive's slots, which an adapter's `createParts` renders",
+    note = "use a component's part, such as `SelectTrigger`, or implement `PartSpec` for `{Self}` with `slot()` returning its core slot"
+)]
 pub trait PartSpec: Sized + 'static {
     /// The component the part belongs to.
     type Primitive: Primitive;
@@ -137,6 +142,7 @@ pub trait PartSpec: Sized + 'static {
     fn slot() -> Slot<Self::Primitive, Self::Props, Self::State>;
 
     /// Tells parts of the same slot apart, such as an item's value.
+    #[must_use]
     fn key(_: &Self::Props, _around: &Scope) -> SharedString {
         SharedString::default()
     }
@@ -152,6 +158,7 @@ pub trait PartSpec: Sized + 'static {
     }
 
     /// What the part shows when the app gives it no children.
+    #[must_use]
     fn children(
         _: &PartContext<Self::Primitive, Self::Props>,
         _: &Self::State,
@@ -161,11 +168,13 @@ pub trait PartSpec: Sized + 'static {
 
     /// The controller that links a part outside its root to the root, like
     /// upstream's `Connected`.
+    #[must_use]
     fn controller(_: &Self::Props) -> Option<&Controller<Self::Primitive>> {
         None
     }
 
     /// Adds what the parts inside this one need to know, such as their item.
+    #[must_use]
     fn provide(part: &PartContext<Self::Primitive, Self::Props>) -> Scope {
         part.around.clone()
     }
@@ -195,6 +204,16 @@ pub struct PartElement<S: PartSpec> {
     render: Option<RenderPart<S>>,
 }
 
+impl<S: PartSpec> std::fmt::Debug for PartElement<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PartElement")
+            .field("id", &self.id)
+            .field("attrs", &self.attrs)
+            .field("text", &self.text)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<S: PartSpec> PartElement<S> {
     /// Makes the part with its props. Components wrap this in `new` functions.
     pub fn with_props(props: S::Props) -> Self {
@@ -217,30 +236,40 @@ impl<S: PartSpec> PartElement<S> {
     }
 
     /// Changes the part's props.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: props are shared only once the part
+    /// renders, after its builder calls.
+    #[must_use]
     pub fn map_props(mut self, change: impl FnOnce(&mut S::Props)) -> Self {
         change(Rc::get_mut(&mut self.props).expect("props are shared only once rendering"));
         self
     }
 
     /// Replaces the element ID the part makes for itself.
+    #[must_use]
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = Some(id.into());
         self
     }
 
     /// Names the part for assistive technology, instead of the name it finds itself.
+    #[must_use]
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.attrs.label = Some(label.into());
         self
     }
 
     /// Styles the part and adds children by its state.
+    #[must_use]
     pub fn with_state(mut self, restyle: impl FnOnce(Self, &S::State) -> Self + 'static) -> Self {
         self.restyle.push(Box::new(restyle));
         self
     }
 
     /// Explains the part to assistive technology, instead of what it says itself.
+    #[must_use]
     pub fn aria_description(mut self, description: impl Into<SharedString>) -> Self {
         self.attrs.description = Some(description.into());
         self
@@ -249,6 +278,7 @@ impl<S: PartSpec> PartElement<S> {
     /// Renders the part as the app's own element. Call [`PartProps::apply`] on
     /// it, or the part does nothing. Styles and listeners set on the part
     /// itself are unused.
+    #[must_use]
     pub fn render<E: IntoElement>(
         mut self,
         render: impl FnOnce(PartProps, &S::State, &mut Window, &mut App) -> E + 'static,
@@ -341,6 +371,7 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
 }
 
 /// A part that joined the frame and hasn't become an element yet.
+#[derive(Debug)]
 pub struct Mount<S: PartSpec> {
     element: PartElement<S>,
     context: PartContext<S::Primitive, S::Props>,
@@ -348,6 +379,7 @@ pub struct Mount<S: PartSpec> {
 
 impl<S: PartSpec> Mount<S> {
     /// The part's instance, props and handle.
+    #[must_use]
     pub fn context(&self) -> &PartContext<S::Primitive, S::Props> {
         &self.context
     }
@@ -395,6 +427,7 @@ impl<S: PartSpec> Mount<S> {
 
     /// Lays out only the children, without showing them, so that the parts
     /// among them join the frame.
+    #[must_use]
     pub fn hidden(self) -> AnyElement {
         S::provide(&self.context).wrap(div().hidden().absolute().children(self.element.children))
     }
@@ -433,6 +466,11 @@ fn this_draw(cx: &mut App) -> u64 {
 ///
 /// A root whose ID is the place that made it can share that place with others,
 /// as in a loop. Each one after the first in a draw takes a number.
+///
+/// # Panics
+///
+/// Only on a broken internal invariant: a fresh instance ends the search, so
+/// `options` is used at most once.
 pub fn use_instance<P: Primitive>(
     id: ElementId,
     options: P::Options,
@@ -493,6 +531,7 @@ pub trait RootPart: PartSpec<Props = ()> {
     fn rendered(_: &Rc<Instance<Self::Primitive>>, _: &Scope, _: &mut Window, _: &mut App) {}
 
     /// A child the root adds after the app's, such as an announcement.
+    #[must_use]
     fn extra(_: &Rc<Instance<Self::Primitive>>) -> Option<AnyElement> {
         None
     }
@@ -505,6 +544,14 @@ pub struct Root<S: RootPart> {
     id: ElementId,
     pub(crate) options: <S::Primitive as Primitive>::Options,
     part: PartElement<S>,
+}
+
+impl<S: RootPart> std::fmt::Debug for Root<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Root")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<S: RootPart> Root<S> {
@@ -528,18 +575,21 @@ impl<S: RootPart> Root<S> {
     /// Tells it apart from others made in the same place. GPUI tells them apart
     /// by where they are written, and several made in one place by their order.
     /// Give each one an id when that order can change.
+    #[must_use]
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
         self
     }
 
     /// Its accessible name, instead of a label's.
+    #[must_use]
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.part = self.part.aria_label(label);
         self
     }
 
     /// Styles it, or adds children, by its state.
+    #[must_use]
     pub fn with_state(
         mut self,
         restyle: impl FnOnce(PartElement<S>, &S::State) -> PartElement<S> + 'static,
@@ -549,6 +599,7 @@ impl<S: RootPart> Root<S> {
     }
 
     /// Puts it on the app's own element instead of a `div`.
+    #[must_use]
     pub fn render<E: IntoElement>(
         mut self,
         render: impl FnOnce(PartProps, &S::State, &mut Window, &mut App) -> E + 'static,

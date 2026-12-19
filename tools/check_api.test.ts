@@ -10,10 +10,12 @@ import type { Row } from "./api-map/map"
 
 const fixture = resolve(import.meta.dir, "api-map/fixtures/raw-ident/rustdoc.json")
 
-function list(status: "missing" | "misplaced", module: string) {
-  const run = spawnSync("bun", [resolve(import.meta.dir, "check_api.ts"), "--rustdoc", fixture, "--list", status, "--module", module], {
-    encoding: "utf8",
-  })
+function check(...args: string[]) {
+  return spawnSync("bun", [resolve(import.meta.dir, "check_api.ts"), "--rustdoc", fixture, ...args], { encoding: "utf8" })
+}
+
+function list(status: "missing" | "misplaced" | "aliases", module?: string) {
+  const run = check("--list", status, ...(module ? ["--module", module] : []))
   expect(run.status).toBe(0)
   return run.stdout.split("\n")
 }
@@ -32,5 +34,16 @@ for (const [module, id, row] of [
 }
 
 test("the fixture still leaves other rows missing", () => {
-  expect(list("missing", "image").some((line) => line.endsWith("image::crop_image"))).toBe(true)
+  expect(list("missing", "image").some((line) => line.endsWith("image::ImageSource"))).toBe(true)
+})
+
+test("a renamed item without its upstream name as an alias fails the check", () => {
+  const aliases = list("aliases")
+  expect(aliases.some((line) => line.startsWith("image::ImageCrop::flip_x  flipX"))).toBe(true)
+  expect(aliases.some((line) => line.startsWith("image::crop_image"))).toBe(false)
+  // Raw identifiers already have their upstream name.
+  expect(aliases.some((line) => line.includes("r#") || line.includes("loop") || line.includes("type"))).toBe(false)
+  const run = check("--strict")
+  expect(run.status).toBe(1)
+  expect(run.stdout).toContain("FAIL 1 Rust items lack their upstream name as a doc alias")
 })

@@ -9,22 +9,30 @@ pub struct SheetPhysics {
     /// Spring period in seconds.
     pub response: f64,
     /// Damping for moves without release momentum.
+    #[doc(alias = "dampingRatio")]
     pub damping_ratio: f64,
     /// Damping for a fling.
+    #[doc(alias = "momentumDampingRatio")]
     pub momentum_damping_ratio: f64,
     /// Per-millisecond decay of projected velocity.
+    #[doc(alias = "projectionRate")]
     pub projection_rate: f64,
     /// Minimum fling speed in pixels per millisecond.
+    #[doc(alias = "minFlingVelocity")]
     pub min_fling_velocity: f64,
     /// Whether a fling can pass intermediate snap points.
+    #[doc(alias = "skipSnapPoints")]
     pub skip_snap_points: bool,
     /// Strength of the sheet’s elastic overshoot.
     pub rubber_band_coefficient: f64,
     /// Maximum elastic travel, or the container dimension.
+    #[doc(alias = "rubberBandDimension")]
     pub rubber_band_dimension: Option<f64>,
     /// Movement required to start a touch or pen drag.
+    #[doc(alias = "touchSlop")]
     pub touch_slop: f64,
     /// Movement required to start a mouse drag.
+    #[doc(alias = "mouseSlop")]
     pub mouse_slop: f64,
 }
 
@@ -112,7 +120,7 @@ pub enum SheetEffect {
     AttemptDismiss,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Origin {
     x: f64,
     y: f64,
@@ -125,7 +133,7 @@ impl Origin {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Drag {
     anchor_y: f64,
     anchor_extent: f64,
@@ -150,7 +158,7 @@ impl Drag {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Phase {
     Idle,
     Pending(Origin),
@@ -168,6 +176,7 @@ enum Phase {
 
 /// Driver-independent sheet state. The driver supplies input coordinates and
 /// timestamps, and applies movement, scroll, and settlement effects.
+#[derive(Debug)]
 pub struct SheetMachine {
     // Zero is the dismissed extent. Public snap indices exclude it.
     candidates: Vec<f64>,
@@ -183,6 +192,7 @@ pub struct SheetMachine {
 impl SheetMachine {
     /// Creates a sheet with strictly ascending, positive snap extents.
     /// A missing resting index initializes the sheet closed.
+    #[must_use]
     pub fn new(
         snap_extents: &[f64],
         resting: Option<usize>,
@@ -214,11 +224,13 @@ impl SheetMachine {
     }
 
     /// Returns the last snap at which the sheet rested.
+    #[must_use]
     pub fn resting_index(&self) -> Option<usize> {
         self.resting
     }
 
     /// Samples the extent and its velocity, positive toward larger extents.
+    #[must_use]
     pub fn motion(&self, time: f64) -> (f64, f64) {
         match self.phase {
             Phase::Settling {

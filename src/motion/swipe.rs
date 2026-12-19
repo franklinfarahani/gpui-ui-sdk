@@ -64,6 +64,14 @@ pub struct SwipeActionsOptions {
     pub disabled: Option<Disabled>,
 }
 
+impl std::fmt::Debug for SwipeActionsOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SwipeActionsOptions")
+            .field("full_swipe", &self.full_swipe)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for SwipeActionsOptions {
     fn default() -> Self {
         Self {
@@ -75,7 +83,7 @@ impl Default for SwipeActionsOptions {
 }
 
 /// Geometry and keyboard targets of one action strip.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct SwipeStrip {
     /// Width of the strip in pixels.
     pub width: Pixels,
@@ -84,7 +92,7 @@ pub struct SwipeStrip {
 }
 
 /// Stable identity, focus and geometry of one swipeable row.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct SwipeRow {
     /// Stable row key, unique within the group.
     pub key: SharedString,
@@ -127,6 +135,7 @@ impl SwipeRow {
     }
 }
 
+#[derive(Debug)]
 struct Drag {
     row: SwipeRow,
     origin: Point<Pixels>,
@@ -138,6 +147,7 @@ struct Drag {
 }
 
 /// Shared controller for swipeable rows.
+#[derive(Debug)]
 pub struct SwipeActions {
     options: SwipeActionsOptions,
     open: Option<SwipeOpen>,
@@ -176,16 +186,19 @@ pub fn create_swipe_actions(
 
 impl SwipeActions {
     /// Currently open row and side.
+    #[must_use]
     pub fn open(&self) -> Option<&SwipeOpen> {
         self.open.as_ref()
     }
 
     /// Current live swipe, once horizontal movement has passed the slop.
+    #[must_use]
     pub fn draft(&self) -> Option<&SwipeDraft> {
         self.draft.as_ref()
     }
 
     /// Current displacement in pixels for a row.
+    #[must_use]
     pub fn offset(&self, row: &SwipeRow) -> f64 {
         if let Some(draft) = self.draft.as_ref().filter(|draft| draft.key == row.key) {
             return draft.x;
@@ -195,6 +208,7 @@ impl SwipeActions {
     }
 
     /// Whether the strip's controls should participate in focus and accessible input.
+    #[must_use]
     pub fn actions_active(&self, row: &SwipeRow, side: SwipeSide) -> bool {
         self.shown_side(row) == Some(side)
     }

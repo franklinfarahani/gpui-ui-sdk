@@ -114,6 +114,7 @@ pub enum NumberScrubOrientation {
     Vertical,
 }
 
+#[derive(Debug)]
 struct Scrub {
     touch: bool,
     origin: Point<Pixels>,
@@ -150,6 +151,36 @@ pub struct NumberInput {
     stepping_key: Option<String>,
     wheel_commit: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
+}
+
+impl std::fmt::Debug for NumberInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NumberInput")
+            .field("label", &self.label)
+            .field("options", &self.options)
+            .field("field_disabled", &self.field_disabled)
+            .field("format", &self.format)
+            .field("step", &self.step)
+            .field("small_step", &self.small_step)
+            .field("large_step", &self.large_step)
+            .field("editor", &self.editor)
+            .field("focus", &self.focus)
+            .field("value", &self.value)
+            .field("initial", &self.initial)
+            .field("baseline", &self.baseline)
+            .field("pending", &self.pending)
+            .field("controlled", &self.controlled)
+            .field("scrub_area", &self.scrub_area)
+            .field("scrub", &self.scrub)
+            .field("buttons", &self.buttons)
+            .field("pressing", &self.pressing)
+            .field("displayed", &self.displayed)
+            .field("edited", &self.edited)
+            .field("stepping_key", &self.stepping_key)
+            .field("wheel_commit", &self.wheel_commit)
+            .field("_subscriptions", &self._subscriptions)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NumberInput {
@@ -324,6 +355,7 @@ impl NumberInput {
     }
 
     /// Adds a scrub handle. Invalid distances use two pixels per step.
+    #[must_use]
     pub fn with_scrub_area(
         mut self,
         orientation: NumberScrubOrientation,
@@ -339,6 +371,7 @@ impl NumberInput {
     }
 
     /// Consults the callback before emitting a proposed update. Returning false cancels it.
+    #[must_use]
     pub fn with_change_filter(
         mut self,
         accept: impl Fn(&NumberInputUpdate) -> bool + 'static,
@@ -347,7 +380,8 @@ impl NumberInput {
         self
     }
 
-    /// Requires the owner to apply proposals with [Self::set_controlled_value].
+    /// Requires the owner to apply proposals with [`Self::set_controlled_value`].
+    #[must_use]
     pub fn with_controlled_value(mut self) -> Self {
         self.controlled = true;
         self
@@ -373,6 +407,7 @@ impl NumberInput {
     }
 
     /// Returns the current numeric value.
+    #[must_use]
     pub fn value(&self) -> Option<f64> {
         self.value
     }
@@ -659,6 +694,7 @@ impl NumberInput {
     }
 
     /// Reads the increment (true) or decrement (false) button independently of the field.
+    #[must_use]
     pub fn button_state(&self, increment: bool) -> NumberButtonState {
         let at_bound = self.at_bound(increment, self.step);
         let disabled = if increment {

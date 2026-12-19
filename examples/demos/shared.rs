@@ -7,10 +7,10 @@ use gpui::{
 };
 
 #[path = "styles.rs"]
-pub mod styles;
+pub(crate) mod styles;
 
 /// Prints natively. In the browser the page's console panel receives it.
-pub fn log(message: impl AsRef<str>) {
+pub(crate) fn log(message: impl AsRef<str>) {
     #[cfg(test)]
     LOGGED.with(|logged| logged.borrow_mut().push(message.as_ref().to_owned()));
     #[cfg(not(target_family = "wasm"))]
@@ -25,7 +25,7 @@ thread_local!(pub static LOGGED: std::cell::RefCell<Vec<String>> = Default::defa
 type Example = fn(&mut Window, &mut App) -> AnyElement;
 
 /// The page around a demo. It is the window's root view.
-pub struct Stage {
+pub(crate) struct Stage {
     id: String,
     example: Example,
     // Where Tab starts from, like a page's body.
@@ -109,12 +109,12 @@ const FONT: &str = if cfg!(target_family = "wasm") {
 
 macro_rules! demos {
     ($($module:ident),* $(,)?) => {
-        $(pub mod $module;)*
+        $(pub(crate) mod $module;)*
         /// Demo names as upstream spells them.
-        pub fn names() -> Vec<String> {
+        pub(crate) fn names() -> Vec<String> {
             [$(stringify!($module)),*].map(|name| name.trim_start_matches("r#").replace('_', "-")).into()
         }
-        pub fn example(name: &str) -> Option<crate::shared::Example> {
+        pub(crate) fn example(name: &str) -> Option<crate::shared::Example> {
             match name {
                 $(n if n == stringify!($module).trim_start_matches("r#").replace('_', "-") => {
                     Some(|window, cx| $module::example(window, cx).into_any_element())
@@ -126,10 +126,10 @@ macro_rules! demos {
 }
 
 #[path = "select/mod.rs"]
-pub mod select;
+pub(crate) mod select;
 
 /// Every demo id, such as `select/search-groups`.
-pub fn ids() -> Vec<String> {
+pub(crate) fn ids() -> Vec<String> {
     select::names()
         .iter()
         .map(|name| format!("select/{name}"))
@@ -137,7 +137,7 @@ pub fn ids() -> Vec<String> {
 }
 
 /// Builds the demo for an id. An unknown id is `None`.
-pub fn open(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity<Stage>> {
+pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity<Stage>> {
     let (component, name) = id.split_once('/')?;
     let example = match component {
         "select" => select::example(name)?,

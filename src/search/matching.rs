@@ -29,6 +29,7 @@ pub struct MatchSegment<'a> {
 }
 
 /// Finds matches on grapheme boundaries in the original label.
+#[must_use]
 pub fn match_ranges(text: &str, query: &str, mode: MatchMode) -> Vec<MatchRange> {
     let query = crate::fold(query.trim());
     if query.is_empty() || mode == MatchMode::Unfiltered {
@@ -95,6 +96,7 @@ pub fn match_ranges(text: &str, query: &str, mode: MatchMode) -> Vec<MatchRange>
 }
 
 /// Splits a label into matched and unmatched slices. Invalid ranges are ignored.
+#[must_use]
 pub fn match_segments<'a>(text: &'a str, ranges: &[MatchRange]) -> Vec<MatchSegment<'a>> {
     let mut segments = Vec::new();
     let mut position = 0;

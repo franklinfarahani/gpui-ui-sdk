@@ -1,3 +1,5 @@
+//! The agent API driving mounted components.
+
 use gpui::{AppContext, TestAppContext};
 use gpui_ui_sdk::{
     Select, Slider,

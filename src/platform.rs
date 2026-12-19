@@ -1,3 +1,12 @@
+//! Upstream: `platform` in `@ui-sdk/core`, `packages/core/src/foundation/platform/index.ts`.
+//!
+//! Upstream `formatShortcut("mod+k", true)` is:
+//!
+//! ```
+//! # use gpui_ui_sdk::platform::*;
+//! let label = format_shortcut("mod+k", ShortcutPlatform::Apple);
+//! ```
+//!
 //! Native keyboard, locale, input and appearance services.
 
 mod preferences;
@@ -66,6 +75,7 @@ pub struct InputHints {
 }
 
 /// Provides the keyboard and text service hints for a field's purpose.
+#[must_use]
 pub fn input_hints(kind: InputHintKind, options: InputHintOptions) -> InputHints {
     use InputHintKind::*;
     let (mode, enter, complete, caps, correct, spell) = match kind {
@@ -220,6 +230,7 @@ impl PointerKind {
 }
 
 /// Canonicalizes casing and separators in a language tag or POSIX locale.
+#[must_use]
 pub fn to_locale(tag: &str) -> Option<String> {
     let tag = tag.split(['.', '@']).next()?.replace('_', "-");
     let mut parts = tag.split('-');
@@ -285,6 +296,7 @@ pub fn to_locale(tag: &str) -> Option<String> {
 }
 
 /// Reads locale environment variables in native precedence order.
+#[must_use]
 pub fn user_locale() -> Option<String> {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
@@ -306,6 +318,7 @@ fn resolve_page_locale(
 }
 
 /// Resolves a component's locale, falling back to US English.
+#[must_use]
 pub fn locale_of<'a>(locale: Option<&'a str>, page_locale: Option<&'a str>) -> &'a str {
     locale.or(page_locale).unwrap_or("en-US")
 }
@@ -316,16 +329,19 @@ pub struct ViewportState {
     /// Usable bounds in window coordinates.
     pub visible: Bounds<Pixels>,
     /// Portion of the window covered at its bottom edge.
+    #[doc(alias = "keyboardInset")]
     pub keyboard_inset: Pixels,
 }
 
 impl ViewportState {
     /// Measures the GPUI viewport with a platform-provided keyboard inset in window pixels.
+    #[must_use]
     pub fn for_window(window: &Window, keyboard_inset: Pixels) -> Self {
         Self::new(window.viewport_size(), keyboard_inset)
     }
 
     /// Clamps a bottom keyboard inset to the window dimensions.
+    #[must_use]
     pub fn new(viewport: Size<Pixels>, keyboard_inset: Pixels) -> Self {
         let keyboard_inset = keyboard_inset.max(px(0.)).min(viewport.height);
         Self {
@@ -338,6 +354,7 @@ impl ViewportState {
     }
 
     /// Gives the translation necessary to keep a focused rectangle above the keyboard.
+    #[must_use]
     pub fn avoid_keyboard(self, focused: Bounds<Pixels>) -> Point<Pixels> {
         let bottom = self.visible.bottom();
         let window_bottom = bottom + self.keyboard_inset;
@@ -350,6 +367,7 @@ impl ViewportState {
 }
 
 /// Observable viewport geometry for a native window.
+#[derive(Debug)]
 pub struct KeyboardViewport {
     state: ViewportState,
     keyboard_inset: Pixels,
@@ -369,6 +387,7 @@ impl KeyboardViewport {
     }
 
     /// Returns the current usable viewport.
+    #[must_use]
     pub fn get(&self) -> ViewportState {
         self.state
     }

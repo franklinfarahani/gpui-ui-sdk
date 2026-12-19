@@ -20,9 +20,11 @@ mod parity_tests;
 type ElementFactory = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// The text overlay shown by a tooltip trigger.
+#[derive(Debug)]
 pub struct TooltipKind;
 
 /// An interactive overlay shown by a hover-card trigger.
+#[derive(Debug)]
 pub struct HoverCardKind;
 
 /// A short description shown on pointer hover or keyboard focus.
@@ -44,6 +46,15 @@ struct HoverEntry {
     suppress_hover: Box<dyn Fn(&mut App)>,
 }
 
+impl std::fmt::Debug for HoverEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HoverEntry")
+            .field("id", &self.id)
+            .field("bounds", &self.bounds)
+            .finish_non_exhaustive()
+    }
+}
+
 impl HoverEntry {
     fn surrounds(&self, inner: &Self) -> bool {
         self.bounds
@@ -60,19 +71,20 @@ fn strictly_encloses(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> bool {
         && outer.bottom() >= inner.bottom()
 }
 
+#[derive(Debug)]
 struct HoverStack {
     current: HoverEntry,
     covered: Vec<HoverEntry>,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct TooltipWarmth {
     stacks: Vec<HoverStack>,
     closed_at: Option<Instant>,
 }
 
 /// Shared warm-up state for tooltips in the same window.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TooltipGroup(Rc<RefCell<TooltipWarmth>>);
 
 #[derive(Default)]
@@ -113,6 +125,7 @@ impl TooltipGroup {
 }
 
 /// The last payload supplied when an overlay opened or its anchor changed.
+#[derive(Debug)]
 pub struct HoverPayloadChanged<P> {
     /// The payload the content renderer now receives.
     pub payload: Option<P>,
@@ -121,6 +134,7 @@ pub struct HoverPayloadChanged<P> {
 }
 
 /// A weak handle for opening, inspecting and focusing a hover overlay.
+#[derive(Debug)]
 pub struct HoverController<K: 'static, P: Clone + 'static = ()>(
     gpui::WeakEntity<HoverOverlay<K, P>>,
 );
@@ -227,7 +241,7 @@ impl<K: 'static, P: Clone + 'static> HoverController<K, P> {
 }
 
 /// Timing and press behavior shared by hover overlays.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct HoverOptions {
     /// Time before pointer hover opens the overlay.
     pub delay: Duration,
@@ -255,6 +269,7 @@ impl Default for HoverOptions {
 
 impl HoverOptions {
     /// Returns the upstream defaults for a hover card.
+    #[must_use]
     pub fn hover_card() -> Self {
         Self {
             close_delay: Duration::from_millis(300),
@@ -327,6 +342,33 @@ pub struct HoverOverlay<K: 'static, P: Clone + 'static = ()> {
     _subscriptions: Vec<Subscription>,
 }
 
+impl<K: 'static, P: Clone + 'static> std::fmt::Debug for HoverOverlay<K, P> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HoverOverlay")
+            .field("options", &self.options)
+            .field("description", &self.description)
+            .field("is_tooltip", &self.is_tooltip)
+            .field("group", &self.group)
+            .field("group_id", &self.group_id)
+            .field("anchor", &self.anchor)
+            .field("last_trigger", &self.last_trigger)
+            .field("external_trigger", &self.external_trigger)
+            .field("focus", &self.focus)
+            .field("panel_focus", &self.panel_focus)
+            .field("bounds", &self.bounds)
+            .field("trigger_hovered", &self.trigger_hovered)
+            .field("suppress_hover", &self.suppress_hover)
+            .field("panel_hovered", &self.panel_hovered)
+            .field("focused", &self.focused)
+            .field("restoring_focus", &self.restoring_focus)
+            .field("opened_by_hover", &self.opened_by_hover)
+            .field("open", &self.open)
+            .field("timer", &self.timer)
+            .field("_subscriptions", &self._subscriptions)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<K: 'static, P: Clone + 'static> EventEmitter<HoverChanged> for HoverOverlay<K, P> {}
 impl<K: 'static, P: Clone + 'static> EventEmitter<HoverPayloadChanged<P>> for HoverOverlay<K, P> {}
 
@@ -378,6 +420,7 @@ impl<P: Clone + 'static> Tooltip<P> {
     }
 
     /// Groups this tooltip with others so only one shows and subsequent opens skip warm-up.
+    #[must_use]
     pub fn in_group(mut self, group: &TooltipGroup) -> Self {
         self.group = Some(group.clone());
         self
@@ -514,12 +557,14 @@ impl<K: 'static, P: Clone + 'static> HoverOverlay<K, P> {
     }
 
     /// Supplies the payload used when the built-in trigger opens the overlay.
+    #[must_use]
     pub fn with_trigger_payload(mut self, payload: P) -> Self {
         self.trigger_payload = Some(payload);
         self
     }
 
     /// Uses value equality to suppress repeated payload events.
+    #[must_use]
     pub fn deduplicate_payloads(mut self) -> Self
     where
         P: PartialEq,
@@ -529,6 +574,7 @@ impl<K: 'static, P: Clone + 'static> HoverOverlay<K, P> {
     }
 
     /// Returning false rejects the new payload while allowing the trigger to take over.
+    #[must_use]
     pub fn with_payload_guard(
         mut self,
         guard: impl Fn(Option<&P>, HoverReason) -> bool + 'static,
@@ -538,12 +584,14 @@ impl<K: 'static, P: Clone + 'static> HoverOverlay<K, P> {
     }
 
     /// Returning false vetoes an open or close request.
+    #[must_use]
     pub fn with_open_guard(mut self, guard: impl Fn(bool, HoverReason) -> bool + 'static) -> Self {
         self.open_guard = Some(Box::new(guard));
         self
     }
 
     /// Returns a controller for this overlay entity.
+    #[must_use]
     pub fn controller(entity: &gpui::Entity<Self>) -> HoverController<K, P> {
         HoverController(entity.downgrade())
     }
@@ -1123,6 +1171,17 @@ pub struct Progress {
     started: Instant,
 }
 
+impl std::fmt::Debug for Progress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Progress")
+            .field("label", &self.label)
+            .field("range", &self.range)
+            .field("value", &self.value)
+            .field("started", &self.started)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Progress {
     /// Creates an indeterminate progress bar with a 0 to 100 range.
     pub fn new(label: impl Into<SharedString>, cx: &App) -> Self {
@@ -1141,6 +1200,7 @@ impl Progress {
     }
 
     /// Formats the displayed and accessible text for determinate readings.
+    #[must_use]
     pub fn with_value_label(
         mut self,
         format: impl Fn(ProgressState) -> SharedString + 'static,
@@ -1169,6 +1229,7 @@ impl Progress {
     }
 
     /// Gets the current reading, percentage and status.
+    #[must_use]
     pub fn state(&self) -> ProgressState {
         let (min, max) = self.range;
         let percent = self.value.map(|value| {
@@ -1271,7 +1332,7 @@ pub enum ToastSwipeDirection {
     Right,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum SwipeAxis {
     Horizontal,
     Vertical,
@@ -1302,12 +1363,13 @@ impl ToastSwipeDirection {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum ToastSwipeInput {
     Mouse,
     Touch(Option<(ToastButton, Bounds<Pixels>)>),
 }
 
+#[derive(Debug)]
 struct ToastSwipe {
     id: SharedString,
     input: ToastSwipeInput,
@@ -1447,6 +1509,15 @@ pub struct ToastAction {
     run: ToastCallback,
 }
 
+impl std::fmt::Debug for ToastAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToastAction")
+            .field("label", &self.label)
+            .field("dismiss", &self.dismiss)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ToastAction {
     /// Creates an action that dismisses on success. An error is displayed in the toast.
     pub fn new(
@@ -1469,7 +1540,7 @@ impl ToastAction {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 enum ToastButton {
     Action,
     Close,
@@ -1502,6 +1573,23 @@ pub struct Toast {
     pub on_dismiss: Option<Box<dyn Fn(ToastDismissReason) -> bool>>,
 }
 
+impl std::fmt::Debug for Toast {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Toast")
+            .field("id", &self.id)
+            .field("title", &self.title)
+            .field("description", &self.description)
+            .field("kind", &self.kind)
+            .field("priority", &self.priority)
+            .field("duration", &self.duration)
+            .field("action", &self.action)
+            .field("close_label", &self.close_label)
+            .field("show_progress", &self.show_progress)
+            .field("prevent_user_dismiss", &self.prevent_user_dismiss)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Toast {
     /// Creates a timed notification with a title and a dismiss button.
     pub fn new(title: impl Into<SharedString>) -> Self {
@@ -1523,6 +1611,7 @@ impl Toast {
 
 const TOAST_EXIT_DURATION: Duration = Duration::from_millis(160);
 
+#[derive(Debug)]
 struct ToastExit {
     start: Instant,
     under_pointer: bool,
@@ -1531,6 +1620,7 @@ struct ToastExit {
     _task: Task<()>,
 }
 
+#[derive(Debug)]
 struct ToastItem {
     id: SharedString,
     toast: Toast,
@@ -1560,6 +1650,7 @@ impl ToastItem {
 }
 
 /// An independent GPUI notification region and queue.
+#[derive(Debug)]
 pub struct Toaster {
     items: Vec<ToastItem>,
     serial: u64,
@@ -1763,6 +1854,7 @@ impl Toaster {
     }
 
     /// Reports whether a notification is still in the region, including queued items.
+    #[must_use]
     pub fn contains(&self, id: &str) -> bool {
         self.items
             .iter()

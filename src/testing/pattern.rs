@@ -6,34 +6,48 @@ use std::collections::HashSet;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pattern {
     /// A list of selectable options.
+    #[doc(alias = "listbox")]
     Listbox,
     /// An open command menu.
+    #[doc(alias = "menu")]
     Menu,
     /// A menu bar.
+    #[doc(alias = "menubar")]
     Menubar,
     /// A tab list and its panels.
+    #[doc(alias = "tabs")]
     Tabs,
     /// A group of mutually exclusive radio buttons.
+    #[doc(alias = "radio-group")]
     RadioGroup,
     /// A toolbar with roving focus.
+    #[doc(alias = "toolbar")]
     Toolbar,
     /// A tree of expandable and selectable items.
+    #[doc(alias = "tree")]
     Tree,
     /// An open dialog.
+    #[doc(alias = "dialog")]
     Dialog,
     /// An open alert dialog.
     AlertDialog,
     /// A button that reveals or hides content.
+    #[doc(alias = "disclosure")]
     Disclosure,
     /// A group of disclosure buttons and sections.
+    #[doc(alias = "accordion")]
     Accordion,
     /// A combobox and its popup.
+    #[doc(alias = "combobox")]
     Combobox,
     /// A range input.
+    #[doc(alias = "slider")]
     Slider,
     /// A binary switch.
+    #[doc(alias = "switch")]
     Switch,
     /// A checkbox, optionally with a mixed state.
+    #[doc(alias = "checkbox")]
     Checkbox,
 }
 
@@ -380,6 +394,13 @@ fn validate_node(snapshot: &PatternSnapshot, node: &PatternNode, problems: &mut 
 /// The snapshot should describe the widget under test and include any controlled
 /// popups or panels. Menu and dialog checks expect the popup to be open. Checking
 /// a menu can invoke an item's action. Original focus is restored when possible.
+///
+/// # Errors
+///
+/// Returns a [`CheckError`] listing every problem found: broken or cyclic
+/// references, wrong tab stops or semantic state, or keys that don't move
+/// focus, select, open or close as the pattern requires.
+#[doc(alias = "checkPattern")]
 pub fn check_pattern<V: Render>(
     view: &mut Mounted<V>,
     pattern: Pattern,

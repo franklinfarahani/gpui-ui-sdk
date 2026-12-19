@@ -23,10 +23,13 @@ use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DateField {
     /// `"year"`.
+    #[doc(alias = "year")]
     Year,
     /// `"month"`.
+    #[doc(alias = "month")]
     Month,
     /// `"day"`.
+    #[doc(alias = "day")]
     Day,
 }
 
@@ -117,6 +120,8 @@ fn cached<T: Clone + Send + 'static>(
 }
 
 /// How a locale writes a date in numbers: its field order, separator, a placeholder and an example.
+#[doc(alias = "datePattern")]
+#[must_use]
 pub fn date_pattern(locale: Option<&str>) -> DatePattern {
     static PATTERNS: Cache<DatePattern> = OnceLock::new();
     cached(&PATTERNS, locale, || read_pattern(locale))
@@ -187,6 +192,8 @@ fn is_letter_or_mark(c: char) -> bool {
 /// month the short date writes in letters, like Hawaiian "5/i/26", reads too.
 /// A two-digit year lands in the hundred years that end 20 years after the
 /// reference year: "26" is 2026 and "70" is 1970 in 2026.
+#[doc(alias = "parseDate")]
+#[must_use]
 pub fn parse_date(text: &str, locale: Option<&str>, options: ParseDateOptions) -> Option<ISODate> {
     let normalized = to_latin_digits(strip_direction_marks(text).trim(), locale);
     if normalized.is_empty() {

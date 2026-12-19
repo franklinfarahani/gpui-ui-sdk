@@ -23,7 +23,7 @@ fn button(label: &'static str) -> Button {
         .child(label)
 }
 
-pub fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let status = window
         .use_state(cx, |_, _| SelectController::<SharedString>::new())
         .read(cx)

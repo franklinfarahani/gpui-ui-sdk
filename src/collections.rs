@@ -82,6 +82,10 @@ pub enum CheckStrategy {
 impl<K: Clone + Eq + Hash, T> Tree<K, T> {
     /// Builds a collapsed forest. The first node with each key wins and
     /// missing parents are treated as roots. Cycles are rejected.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TreeCycle`] when a node is its own ancestor.
     pub fn new(nodes: impl IntoIterator<Item = TreeNode<K, T>>) -> Result<Self, TreeCycle> {
         let mut indices = HashMap::new();
         let mut unique = Vec::new();
@@ -194,6 +198,7 @@ impl<K: Clone + Eq + Hash, T> Tree<K, T> {
     }
 
     /// Returns only visible nodes, in depth-first display order.
+    #[must_use]
     pub fn visible(&self) -> Vec<&TreeNode<K, T>> {
         self.walk(&self.roots, |index| self.expanded.contains(&index))
             .into_iter()
@@ -404,6 +409,7 @@ pub struct CommandMatch<'a, K> {
 /// Scores exact, prefix, word-start, substring, and subsequence matches in
 /// that order. Empty queries score 1. Matching uses Unicode lowercase and
 /// common Latin accent folding. Locale-specific collation is outside this scorer.
+#[must_use]
 pub fn fuzzy_score(text: &str, query: &str) -> f64 {
     score_folded(&fold(text), &fold(query))
 }
@@ -499,6 +505,7 @@ impl<T> UndoHistory<T> {
     }
 
     /// Returns the snapshot at the history cursor.
+    #[must_use]
     pub fn current(&self) -> &T {
         &self.entries[self.index]
     }
@@ -539,11 +546,13 @@ impl<T> UndoHistory<T> {
     }
 
     /// Reports whether undo can move the cursor.
+    #[must_use]
     pub fn can_undo(&self) -> bool {
         self.index > 0
     }
 
     /// Reports whether redo can move the cursor.
+    #[must_use]
     pub fn can_redo(&self) -> bool {
         self.index + 1 < self.entries.len()
     }

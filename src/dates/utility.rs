@@ -40,6 +40,7 @@ pub enum DateFormat {
 
 impl DateFormat {
     /// Selects a numeric date pattern for common BCP 47 language tags.
+    #[must_use]
     pub fn for_locale(locale: &str) -> Self {
         let locale = locale.to_ascii_lowercase();
         if locale.contains("-ca-roc") {
@@ -81,6 +82,7 @@ impl DateFormat {
     }
 
     /// Returns the separator between the three fields.
+    #[must_use]
     pub fn separator(self) -> char {
         match self {
             Self::DayMonthYearDot | Self::German | Self::Russian | Self::Korean => '.',
@@ -123,6 +125,7 @@ impl DateFormat {
     }
 
     /// Returns the localized numeric entry hint.
+    #[must_use]
     pub fn placeholder(self) -> String {
         self.join_fields(self.date_field_hints())
     }
@@ -140,7 +143,7 @@ impl DateFormat {
 }
 
 /// Creates a `time::Date` in the ISO year range of 1 through 9999.
-pub fn civil_date(year: i32, month: u8, day: u8) -> Option<Date> {
+pub(crate) fn civil_date(year: i32, month: u8, day: u8) -> Option<Date> {
     if !(1..=9999).contains(&year) {
         return None;
     }
@@ -148,13 +151,13 @@ pub fn civil_date(year: i32, month: u8, day: u8) -> Option<Date> {
 }
 
 /// Parses a canonical ISO date into a `time::Date`.
-pub fn parse_iso_date(text: &str) -> Option<Date> {
+pub(crate) fn parse_iso_date(text: &str) -> Option<Date> {
     let parts = crate::date::date_parts(text)?;
     civil_date(parts.year, parts.month as u8, parts.day as u8)
 }
 
 /// Today's civil date in the runtime's time zone.
-pub fn today() -> Date {
+pub(crate) fn today() -> Date {
     parse_iso_date(&crate::date::today_date(None)).expect("today is an ISO date")
 }
 
@@ -174,7 +177,7 @@ pub(super) fn digit_character(character: char) -> Option<char> {
 }
 
 /// Parses numeric dates, using the reference year for omitted or short years.
-pub fn parse_date_with_reference(
+pub(crate) fn parse_date_with_reference(
     text: &str,
     format: DateFormat,
     reference_year: Option<i32>,
@@ -531,7 +534,7 @@ fn japanese_era_prefix(text: &str) -> Option<(&'static JapaneseEra, &str)> {
 }
 
 /// Formats a Gregorian date in numbers, in the format's field order.
-pub fn format_numeric_date(date: Date, format: DateFormat) -> String {
+pub(crate) fn format_numeric_date(date: Date, format: DateFormat) -> String {
     let fields = [
         if format == DateFormat::RepublicOfChina {
             (date.year() + format.year_offset()).to_string()

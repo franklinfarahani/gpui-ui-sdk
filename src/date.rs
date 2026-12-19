@@ -1,3 +1,29 @@
+//! Upstream: `date` in `@ui-sdk/core`, `packages/core/src/foundation/date/date.ts`.
+//!
+//! Upstream `formatDate(addDays("2024-05-01", 7), "de")` is:
+//!
+//! ```
+//! # use gpui_ui_sdk::date::*;
+//! let label = format_date(&add_days("2024-05-01", 7), Some("de"), None);
+//! ```
+//!
+//! Forced adaptations:
+//!
+//! - `Intl.DateTimeFormat` and locale data → [`DateTimeFormat`] and its option
+//!   types, on per-locale ICU patterns and names captured from Bun's `Intl`:
+//!   Rust has no `Intl`. No `era`, `timeZone` or time fields, and non-gregory
+//!   calendars stay proleptic Gregorian before 1582.
+//! - Intl's option unions → [`NameWidth`], [`WeekdayWidth`], [`NumericFormat`],
+//!   [`MonthFormat`], [`DateStyle`], [`DateTimeFormatPartTypes`].
+//! - Inline parameter types of `monthGrid` and `parseDate` → [`MonthGridOptions`],
+//!   [`ParseDateOptions`]: a Rust parameter type needs a name.
+//! - `toISODate(string | Date | parts)` → the [`ToISODate`] trait: one Rust
+//!   parameter has one type.
+//! - A thrown `RangeError` → a panic: Rust has no exceptions.
+//! - Optional options and default parameters → `Option` where `undefined` means
+//!   the default: Rust has no default parameters.
+//! - `type` on a format part → `r#type`: a Rust keyword, kept as a raw identifier.
+//!
 //! Calendar dates without a date library. Dates are ISO strings (`YYYY-MM-DD`)
 //! with whole-day arithmetic, and every name, order and first day of the week
 //! comes from `Intl`'s locale data. Calendar and Date Picker are built on it,

@@ -59,11 +59,13 @@ pub struct TransferMessage {
 }
 
 /// Default English text for a reorder announcement.
+#[must_use]
 pub fn reorder_message(message: &ReorderMessage) -> String {
     movement_message(message, None)
 }
 
 /// Default English text for a transfer announcement.
+#[must_use]
 pub fn transfer_message(message: &TransferMessage) -> String {
     movement_message(&message.item, Some(&message.list))
 }
@@ -151,6 +153,14 @@ pub struct TransferOptions {
     pub announce: Option<Box<dyn FnMut(TransferMessage)>>,
 }
 
+impl std::fmt::Debug for TransferOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransferOptions")
+            .field("controlled", &self.controlled)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the lists display during an active pickup.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferDraft {
@@ -179,7 +189,22 @@ pub struct Transfer {
     options: TransferOptions,
 }
 
+impl std::fmt::Debug for Transfer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transfer")
+            .field("lists", &self.lists)
+            .field("draft", &self.draft)
+            .field("pending", &self.pending)
+            .field("deadline", &self.deadline)
+            .field("draft_moved", &self.draft_moved)
+            .field("keyboard_pickup", &self.keyboard_pickup)
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Creates a controller with the supplied committed lists.
+#[must_use]
 pub fn create_transfer(lists: TransferLists, options: TransferOptions) -> Transfer {
     Transfer {
         lists,
@@ -216,6 +241,7 @@ fn transferred(lists: &TransferLists, keys: &[String], list: usize, index: usize
 impl Transfer {
     /// Adds a destination rule that can inspect the lists being moved or rebased.
     /// Items already in the destination can still be reordered there.
+    #[must_use]
     pub fn with_accepts_in(
         mut self,
         accepts: impl Fn(&TransferLists, &str, &str) -> bool + 'static,
@@ -226,6 +252,7 @@ impl Transfer {
 
     /// Wraps each pickup, move, drop, and cancellation in a synchronous update.
     /// The wrapper must invoke the supplied operation before it returns.
+    #[must_use]
     pub fn with_step(mut self, step: impl FnMut(&mut dyn FnMut()) + 'static) -> Self {
         self.step = Some(Box::new(step));
         self
@@ -247,16 +274,19 @@ impl Transfer {
     }
 
     /// The authoritative lists.
+    #[must_use]
     pub fn committed(&self) -> &TransferLists {
         &self.lists
     }
 
     /// The active draft, if an item has been picked up.
+    #[must_use]
     pub fn draft(&self) -> Option<&TransferDraft> {
         self.draft.as_ref()
     }
 
     /// Lists to render, including an active draft.
+    #[must_use]
     pub fn lists(&self) -> &TransferLists {
         self.draft
             .as_ref()
@@ -271,6 +301,7 @@ impl Transfer {
     }
 
     /// Schedule a refresh for this instant if the owner has not acknowledged the drop.
+    #[must_use]
     pub fn pending_deadline(&self) -> Option<Instant> {
         self.deadline
     }
@@ -294,6 +325,7 @@ impl Transfer {
     }
 
     /// Whether the item is in the moving block.
+    #[must_use]
     pub fn moving(&self, key: &str) -> bool {
         self.draft
             .as_ref()
@@ -301,6 +333,7 @@ impl Transfer {
     }
 
     /// Whether the item is currently being dragged by the pointer.
+    #[must_use]
     pub fn dragging(&self, key: &str) -> bool {
         self.moving(key)
             && self
@@ -488,6 +521,11 @@ impl Transfer {
     }
 
     /// Moves the block to an insertion index among the other items in a list.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the draft stays active until the
+    /// move applies.
     pub fn move_to(&mut self, list: &str, index: usize) -> bool {
         self.expire_pending(Instant::now());
         let Some(draft) = self.draft.as_ref() else {
@@ -517,6 +555,10 @@ impl Transfer {
     }
 
     /// Moves within the active block's list using a keyboard navigation command.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: a draft always contains its block.
     pub fn key(&mut self, key: ReorderKey) -> bool {
         self.expire_pending(Instant::now());
         let Some(draft) = self
@@ -538,6 +580,10 @@ impl Transfer {
     }
 
     /// Moves the keyboard draft to the next eligible list in the given direction.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: a draft always contains its block.
     pub fn across(&mut self, forward: bool) -> bool {
         self.expire_pending(Instant::now());
         let Some(draft) = self
@@ -596,6 +642,11 @@ impl Transfer {
     }
 
     /// Commits the draft once if changed and approved, or clears a rejected draft.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the draft stays active until it
+    /// commits.
     pub fn drop(&mut self) -> bool {
         self.expire_pending(Instant::now());
         if self.draft.is_none() {
@@ -613,6 +664,11 @@ impl Transfer {
     }
 
     /// Cancels an active pickup and announces its committed position.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the draft stays active until it
+    /// cancels.
     pub fn cancel(&mut self) -> bool {
         if self.draft.is_none() {
             return false;
@@ -860,6 +916,7 @@ pub enum ReorderOrientation {
 }
 
 /// Counts the first row from item tops in render order. The minimum is one.
+#[must_use]
 pub fn reorder_grid_columns(tops: &[Pixels]) -> usize {
     let Some(&first) = tops.first() else {
         return 1;
@@ -889,6 +946,15 @@ pub struct ReorderOptions {
     pub announce: Option<Box<dyn FnMut(ReorderMessage)>>,
 }
 
+impl std::fmt::Debug for ReorderOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReorderOptions")
+            .field("controlled", &self.controlled)
+            .field("orientation", &self.orientation)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the list displays during an active pickup.
 #[derive(Clone, Copy, Debug)]
 pub struct ReorderDraft<'a> {
@@ -903,12 +969,14 @@ pub struct ReorderDraft<'a> {
 }
 
 /// A keyed single-list reorder controller with group pickups and announcements.
+#[derive(Debug)]
 pub struct Reorder {
     transfer: Transfer,
     orientation: ReorderOrientation,
 }
 
 /// Constructs a reorder controller with the supplied committed order.
+#[must_use]
 pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
     let ReorderOptions {
         controlled,
@@ -946,12 +1014,14 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
 impl Reorder {
     /// Wraps each pickup, move, drop, and cancellation in a synchronous update.
     /// The wrapper must invoke the supplied operation before it returns.
+    #[must_use]
     pub fn with_step(mut self, step: impl FnMut(&mut dyn FnMut()) + 'static) -> Self {
         self.transfer = self.transfer.with_step(step);
         self
     }
 
     /// The deadline for the most recent unacknowledged drop.
+    #[must_use]
     pub fn pending_deadline(&self) -> Option<Instant> {
         self.transfer.pending_deadline()
     }
@@ -962,16 +1032,19 @@ impl Reorder {
     }
 
     /// The authoritative order.
+    #[must_use]
     pub fn committed(&self) -> &[String] {
         &self.transfer.committed()[0].1
     }
 
     /// The order to render.
+    #[must_use]
     pub fn order(&self) -> &[String] {
         &self.transfer.lists()[0].1
     }
 
     /// The active draft.
+    #[must_use]
     pub fn draft(&self) -> Option<ReorderDraft<'_>> {
         let draft = self.transfer.draft()?;
         Some(ReorderDraft {
@@ -983,11 +1056,13 @@ impl Reorder {
     }
 
     /// Whether an item is part of the moving block.
+    #[must_use]
     pub fn moving(&self, key: &str) -> bool {
         self.transfer.moving(key)
     }
 
     /// Whether an item is part of a pointer pickup.
+    #[must_use]
     pub fn dragging(&self, key: &str) -> bool {
         self.transfer.dragging(key)
     }

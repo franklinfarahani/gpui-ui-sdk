@@ -1,4 +1,14 @@
+//! Upstream: `calendar` in `@ui-sdk/core`, `packages/core/src/components/calendar/calendar.ts`.
+//!
+//! ```
+//! # use gpui_ui_sdk::calendar::*;
+//! # let may = time::Date::from_calendar_date(2024, time::Month::May, 1).unwrap();
+//! let weeks = grid_weeks(may, GridOptions::default());
+//! ```
+//!
 //! Calendar navigation, month grids, and selection for a GPUI date picker.
+//! This module holds the logic, on `time::Date`. The view is
+//! [`Calendar`](crate::Calendar).
 
 use time::{Date, Duration, Month, Weekday};
 
@@ -19,11 +29,13 @@ impl DateBounds {
     }
 
     /// Returns whether the date is within the inclusive limits.
+    #[must_use]
     pub fn contains(self, date: Date) -> bool {
         self.clamp(date) == date
     }
 
     /// Moves a date outside the limits to the nearest boundary.
+    #[must_use]
     pub fn clamp(self, date: Date) -> Date {
         let (min, max) = self.limits();
         date.clamp(min, max)
@@ -51,8 +63,26 @@ pub enum DateMatcher {
     Predicate(Box<dyn Fn(Date) -> bool>),
 }
 
+impl std::fmt::Debug for DateMatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Date(date) => f.debug_tuple("Date").field(date).finish(),
+            Self::Range { from, to } => f
+                .debug_struct("Range")
+                .field("from", from)
+                .field("to", to)
+                .finish(),
+            Self::Weekdays(days) => f.debug_tuple("Weekdays").field(days).finish(),
+            Self::Before(date) => f.debug_tuple("Before").field(date).finish(),
+            Self::After(date) => f.debug_tuple("After").field(date).finish(),
+            Self::Predicate(_) => f.write_str("Predicate(..)"),
+        }
+    }
+}
+
 impl DateMatcher {
     /// Returns whether this rule matches the date.
+    #[must_use]
     pub fn matches(&self, date: Date) -> bool {
         match self {
             Self::Date(exact) => date == *exact,
@@ -108,6 +138,7 @@ fn shift_month(date: Date, months: i32) -> Date {
 
 /// Computes the next focused date, clamped to the supplied bounds.
 /// Horizontal directions reverse in a right-to-left layout.
+#[must_use]
 pub fn move_date(
     from: Date,
     key: CalendarKey,
@@ -171,6 +202,11 @@ pub struct CalendarCell {
 
 /// Builds the complete weeks for the month containing `month`.
 /// Outside dates appear only on the outer edges of the visible months.
+///
+/// # Panics
+///
+/// Never in practice: it moves `month` to day 1, which every month has.
+#[must_use]
 pub fn grid_weeks(month: Date, options: GridOptions) -> Vec<[CalendarCell; 7]> {
     let first = month.replace_day(1).unwrap();
     let leading = week_offset(first, options.week_start);

@@ -15,7 +15,7 @@ const PRIORITIES: [(&str, &str); 5] = [
     ("none", "No priority"),
 ];
 
-pub fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let aligned = window.use_state(cx, |_, _| true);
     let align = *aligned.read(cx);
     stack()

@@ -145,6 +145,7 @@ pub enum SpansMessageKind {
 }
 
 /// Data available to a custom announcement formatter.
+#[derive(Debug)]
 pub struct SpansMessage<'a, T = ()> {
     /// The outcome.
     pub kind: SpansMessageKind,
@@ -155,6 +156,7 @@ pub struct SpansMessage<'a, T = ()> {
 }
 
 /// Formats an announcement in English.
+#[must_use]
 pub fn spans_message<T>(message: SpansMessage<'_, T>) -> String {
     let prefix = match message.kind {
         SpansMessageKind::Change(SpanAction::Draw) => "Added ",
@@ -238,6 +240,22 @@ pub struct SpansOptions<T = ()> {
     pub set: Option<SpanSetter<T>>,
 }
 
+impl<T> std::fmt::Debug for SpansOptions<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpansOptions")
+            .field("min", &self.min)
+            .field("max", &self.max)
+            .field("step", &self.step)
+            .field("min_size", &self.min_size)
+            .field("max_size", &self.max_size)
+            .field("axis", &self.axis)
+            .field("rtl", &self.rtl)
+            .field("overlap", &self.overlap)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<T> Default for SpansOptions<T> {
     fn default() -> Self {
         Self {
@@ -316,6 +334,7 @@ impl<T> Default for SpanPatch<T> {
     }
 }
 
+#[derive(Debug)]
 enum Gesture {
     Draw { at: f64, track: SharedString },
     Move(f64),
@@ -332,6 +351,7 @@ impl Gesture {
     }
 }
 
+#[derive(Debug)]
 struct Press<T> {
     origin: Point<Pixels>,
     position: Point<Pixels>,
@@ -341,6 +361,7 @@ struct Press<T> {
     moved: bool,
 }
 
+#[derive(Debug)]
 struct Resting<T> {
     draft: SpansDraft<T>,
     earlier: Vec<Vec<Span<T>>>,
@@ -354,6 +375,7 @@ enum Keep {
 }
 
 /// Interaction state for a range editor, independent of its presentation.
+#[derive(Debug)]
 pub struct Spans<T = ()> {
     value: Vec<Span<T>>,
     options: SpansOptions<T>,
@@ -364,6 +386,7 @@ pub struct Spans<T = ()> {
 }
 
 /// Creates an editor with its initial owner-provided spans and editing options.
+#[must_use]
 pub fn create_spans<T: Clone>(spans: Vec<Span<T>>, options: SpansOptions<T>) -> Spans<T> {
     Spans {
         value: spans,
@@ -444,6 +467,10 @@ impl<T: Clone> Spans<T> {
     }
 
     /// Sets the owner's value and reconciles any active or pending pointer preview.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the press was checked just before.
     pub fn set_value(&mut self, value: Vec<Span<T>>) {
         self.value = value;
         if let Some(resting) = &mut self.resting {
@@ -587,6 +614,10 @@ impl<T: Clone> Spans<T> {
     }
 
     /// Updates the pointer preview after crossing the three-pixel drag threshold.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the press was checked just before.
     pub fn pointer_move(&mut self, tracks: &[SpanTrack], point: Point<Pixels>) -> bool {
         let Some(press) = self.press.as_ref() else {
             return false;

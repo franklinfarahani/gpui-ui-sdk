@@ -77,6 +77,12 @@ pub struct AreaOptions {
     pub disabled: Option<Box<dyn Fn() -> bool>>,
 }
 
+impl std::fmt::Debug for AreaOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AreaOptions").finish_non_exhaustive()
+    }
+}
+
 /// Native thumb placement. Each coordinate is a fraction of the surface extent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AreaThumbStyle {
@@ -110,6 +116,7 @@ pub struct AreaThumbAttrs {
 }
 
 /// Two-dimensional bounded value selection.
+#[derive(Debug)]
 pub struct Area {
     value: AreaValue,
     options: AreaOptions,
@@ -118,6 +125,7 @@ pub struct Area {
 }
 
 /// Creates an area model from its initial value and interaction policy.
+#[must_use]
 pub fn create_area(value: AreaValue, options: AreaOptions) -> Area {
     Area {
         value,
@@ -129,6 +137,7 @@ pub fn create_area(value: AreaValue, options: AreaOptions) -> Area {
 
 impl Area {
     /// The current value.
+    #[must_use]
     pub fn value(&self) -> AreaValue {
         self.value
     }
@@ -241,6 +250,10 @@ impl Area {
     }
 
     /// Follows the captured pointer using the current surface bounds.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the gesture stays active while it moves.
     pub fn pointer_move(&mut self, event: Pointer, area: Rect, rtl: bool) {
         self.refresh();
         let Some((gesture, _)) = &mut self.gesture else {
@@ -258,6 +271,10 @@ impl Area {
     }
 
     /// Commits where the gesture ended, with the reason of its last change.
+    ///
+    /// # Panics
+    ///
+    /// Only on a broken internal invariant: the gesture was checked just before.
     pub fn pointer_up(&mut self, event: Pointer) {
         if self
             .gesture
@@ -322,6 +339,7 @@ impl Area {
     }
 
     /// Value fractions with the vertical axis increasing upward.
+    #[must_use]
     pub fn fractions(&self) -> Point {
         let (x, y) = self.axes();
         Point {
@@ -331,6 +349,7 @@ impl Area {
     }
 
     /// Thumb position relative to the top and logical leading edge.
+    #[must_use]
     pub fn thumb_style(&self) -> AreaThumbStyle {
         let fractions = self.fractions();
         AreaThumbStyle {
@@ -341,6 +360,7 @@ impl Area {
     }
 
     /// Accessible slider properties, with x as the numeric axis and both axes in the value text.
+    #[must_use]
     pub fn thumb_attrs(&self) -> AreaThumbAttrs {
         let (x, y) = self.axes();
         let disabled = self.disabled();

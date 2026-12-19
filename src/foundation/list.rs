@@ -10,6 +10,11 @@ use std::{any::Any, cell::RefCell, collections::HashMap, rc::Rc, time::Duration}
 /// Upstream takes any value and the functions `itemToValue`, `itemToLabel` and
 /// `isItemEqualToValue`. Rust can't read a field that a type doesn't declare, so
 /// the type says it once here.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be an item's value",
+    note = "upstream reads an object value's `value` or `id`, or calls `itemToValue` and `itemToLabel`",
+    note = "implement `ItemValue` for `{Self}`: `key` returns that string, and `label` the text"
+)]
 pub trait ItemValue: Clone + 'static {
     /// The string the value submits as and is identified by.
     fn key(&self) -> SharedString;
@@ -47,16 +52,19 @@ pub struct Value {
 
 impl Value {
     /// The string the value submits as and is identified by.
+    #[must_use]
     pub fn key(&self) -> &SharedString {
         &self.key
     }
 
     /// The text the value's type gives it.
+    #[must_use]
     pub fn label(&self) -> Option<&SharedString> {
         self.label.as_ref()
     }
 
     /// The value as its own type.
+    #[must_use]
     pub fn get<T: 'static>(&self) -> Option<&T> {
         self.value.downcast_ref()
     }
@@ -118,6 +126,7 @@ impl ListItem {
     }
 
     /// Keeps the item from being chosen.
+    #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -188,7 +197,7 @@ pub(crate) fn data_rows(data: &[ListEntry]) -> Vec<Row> {
 }
 
 /// The options that rendered, in the order they laid out.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Listing {
     // `None` while the list hasn't laid out in this frame.
     joining: RefCell<Option<Vec<Row>>>,
@@ -197,25 +206,25 @@ pub(crate) struct Listing {
 }
 
 impl Listing {
-    pub fn begin_frame(&self) {
+    pub(crate) fn begin_frame(&self) {
         if let Some(rows) = self.joining.take() {
             self.known.replace(rows);
         }
     }
 
     /// Forgets this frame's options, for a frame that left some out.
-    pub fn discard(&self) {
+    pub(crate) fn discard(&self) {
         self.joining.take();
     }
 
     /// Starts collecting options, as the list lays out.
-    pub fn open(&self) {
+    pub(crate) fn open(&self) {
         self.joining.replace(Some(Vec::new()));
         self.places.borrow_mut().clear();
     }
 
     /// Adds an option and returns its place in the list.
-    pub fn join(&self, row: Row) -> usize {
+    pub(crate) fn join(&self, row: Row) -> usize {
         let mut joining = self.joining.borrow_mut();
         let rows = joining.get_or_insert_default();
         let next = rows.len();
@@ -233,12 +242,12 @@ impl Listing {
     }
 
     /// An option's place in the list, if it has joined this frame.
-    pub fn place(&self, key: &str) -> Option<usize> {
+    pub(crate) fn place(&self, key: &str) -> Option<usize> {
         self.places.borrow().get(key).copied()
     }
 
     /// Gives an option the text of a part inside it.
-    pub fn relabel(&self, key: &str, label: SharedString) {
+    pub(crate) fn relabel(&self, key: &str, label: SharedString) {
         if let Some(row) = self
             .joining
             .borrow_mut()
@@ -251,7 +260,7 @@ impl Listing {
     }
 
     /// An option's text, now or from the last time the list laid out.
-    pub fn label(&self, key: &str) -> Option<SharedString> {
+    pub(crate) fn label(&self, key: &str) -> Option<SharedString> {
         let find = |rows: &[Row]| {
             let row = rows.iter().find(|row| row.key == key)?;
             (!row.label.is_empty()).then(|| row.label.clone())
@@ -264,17 +273,17 @@ impl Listing {
     }
 
     /// How many options the list had when it last finished laying out.
-    pub fn settled_len(&self) -> usize {
+    pub(crate) fn settled_len(&self) -> usize {
         self.known.borrow().len()
     }
 
     /// The options from when the list last finished laying out.
-    pub fn settled(&self) -> Vec<Row> {
+    pub(crate) fn settled(&self) -> Vec<Row> {
         self.known.borrow().clone()
     }
 
     /// Whether this frame's options differ from the last frame's.
-    pub fn changed(&self) -> bool {
+    pub(crate) fn changed(&self) -> bool {
         self.joining
             .borrow()
             .as_ref()
@@ -282,11 +291,11 @@ impl Listing {
     }
 
     /// Whether the list laid out in this frame.
-    pub fn is_fresh(&self) -> bool {
+    pub(crate) fn is_fresh(&self) -> bool {
         self.joining.borrow().is_some()
     }
 
-    pub fn rows(&self) -> Vec<Row> {
+    pub(crate) fn rows(&self) -> Vec<Row> {
         self.joining
             .borrow()
             .clone()

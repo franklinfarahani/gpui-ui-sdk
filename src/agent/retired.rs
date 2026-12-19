@@ -1,12 +1,13 @@
 use super::{Access, Component, Entry, State};
 use std::collections::VecDeque;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(super) struct Retired {
     identities: VecDeque<Identity>,
     pub(super) fields: VecDeque<(u64, Component)>,
 }
 
+#[derive(Debug)]
 struct Identity {
     kind: String,
     label: String,
