@@ -223,3 +223,18 @@ fn the_file_carries_values_to_the_next_run(cx: &mut TestAppContext) {
     });
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn the_file_and_its_new_folders_are_private(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    cx.update(|cx| {
+        let (path, _remove) = file(cx);
+        let nested = path.with_file_name("profile").join("storage.json");
+        set_storage_file(&nested, cx).unwrap();
+        assert!(create_local_storage("color-scheme").set("dark", cx));
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&nested), 0o600);
+        assert_eq!(mode(nested.parent().unwrap()), 0o700);
+    });
+}

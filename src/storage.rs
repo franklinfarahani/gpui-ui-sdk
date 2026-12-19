@@ -462,7 +462,12 @@ impl StorageFile {
         values.cookie.retain(|_, cookie| cookie.expires > now);
         let bytes = serde_json::to_vec(&values).ok()?;
         if let Some(folder) = self.path.parent() {
-            fs::create_dir_all(folder).ok()?;
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            // Private to the user, as a browser profile is.
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.create(folder).ok()?;
         }
         write_atomically(&self.path, &bytes).ok()?;
         Some(values)
@@ -499,10 +504,11 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .as_nanos();
     temporary.push(format!(".{}.{stamp}.tmp", std::process::id()));
     let temporary = PathBuf::from(temporary);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&temporary)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     let result = written.and_then(|()| fs::rename(&temporary, path));
