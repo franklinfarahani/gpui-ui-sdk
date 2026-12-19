@@ -381,10 +381,20 @@ mod tests {
             pane.set_controlled(true);
             pane
         });
-        let storage = cx.update(|_, app| crate::platform::ValueStorage::session(app));
-        let key = "ui-sdk-resizable:controlled";
+        let storage = crate::storage::create_session_storage("ui-sdk-resizable:controlled");
+        let read = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, app| storage.get(app)).map(|saved| {
+                serde_json::from_str::<std::collections::BTreeMap<String, Vec<f32>>>(&saved)
+                    .unwrap()
+            })
+        };
         view.update(cx, |view, cx| {
-            assert!(view.set_auto_save(storage.clone(), "controlled", &["left", "right"], cx));
+            assert!(view.set_auto_save(
+                crate::storage::StorageKind::Session,
+                "controlled",
+                &["left", "right"],
+                cx
+            ));
         });
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let recorded = events.clone();
@@ -425,7 +435,7 @@ mod tests {
             view.read_with(cx, |view, _| view.layout().to_vec()),
             first.sizes
         );
-        assert!(storage.read_with(cx, |store, _| store.get::<serde_json::Value>(key).is_none()));
+        assert!(read(cx).is_none());
         view.update(cx, |view, cx| view.set_layout(&last.sizes, cx));
         assert_eq!(events.borrow().len(), 3);
         assert_eq!(
@@ -436,11 +446,8 @@ mod tests {
             }
         );
 
-        let saved = storage.read_with(cx, |store, _| store.get::<serde_json::Value>(key).unwrap());
-        assert_eq!(
-            saved["[\"left\",\"right\"]"],
-            serde_json::json!(events.borrow()[2].sizes)
-        );
+        let saved = read(cx).unwrap();
+        assert_eq!(saved["[\"left\",\"right\"]"], events.borrow()[2].sizes);
 
         cx.simulate_keystrokes("alt-right ctrl-right cmd-right");
         assert_eq!(events.borrow().len(), 3);
@@ -456,10 +463,7 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |view, cx| view.set_layout(&ignored.sizes, cx));
         assert_eq!(events.borrow().len(), 4);
-        assert_eq!(
-            storage.read_with(cx, |store, _| store.get::<serde_json::Value>(key).unwrap()),
-            saved
-        );
+        assert_eq!(read(cx).unwrap(), saved);
 
         cx.update(|window, app| window.draw(app).clear(app));
         let start = point((width - px(8.)) * 0.61 + px(4.), px(25.));
@@ -490,10 +494,7 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |view, cx| view.set_layout(&[65., 35.], cx));
         assert_eq!(events.borrow().len(), 7);
-        assert_eq!(
-            storage.read_with(cx, |store, _| store.get::<serde_json::Value>(key).unwrap()),
-            saved
-        );
+        assert_eq!(read(cx).unwrap(), saved);
     }
 
     #[gpui::test]

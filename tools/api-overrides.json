@@ -104,6 +104,48 @@
         "id": "platform::writeStyle"
       },
       "reason": "design.md forced adaptations: GPUI has no stylesheets or CSS"
+    },
+    {
+      "match": {
+        "id": "kernel::css"
+      },
+      "reason": "design.md forced adaptations: GPUI has no style attribute or CSS"
+    },
+    {
+      "match": {
+        "id": "kernel::openAttrs"
+      },
+      "reason": "design.md forced adaptations: GPUI has no data attributes or CSS; a part's state reaches the app through `with_state`"
+    },
+    {
+      "match": {
+        "id": "kernel::checkedAttrs"
+      },
+      "reason": "design.md forced adaptations: GPUI has no data attributes or CSS; a part's state reaches the app through `with_state`"
+    },
+    {
+      "match": {
+        "id": "storage::StorageScriptOptions"
+      },
+      "reason": "design.md forced adaptations: GPUI renders no HTML and runs no scripts, and the first frame already reads the saved value"
+    },
+    {
+      "match": {
+        "id": "storage::StorageScriptOptions.attribute"
+      },
+      "reason": "design.md forced adaptations: GPUI renders no HTML and runs no scripts, and the first frame already reads the saved value"
+    },
+    {
+      "match": {
+        "id": "storage::StorageScriptOptions.values"
+      },
+      "reason": "design.md forced adaptations: GPUI renders no HTML and runs no scripts, and the first frame already reads the saved value"
+    },
+    {
+      "match": {
+        "id": "storage::ValueStorage.script"
+      },
+      "reason": "design.md forced adaptations: GPUI renders no HTML and runs no scripts, and the first frame already reads the saved value"
     }
   ],
   "additions": [
@@ -282,6 +324,22 @@
     {
       "path": "platform::Contains",
       "reason": "design.md forced adaptations: `bindLayer`'s `contains` callback needs a named Rust type, and takes a point, since GPUI events have no target node"
+    },
+    {
+      "path": "kernel::ItemKey",
+      "reason": "design.md forced adaptations: upstream `itemKey` reads an object's `value` or `id` at runtime; Rust can't read a field a type doesn't declare, so a key-only trait gives the default"
+    },
+    {
+      "path": "storage::StorageKind",
+      "reason": "design.md forced adaptations: upstream's inline `\"local\" | \"session\" | \"cookie\"` needs a name as a Rust enum"
+    },
+    {
+      "path": "storage::SameSite",
+      "reason": "design.md forced adaptations: an inline upstream string union needs a name as a Rust enum"
+    },
+    {
+      "path": "storage::set_storage_file",
+      "reason": "design.md forced adaptations: Rust has no per-origin localStorage or cookie jar, so the app names the file that stands in for them"
     }
   ]
 }

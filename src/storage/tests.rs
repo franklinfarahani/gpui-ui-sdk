@@ -1,0 +1,200 @@
+// Mapped from upstream `test/storage.test.ts`. Not ported: "hears another tab's
+// write through the storage event" (GPUI has no such event) and the cookie
+// encoding in `document.cookie` (no cookie string to read).
+use super::*;
+use gpui::TestAppContext;
+use std::{cell::RefCell, rc::Rc};
+
+fn file(cx: &mut App) -> (PathBuf, impl Drop + use<>) {
+    struct Remove(PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("ui-sdk-storage-{}-{stamp}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("storage.json");
+    set_storage_file(&path, cx).unwrap();
+    (path, Remove(dir))
+}
+
+#[test]
+#[should_panic(expected = "needs an ID")]
+fn needs_an_id() {
+    let _ = create_local_storage("");
+}
+
+#[gpui::test]
+fn keeps_reads_and_removes_a_value_in_local_storage(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (path, _remove) = file(cx);
+        let storage = create_local_storage("color-scheme");
+        assert!(storage.available(cx));
+        assert_eq!(storage.get(cx), None);
+        assert!(storage.set("dark", cx));
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"color-scheme\":\"dark\"")
+        );
+        assert_eq!(
+            create_local_storage("color-scheme").get(cx).as_deref(),
+            Some("dark")
+        );
+        assert!(storage.remove(cx));
+        assert_eq!(storage.get(cx), None);
+    });
+}
+
+#[gpui::test]
+fn local_and_session_storage_keep_separate_values(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (_path, _remove) = file(cx);
+        create_local_storage("color-scheme").set("dark", cx);
+        assert_eq!(create_session_storage("color-scheme").get(cx), None);
+        create_session_storage("color-scheme").set("light", cx);
+        assert_eq!(
+            create_session_storage("color-scheme").get(cx).as_deref(),
+            Some("light")
+        );
+        assert_eq!(
+            create_local_storage("color-scheme").get(cx).as_deref(),
+            Some("dark")
+        );
+    });
+}
+
+#[gpui::test]
+fn storages_with_the_same_id_hear_each_others_writes_and_others_dont(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (_path, _remove) = file(cx);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let other = Rc::new(RefCell::new(Vec::new()));
+        let push = |list: &Rc<RefCell<Vec<Option<SharedString>>>>| {
+            let list = list.clone();
+            move |value, _: &mut App| list.borrow_mut().push(value)
+        };
+        let _a = create_local_storage("color-scheme").subscribe(push(&heard), cx);
+        let _b = create_local_storage("density").subscribe(push(&other), cx);
+        let _c = create_session_storage("color-scheme").subscribe(push(&other), cx);
+        let writer = create_local_storage("color-scheme");
+        writer.set("dark", cx);
+        writer.remove(cx);
+        assert_eq!(*heard.borrow(), [Some("dark".into()), None]);
+        assert!(other.borrow().is_empty());
+    });
+}
+
+#[gpui::test]
+fn a_dropped_subscription_stops_hearing(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let heard = Rc::new(RefCell::new(0));
+        let count = heard.clone();
+        let storage = create_session_storage("density");
+        let subscription = storage.subscribe(move |_, _| *count.borrow_mut() += 1, cx);
+        storage.set("compact", cx);
+        drop(subscription);
+        storage.set("comfortable", cx);
+        assert_eq!(*heard.borrow(), 1);
+    });
+}
+
+#[gpui::test]
+fn a_blocked_storage_reads_none_and_writes_nothing(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let storage = create_local_storage("color-scheme");
+        assert!(!storage.available(cx));
+        assert_eq!(storage.get(cx), None);
+        assert!(!storage.set("dark", cx));
+        let cookie = create_cookie_storage("color-scheme", CookieStorageOptions::default());
+        assert!(!cookie.available(cx));
+        assert!(!cookie.set("dark", cx));
+    });
+}
+
+#[gpui::test]
+fn a_failed_write_reports_false_and_keeps_the_value(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (path, _remove) = file(cx);
+        let storage = create_local_storage("color-scheme");
+        assert!(storage.set("dark", cx));
+        let heard = Rc::new(RefCell::new(0));
+        let count = heard.clone();
+        let _subscription = storage.subscribe(move |_, _| *count.borrow_mut() += 1, cx);
+        // A directory where the file should be: the rename can't replace it.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(!storage.set("light", cx));
+        assert_eq!(storage.get(cx).as_deref(), Some("dark"));
+        assert_eq!(*heard.borrow(), 0);
+    });
+}
+
+#[gpui::test]
+fn keeps_a_value_in_a_cookie_and_removes_it(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (_path, _remove) = file(cx);
+        let storage = create_cookie_storage("color-scheme", CookieStorageOptions::default());
+        assert!(storage.reads_on_server());
+        assert!(storage.available(cx));
+        assert!(storage.set("dark; or not", cx));
+        let again = create_cookie_storage("color-scheme", CookieStorageOptions::default());
+        assert_eq!(again.get(cx).as_deref(), Some("dark; or not"));
+        storage.remove(cx);
+        assert_eq!(storage.get(cx), None);
+    });
+}
+
+#[gpui::test]
+fn a_cookie_with_no_max_age_left_is_gone(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (_path, _remove) = file(cx);
+        let options = CookieStorageOptions {
+            max_age: Some(0),
+            ..Default::default()
+        };
+        let storage = create_cookie_storage("color-scheme", options);
+        assert!(storage.set("dark", cx));
+        assert_eq!(storage.get(cx), None);
+    });
+}
+
+#[gpui::test]
+fn a_write_keeps_what_another_process_saved(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (path, _remove) = file(cx);
+        create_local_storage("color-scheme").set("dark", cx);
+        let mut on_disk: SavedValues = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        on_disk.local.insert("density".into(), "compact".into());
+        fs::write(&path, serde_json::to_vec(&on_disk).unwrap()).unwrap();
+        assert!(create_local_storage("color-scheme").set("light", cx));
+        assert_eq!(
+            create_local_storage("density").get(cx).as_deref(),
+            Some("compact")
+        );
+    });
+}
+
+#[gpui::test]
+fn the_file_carries_values_to_the_next_run(cx: &mut TestAppContext) {
+    let path = cx.update(|cx| {
+        let (path, remove) = file(cx);
+        create_local_storage("color-scheme").set("dark", cx);
+        std::mem::forget(remove);
+        path
+    });
+    let next = TestAppContext::single();
+    next.update(|cx| {
+        set_storage_file(&path, cx).unwrap();
+        assert_eq!(
+            create_local_storage("color-scheme").get(cx).as_deref(),
+            Some("dark")
+        );
+    });
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+}

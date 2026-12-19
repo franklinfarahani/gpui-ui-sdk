@@ -1,9 +1,9 @@
 use super::{PaneAxis, PaneContent};
 use crate::agent::{Control, State};
-use crate::platform::ValueStorage;
+use crate::storage::{StorageKind, ValueStorage};
 use gpui::accesskit::{Action, ActionData, Role};
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
     Render, SharedString, StatefulInteractiveElement, Styled, Task, TouchDragEvent, TouchPhase,
     Window, canvas, div, px, relative, rgb,
@@ -213,7 +213,11 @@ pub struct Resizable {
     activation: Option<gpui::Subscription>,
     step: f32,
     large_step: f32,
-    storage: Option<(Entity<ValueStorage>, String, String)>,
+    storage: Option<(ValueStorage, String)>,
+}
+
+fn saved_layouts(storage: &ValueStorage, cx: &App) -> Option<BTreeMap<String, Vec<f32>>> {
+    serde_json::from_str(&storage.get(cx)?).ok()
 }
 
 impl std::fmt::Debug for Resizable {
@@ -599,7 +603,8 @@ impl Resizable {
             .all(|(left, right)| (left - right).abs() <= LAYOUT_EPSILON)
     }
 
-    /// Restores and saves committed layouts under a group key and ordered panel IDs.
+    /// Restores and saves committed layouts under a group key and ordered panel IDs,
+    /// in local or session storage as upstream's `storage` area.
     ///
     /// Use stable, unique panel IDs in the same order as the panel definitions.
     /// Returns false if the IDs do not match the panels.
@@ -610,7 +615,7 @@ impl Resizable {
     /// for strings.
     pub fn set_auto_save(
         &mut self,
-        storage: Entity<ValueStorage>,
+        storage: StorageKind,
         id: &str,
         panel_ids: &[&str],
         cx: &mut Context<Self>,
@@ -623,9 +628,10 @@ impl Resizable {
         {
             return false;
         }
-        let key = format!("ui-sdk-resizable:{id}");
+        let storage =
+            crate::storage::storage(storage, format!("ui-sdk-resizable:{id}").into(), None);
         let panel_key = serde_json::to_string(panel_ids).expect("string slices serialize");
-        let layouts = storage.read(cx).get::<BTreeMap<String, Vec<f32>>>(&key);
+        let layouts = saved_layouts(&storage, cx);
         if !self.controlled
             && let Some(saved) = layouts.as_ref().and_then(|layouts| layouts.get(&panel_key))
             && saved.len() == self.sizes.len()
@@ -639,7 +645,7 @@ impl Resizable {
             }
             cx.notify();
         }
-        self.storage = Some((storage, key, panel_key));
+        self.storage = Some((storage, panel_key));
         true
     }
 
@@ -859,14 +865,12 @@ impl Resizable {
     }
 
     fn save(&self, cx: &mut Context<Self>) {
-        if let Some((storage, key, panel_key)) = &self.storage {
-            storage.update(cx, |storage, cx| {
-                let mut layouts = storage
-                    .get::<BTreeMap<String, Vec<f32>>>(key)
-                    .unwrap_or_default();
-                layouts.insert(panel_key.clone(), self.sizes.clone());
-                let _ = storage.set(key, layouts, cx);
-            });
+        if let Some((storage, panel_key)) = &self.storage {
+            let mut layouts = saved_layouts(storage, cx).unwrap_or_default();
+            layouts.insert(panel_key.clone(), self.sizes.clone());
+            if let Ok(json) = serde_json::to_string(&layouts) {
+                storage.set(json, cx);
+            }
         }
     }
 
@@ -2125,15 +2129,9 @@ mod tests {
 
     #[gpui::test]
     fn saved_and_controlled_collapses_preserve_expanded_size(app: &mut TestAppContext) {
-        let storage = app.update(crate::platform::ValueStorage::session);
-        storage.update(app, |store, cx| {
-            store
-                .set(
-                    "ui-sdk-resizable:split",
-                    BTreeMap::from([(r#"["a","b"]"#.to_string(), vec![4., 96.])]),
-                    cx,
-                )
-                .unwrap();
+        app.update(|cx| {
+            crate::storage::create_session_storage("ui-sdk-resizable:split")
+                .set(r#"{"[\"a\",\"b\"]":[4.0,96.0]}"#, cx);
         });
         let view = app.new(|cx| {
             let mut view = Resizable::new_with_sizing(
@@ -2154,7 +2152,7 @@ mod tests {
                 ],
                 cx,
             );
-            view.set_auto_save(storage, "split", &["a", "b"], cx);
+            view.set_auto_save(StorageKind::Session, "split", &["a", "b"], cx);
             view
         });
         view.update(app, |v, cx| {
@@ -2269,7 +2267,7 @@ mod tests {
     fn pixel_bounds_and_native_resize_reconcile_together(app: &mut TestAppContext) {
         struct Group {
             width: Pixels,
-            panels: Entity<Resizable>,
+            panels: gpui::Entity<Resizable>,
         }
 
         impl Render for Group {
@@ -2441,16 +2439,17 @@ mod tests {
 
     #[gpui::test]
     fn saved_layout_restores_only_for_the_same_panel_order(app: &mut TestAppContext) {
-        let path = std::env::temp_dir().join(format!(
-            "gpui-resizable-{}-{}.json",
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-resizable-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
+        std::fs::create_dir_all(&dir).unwrap();
         app.update(|cx| {
-            let store = ValueStorage::local(&path, cx).unwrap();
+            crate::storage::set_storage_file(dir.join("storage.json"), cx).unwrap();
             let bind = |ids: [&str; 2], cx: &mut gpui::App| {
                 cx.new(|cx| {
                     let mut first = panel("First");
@@ -2458,7 +2457,7 @@ mod tests {
                     first.collapsed_size = Some(0.);
                     let mut view =
                         Resizable::new(PaneAxis::Horizontal, vec![first, panel("Second")], cx);
-                    assert!(view.set_auto_save(store.clone(), "workspace", &ids, cx));
+                    assert!(view.set_auto_save(StorageKind::Local, "workspace", &ids, cx));
                     view
                 })
             };
@@ -2478,13 +2477,13 @@ mod tests {
                 bind(["editor", "sidebar"], cx).read(cx).layout(),
                 &[45., 55.]
             );
-            let reopened = ValueStorage::local(&path, cx).unwrap();
-            let saved = reopened
-                .read(cx)
-                .get::<BTreeMap<String, Vec<f32>>>("ui-sdk-resizable:workspace")
-                .unwrap();
+            let saved = saved_layouts(
+                &crate::storage::create_local_storage("ui-sdk-resizable:workspace"),
+                cx,
+            )
+            .unwrap();
             assert_eq!(saved.len(), 2);
         });
-        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

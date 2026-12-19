@@ -1,189 +1,10 @@
+use crate::storage::ValueStorage;
 use gpui::{
-    App, AppContext, Context, Entity, Global, Subscription, WeakEntity, Window, WindowAppearance,
+    App, AppContext, Context, Entity, SharedString, Subscription, Window, WindowAppearance,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    fs::{self, OpenOptions},
-    io::{self, Write},
-    path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
-};
-
-#[derive(Default)]
-struct LocalStores(BTreeMap<PathBuf, WeakEntity<ValueStorage>>);
-
-impl Global for LocalStores {}
-
-/// An observable set of values shared by preferences in an app.
-#[derive(Debug, Default)]
-pub struct ValueStorage {
-    path: Option<PathBuf>,
-    values: BTreeMap<String, Value>,
-}
-
-impl ValueStorage {
-    /// Creates an in-memory store whose lifetime follows its GPUI entity.
-    pub fn session(cx: &mut App) -> Entity<Self> {
-        cx.new(|_| Self::default())
-    }
-
-    /// Opens a JSON preference file, starting empty if it does not exist.
-    ///
-    /// Opens of the same file in an app share one observable store.
-    ///
-    /// # Errors
-    ///
-    /// Returns an I/O error when the path can't be resolved, the file can't be
-    /// read, or its contents aren't a JSON object.
-    pub fn local(path: impl Into<PathBuf>, cx: &mut App) -> io::Result<Entity<Self>> {
-        let path = std::path::absolute(path.into())?;
-        let path = match (path.parent(), path.file_name()) {
-            (Some(parent), Some(name)) => fs::canonicalize(parent)
-                .map(|parent| parent.join(name))
-                .unwrap_or(path),
-            _ => path,
-        };
-        if let Some(store) = cx
-            .try_global::<LocalStores>()
-            .and_then(|stores| stores.0.get(&path))
-            .and_then(WeakEntity::upgrade)
-        {
-            store.update(cx, Self::reload)?;
-            return Ok(store);
-        }
-
-        let values = read_snapshot(&path)?;
-        let store = cx.new(|cx| {
-            let release_path = path.clone();
-            let released = cx.entity_id();
-            cx.on_release(move |_, cx| {
-                if cx.try_global::<LocalStores>().is_some_and(|stores| {
-                    stores
-                        .0
-                        .get(&release_path)
-                        .is_some_and(|store| store.entity_id() == released)
-                }) {
-                    cx.global_mut::<LocalStores>().0.remove(&release_path);
-                }
-            })
-            .detach();
-            Self {
-                path: Some(path.clone()),
-                values,
-            }
-        });
-        cx.default_global::<LocalStores>()
-            .0
-            .insert(path, store.downgrade());
-        Ok(store)
-    }
-
-    /// Deserializes a stored value, returning none for absent or incompatible data.
-    #[must_use]
-    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        serde_json::from_value(self.values.get(key)?.clone()).ok()
-    }
-
-    /// Saves a value and notifies observers after a successful change.
-    ///
-    /// # Errors
-    ///
-    /// Returns an I/O error when the value can't be serialized or a file-backed
-    /// store can't be written. The value isn't changed then.
-    pub fn set(
-        &mut self,
-        key: &str,
-        value: impl Serialize,
-        cx: &mut Context<Self>,
-    ) -> io::Result<bool> {
-        self.change(key, Some(serde_json::to_value(value)?), cx)
-    }
-
-    /// Removes a value and notifies observers after a successful change.
-    ///
-    /// # Errors
-    ///
-    /// Returns an I/O error when a file-backed store can't be written. The value
-    /// isn't changed then.
-    pub fn remove(&mut self, key: &str, cx: &mut Context<Self>) -> io::Result<bool> {
-        self.change(key, None, cx)
-    }
-
-    /// Reloads a persistent store after the platform reports an external file change.
-    ///
-    /// # Errors
-    ///
-    /// Returns an I/O error when the file can't be read or isn't a JSON object.
-    pub fn reload(&mut self, cx: &mut Context<Self>) -> io::Result<bool> {
-        let Some(path) = &self.path else {
-            return Ok(false);
-        };
-        let next = read_snapshot(path)?;
-        if next == self.values {
-            return Ok(false);
-        }
-        self.values = next;
-        cx.notify();
-        Ok(true)
-    }
-
-    fn change(
-        &mut self,
-        key: &str,
-        value: Option<Value>,
-        cx: &mut Context<Self>,
-    ) -> io::Result<bool> {
-        if self.values.get(key) == value.as_ref() {
-            return Ok(false);
-        }
-        let mut next = self.values.clone();
-        match value {
-            Some(value) => {
-                next.insert(key.to_owned(), value);
-            }
-            None => {
-                next.remove(key);
-            }
-        }
-        if let Some(path) = &self.path {
-            write_snapshot(path, &serde_json::to_vec(&next)?)?;
-        }
-        self.values = next;
-        cx.notify();
-        Ok(true)
-    }
-}
-
-fn read_snapshot(path: &Path) -> io::Result<BTreeMap<String, Value>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(error) => Err(error),
-    }
-}
-
-fn write_snapshot(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut lock = path.as_os_str().to_os_string();
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    lock.push(format!(".{}.{stamp}.tmp", std::process::id()));
-    let lock = PathBuf::from(lock);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock)?;
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    let result = written.and_then(|()| fs::rename(&lock, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&lock);
-    }
-    result
-}
+use std::io;
 
 /// Origin of a preference change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -201,8 +22,8 @@ pub struct Preference<T> {
     value: T,
     default: T,
     allowed: Vec<T>,
-    storage: Option<(Entity<ValueStorage>, String)>,
-    saved: Option<Value>,
+    storage: Option<ValueStorage>,
+    saved: Option<SharedString>,
     accept: Option<ValidateChange<T>>,
     _subscription: Option<Subscription>,
 }
@@ -217,6 +38,20 @@ impl<T> std::fmt::Debug for Preference<T> {
     }
 }
 
+// A string saves as itself, like upstream's `"dark"`; other values as JSON.
+fn encode(value: &impl Serialize) -> Option<SharedString> {
+    match serde_json::to_value(value).ok()? {
+        Value::String(text) => Some(text.into()),
+        value => Some(value.to_string().into()),
+    }
+}
+
+fn decode<T: DeserializeOwned>(saved: &str) -> Option<T> {
+    serde_json::from_str(saved)
+        .ok()
+        .or_else(|| serde_json::from_value(Value::String(saved.to_owned())).ok())
+}
+
 impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T> {
     /// Creates a preference and restores its saved value if it is allowed.
     ///
@@ -224,24 +59,30 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
     pub fn new(
         allowed: Vec<T>,
         default: T,
-        storage: Option<(Entity<ValueStorage>, String)>,
+        storage: Option<ValueStorage>,
         cx: &mut App,
     ) -> Option<Entity<Self>> {
         if !allowed.contains(&default) {
             return None;
         }
         Some(cx.new(|cx| {
-            let subscription = storage.as_ref().map(|(storage, _)| {
-                cx.observe(storage, |preference: &mut Self, _, cx| {
-                    preference.restore(cx)
-                })
+            let subscription = storage.as_ref().map(|storage| {
+                let preference: gpui::WeakEntity<Self> = cx.weak_entity();
+                storage.subscribe(
+                    move |_, cx| {
+                        let preference = preference.clone();
+                        // A write from inside `set` arrives while the preference is updating.
+                        cx.defer(move |cx| {
+                            let _ = preference.update(cx, |preference, cx| preference.restore(cx));
+                        });
+                    },
+                    cx,
+                )
             });
-            let saved = storage
-                .as_ref()
-                .and_then(|(storage, key)| storage.read(cx).values.get(key).cloned());
+            let saved = storage.as_ref().and_then(|storage| storage.get(cx));
             let value = saved
-                .as_ref()
-                .and_then(|saved| serde_json::from_value(saved.clone()).ok())
+                .as_deref()
+                .and_then(decode)
                 .filter(|saved| allowed.contains(saved))
                 .unwrap_or_else(|| default.clone());
             Self {
@@ -281,17 +122,21 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
         if !self.accepts(&next, PreferenceChange::Imperative) {
             return Ok(false);
         }
-        let persisted = self.storage.as_ref().map_or(Ok(false), |(storage, key)| {
-            storage.update(cx, |storage, cx| storage.set(key, &next, cx))
-        });
-        if persisted.is_ok()
-            && let Some((storage, key)) = &self.storage
-        {
-            self.saved = storage.read(cx).values.get(key).cloned();
+        let mut persisted = Ok(());
+        if let Some(storage) = &self.storage {
+            let encoded = encode(&next);
+            if encoded
+                .clone()
+                .is_some_and(|encoded| storage.set(encoded, cx))
+            {
+                self.saved = encoded;
+            } else {
+                persisted = Err(io::Error::other("the storage couldn't save the value"));
+            }
         }
         self.value = next;
         cx.notify();
-        persisted.map(|_| true)
+        persisted.map(|()| true)
     }
 
     fn accepts(&self, next: &T, reason: PreferenceChange) -> bool {
@@ -304,18 +149,19 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
     }
 
     fn restore(&mut self, cx: &mut Context<Self>) {
-        let Some((storage, key)) = &self.storage else {
+        let Some(storage) = &self.storage else {
             return;
         };
-        let saved = storage.read(cx).values.get(key);
-        if self.saved.as_ref() == saved {
+        let saved = storage.get(cx);
+        if self.saved == saved {
             return;
         }
-        self.saved = saved.cloned();
         let next = saved
-            .and_then(|saved| serde_json::from_value(saved.clone()).ok())
+            .as_deref()
+            .and_then(decode)
             .filter(|saved| self.allowed.contains(saved))
             .unwrap_or_else(|| self.default.clone());
+        self.saved = saved;
         if self.accepts(&next, PreferenceChange::StorageSync) {
             self.value = next;
             cx.notify();
@@ -382,7 +228,7 @@ impl ColorScheme {
     /// Never in practice: every scheme, including `default`, is allowed.
     pub fn preference(
         default: ColorSchemeValue,
-        storage: Option<(Entity<ValueStorage>, String)>,
+        storage: Option<ValueStorage>,
         cx: &mut App,
     ) -> Entity<Preference<ColorSchemeValue>> {
         use ColorSchemeValue::*;
@@ -517,17 +363,31 @@ mod tests {
         .unwrap();
     }
 
+    use crate::storage::{create_local_storage, create_session_storage, set_storage_file};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn temporary_dir(name: &str) -> PathBuf {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("{name}-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     #[gpui::test]
     fn stored_choices_validate_and_report_their_change_origin(cx: &mut TestAppContext) {
         use ColorSchemeValue::{Dark, Light, System};
         let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let (storage, scheme) = cx.update(|cx| {
-            let storage = ValueStorage::session(cx);
-            storage
-                .update(cx, |storage, cx| storage.set("scheme", "sepia", cx))
-                .unwrap();
-            let scheme =
-                ColorScheme::preference(System, Some((storage.clone(), "scheme".into())), cx);
+        let storage = create_session_storage("scheme");
+        let scheme = cx.update(|cx| {
+            storage.set("sepia", cx);
+            let scheme = ColorScheme::preference(System, Some(storage.clone()), cx);
             assert_eq!(*scheme.read(cx).get(), System);
             let changes = changes.clone();
             scheme.update(cx, |scheme, _| {
@@ -536,17 +396,13 @@ mod tests {
                     true
                 })
             });
-            (storage, scheme)
+            scheme
         });
         scheme.update(cx, |scheme, cx| assert!(scheme.set(Light, cx).unwrap()));
-        cx.update(|cx| assert_eq!(storage.read(cx).get("scheme"), Some(Light)));
-        storage
-            .update(cx, |storage, cx| storage.set("scheme", Dark, cx))
-            .unwrap();
+        cx.update(|cx| assert_eq!(storage.get(cx).as_deref(), Some("light")));
+        cx.update(|cx| storage.set("dark", cx));
         cx.update(|cx| assert_eq!(*scheme.read(cx).get(), Dark));
-        storage
-            .update(cx, |storage, cx| storage.set("scheme", "sepia", cx))
-            .unwrap();
+        cx.update(|cx| storage.set("sepia", cx));
         cx.update(|cx| assert_eq!(*scheme.read(cx).get(), System));
         assert_eq!(
             *changes.borrow(),
@@ -563,24 +419,28 @@ mod tests {
         cx.update(|cx| {
             let allowed = vec!["default".to_owned(), "dark".to_owned()];
             assert!(Preference::new(allowed.clone(), "sepia".into(), None, cx).is_none());
-            let storage = ValueStorage::session(cx);
-            let preference = Preference::new(
-                allowed,
-                "default".into(),
-                Some((storage.clone(), "skin-tone".into())),
-                cx,
-            )
-            .unwrap();
+            let storage = create_session_storage("skin-tone");
+            let preference =
+                Preference::new(allowed, "default".into(), Some(storage.clone()), cx).unwrap();
             assert_eq!(preference.read(cx).get(), "default");
             preference.update(cx, |preference, cx| {
                 assert!(preference.set("dark".into(), cx).unwrap());
                 assert!(!preference.set("purple".into(), cx).unwrap());
             });
             assert_eq!(preference.read(cx).get(), "dark");
-            assert_eq!(
-                storage.read(cx).get::<String>("skin-tone").as_deref(),
-                Some("dark")
-            );
+            assert_eq!(storage.get(cx).as_deref(), Some("dark"));
+        });
+    }
+
+    #[gpui::test]
+    fn non_string_choices_save_as_json(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let storage = create_session_storage("columns");
+            let preference = Preference::new(vec![1, 2, 3], 1, Some(storage.clone()), cx).unwrap();
+            preference.update(cx, |preference, cx| assert!(preference.set(3, cx).unwrap()));
+            assert_eq!(storage.get(cx).as_deref(), Some("3"));
+            let reopened = Preference::new(vec![1, 2, 3], 1, Some(storage), cx).unwrap();
+            assert_eq!(*reopened.read(cx).get(), 3);
         });
     }
 
@@ -588,21 +448,18 @@ mod tests {
     fn local_preferences_sync_between_windows_until_unmounted(cx: &mut TestAppContext) {
         use ColorSchemeValue::{Dark, Light, System};
 
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("gpui-scheme-{}-{stamp}.json", std::process::id()));
-        let writer = cx.update(|cx| ValueStorage::local(&path, cx).unwrap());
+        let dir = temporary_dir("gpui-scheme");
+        let path = dir.join("storage.json");
+        cx.update(|cx| set_storage_file(&path, cx).unwrap());
+        let writer = create_local_storage("scheme");
         let left = cx.add_window(|window, cx| {
-            let store = ValueStorage::local(&path, cx).unwrap();
-            let preference = ColorScheme::preference(System, Some((store, "scheme".into())), cx);
+            let preference =
+                ColorScheme::preference(System, Some(create_local_storage("scheme")), cx);
             SchemeView(ColorScheme::bind(preference, window, cx))
         });
         let right = cx.add_window(|window, cx| {
-            let store = ValueStorage::local(&path, cx).unwrap();
-            let preference = ColorScheme::preference(System, Some((store, "scheme".into())), cx);
+            let preference =
+                ColorScheme::preference(System, Some(create_local_storage("scheme")), cx);
             SchemeView(ColorScheme::bind(preference, window, cx))
         });
         let (events, _observer, released) = right
@@ -620,7 +477,6 @@ mod tests {
             assert_eq!(view.0.read(cx).get(cx).value, System);
             let scheme = view.0.clone();
             scheme.update(cx, |scheme, cx| assert!(scheme.set(Dark, cx).unwrap()));
-            assert!(events.borrow().is_empty());
         })
         .unwrap();
         assert_eq!(*events.borrow(), [Dark]);
@@ -631,19 +487,13 @@ mod tests {
             .unwrap();
 
         cx.update(|cx| {
-            writer
-                .update(cx, |s, cx| s.set("density", "compact", cx))
-                .unwrap();
-            ValueStorage::session(cx)
-                .update(cx, |s, cx| s.set("scheme", Light, cx))
-                .unwrap();
+            create_local_storage("density").set("compact", cx);
+            create_session_storage("scheme").set("light", cx);
         });
         assert_eq!(*events.borrow(), [Dark]);
-        writer.update(cx, |s, cx| s.remove("scheme", cx)).unwrap();
+        cx.update(|cx| writer.remove(cx));
         assert_eq!(*events.borrow(), [Dark, System]);
-
-        fs::write(&path, br#"{"scheme":"light"}"#).unwrap();
-        writer.update(cx, ValueStorage::reload).unwrap();
+        cx.update(|cx| writer.set("light", cx));
         assert_eq!(*events.borrow(), [Dark, System, Light]);
 
         right
@@ -651,79 +501,29 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         assert!(released.upgrade().is_none());
-        writer
-            .update(cx, |s, cx| s.set("scheme", Dark, cx))
-            .unwrap();
+        cx.update(|cx| writer.set("dark", cx));
         assert_eq!(*events.borrow(), [Dark, System, Light]);
         left.update(cx, |view, _, cx| {
             assert_eq!(view.0.read(cx).get(cx).value, Dark);
         })
         .unwrap();
-
-        let weak_store = writer.downgrade();
-        drop(writer);
-        left.update(cx, |_, window, _| window.remove_window())
-            .unwrap();
-        cx.run_until_parked();
-        cx.update(|cx| {
-            assert!(weak_store.upgrade().is_none());
-            assert!(cx.global::<LocalStores>().0.is_empty());
-        });
-        fs::remove_file(path).unwrap();
-    }
-
-    #[gpui::test]
-    fn local_storage_reopens_and_can_reload_removals(cx: &mut TestAppContext) {
-        let time = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("gpui-platform-{}-{time}.json", std::process::id()));
-        cx.update(|cx| {
-            let storage = ValueStorage::local(&path, cx).unwrap();
-            storage
-                .update(cx, |storage, cx| storage.set("scheme", "dark", cx))
-                .unwrap();
-            let reopened = ValueStorage::local(&path, cx).unwrap();
-            assert_eq!(
-                reopened.read(cx).get::<String>("scheme").as_deref(),
-                Some("dark")
-            );
-            fs::write(&path, b"{}").unwrap();
-            assert!(
-                reopened
-                    .update(cx, |storage, cx| storage.reload(cx))
-                    .unwrap()
-            );
-            assert_eq!(reopened.read(cx).get::<String>("scheme"), None);
-        });
-        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
     fn failed_save_keeps_the_new_preference_visible(cx: &mut TestAppContext) {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("gpui-preference-{}-{stamp}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let path = dir.join("preferences.json");
-        fs::write(&path, br#"{"scheme":"light"}"#).unwrap();
-        let (storage, preference) = cx.update(|cx| {
-            let storage = ValueStorage::local(&path, cx).unwrap();
-            let preference = ColorScheme::preference(
-                ColorSchemeValue::System,
-                Some((storage.clone(), "scheme".into())),
-                cx,
-            );
+        let dir = temporary_dir("gpui-preference");
+        let path = dir.join("storage.json");
+        fs::write(&path, br#"{"local":{"scheme":"light"}}"#).unwrap();
+        let storage = create_local_storage("scheme");
+        let preference = cx.update(|cx| {
+            set_storage_file(&path, cx).unwrap();
+            let preference =
+                ColorScheme::preference(ColorSchemeValue::System, Some(storage.clone()), cx);
             assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Light);
-            (storage, preference)
+            preference
         });
-        fs::remove_file(&path).unwrap();
-        fs::remove_dir(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
         cx.update(|cx| {
             assert!(
                 preference
@@ -731,32 +531,21 @@ mod tests {
                     .is_err()
             );
             assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Dark);
-            assert_eq!(
-                storage.read(cx).get::<ColorSchemeValue>("scheme"),
-                Some(ColorSchemeValue::Light)
-            );
+            assert_eq!(storage.get(cx).as_deref(), Some("light"));
         });
         fs::create_dir(&dir).unwrap();
-        storage
-            .update(cx, |s, cx| s.set("another-key", true, cx))
-            .unwrap();
+        cx.update(|cx| create_local_storage("another-key").set("true", cx));
         cx.update(|cx| assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Dark));
-        fs::remove_file(&path).unwrap();
-        fs::remove_dir(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[gpui::test]
     fn a_saved_choice_can_be_reset_before_observers_bind(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let store = ValueStorage::session(cx);
-            store
-                .update(cx, |s, cx| s.set("scheme", ColorSchemeValue::Dark, cx))
-                .unwrap();
-            let preference = ColorScheme::preference(
-                ColorSchemeValue::System,
-                Some((store.clone(), "scheme".into())),
-                cx,
-            );
+            let store = create_session_storage("scheme");
+            store.set("dark", cx);
+            let preference =
+                ColorScheme::preference(ColorSchemeValue::System, Some(store.clone()), cx);
             assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Dark);
             assert!(
                 preference
@@ -764,26 +553,20 @@ mod tests {
                     .unwrap()
             );
             assert_eq!(*preference.read(cx).get(), ColorSchemeValue::System);
-            assert_eq!(
-                store.read(cx).get::<ColorSchemeValue>("scheme"),
-                Some(ColorSchemeValue::System)
-            );
+            assert_eq!(store.get(cx).as_deref(), Some("system"));
         });
     }
 
     #[gpui::test]
     fn removal_restores_default_and_declined_changes_do_not_persist(cx: &mut TestAppContext) {
-        let (store, preference) = cx.update(|cx| {
-            let store = ValueStorage::session(cx);
-            let preference = ColorScheme::preference(
-                ColorSchemeValue::System,
-                Some((store.clone(), "scheme".into())),
-                cx,
-            );
+        let store = create_session_storage("scheme");
+        let preference = cx.update(|cx| {
+            let preference =
+                ColorScheme::preference(ColorSchemeValue::System, Some(store.clone()), cx);
             preference.update(cx, |preference, _| {
                 preference.on_value_change(|scheme, _| *scheme != ColorSchemeValue::Light);
             });
-            (store, preference)
+            preference
         });
         cx.update(|cx| {
             assert!(
@@ -796,13 +579,10 @@ mod tests {
                     .update(cx, |p, cx| p.set(ColorSchemeValue::Dark, cx))
                     .unwrap()
             );
-            assert_eq!(
-                store.read(cx).get::<String>("scheme").as_deref(),
-                Some("dark")
-            );
+            assert_eq!(store.get(cx).as_deref(), Some("dark"));
         });
         cx.update(|cx| {
-            store.update(cx, |s, cx| s.remove("scheme", cx)).unwrap();
+            store.remove(cx);
         });
         cx.update(|cx| assert_eq!(*preference.read(cx).get(), ColorSchemeValue::System));
     }

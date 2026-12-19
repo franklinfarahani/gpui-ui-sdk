@@ -1,0 +1,452 @@
+//! Upstream: `storage` in `@ui-sdk/core`, `packages/core/src/foundation/storage/index.ts`.
+//!
+//! Upstream `createLocalStorage("color-scheme").set("dark")` is:
+//!
+//! ```
+//! # use gpui_ui_sdk::storage::*;
+//! # gpui::TestAppContext::single().update(|cx| {
+//! let saved = create_local_storage("color-scheme").set("dark", cx);
+//! # assert!(!saved);
+//! # });
+//! ```
+//!
+//! Where a value is kept between visits: local storage, session storage or a
+//! cookie, under an ID. Any of them can be unavailable, and then reads return
+//! `None` and writes do nothing. Every storage with the same kind and ID shares
+//! its listeners, so a write through one reaches the others in the app.
+//!
+//! Forced adaptations:
+//!
+//! - A GPUI app is the browser here: it renders on the user's machine, and
+//!   nothing renders it on a server first. So `readsOnServer` and
+//!   [`CookieStorageOptions::cookie`] keep upstream's meaning but never apply.
+//! - `localStorage` and the cookie jar → one JSON file the app names with
+//!   [`set_storage_file`] (a forced addition). Until it does, both are
+//!   unavailable, as upstream's are when storage is blocked. Rust has no
+//!   per-origin store to stand in for them.
+//! - `sessionStorage` → memory that lasts while the app runs: a GPUI app has
+//!   no tabs.
+//! - The `storage` event and `cookieStore` hear other tabs → not heard: GPUI
+//!   has no event for another process writing the file. A write merges with
+//!   the file as it is on disk, so it keeps another process's values.
+//! - Methods take `cx`: Rust has no mutable module state without a global, and
+//!   GPUI keeps it in the app.
+//! - `script` and `StorageScriptOptions` → waived: GPUI renders no HTML and
+//!   runs no scripts, and the first frame already reads the saved value.
+
+use gpui::{App, Global, SharedString, Subscription};
+use serde::{Deserialize, Serialize};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    rc::{Rc, Weak},
+};
+use web_time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "storage")))]
+mod tests;
+
+/// Options for [`create_cookie_storage`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CookieStorageOptions {
+    /// The request's `Cookie` header, so the server reads the same value the
+    /// browser will. A GPUI app never renders on a server, so it's unused.
+    pub cookie: Option<SharedString>,
+    /// How long the cookie lasts, in seconds. `None` is upstream's default,
+    /// 31536000.
+    #[doc(alias = "maxAge")]
+    pub max_age: Option<u64>,
+    /// The paths that send the cookie. `None` is upstream's default, `"/"`.
+    pub path: Option<SharedString>,
+    /// The domain that sends the cookie. Defaults to the page's host.
+    pub domain: Option<SharedString>,
+    /// Whether other sites' requests send the cookie. `None` is upstream's
+    /// default, [`SameSite::Lax`].
+    #[doc(alias = "sameSite")]
+    pub same_site: Option<SameSite>,
+    /// Whether only HTTPS requests send the cookie.
+    pub secure: Option<bool>,
+}
+
+/// [`CookieStorageOptions::same_site`]: upstream's `"strict" | "lax" | "none"`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SameSite {
+    /// Only this site's requests send the cookie.
+    #[doc(alias = "strict")]
+    Strict,
+    /// Other sites' top-level navigations send it too.
+    #[doc(alias = "lax")]
+    #[default]
+    Lax,
+    /// Every request sends it.
+    #[doc(alias = "none")]
+    None,
+}
+
+/// Where a [`ValueStorage`] keeps its value: upstream's
+/// `"local" | "session" | "cookie"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StorageKind {
+    /// Local storage, which lasts until the value is removed.
+    #[doc(alias = "local")]
+    Local,
+    /// Session storage, which lasts while the app runs.
+    #[doc(alias = "session")]
+    Session,
+    /// A cookie, which lasts its `max_age`.
+    #[doc(alias = "cookie")]
+    Cookie,
+}
+
+/// A value kept under an ID, from [`create_local_storage`],
+/// [`create_session_storage`] or [`create_cookie_storage`]. Pass one to
+/// anything that saves a value, like a color scheme's `storage`.
+///
+/// It's a handle: clones, and other storages with the same kind and ID, read
+/// and write the same value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValueStorage {
+    id: SharedString,
+    kind: StorageKind,
+    cookie: Option<CookieStorageOptions>,
+}
+
+impl ValueStorage {
+    /// The ID the value is kept under: the local or session storage key, or
+    /// the cookie's name.
+    #[must_use]
+    pub fn id(&self) -> &SharedString {
+        &self.id
+    }
+
+    /// Where the value is kept.
+    #[must_use]
+    pub fn kind(&self) -> StorageKind {
+        self.kind
+    }
+
+    /// Whether the server reads the value too, so it renders right from the
+    /// first render. True for cookies.
+    #[must_use]
+    #[doc(alias = "readsOnServer")]
+    pub fn reads_on_server(&self) -> bool {
+        self.kind == StorageKind::Cookie
+    }
+
+    /// Whether storage appears available. A later write can still fail.
+    #[must_use]
+    pub fn available(&self, cx: &App) -> bool {
+        match self.kind {
+            StorageKind::Session => true,
+            StorageKind::Local | StorageKind::Cookie => cx
+                .try_global::<StorageFile>()
+                .is_some_and(StorageFile::writable),
+        }
+    }
+
+    /// The value kept under the ID, or `None` when nothing is, or the storage
+    /// is unavailable.
+    #[must_use]
+    pub fn get(&self, cx: &App) -> Option<SharedString> {
+        match self.kind {
+            StorageKind::Session => cx
+                .try_global::<SessionArea>()
+                .and_then(|area| area.0.get(&self.id).cloned()),
+            StorageKind::Local => cx
+                .try_global::<StorageFile>()
+                .and_then(|file| file.values.local.get(self.id.as_ref()))
+                .map(|value| value.as_str().into()),
+            StorageKind::Cookie => cx
+                .try_global::<StorageFile>()
+                .and_then(|file| file.values.cookie.get(self.id.as_ref()))
+                .filter(|cookie| cookie.expires > now())
+                .map(|cookie| cookie.value.as_str().into()),
+        }
+    }
+
+    /// Saves a value under the ID. Returns false when writing is unavailable
+    /// or fails.
+    pub fn set(&self, value: impl Into<SharedString>, cx: &mut App) -> bool {
+        self.save(Some(value.into()), cx)
+    }
+
+    /// Removes the value. Returns false when writing is unavailable or fails.
+    pub fn remove(&self, cx: &mut App) -> bool {
+        self.save(None, cx)
+    }
+
+    /// Hears the value change through another storage with the same kind and
+    /// ID in the app. Dropping the subscription stops it.
+    pub fn subscribe(
+        &self,
+        listener: impl FnMut(Option<SharedString>, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Subscription {
+        let registry = cx.default_global::<Listeners>().0.clone();
+        let key = (self.kind, self.id.clone());
+        let entry: Rc<RefCell<Listener>> = Rc::new(RefCell::new(Box::new(listener)));
+        registry
+            .borrow_mut()
+            .entry(key.clone())
+            .or_default()
+            .push(entry.clone());
+        let registry = Rc::downgrade(&registry);
+        let entry = Rc::downgrade(&entry);
+        Subscription::new(move || remove_listener(&registry, &key, &entry))
+    }
+
+    fn save(&self, value: Option<SharedString>, cx: &mut App) -> bool {
+        let written = match self.kind {
+            StorageKind::Session => {
+                let area = &mut cx.default_global::<SessionArea>().0;
+                match &value {
+                    Some(value) => area.insert(self.id.clone(), value.clone()),
+                    None => area.remove(&self.id),
+                };
+                true
+            }
+            StorageKind::Local | StorageKind::Cookie => {
+                let Some(file) = cx.try_global::<StorageFile>() else {
+                    return false;
+                };
+                let id = self.id.to_string();
+                let kind = self.kind;
+                let max_age = self
+                    .cookie
+                    .as_ref()
+                    .and_then(|options| options.max_age)
+                    .unwrap_or(31_536_000);
+                let written = file.write(|values| match (kind, &value) {
+                    (StorageKind::Local, Some(value)) => {
+                        values.local.insert(id, value.to_string());
+                    }
+                    (StorageKind::Local, None) => {
+                        values.local.remove(&id);
+                    }
+                    (_, Some(value)) if max_age > 0 => {
+                        let expires = now().saturating_add(max_age);
+                        let value = value.to_string();
+                        values.cookie.insert(id, SavedCookie { value, expires });
+                    }
+                    _ => {
+                        values.cookie.remove(&id);
+                    }
+                });
+                match written {
+                    Some(values) => {
+                        cx.global_mut::<StorageFile>().values = values;
+                        true
+                    }
+                    None => false,
+                }
+            }
+        };
+        if written {
+            self.notify(value, cx);
+        }
+        written
+    }
+
+    fn notify(&self, value: Option<SharedString>, cx: &mut App) {
+        let Some(registry) = cx.try_global::<Listeners>().map(|it| it.0.clone()) else {
+            return;
+        };
+        let listeners = registry
+            .borrow()
+            .get(&(self.kind, self.id.clone()))
+            .cloned()
+            .unwrap_or_default();
+        for listener in listeners {
+            if let Ok(mut listener) = listener.try_borrow_mut() {
+                listener(value.clone(), cx);
+            }
+        }
+    }
+}
+
+/// A value kept in local storage under `id`, which lasts until it's removed
+/// and reaches every window of the app. The server can't read it.
+///
+/// It's unavailable until the app names a file with [`set_storage_file`].
+///
+/// # Panics
+///
+/// When `id` is empty, where upstream throws.
+#[doc(alias = "createLocalStorage")]
+#[must_use]
+pub fn create_local_storage(id: impl Into<SharedString>) -> ValueStorage {
+    storage(StorageKind::Local, id.into(), None)
+}
+
+/// A value kept in session storage under `id`, which lasts while the app
+/// runs. The server can't read it.
+///
+/// # Panics
+///
+/// When `id` is empty, where upstream throws.
+#[doc(alias = "createSessionStorage")]
+#[must_use]
+pub fn create_session_storage(id: impl Into<SharedString>) -> ValueStorage {
+    storage(StorageKind::Session, id.into(), None)
+}
+
+/// A value kept in a cookie named `id`, which the server reads from the
+/// request's `Cookie` header, so the value renders right from the first
+/// render.
+///
+/// It's unavailable until the app names a file with [`set_storage_file`].
+///
+/// # Panics
+///
+/// When `id` is empty, where upstream throws.
+#[doc(alias = "createCookieStorage")]
+#[must_use]
+pub fn create_cookie_storage(
+    id: impl Into<SharedString>,
+    options: CookieStorageOptions,
+) -> ValueStorage {
+    storage(StorageKind::Cookie, id.into(), Some(options))
+}
+
+/// Keeps local storage and cookies in the JSON file at `path`, as a browser
+/// keeps them in its profile, and reads what the file holds. A file that
+/// doesn't exist yet starts empty. Storages that were already made use it
+/// from then on.
+///
+/// # Errors
+///
+/// Returns an I/O error when the path can't be resolved, the file can't be
+/// read, or it isn't a storage file. Storage stays as it was then.
+pub fn set_storage_file(path: impl Into<PathBuf>, cx: &mut App) -> io::Result<()> {
+    let path = std::path::absolute(path.into())?;
+    let values = read_values(&path)?;
+    cx.set_global(StorageFile { path, values });
+    Ok(())
+}
+
+pub(crate) fn storage(
+    kind: StorageKind,
+    id: SharedString,
+    cookie: Option<CookieStorageOptions>,
+) -> ValueStorage {
+    assert!(
+        !id.is_empty(),
+        "A storage needs an ID, like create_local_storage(\"color-scheme\")."
+    );
+    ValueStorage { id, kind, cookie }
+}
+
+type Listener = Box<dyn FnMut(Option<SharedString>, &mut App)>;
+type Registry = RefCell<HashMap<(StorageKind, SharedString), Vec<Rc<RefCell<Listener>>>>>;
+
+#[derive(Default)]
+struct Listeners(Rc<Registry>);
+
+impl Global for Listeners {}
+
+fn remove_listener(
+    registry: &Weak<Registry>,
+    key: &(StorageKind, SharedString),
+    entry: &Weak<RefCell<Listener>>,
+) {
+    let Some(registry) = registry.upgrade() else {
+        return;
+    };
+    let mut registry = registry.borrow_mut();
+    if let Some(listeners) = registry.get_mut(key) {
+        listeners.retain(|listener| !std::ptr::eq(Rc::as_ptr(listener), entry.as_ptr()));
+        if listeners.is_empty() {
+            registry.remove(key);
+        }
+    }
+}
+
+#[derive(Default)]
+struct SessionArea(HashMap<SharedString, SharedString>);
+
+impl Global for SessionArea {}
+
+struct StorageFile {
+    path: PathBuf,
+    values: SavedValues,
+}
+
+impl Global for StorageFile {}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct SavedValues {
+    #[serde(default)]
+    local: BTreeMap<String, String>,
+    #[serde(default)]
+    cookie: BTreeMap<String, SavedCookie>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct SavedCookie {
+    value: String,
+    expires: u64,
+}
+
+impl StorageFile {
+    fn writable(&self) -> bool {
+        match fs::metadata(&self.path) {
+            Ok(metadata) => !metadata.permissions().readonly(),
+            Err(_) => self
+                .path
+                .parent()
+                .and_then(|parent| fs::metadata(parent).ok())
+                .is_some_and(|parent| parent.is_dir() && !parent.permissions().readonly()),
+        }
+    }
+
+    // Applies `change` to the file as it is on disk, so another process's
+    // values stay, and returns what it wrote.
+    fn write(&self, change: impl FnOnce(&mut SavedValues)) -> Option<SavedValues> {
+        let mut values = read_values(&self.path).ok()?;
+        change(&mut values);
+        let now = now();
+        values.cookie.retain(|_, cookie| cookie.expires > now);
+        let bytes = serde_json::to_vec(&values).ok()?;
+        write_atomically(&self.path, &bytes).ok()?;
+        Some(values)
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn read_values(path: &Path) -> io::Result<SavedValues> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(SavedValues::default()),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut temporary = path.as_os_str().to_os_string();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    temporary.push(format!(".{}.{stamp}.tmp", std::process::id()));
+    let temporary = PathBuf::from(temporary);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}

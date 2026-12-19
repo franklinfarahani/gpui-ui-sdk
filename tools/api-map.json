@@ -74812,7 +74812,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no data attributes or CSS; a part's state reaches the app through `with_state`"
   },
   {
    "id": "kernel::commit",
@@ -74966,7 +74967,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no style attribute or CSS"
   },
   {
    "id": "kernel::definePrimitive",
@@ -75645,7 +75647,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no data attributes or CSS; a part's state reaches the app through `with_state`"
   },
   {
    "id": "kernel::OptionsOf",
@@ -135756,7 +135759,8 @@
      "trait",
      "union"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI renders no HTML and runs no scripts, and the first frame already reads the saved value"
   },
   {
    "id": "storage::StorageScriptOptions.attribute",
@@ -135777,7 +135781,8 @@
     "owners": [
      "StorageScriptOptions"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI renders no HTML and runs no scripts, and the first frame already reads the saved value"
   },
   {
    "id": "storage::StorageScriptOptions.values",
@@ -135798,7 +135803,8 @@
     "owners": [
      "StorageScriptOptions"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI renders no HTML and runs no scripts, and the first frame already reads the saved value"
   },
   {
    "id": "storage::ValueStorage",
@@ -135964,7 +135970,8 @@
     "owners": [
      "ValueStorage"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI renders no HTML and runs no scripts, and the first frame already reads the saved value"
   },
   {
    "id": "storage::ValueStorage.set",

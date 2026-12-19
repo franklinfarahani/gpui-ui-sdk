@@ -1,7 +1,7 @@
 use super::*;
 use gpui::{
     App, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Render,
-    TestAppContext, Window, accesskit::Role,
+    SharedString, TestAppContext, Window, accesskit::Role,
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -886,4 +886,61 @@ fn controlled_list_updates_keep_unchanged_identity_and_deliver_edited_data() {
     assert!(!Rc::ptr_eq(&handed, &previous));
     assert!(Rc::ptr_eq(&handed, &items));
     assert_eq!(handed[1], ("Changed", true));
+}
+
+struct Fruit {
+    id: u32,
+}
+
+impl ItemKey for Fruit {
+    fn item_key(&self) -> SharedString {
+        self.id.to_string().into()
+    }
+}
+
+#[test]
+fn item_key_passes_strings_through_and_reads_an_objects_own_key() {
+    assert_eq!(item_key("apple", None), "apple");
+    assert_eq!(item_key(&String::from("pear"), None), "pear");
+    assert_eq!(item_key(&42, None), "42");
+    assert_eq!(item_key(&1.5, None), "1.5");
+    assert_eq!(item_key(&true, None), "true");
+    assert_eq!(item_key(&Fruit { id: 7 }, None), "7");
+    assert_eq!(item_key(&None::<Fruit>, None), "");
+    assert_eq!(item_key(&Some(Fruit { id: 3 }), None), "3");
+}
+
+#[test]
+fn item_to_value_overrides_the_default_key() {
+    let by_double = |fruit: &Fruit| SharedString::from(format!("f{}", fruit.id * 2));
+    assert_eq!(item_key(&Fruit { id: 4 }, Some(&by_double)), "f8");
+}
+
+#[test]
+fn id_part_encodes_only_whitespace_and_percent() {
+    assert_eq!(id_part("plain-value_1"), "plain-value_1");
+    assert_eq!(id_part("New York"), "New%20York");
+    assert_eq!(id_part("50%"), "50%25");
+    assert_eq!(id_part("a\tb\nc"), "a%09b%0Ac");
+    assert_eq!(id_part("a\u{a0}b"), "a%C2%A0b");
+    assert_eq!(id_part("a\u{3000}b"), "a%E3%80%80b");
+    assert_eq!(id_part("a\u{feff}b"), "a%EF%BB%BFb");
+    assert_eq!(id_part("a\u{85}b"), "a\u{85}b");
+    assert_eq!(id_part("é/ü"), "é/ü");
+}
+
+#[test]
+fn button_types_and_the_elements_that_take_them() {
+    for kind in ["button", "submit", "reset"] {
+        assert!(is_button_type(kind));
+    }
+    for kind in ["", "Button", "text", "menu"] {
+        assert!(!is_button_type(kind));
+    }
+    for name in ["button", "input", "my-button"] {
+        assert!(takes_button_type(name));
+    }
+    for name in ["div", "a", "select"] {
+        assert!(!takes_button_type(name));
+    }
 }

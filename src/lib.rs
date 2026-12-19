@@ -54,6 +54,7 @@ pub mod platform;
 pub mod scroll;
 pub mod search;
 pub mod select;
+pub mod storage;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod text;
