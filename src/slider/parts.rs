@@ -130,9 +130,17 @@ impl RootPart for SliderRootPart {
         instance: &Rc<PrimitiveInstance<SliderApi>>,
         scope: &Scope,
         _: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
         Around::find(scope, instance.context.options().form.as_ref(), None).join(instance.clone());
+        if let Some(edit) = instance.locked_edit.take() {
+            let instance = Rc::downgrade(instance);
+            cx.defer(move |cx| {
+                if let Some(instance) = instance.upgrade() {
+                    instance.commit(edit, cx);
+                }
+            });
+        }
     }
 }
 /// Unstyled slider root.
@@ -453,7 +461,7 @@ impl PartSpec for SliderControlPart {
                         if let Some(p) = ending.upgrade()
                             && let Some(g) = p.gesture.take()
                         {
-                            p.commit(g.edit, Some(cx));
+                            p.commit(g.edit, cx);
                             p.context.notify(cx);
                         }
                     })),
@@ -562,7 +570,7 @@ impl PartSpec for SliderThumbPart {
                         reason: Reason::AccessibilityAdjust,
                         event: None,
                     },
-                    Some(cx),
+                    cx,
                 );
             }
         });
@@ -675,7 +683,7 @@ impl SliderApi {
     }
     fn commit_keys(&self, cx: &mut App) {
         if let Some(edit) = self.keys.take() {
-            self.commit(edit, Some(cx));
+            self.commit(edit, cx);
         }
     }
     fn begin(&self, at: Point<Pixels>, event: InputEvent, w: &mut Window, cx: &mut App) -> bool {

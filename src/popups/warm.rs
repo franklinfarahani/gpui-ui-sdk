@@ -173,7 +173,7 @@ pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     group.active = Some(active);
     if let Some(previous) = previous {
         let close = match reason {
-            ChangeReason::FocusIn => ChangeReason::FocusOut,
+            ChangeReason::TriggerFocus => ChangeReason::FocusOut,
             ChangeReason::TriggerHover => ChangeReason::TriggerHover,
             ChangeReason::TriggerPress => ChangeReason::OutsidePress,
             _ => ChangeReason::Imperative,

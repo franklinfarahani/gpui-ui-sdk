@@ -7,9 +7,9 @@
 use crate::{
     drag_and_drop::{BindDragOptions, DragBinding, DragEnd, bind_drag},
     kernel::{
-        Attrs, ChangeDetails, ChangeOptions, ChangeSource, Controller, EventDetails, Focusable,
-        InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, PropKind,
-        PropSchema, Scope, SlotDefinition, SlotFactory, create_controller, dispatch,
+        Attrs, Cause, ChangeDetails, ChangeOptions, ChangeSource, Controller, EventDetails,
+        Focusable, InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance,
+        PropKind, PropSchema, Scope, SlotDefinition, SlotFactory, create_controller, dispatch,
     },
     parts::{PartElement, PartSpec, Root, RootPart},
     storage::{ValueStorage, create_local_storage},
@@ -117,6 +117,10 @@ pub type ResizableChangeOptions = ChangeOptions<ResizableLayoutChangeReason>;
 pub type ResizableLayoutChangeDetails = ChangeDetails<ResizableLayoutChangeReason, InputEvent>;
 /// Origin of a completed layout change.
 pub type ResizableLayoutCommitDetails = EventDetails<ResizableLayoutChangeReason, InputEvent>;
+
+fn by_agent() -> bool {
+    Cause::current().source == Some(ChangeSource::Agent)
+}
 
 type ChangeListener = Rc<dyn Fn(&[f32], &mut ResizableLayoutChangeDetails)>;
 type CommitListener = Rc<dyn Fn(&[f32], ResizableLayoutCommitDetails)>;
@@ -464,6 +468,21 @@ impl ResizableApi {
         let Some(next) = constrain(layout, &self.limits.borrow()) else {
             return false;
         };
+        if by_agent() {
+            let current = self.current_layout();
+            if current.len() != next.len() {
+                return false;
+            }
+            let mut before = 0.;
+            let mut after = 0.;
+            for (boundary, locked) in self.locked(next.len()).into_iter().enumerate() {
+                before += current[boundary];
+                after += next[boundary];
+                if locked && !layout::same(&[before], &[after]) {
+                    return false;
+                }
+            }
+        }
         self.propose(
             next,
             options,
@@ -571,12 +590,19 @@ impl ResizableApi {
             Some((index, delta)),
             index.checked_sub(1).map(|index| (index, -delta)),
         ];
+        let locks = if by_agent() && reason == ResizableLayoutChangeReason::Collapse {
+            self.locked(sizes.len())
+        } else {
+            Vec::new()
+        };
+        let limits = self.limits.borrow();
         for (boundary, delta) in candidates.into_iter().flatten() {
-            let candidate = self.transfer(&sizes, boundary, delta, 1.);
+            let candidate = transfer_locked(&sizes, &limits, &locks, boundary, delta, 1.);
             if (candidate[index] - size).abs() + 0.000001 < (next[index] - size).abs() {
                 next = candidate;
             }
         }
+        drop(limits);
         self.propose(next, options, reason, true, cx)
     }
     fn propose(
@@ -593,9 +619,15 @@ impl ResizableApi {
         }
         let opts = self.ctx.options();
         let event = options.event;
-        let source = event
-            .as_ref()
-            .map_or(ChangeSource::Programmatic, InputEvent::source);
+        let cause = Cause::current();
+        let source = if cause.source == Some(ChangeSource::Agent) {
+            cause.acting_for.unwrap_or(ChangeSource::Agent)
+        } else {
+            event.as_ref().map_or_else(
+                || cause.source.unwrap_or(ChangeSource::Programmatic),
+                InputEvent::source,
+            )
+        };
         let details = EventDetails {
             source,
             event,

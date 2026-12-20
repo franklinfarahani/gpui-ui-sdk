@@ -271,6 +271,7 @@ struct Popup<P, R> {
     pending_change: Option<PopupResult<R>>,
     preset: PopupPreset,
     anchor: Option<Anchor>,
+    open_anchor: Option<Anchor>,
     title: Option<gpui::SharedString>,
     description: Option<gpui::SharedString>,
     trigger_label: Option<gpui::SharedString>,
@@ -280,6 +281,7 @@ struct Popup<P, R> {
     waiters: Vec<Waiter<R>>,
     abort: Vec<gpui::Task<()>>,
     next_hover: Option<gpui::Task<()>>,
+    next_focus: Option<gpui::Task<()>>,
     content_focus: Option<FocusHandle>,
     initial_focus_pending: Option<ChangeSource>,
     opening_reason: ChangeReason,
@@ -322,6 +324,7 @@ impl<P, R> Drop for PopupLease<P, R> {
                 popup.trigger_focus = None;
                 popup.abort.clear();
                 popup.next_hover.take();
+                popup.next_focus.take();
                 for waiter in popup.waiters.drain(..) {
                     let _ = waiter.send(result(ChangeReason::Unmount, None, None));
                 }
@@ -372,6 +375,7 @@ pub fn create_popup<P, R>(
         pending_change: None,
         preset,
         anchor: None,
+        open_anchor: None,
         title: None,
         description: None,
         trigger_label: None,
@@ -381,6 +385,7 @@ pub fn create_popup<P, R>(
         waiters: Vec::new(),
         abort: Vec::new(),
         next_hover: None,
+        next_focus: None,
         content_focus: None,
         final_focus: PopupFocusTarget::Trigger,
         mounts: 0,
@@ -523,7 +528,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             if !needs_open || self.accepts(true, &options_change) {
                 let mut popup = self.0.borrow_mut();
                 if needs_open || (payload_changed && options.anchor.is_some()) {
-                    popup.anchor = options.anchor;
+                    popup.open_anchor = options.anchor;
                 }
                 popup.waiters.push(send);
                 if let Some(signal) = options.signal {
@@ -658,7 +663,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             && callbacks.disabled
             && matches!(
                 reason,
-                ChangeReason::TriggerPress | ChangeReason::TriggerHover | ChangeReason::FocusIn
+                ChangeReason::TriggerPress
+                    | ChangeReason::TriggerHover
+                    | ChangeReason::TriggerFocus
             )
         {
             return false;
@@ -712,12 +719,14 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         popup.initial_focus_pending = (open
             && !matches!(
                 outcome.reason,
-                ChangeReason::TriggerHover | ChangeReason::FocusIn
+                ChangeReason::TriggerHover | ChangeReason::TriggerFocus
             ))
         .then_some(outcome.source);
         let on_complete = popup.options.on_open_change_complete.clone();
         let reason = outcome.reason;
         if !open {
+            popup.open_anchor = None;
+            popup.next_focus.take();
             for waiter in popup.waiters.drain(..) {
                 let _ = waiter.send(outcome.clone());
             }

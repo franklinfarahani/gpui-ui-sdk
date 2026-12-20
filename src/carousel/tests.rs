@@ -744,3 +744,113 @@ fn swipe_release_projects_velocity_in_physical_order_and_coasts_in_free_mode() {
     assert_eq!(page, 1);
     assert!((offset - 124.75).abs() < 0.01);
 }
+
+struct FocusSlides {
+    carousel: CarouselController,
+    width: f32,
+    clicks: Rc<Cell<usize>>,
+    buttons: [gpui::FocusHandle; 2],
+}
+
+impl Render for FocusSlides {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, StatefulInteractiveElement};
+        Carousel::new(CarouselOptions {
+            controller: Some(self.carousel.clone()),
+            ..Default::default()
+        })
+        .child(
+            CarouselViewport::new().w(px(self.width)).h(px(60.)).child(
+                CarouselContent::new()
+                    .flex()
+                    .flex_none()
+                    .w(px(200.))
+                    .children(
+                        ["one", "two"]
+                            .into_iter()
+                            .zip(&self.buttons)
+                            .map(|(key, focus)| {
+                                let clicks = self.clicks.clone();
+                                CarouselItem::new(key).w(px(100.)).flex_none().child(
+                                    div()
+                                        .id(key)
+                                        .track_focus(focus)
+                                        .role(Role::Button)
+                                        .size_full()
+                                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                                        .child(key),
+                                )
+                            }),
+                    ),
+            ),
+        )
+    }
+}
+
+#[gpui::test]
+fn keyboard_paging_skips_clipped_slides_and_hands_off_focus(cx: &mut TestAppContext) {
+    let carousel = create_carousel_controller();
+    let (view, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        FocusSlides {
+            carousel: carousel.clone(),
+            width: 100.,
+            clicks: Rc::default(),
+            buttons: [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ],
+        }
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert_eq!(carousel.get_page_count(), Some(2));
+        let buttons = view.read(cx).buttons.clone();
+        buttons[0].focus(window, cx);
+        window.focus_next(cx);
+        assert!(!buttons[1].is_focused(window));
+        buttons[0].focus(window, cx);
+    });
+    visual.simulate_keystrokes("shift-right");
+    assert_eq!(carousel.get_page(), 1);
+    visual.simulate_keystrokes("right");
+    assert_eq!(carousel.get_page(), 2);
+    visual.update(|window, _| {
+        let api = carousel.0.instance().unwrap();
+        assert!(
+            api.context
+                .parts()
+                .get("item", "two")
+                .unwrap()
+                .focus()
+                .is_focused(window)
+        );
+    });
+}
+
+#[gpui::test]
+fn pressing_a_peeking_slide_pages_without_activating_its_button(cx: &mut TestAppContext) {
+    let carousel = create_carousel_controller();
+    let clicks = Rc::new(Cell::new(0));
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        FocusSlides {
+            carousel: carousel.clone(),
+            width: 125.,
+            clicks: clicks.clone(),
+            buttons: [
+                cx.focus_handle().tab_stop(true),
+                cx.focus_handle().tab_stop(true),
+            ],
+        }
+    });
+    visual.run_until_parked();
+    visual.update(|w, cx| w.draw(cx).clear(cx));
+    visual.simulate_click(gpui::point(px(110.), px(8.)), Default::default());
+    assert_eq!(clicks.get(), 0);
+    assert_eq!(carousel.get_page(), 2);
+    visual.update(|w, cx| w.draw(cx).clear(cx));
+    visual.simulate_click(gpui::point(px(110.), px(8.)), Default::default());
+    assert_eq!(clicks.get(), 1);
+}

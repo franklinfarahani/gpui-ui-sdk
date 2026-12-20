@@ -14,6 +14,7 @@ use std::rc::Rc;
 use crate::{direct_manipulation::ResizeBox, layout::Point};
 
 mod connect;
+mod pan;
 pub use connect::*;
 
 /// A rectangle in canvas units.

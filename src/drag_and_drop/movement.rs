@@ -2129,7 +2129,7 @@ impl Transfer {
                         .map(|(_, bounds)| *bounds)
                 });
             },
-            |model, cancel| {
+            |model, cancel, _| {
                 if cancel {
                     model.cancel();
                 } else {
@@ -2176,7 +2176,7 @@ impl Reorder {
             move |model, p| {
                 model.pointer_position(p, rtl, model.transfer.items.measured());
             },
-            |model, cancel| {
+            |model, cancel, _| {
                 if cancel {
                     model.cancel();
                 } else {

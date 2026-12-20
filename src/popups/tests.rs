@@ -1127,3 +1127,5 @@ fn controlled_touch_open_focuses_the_panel_instead_of_the_first_field(cx: &mut T
         assert!(!view.read(cx).field.is_focused(window));
     });
 }
+
+mod triggers;

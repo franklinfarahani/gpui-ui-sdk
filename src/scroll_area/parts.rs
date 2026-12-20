@@ -276,6 +276,11 @@ impl PartSpec for ScrollToEndPart {
             }
         })
         .press(|part, _, window, cx| {
+            if part.handle.focus().is_focused(window)
+                && let Some(viewport) = part.instance.context.parts().first("viewport")
+            {
+                viewport.focus().focus(window, cx);
+            }
             part.instance
                 .scroll_to_end(ScrollAreaScrollOptions::default(), window, cx)
         })
@@ -384,8 +389,31 @@ impl PartSpec for ScrollbarPart {
             )
         };
         let listener = binding.listener();
+        let wheel_owner = owner.clone();
         mount
             .style(move |part| {
+                let part = part.on_scroll(move |event, window, cx| {
+                    if event.modifiers.control || window.default_prevented() {
+                        return;
+                    }
+                    let Some(api) = wheel_owner.upgrade() else {
+                        return;
+                    };
+                    let Some(handle) = api.handle() else { return };
+                    let offset = handle.offset();
+                    let max = handle.max_offset();
+                    let delta = event.delta.pixel_delta(window.line_height());
+                    let next = point(
+                        (offset.x + delta.x).clamp(-max.x, px(0.)),
+                        (offset.y + delta.y).clamp(-max.y, px(0.)),
+                    );
+                    if next != offset {
+                        handle.set_offset(next);
+                        api.measure(window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                });
                 part.on_mouse_down(gpui::MouseButton::Left, move |event, window, cx| {
                     if window.default_prevented() {
                         return;

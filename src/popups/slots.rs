@@ -4,7 +4,7 @@ use super::{
 };
 use crate::kernel::{ChangeReason, ChangeSource, InputEvent};
 use crate::platform::{
-    Align, Anchor, BindLayerOptions, PositionOptions, Side, VirtualAnchor, bind_layer, position,
+    Align, Anchor, Contains, PositionOptions, Side, VirtualAnchor, bind_popup_layer, position,
 };
 use gpui::{
     AnyElement, App, Bounds, Div, FocusHandle, Pixels, Role, SharedString, Window, canvas,
@@ -128,21 +128,120 @@ type FocusAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Default)]
 pub(super) struct TriggerTarget {
+    id: SharedString,
+    enabled: Cell<bool>,
     pub(super) focus: RefCell<Option<FocusHandle>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 struct TriggerBinding<P, R> {
-    _mount: PopupLease<P, R>,
+    mount: PopupLease<P, R>,
     target: Rc<TriggerTarget>,
     focus: Rc<RefCell<Option<FocusAction>>>,
-    _watch: Option<gpui::Subscription>,
+    watches: RefCell<Vec<gpui::Subscription>>,
+}
+
+impl<P, R> Drop for TriggerBinding<P, R> {
+    fn drop(&mut self) {
+        let Some(owner) = self.mount.0.upgrade() else {
+            return;
+        };
+        let mut popup = owner.borrow_mut();
+        if !popup.state.open && popup.state.trigger.as_ref() == Some(&self.target.id) {
+            popup.state.trigger = popup
+                .triggers
+                .iter()
+                .filter_map(|t| t.upgrade())
+                .find(|target| !Rc::ptr_eq(target, &self.target))
+                .map(|target| target.id.clone());
+            popup.trigger_focus = None;
+            popup.trigger_label = None;
+            popup.anchor = None;
+        }
+    }
+}
+
+fn watch_trigger_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
+    controller: &PopupController<P, R>,
+    action: std::rc::Weak<RefCell<Option<FocusAction>>>,
+    focus: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<gpui::Subscription> {
+    let enter = window.on_focus_in(focus, cx, move |window, cx| {
+        if crate::kernel::is_focus_from_keyboard(window)
+            && let Some(action) = action.upgrade().and_then(|a| a.borrow().clone())
+        {
+            action(window, cx);
+        }
+    });
+    let weak = Rc::downgrade(&controller.0);
+    let leave = window.on_focus_out(focus, cx, move |_, window, cx| {
+        let weak = weak.clone();
+        window.defer(cx, move |window, cx| {
+            let Some(owner) = weak.upgrade() else { return };
+            let mut popup = owner.borrow_mut();
+            if popup
+                .triggers
+                .iter()
+                .filter_map(|t| t.upgrade())
+                .any(|target| {
+                    target.enabled.get()
+                        && target
+                            .focus
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|h| h.contains_focused(window, cx))
+                })
+                || popup
+                    .content_focus
+                    .as_ref()
+                    .is_some_and(|h| h.contains_focused(window, cx))
+            {
+                return;
+            }
+            if popup.state.open && popup.opening_reason == ChangeReason::TriggerHover {
+                return;
+            }
+            popup.next_focus.take();
+            drop(popup);
+            PopupController(owner).close(
+                PopupChangeOptions {
+                    reason: Some(ChangeReason::FocusOut),
+                    event: None,
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+    });
+    vec![enter, leave]
+}
+
+pub(super) fn trigger_accessibility(
+    node: &mut gpui::accesskit::Node,
+    preset: super::PopupPreset,
+    disabled: bool,
+) {
+    if disabled {
+        node.set_disabled();
+    }
+    if preset.press
+        && let Some(role) = preset.role
+    {
+        node.set_has_popup(match role {
+            Role::Menu => gpui::accesskit::HasPopup::Menu,
+            Role::ListBox => gpui::accesskit::HasPopup::Listbox,
+            _ => gpui::accesskit::HasPopup::Dialog,
+        });
+    }
 }
 
 /// Renders an app element as a popup trigger.
 #[allow(clippy::too_many_arguments)]
 #[doc(alias = "popupTrigger")]
-pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static>(
+pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static, E>(
     controller: &PopupController<P, R>,
     id: SharedString,
     focus: FocusHandle,
@@ -150,8 +249,11 @@ pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     props: PopupTriggerProps<P>,
     window: &mut Window,
     cx: &mut App,
-    render: impl FnOnce(PopupTriggerState) -> Div,
-) -> AnyElement {
+    render: impl FnOnce(PopupTriggerState) -> E,
+) -> AnyElement
+where
+    E: gpui::Element + InteractiveElement + ParentElement + Styled,
+{
     let mut popup = controller.0.borrow_mut();
     let preset = popup.preset;
     let hover_enabled = preset.hover && (!preset.press || popup.options.open_on_hover);
@@ -162,12 +264,19 @@ pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         .or(preset.close_delay)
         .unwrap_or_default();
     let disabled = props.disabled || popup.options.disabled;
-    let open = popup.state.open && popup.state.trigger.as_ref() == Some(&id);
+    let active = popup.state.trigger.get_or_insert_with(|| id.clone()) == &id;
+    let open = popup.state.open && active;
     popup.triggers.retain(|target| target.strong_count() != 0);
     drop(popup);
-    let mut el = render(PopupTriggerState { open, disabled })
-        .id(id.clone())
-        .role(Role::Button);
+    let mut el = render(PopupTriggerState { open, disabled }).id(id.clone());
+    if preset.press {
+        el = el.role(Role::Button).aria_expanded(open);
+    }
+    if preset.press || disabled {
+        el = el.a11y_synthetic_children(move |tree| {
+            trigger_accessibility(tree.parent_node(), preset, disabled);
+        });
+    }
     if !disabled || props.focusable_when_disabled {
         el = el.track_focus(&focus);
     }
@@ -178,23 +287,11 @@ pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         "popup-trigger-{:p}-{id}",
         Rc::as_ptr(&controller.0)
     ));
-    let trigger_focus = focus.clone();
-    let binding = window.use_keyed_state(binding_id, cx, move |window, cx| {
-        let focus = Rc::new(RefCell::new(None::<FocusAction>));
-        let action = Rc::downgrade(&focus);
-        let watch = preset.focus.then(|| {
-            window.on_focus_in(&trigger_focus, cx, move |window, cx| {
-                if crate::kernel::is_focus_from_keyboard(window)
-                    && let Some(action) = action.upgrade()
-                {
-                    let action = action.borrow().clone();
-                    if let Some(action) = action {
-                        action(window, cx);
-                    }
-                }
-            })
+    let binding = window.use_keyed_state(binding_id, cx, |_, _| {
+        let target = Rc::new(TriggerTarget {
+            id: id.clone(),
+            ..Default::default()
         });
-        let target = Rc::new(TriggerTarget::default());
         controller
             .0
             .borrow_mut()
@@ -202,17 +299,22 @@ pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             .push(Rc::downgrade(&target));
         TriggerBinding {
             target,
-            focus,
-            _watch: watch,
-            _mount: controller.mount(),
+            focus: Rc::default(),
+            watches: RefCell::default(),
+            mount: controller.mount(),
         }
     });
-    binding
-        .read(cx)
-        .target
+    let target = binding.read(cx).target.clone();
+    target.enabled.set(!disabled);
+    let previous = target
         .focus
         .replace((!disabled || props.focusable_when_disabled).then(|| focus.clone()));
-    let bounds = binding.read(cx).target.bounds.clone();
+    if preset.focus && previous.as_ref() != Some(&focus) {
+        let action = Rc::downgrade(&binding.read(cx).focus);
+        let watches = watch_trigger_focus(controller, action, &focus, window, cx);
+        binding.read(cx).watches.replace(watches);
+    }
+    let bounds = target.bounds.clone();
     let measure = bounds.clone();
     el = el.relative().child(
         canvas(move |bounds, _, _| measure.set(bounds), |_, (), _, _| {})
@@ -220,7 +322,7 @@ pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             .inset_0(),
     );
     let anchor = anchor.or_else(|| Some(VirtualAnchor::Rect(Rc::new(move || bounds.get())).into()));
-    if open {
+    if active {
         let mut popup = controller.0.borrow_mut();
         popup.trigger_focus = Some(focus.clone());
         popup.trigger_label.clone_from(&props.label);
@@ -230,12 +332,14 @@ pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         binding.read(cx).focus.take();
         return el.into_any_element();
     }
-    let lease = Rc::downgrade(&binding.read(cx).focus);
+    let lease = Rc::downgrade(&target);
     let trigger_focus = focus.clone();
     let activate = Rc::new({
         let weak = Rc::downgrade(&controller.0);
         move |toggle: bool, reason, event, window: &mut Window, cx: &mut App| {
-            let (Some(inner), Some(_trigger)) = (weak.upgrade(), lease.upgrade()) else {
+            let (Some(inner), Some(_trigger)) =
+                (weak.upgrade(), lease.upgrade().filter(|t| t.enabled.get()))
+            else {
                 return;
             };
             let controller = PopupController(inner);
@@ -269,6 +373,13 @@ pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 drop(popup);
                 controller.close(options, None, window, cx);
                 return;
+            }
+            if was_open && reason == ChangeReason::TriggerFocus {
+                popup.opening_reason = reason;
+                popup.next_hover.take();
+            }
+            if was_open && !active {
+                popup.open_anchor = None;
             }
             popup.state.trigger = Some(id.clone());
             popup.trigger_focus = Some(focus.clone());
@@ -315,11 +426,22 @@ pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 if let Some(popup) = weak.upgrade() {
                     let focus = focus.clone();
                     let activate = activate.clone();
-                    PopupController(popup).schedule(delay, window, cx, move |_, window, cx| {
+                    let open = move |window: &mut Window, cx: &mut App| {
                         if focus.contains_focused(window, cx) {
-                            activate(false, ChangeReason::FocusIn, None, window, cx);
+                            crate::kernel::with_source(ChangeSource::Keyboard, || {
+                                activate(false, ChangeReason::TriggerFocus, None, window, cx);
+                            });
                         }
-                    });
+                    };
+                    if delay.is_zero() || popup.borrow().state.open {
+                        open(window, cx);
+                    } else {
+                        let executor = cx.background_executor().clone();
+                        popup.borrow_mut().next_focus = Some(window.spawn(cx, async move |cx| {
+                            executor.timer(delay).await;
+                            let _ = cx.update(open);
+                        }));
+                    }
                 }
             })));
     }
@@ -370,7 +492,12 @@ fn schedule_hover_close<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     controller.schedule(delay, window, cx, |controller, window, cx| {
         let retain = {
             let popup = controller.0.borrow();
-            popup.preset.press && popup.opening_reason != ChangeReason::TriggerHover
+            (popup.preset.press && popup.opening_reason != ChangeReason::TriggerHover)
+                || (popup.opening_reason == ChangeReason::TriggerFocus
+                    && popup
+                        .trigger_focus
+                        .as_ref()
+                        .is_some_and(|h| h.contains_focused(window, cx)))
         };
         if retain {
             return;
@@ -454,6 +581,12 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     });
 }
 
+pub(super) fn dialog_accessibility(node: &mut gpui::accesskit::Node, modal: Modal) {
+    if modal == Modal::Full {
+        node.set_modal();
+    }
+}
+
 /// Composes the app's content with popup placement and layer dismissal.
 #[doc(alias = "popupContent")]
 pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
@@ -478,7 +611,7 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             .then(|| render(state).hidden().into_any_element());
     }
     let preset = popup.preset;
-    let trigger = popup.anchor.clone();
+    let trigger = popup.open_anchor.clone().or_else(|| popup.anchor.clone());
     let close_delay = popup
         .options
         .close_delay
@@ -557,6 +690,11 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         }
         if let Some(role) = preset.role {
             el = el.role(role);
+            if matches!(role, Role::Dialog | Role::AlertDialog) {
+                el = el.a11y_synthetic_children(move |tree| {
+                    dialog_accessibility(tree.parent_node(), modal)
+                });
+            }
         }
         let el = el.on_key_down({
             let focus = focus.clone();
@@ -643,25 +781,11 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         };
         let controller = controller.clone();
         let owner = Rc::downgrade(&controller.0);
-        let mut options = BindLayerOptions::new(move |reason, window, cx| {
-            controller.close(
-                PopupChangeOptions {
-                    reason: Some(layer_reason(reason)),
-                    event: None,
-                },
-                None,
-                window,
-                cx,
-            );
-        });
-        options.modal = matches!(modal, Modal::Full | Modal::Pointer);
-        options.close_on_blur = matches!(
-            preset.behavior,
-            PopupBehavior::HoverCard | PopupBehavior::Tooltip
-        );
-        if preset.behavior != PopupBehavior::Dialog {
+        let dialog = preset.behavior == PopupBehavior::Dialog;
+        let mut contains: Option<Contains> = None;
+        if !dialog {
             let anchor = trigger.clone();
-            options.contains = Some(Rc::new(move |point| {
+            contains = Some(Rc::new(move |point| {
                 anchor
                     .as_ref()
                     .and_then(|anchor| anchor.rect())
@@ -673,13 +797,32 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                             .iter()
                             .filter_map(|t| t.upgrade())
                             .any(|target| {
-                                target.focus.borrow().is_some()
-                                    && target.bounds.get().contains(&point)
+                                target.enabled.get() && target.bounds.get().contains(&point)
                             })
                     })
             }));
         }
-        let layer = bind_layer(el, options);
+        let layer = bind_popup_layer(
+            el,
+            contains,
+            matches!(modal, Modal::Full | Modal::Pointer),
+            matches!(
+                preset.behavior,
+                PopupBehavior::HoverCard | PopupBehavior::Tooltip
+            ),
+            dialog,
+            move |reason, event, window, cx| {
+                controller.close(
+                    PopupChangeOptions {
+                        reason: Some(layer_reason(reason)),
+                        event,
+                    },
+                    None,
+                    window,
+                    cx,
+                );
+            },
+        );
         if is_sheet {
             gpui::anchored()
                 .anchor(gpui::Anchor::BottomLeft)

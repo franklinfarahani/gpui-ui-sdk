@@ -450,7 +450,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
                 let aim = (depth as f32 + (x / indent + 0.5).floor()).max(0.) as usize;
                 tree.place_visible(before.as_ref(), aim, &shown);
             },
-            |tree, cancel| {
+            |tree, cancel, _| {
                 if cancel {
                     tree.cancel();
                 } else {

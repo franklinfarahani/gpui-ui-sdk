@@ -475,3 +475,66 @@ fn submitted_range_restores_on_the_slider_grid(cx: &mut TestAppContext) {
         assert_eq!(number::parse_range("42"), Some(vec![42.]));
     });
 }
+
+#[gpui::test]
+fn locking_a_mounted_slider_finishes_agent_history(cx: &mut TestAppContext) {
+    use crate::agent::{Access, Agent, Control as _};
+    use gpui::AppContext as _;
+    let locked = Rc::new(std::cell::Cell::new(false));
+    let read_only = locked.clone();
+    let (slider, cx) = cx.add_window_view(|_, cx| {
+        SliderBinding::new(
+            "Price",
+            SliderOptions {
+                default_value: Some([0., 100.].into()),
+                ..Default::default()
+            },
+            move |slider| {
+                slider.read_only(read_only.get()).child(
+                    SliderControl::new()
+                        .relative()
+                        .w(px(200.))
+                        .h(px(32.))
+                        .child(
+                            SliderTrack::new()
+                                .relative()
+                                .size_full()
+                                .child(SliderThumb::new().size(px(10.)))
+                                .child(SliderThumb::new().index(1).size(px(10.))),
+                        ),
+                )
+            },
+            cx,
+        )
+    });
+    let agent = cx.update(|_, cx| {
+        cx.new(|cx| {
+            let mut agent = Agent::new(8);
+            agent.track(&slider, Access::Interactive, cx);
+            agent
+        })
+    });
+    let at = point(px(40.), px(16.));
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    assert!(slider.read_with(cx, |slider, _| slider.inspect().editing));
+    cx.update(|window, app| {
+        locked.set(true);
+        slider.update(app, |_, cx| cx.notify());
+        window.draw(app).clear(app);
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    assert!(!slider.read_with(cx, |slider, _| slider.inspect().editing));
+    assert_eq!(agent.read_with(cx, |agent, _| agent.history().1), 1);
+
+    cx.update(|window, app| {
+        locked.set(false);
+        slider.update(app, |_, cx| cx.notify());
+        window.draw(app).clear(app);
+        agent.update(app, |agent, cx| agent.seek(0, cx).unwrap());
+    });
+    assert_eq!(
+        slider.read_with(cx, |slider, _| slider.get_value().clone()),
+        [0., 100.].into()
+    );
+}

@@ -1026,8 +1026,12 @@ fn bound_span_uses_delayed_pickup_latest_geometry_and_releases_its_lease(cx: &mu
     }
     let editor = Rc::new(RefCell::new(create_spans(
         vec![span("a", "first", 20., 40.)],
-        Default::default(),
+        SpansOptions {
+            set: Some(Box::new(|_, _| SpanCommit::Pending)),
+            ..Default::default()
+        },
     )));
+    let clock = cx.executor();
     let start = point(px(50.), px(25.));
     let event = gpui::MouseDownEvent {
         position: start,
@@ -1073,7 +1077,13 @@ fn bound_span_uses_delayed_pickup_latest_geometry_and_releases_its_lease(cx: &mu
         MouseButton::Left,
         Modifiers::default(),
     );
-    assert_eq!(editor.borrow().value()[0].start, 50.);
+    assert_eq!(editor.borrow().spans()[0].start, 50.);
+    assert_eq!(editor.borrow().value()[0].start, 20.);
+    cx.run_until_parked();
+    clock.advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(editor.borrow().draft().is_none());
+    assert_eq!(editor.borrow().spans()[0].start, 20.);
     drop(item_lease);
     assert!(Spans::bind_pointer(&editor, "a".into(), None, &event).is_none());
 }

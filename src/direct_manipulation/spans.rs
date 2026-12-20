@@ -430,6 +430,7 @@ pub struct Spans<T = ()> {
     press: Option<Press<T>>,
     active: Option<SpansDraft<T>>,
     resting: Option<Resting<T>>,
+    settle: Option<gpui::Task<()>>,
     announcement: Option<String>,
 }
 
@@ -446,6 +447,7 @@ pub fn create_spans<T: Clone>(spans: Vec<Span<T>>, options: SpansOptions<T>) -> 
         press: None,
         active: None,
         resting: None,
+        settle: None,
         announcement: None,
     }
 }
@@ -498,6 +500,7 @@ impl<T: Clone> Spans<T> {
         if model.disabled(model.find(&id)?) {
             return None;
         }
+        let pending = Rc::downgrade(owner);
         binding::begin(
             owner,
             event,
@@ -513,11 +516,38 @@ impl<T: Clone> Spans<T> {
             |model, p| {
                 model.pointer_move(&model.measured(), p);
             },
-            |model, canceled| {
+            move |model, canceled, window| {
                 if canceled {
                     model.cancel();
                 } else {
                     model.pointer_up();
+                    if let Some((window, cx)) = window
+                        && let Some(deadline) = model.pending_deadline()
+                    {
+                        let owner = pending.clone();
+                        let executor = cx.background_executor().clone();
+                        model.settle = Some(window.spawn(cx, async move |cx| {
+                            let mut deadline = deadline;
+                            loop {
+                                executor
+                                    .timer(deadline.saturating_duration_since(Instant::now()))
+                                    .await;
+                                let next = cx.update(|window, _| {
+                                    let owner = owner.upgrade()?;
+                                    let mut model = owner.borrow_mut();
+                                    model.refresh_owner();
+                                    if model.expire_pending(deadline) {
+                                        window.refresh();
+                                    }
+                                    model.pending_deadline()
+                                });
+                                match next {
+                                    Ok(Some(next)) => deadline = next,
+                                    _ => break,
+                                }
+                            }
+                        }));
+                    }
                 }
             },
         )

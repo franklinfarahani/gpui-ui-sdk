@@ -2,7 +2,7 @@ use super::*;
 use crate::drag_and_drop::{BindDragOptions, DragBinding, DragEnd, bind_drag};
 use crate::kernel::PartContext;
 use crate::parts::Mount;
-use gpui::{AnyElement, InteractiveElement, StatefulInteractiveElement, Styled};
+use gpui::{AnyElement, InteractiveElement, IntoElement, StatefulInteractiveElement, Styled};
 
 type Context<P> = PartContext<CarouselApi, P>;
 
@@ -13,12 +13,52 @@ fn enabled<P>(_: &CarouselState, part: &Context<P>) -> bool {
 fn key_down(part: &Context<()>, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) {
     let api = part.instance.api();
     let options = part.instance.options();
-    if options.disabled {
+    if options.disabled || window.default_prevented() || api.get_page_count().is_none() {
+        return;
+    }
+    if event.keystroke.key == "tab"
+        && !event.keystroke.modifiers.alt
+        && !event.keystroke.modifiers.control
+        && !event.keystroke.modifiers.platform
+    {
+        // GPUI has no inert flag for a painted subtree. During viewport
+        // traversal, skip the tab stops of slides that are only peeking in.
+        let partial: Vec<_> = api
+            .context
+            .parts()
+            .all("item")
+            .into_iter()
+            .filter(|slide| slide_visibility(api, slide.key()) == (true, false))
+            .collect();
+        if partial.is_empty() {
+            return;
+        }
+        let shift = event.keystroke.modifiers.shift;
+        let mut visited = vec![window.focused(cx)];
+        loop {
+            if shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            let next = window.focused(cx);
+            if visited.contains(&next)
+                || !partial
+                    .iter()
+                    .any(|slide| slide.focus().contains_focused(window, cx))
+            {
+                break;
+            }
+            visited.push(next);
+        }
+        window.prevent_default();
+        cx.stop_propagation();
         return;
     }
     if event.keystroke.modifiers.control
         || event.keystroke.modifiers.alt
         || event.keystroke.modifiers.platform
+        || event.keystroke.modifiers.shift
     {
         return;
     }
@@ -26,6 +66,12 @@ fn key_down(part: &Context<()>, event: &gpui::KeyDownEvent, window: &mut Window,
         reason: Some(CarouselPageChangeReason::ListNavigation),
         event: Some(InputEvent::Key(event.clone())),
     };
+    let focused_slide = api
+        .context
+        .parts()
+        .all("item")
+        .into_iter()
+        .find(|slide| slide.focus().contains_focused(window, cx));
     let consumed = match (event.keystroke.key.as_str(), options.orientation) {
         ("right", CarouselOrientation::Horizontal) | ("down", CarouselOrientation::Vertical) => {
             api.next(details, cx)
@@ -40,6 +86,19 @@ fn key_down(part: &Context<()>, event: &gpui::KeyDownEvent, window: &mut Window,
         _ => false,
     };
     if consumed {
+        if let Some(focused) = focused_slide {
+            let incoming = {
+                let geometry = api.geometry.borrow();
+                geometry
+                    .pages
+                    .get(api.get_page().saturating_sub(1))
+                    .and_then(|page| geometry.items.get(page.0.start))
+                    .and_then(|(key, _, _)| api.context.parts().get("item", key))
+            };
+            if let Some(incoming) = incoming.filter(|incoming| !Rc::ptr_eq(incoming, &focused)) {
+                incoming.focus().focus(window, cx);
+            }
+        }
         window.prevent_default();
         cx.stop_propagation();
     }
@@ -429,19 +488,179 @@ impl PartSpec for ItemPart {
             },
         )
         .role(Role::Group)
+        .focusable(|_, _| Focusable::Programmatic)
+        .bind_native(|part, window, cx| {
+            let owner = Rc::downgrade(&part.instance);
+            let blur = window.on_focus_out(part.handle.focus(), cx, move |_, window, cx| {
+                if let Some(api) = owner.upgrade() {
+                    api.context.notify(cx);
+                    window.refresh();
+                }
+            });
+            Subscription::new(move || drop(blur))
+        })
     }
     fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
         let part = mount.context();
         let shift = part.instance.item_shift(&part.props);
-        let translation = match part.instance.options().orientation {
+        let options = part.instance.options();
+        let translation = match options.orientation {
             CarouselOrientation::Horizontal => (shift, 0.),
             CarouselOrientation::Vertical => (0., shift),
         };
-        mount
+        let (hidden, clipped) = if part.handle.focus().contains_focused(window, cx) {
+            (false, false)
+        } else {
+            slide_visibility(part.instance.api(), &part.props)
+        };
+        let key = (*part.props).clone();
+        // Keep the peek visible. A press pages to it without activating a
+        // nested control. Drags still belong to the viewport's session.
+        let mount = if hidden && !clipped {
+            let owner = Rc::downgrade(&part.instance);
+            let slide = key.clone();
+            let cover = gpui::div()
+                .id("carousel-peek")
+                .absolute()
+                .inset_0()
+                .block_mouse_except_scroll()
+                .on_click(move |event, window, cx| {
+                    let Some(api) = owner.upgrade() else { return };
+                    if window.default_prevented() {
+                        return;
+                    }
+                    let page = {
+                        let geometry = api.geometry.borrow();
+                        let Some(index) = geometry.items.iter().position(|(k, _, _)| k == &slide)
+                        else {
+                            return;
+                        };
+                        geometry
+                            .pages
+                            .iter()
+                            .position(|(range, _)| range.contains(&index))
+                    };
+                    if let Some(page) = page {
+                        api.set_page(
+                            page + 1,
+                            CarouselPageOptions {
+                                reason: Some(CarouselPageChangeReason::ItemPress),
+                                event: Some(InputEvent::Click(event.clone())),
+                            },
+                            cx,
+                        );
+                    }
+                });
+            let cover = if options.drag
+                && let Some(drag) = part.instance.binding.get()
+            {
+                drag.handle(cover)
+            } else {
+                cover
+            };
+            mount.child(cover)
+        } else {
+            mount
+        };
+        let child = mount
             .translate(translation.0, translation.1)
-            .build(window, cx)
+            .build(window, cx);
+        SlideVisibility {
+            child,
+            key,
+            hidden,
+            clipped,
+        }
+        .into_any_element()
     }
 }
+fn slide_visibility(api: &CarouselApi, key: &SharedString) -> (bool, bool) {
+    if api.context.options().disabled {
+        return (false, false);
+    }
+    let shift = api.item_shift(key);
+    let geometry = api.geometry.borrow();
+    let position = api.position();
+    geometry
+        .items
+        .iter()
+        .find(|(item, _, _)| item == key)
+        .map_or((false, false), |(_, left, right)| {
+            let offset = shift * (right - left);
+            let (left, right) = (left + offset, right + offset);
+            (
+                !slide_in_view(left, right, position, geometry.extent),
+                right <= position || left >= position + geometry.extent,
+            )
+        })
+}
+
+// Keep the same layout node and element IDs as slides cross the viewport.
+struct SlideVisibility {
+    child: AnyElement,
+    key: SharedString,
+    hidden: bool,
+    clipped: bool,
+}
+
+impl gpui::Element for SlideVisibility {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        Some(format!("carousel-visibility-{}", self.key).into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn a11y_role(&self) -> Option<Role> {
+        self.hidden.then_some(Role::Group)
+    }
+
+    fn write_a11y_info(&self, node: &mut gpui::accesskit::Node) {
+        node.set_hidden();
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if !self.clipped {
+            self.child.paint(window, cx);
+        }
+    }
+}
+
 /// An unstyled carousel slide.
 pub type CarouselItem = PartElement<ItemPart>;
 impl CarouselItem {

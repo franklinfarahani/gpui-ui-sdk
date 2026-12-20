@@ -1095,3 +1095,40 @@ fn disabling_group_or_handle_finishes_drag_and_saves_new_bounds_once(app: &mut T
         assert_eq!(saves.get(), 1);
     }
 }
+
+#[gpui::test]
+fn disabled_handle_locks_agent_layout_but_allows_explicit_resize(app: &mut TestAppContext) {
+    struct Fixed(ResizableOptions);
+    impl Render for Fixed {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Resizable::with_options(self.0.clone())
+                .flex()
+                .w(px(208.))
+                .h(px(60.))
+                .child(ResizablePanel::new("first").with_state(|p, s| p.w(px(s.size * 2.))))
+                .child(
+                    ResizableHandle::with_props(ResizableHandleProps { disabled: true })
+                        .w(px(8.))
+                        .h_full(),
+                )
+                .child(ResizablePanel::new("second").with_state(|p, s| p.w(px(s.size * 2.))))
+        }
+    }
+    let controller = create_resizable_controller();
+    let (_, cx) = app.add_window_view(|_, _| {
+        Fixed(ResizableOptions {
+            controller: Some(controller.clone()),
+            ..Default::default()
+        })
+    });
+    redraw(cx);
+    assert!(cx.update(|_, cx| controller.resize("first", 25., Default::default(), cx)));
+    assert_eq!(controller.get_layout(), Some(vec![25., 75.]));
+    assert!(!cx.update(
+        |_, cx| crate::kernel::with_source(Some(ChangeSource::Agent), || {
+            controller.set_layout(vec![50., 50.], Default::default(), cx)
+        })
+    ));
+    assert_eq!(controller.get_layout(), Some(vec![25., 75.]));
+    assert!(cx.update(|_, cx| controller.set_layout(vec![50., 50.], Default::default(), cx)));
+}

@@ -343,7 +343,7 @@ impl CanvasView {
 impl gpui::Render for CanvasView {
     fn render(
         &mut self,
-        _: &mut gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
         let palette = crate::theme::Palette::get(cx);
@@ -496,18 +496,6 @@ impl gpui::Render for CanvasView {
                 this.update_viewport(|viewport| viewport.pinch(event), cx);
                 cx.stop_propagation();
             }))
-            .capture_any_mouse_down(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                if this.manipulation.touch_start.is_some() {
-                    cx.stop_propagation();
-                    return;
-                }
-                if (event.button == gpui::MouseButton::Middle
-                    || (event.button == gpui::MouseButton::Left && this.viewport.space_held))
-                    && this.press_pan(event.button, Self::screen(event.position))
-                {
-                    cx.stop_propagation();
-                }
-            }))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
@@ -540,7 +528,7 @@ impl gpui::Render for CanvasView {
                     }
                 }),
             )
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 let stroke = &event.keystroke;
                 let modifiers = stroke.modifiers;
                 if stroke.key == "escape"
@@ -563,35 +551,36 @@ impl gpui::Render for CanvasView {
                     || modifiers.control
                     || modifiers.function)
                 {
-                    if stroke.key == "space"
-                        && !modifiers.shift
-                        && (this.focus.is_focused(window)
-                            || this
-                                .handles
-                                .values()
-                                .any(|handle| handle.is_focused(window)))
-                    {
-                        this.viewport.set_space_held(true);
-                        cx.notify();
+                    this.viewport.set_surface(this.surface.get());
+                    let (handled, change) = this
+                        .viewport
+                        .zoom_key(stroke.key_char.as_deref().unwrap_or(&stroke.key), None);
+                    this.viewport_changed(change, cx);
+                    if handled {
                         cx.stop_propagation();
-                    } else {
-                        this.viewport.set_surface(this.surface.get());
-                        let (handled, change) = this
-                            .viewport
-                            .zoom_key(stroke.key_char.as_deref().unwrap_or(&stroke.key), None);
-                        this.viewport_changed(change, cx);
-                        if handled {
-                            cx.stop_propagation();
-                        }
                     }
                 }
-            }))
-            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
-                if event.keystroke.key == "space" && this.viewport.space_held {
-                    this.viewport.set_space_held(false);
-                    cx.notify();
-                }
             }));
+        root = CanvasViewport::bind_pan(
+            root,
+            "canvas-pan-binding",
+            &self.focus,
+            |view: &mut Self| {
+                view.viewport.set_surface(view.surface.get());
+                &mut view.viewport
+            },
+            |view, window| {
+                view.manipulation.connection_active()
+                    || !(view.focus.is_focused(window)
+                        || view
+                            .handles
+                            .values()
+                            .any(|handle| handle.is_focused(window)))
+            },
+            Self::viewport_changed,
+            window,
+            cx,
+        );
 
         let mut keys: Vec<_> = self.resize.boxes().keys().cloned().collect();
         if let Some(draft) = self.resize.draft()
@@ -1005,6 +994,38 @@ fn native_space_pan_takes_primary_press_from_focused_handle(cx: &mut gpui::TestA
     assert_eq!(rect, initial);
     assert_eq!(offset, Point { x: 30., y: -10. });
     assert!(!panning);
+}
+
+#[gpui::test]
+fn native_pan_releases_space_when_focus_leaves_the_canvas(cx: &mut gpui::TestAppContext) {
+    use gpui::{KeyDownEvent, Keystroke};
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let view = CanvasView::new(
+            Viewport::default(),
+            create_resize([]),
+            CanvasResizeOptions::default(),
+            window,
+            cx,
+        );
+        view.focus.focus(window, cx);
+        view
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.simulate_event(KeyDownEvent {
+        keystroke: Keystroke::parse("space").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    assert!(view.read_with(cx, |view, _| view.viewport.is_panning()));
+    cx.update(|window, cx| {
+        window.blur(cx);
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    assert!(!view.read_with(cx, |view, _| view.viewport.is_panning()));
 }
 
 #[gpui::test]

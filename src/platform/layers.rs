@@ -1,6 +1,7 @@
 // Upstream `platform/bind-layer.ts` and the stack of `platform/layers.ts` that
 // layers share: Escape goes to the topmost, a press outside closes from the top.
 
+use crate::kernel::InputEvent;
 use gpui::{
     AnyElement, App, AppContext, Bounds, DispatchPhase, Element, ElementId, Entity, Global,
     GlobalElementId, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseDownEvent,
@@ -74,26 +75,43 @@ impl std::fmt::Debug for BindLayerOptions {
 // One layer in the stack, alive while its element renders.
 type NativeHit = Box<dyn Fn(Point<Pixels>, &App) -> bool>;
 
+type LayerDismiss = Rc<dyn Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App)>;
+
+struct LayerOptions {
+    on_dismiss: LayerDismiss,
+    contains: Option<Contains>,
+    modal: bool,
+    close_on_blur: bool,
+    dialog: bool,
+}
+
 struct Entry {
     native: Option<NativeHit>,
     window: WindowId,
     persistent: bool,
-    close_on_blur: Cell<bool>,
+    pressed_outside: Cell<bool>,
     bounds: Cell<Option<Bounds<Pixels>>>,
-    contains: RefCell<Option<Contains>>,
-    on_dismiss: RefCell<Option<OnDismiss>>,
+    options: RefCell<Option<LayerOptions>>,
 }
 
 impl Entry {
+    fn is_dialog(&self) -> bool {
+        self.options
+            .borrow()
+            .as_ref()
+            .is_some_and(|options| options.dialog)
+    }
+
     fn holds(&self, at: Point<Pixels>, cx: &App) -> bool {
         if let Some(hit) = &self.native {
             return hit(at, cx);
         }
         self.bounds.get().is_some_and(|bounds| bounds.contains(&at))
             || self
-                .contains
+                .options
                 .borrow()
                 .as_ref()
+                .and_then(|options| options.contains.as_ref())
                 .is_some_and(|contains| contains(at))
     }
 }
@@ -136,10 +154,9 @@ impl NativeLayer {
             window: window.window_handle().window_id(),
             native: Some(Box::new(hit)),
             persistent: false,
-            close_on_blur: Cell::default(),
+            pressed_outside: Cell::default(),
             bounds: Cell::default(),
-            contains: RefCell::default(),
-            on_dismiss: RefCell::default(),
+            options: RefCell::default(),
         });
         let stack = cx.default_global::<Stack>();
         stack.0.retain(|entry| entry.strong_count() > 0);
@@ -167,8 +184,18 @@ fn covered(entry: &Rc<Entry>, at: Point<Pixels>, cx: &mut App) -> bool {
     for layer in layers {
         if Rc::ptr_eq(&layer, entry) {
             above = true;
-        } else if (above || layer.persistent) && layer.holds(at, cx) {
-            return true;
+        } else if above || layer.persistent {
+            // A dialog shields the stack beneath it. A modal layer above a
+            // dialog consumes the press before it reaches the dialog.
+            if layer.holds(at, cx)
+                || layer
+                    .options
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|options| options.dialog || (options.modal && entry.is_dialog()))
+            {
+                return true;
+            }
         }
     }
     false
@@ -192,7 +219,50 @@ struct Layered {
 #[track_caller]
 #[doc(alias = "bindLayer")]
 pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement {
-    let top = options.top_layer;
+    let BindLayerOptions {
+        on_dismiss,
+        contains,
+        modal,
+        top_layer,
+        close_on_blur,
+    } = options;
+    layer_element(
+        el,
+        top_layer,
+        LayerOptions {
+            contains,
+            modal,
+            close_on_blur,
+            dialog: false,
+            on_dismiss: Rc::new(move |reason, _, window, cx| on_dismiss(reason, window, cx)),
+        },
+    )
+}
+
+#[track_caller]
+pub(crate) fn bind_popup_layer(
+    el: impl IntoElement,
+    contains: Option<Contains>,
+    modal: bool,
+    close_on_blur: bool,
+    dialog: bool,
+    on_dismiss: impl Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    layer_element(
+        el,
+        false,
+        LayerOptions {
+            contains,
+            modal,
+            close_on_blur,
+            dialog,
+            on_dismiss: Rc::new(on_dismiss),
+        },
+    )
+}
+
+#[track_caller]
+fn layer_element(el: impl IntoElement, top: bool, options: LayerOptions) -> AnyElement {
     let layer = Layer {
         id: ElementId::CodeLocation(*Location::caller()),
         child: el.into_any_element(),
@@ -226,15 +296,25 @@ pub fn bind_persistent_layer(el: impl IntoElement) -> AnyElement {
 struct Layer {
     id: ElementId,
     child: AnyElement,
-    options: Option<BindLayerOptions>,
+    options: Option<LayerOptions>,
     persistent: bool,
     entry: Option<Rc<Entry>>,
 }
 
-fn dismiss(entry: &Entry, reason: LayerDismissReason, window: &mut Window, cx: &mut App) {
-    let on_dismiss = entry.on_dismiss.borrow().clone();
+fn dismiss(
+    entry: &Entry,
+    reason: LayerDismissReason,
+    event: Option<InputEvent>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let on_dismiss = entry
+        .options
+        .borrow()
+        .as_ref()
+        .map(|options| options.on_dismiss.clone());
     if let Some(on_dismiss) = on_dismiss {
-        on_dismiss(reason, window, cx);
+        on_dismiss(reason, event, window, cx);
     }
 }
 
@@ -256,7 +336,21 @@ fn escape(entry: &Weak<Entry>) -> impl Fn(&gpui::KeystrokeEvent, &mut Window, &m
             .rfind(|layer| !layer.persistent);
         if topmost.is_some_and(|topmost| Rc::ptr_eq(&topmost, &entry)) {
             cx.stop_propagation();
-            dismiss(&entry, LayerDismissReason::EscapeKey, window, cx);
+            let key = gpui::KeyDownEvent {
+                keystroke: event.keystroke.clone(),
+                is_held: false,
+                prefer_character_input: matches!(
+                    event.input_preference,
+                    gpui::InputPreference::CharacterInput
+                ),
+            };
+            dismiss(
+                &entry,
+                LayerDismissReason::EscapeKey,
+                Some(InputEvent::Key(key)),
+                window,
+                cx,
+            );
         }
     }
 }
@@ -302,10 +396,9 @@ impl Element for Layer {
                     native: None,
                     window: window_id,
                     persistent,
-                    close_on_blur: Cell::new(false),
+                    pressed_outside: Cell::new(false),
                     bounds: Cell::new(None),
-                    contains: RefCell::new(None),
-                    on_dismiss: RefCell::new(None),
+                    options: RefCell::default(),
                 });
                 cx.default_global::<Stack>().0.push(Rc::downgrade(&entry));
                 let weak = Rc::downgrade(&entry);
@@ -316,10 +409,23 @@ impl Element for Layer {
                         let weak = weak.clone();
                         cx.observe_window_activation(window, move |_, window, cx| {
                             if let Some(entry) = weak.upgrade()
-                                && entry.close_on_blur.get()
                                 && !window.is_window_active()
                             {
-                                dismiss(&entry, LayerDismissReason::WindowBlur, window, cx);
+                                entry.pressed_outside.set(false);
+                                if entry
+                                    .options
+                                    .borrow()
+                                    .as_ref()
+                                    .is_some_and(|o| o.close_on_blur)
+                                {
+                                    dismiss(
+                                        &entry,
+                                        LayerDismissReason::WindowBlur,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }
                             }
                         })
                     });
@@ -333,15 +439,11 @@ impl Element for Layer {
             (layered.entry.clone(), layered)
         });
         entry.bounds.set(Some(bounds));
-        if let Some(options) = &options {
-            *entry.contains.borrow_mut() = options.contains.clone();
-            *entry.on_dismiss.borrow_mut() = Some(options.on_dismiss.clone());
-            entry.close_on_blur.set(options.close_on_blur);
-            if options.modal {
-                let view = Bounds::new(Point::default(), window.viewport_size());
-                window.insert_hitbox(view, HitboxBehavior::BlockMouse);
-            }
+        if options.as_ref().is_some_and(|o| o.modal) {
+            let view = Bounds::new(Point::default(), window.viewport_size());
+            window.insert_hitbox(view, HitboxBehavior::BlockMouse);
         }
+        entry.options.replace(options);
         self.child.prepaint(window, cx);
         self.entry = Some(entry);
     }
@@ -360,12 +462,45 @@ impl Element for Layer {
         let Some(entry) = self.entry.clone().filter(|entry| !entry.persistent) else {
             return;
         };
+        if entry.is_dialog() {
+            let release = entry.clone();
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && event.button == gpui::MouseButton::Left
+                    && release.pressed_outside.replace(false)
+                    && !release.holds(event.position, cx)
+                    && !covered(&release, event.position, cx)
+                {
+                    dismiss(
+                        &release,
+                        LayerDismissReason::OutsidePress,
+                        Some(InputEvent::MouseUp(event.clone())),
+                        window,
+                        cx,
+                    );
+                }
+            });
+        }
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Capture || entry.holds(event.position, cx) {
+            if phase != DispatchPhase::Capture {
                 return;
             }
-            if !covered(&entry, event.position, cx) {
-                dismiss(&entry, LayerDismissReason::OutsidePress, window, cx);
+            entry.pressed_outside.set(false);
+            if entry.holds(event.position, cx) || covered(&entry, event.position, cx) {
+                return;
+            }
+            if entry.is_dialog() {
+                entry
+                    .pressed_outside
+                    .set(event.button == gpui::MouseButton::Left);
+            } else {
+                dismiss(
+                    &entry,
+                    LayerDismissReason::OutsidePress,
+                    Some(InputEvent::MouseDown(event.clone())),
+                    window,
+                    cx,
+                );
             }
         });
     }

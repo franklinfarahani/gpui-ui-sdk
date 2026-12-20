@@ -539,3 +539,106 @@ fn auto_and_hover_bars_require_overflow(cx: &mut TestAppContext) {
     cx.update(draw);
     assert_eq!(bars.get(), [true; 2]);
 }
+
+struct GutterFixture {
+    control: ScrollAreaController,
+    outer_wheels: Rc<Cell<usize>>,
+}
+
+impl Render for GutterFixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        use gpui::InteractiveElement as _;
+        let wheels = self.outer_wheels.clone();
+        gpui::div()
+            .size_full()
+            .on_scroll(move |_, _, _| wheels.set(wheels.get() + 1))
+            .child(
+                ScrollArea::new()
+                    .controller(self.control.clone())
+                    .r#type(ScrollAreaType::Always)
+                    .relative()
+                    .w(px(200.))
+                    .h(px(180.))
+                    .child(
+                        ScrollAreaViewport::new().w(px(180.)).h_full().child(
+                            ScrollAreaContent::new()
+                                .flex_none()
+                                .h(px(900.))
+                                .child("Long content"),
+                        ),
+                    )
+                    .child(
+                        ScrollAreaScrollbar::new(gpui::Orientation::Vertical)
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .w(px(16.))
+                            .h_full(),
+                    )
+                    .child(
+                        ScrollAreaScrollToEnd::new()
+                            .absolute()
+                            .left_0()
+                            .bottom_0()
+                            .child("Jump to latest"),
+                    ),
+            )
+    }
+}
+
+#[gpui::test]
+fn wheel_on_sibling_scrollbar_reaches_viewport_and_bubbles_at_edge(cx: &mut TestAppContext) {
+    let control = create_scroll_area_controller();
+    let outer_wheels = Rc::new(Cell::new(0));
+    let (_, cx) = cx.add_window_view(|_, _| GutterFixture {
+        control: control.clone(),
+        outer_wheels: outer_wheels.clone(),
+    });
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let handle = handle(&control);
+    let wheel = gpui::ScrollEvent {
+        position: point(px(190.), px(50.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-30.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    };
+    cx.simulate_event(wheel.clone());
+    assert_eq!(handle.offset().y, px(-30.));
+    assert_eq!(outer_wheels.get(), 0);
+    handle.set_offset(point(px(0.), -handle.max_offset().y));
+    cx.simulate_event(wheel);
+    assert_eq!(handle.offset().y, -handle.max_offset().y);
+    assert_eq!(outer_wheels.get(), 1);
+}
+
+#[gpui::test]
+fn jump_to_end_moves_keyboard_focus_to_viewport(cx: &mut TestAppContext) {
+    let control = create_scroll_area_controller();
+    let (_, cx) = cx.add_window_view(|_, _| GutterFixture {
+        control: control.clone(),
+        outer_wheels: Default::default(),
+    });
+    let (button, viewport) = cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        let api = control.0.instance().unwrap();
+        let parts = api.context.parts();
+        let button = parts.first("scroll-to-end").unwrap().focus().clone();
+        let viewport = parts.first("viewport").unwrap().focus().clone();
+        button.focus(window, cx);
+        (button, viewport)
+    });
+    cx.update(|window, _| assert!(button.is_focused(window)));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.update(|window, _| {
+        assert!(
+            viewport.is_focused(window),
+            "button focused {} offset {:?}",
+            button.is_focused(window),
+            handle(&control).offset()
+        )
+    });
+}

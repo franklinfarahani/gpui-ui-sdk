@@ -109,7 +109,7 @@ pub(crate) fn begin<T: 'static>(
     targets: impl Fn(&T) -> Vec<ScrollTarget> + 'static,
     start: impl Fn(&mut T) -> Option<usize> + 'static,
     track: impl Fn(&mut T, Point<Pixels>) + 'static,
-    finish: impl Fn(&mut T, bool) + 'static,
+    finish: impl Fn(&mut T, bool, Option<(&mut Window, &mut App)>) + 'static,
 ) -> Option<DragBinding> {
     if !is_drag_press(event) {
         return None;
@@ -201,7 +201,7 @@ pub(crate) fn begin<T: 'static>(
             track(&mut owner.borrow_mut(), point);
             window.refresh();
         })),
-        on_end: Some(Box::new(move |end, window, _| {
+        on_end: Some(Box::new(move |end, window, cx| {
             if let Some(scroll) = &stop {
                 scroll.stop();
             }
@@ -209,7 +209,11 @@ pub(crate) fn begin<T: 'static>(
             if released.replace(false)
                 && let Some(owner) = ended.upgrade()
             {
-                finish(&mut owner.borrow_mut(), matches!(end, DragEnd::Canceled(_)));
+                finish(
+                    &mut owner.borrow_mut(),
+                    matches!(end, DragEnd::Canceled(_)),
+                    Some((window, cx)),
+                );
             }
             window.refresh();
         })),
@@ -225,7 +229,7 @@ pub(crate) fn begin<T: 'static>(
             && let Some(owner) = weak.upgrade()
             && let Ok(mut owner) = owner.try_borrow_mut()
         {
-            rollback(&mut owner, true);
+            rollback(&mut owner, true, None);
         }
     }));
     binding.press(event).then_some(binding)

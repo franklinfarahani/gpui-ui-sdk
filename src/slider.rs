@@ -343,6 +343,7 @@ pub struct SliderApi {
     value: Change<SliderStore, (), SliderValues>,
     keys: RefCell<Option<Edit>>,
     gesture: RefCell<Option<Gesture>>,
+    locked_edit: RefCell<Option<Edit>>,
     drag: RefCell<Option<DragBinding>>,
 }
 /// The slider definition.
@@ -404,6 +405,7 @@ impl Primitive for SliderApi {
             value,
             keys: Default::default(),
             gesture: Default::default(),
+            locked_edit: Default::default(),
             drag: Default::default(),
         }
     }
@@ -426,7 +428,7 @@ impl Primitive for SliderApi {
             if let Some(drag) = self.drag.borrow().as_ref() {
                 drag.stop();
             }
-            self.commit(g.edit, None);
+            self.locked_edit.replace(Some(g.edit));
         }
     }
 }
@@ -541,13 +543,11 @@ impl SliderApi {
         }
         accepted
     }
-    fn commit(&self, edit: Edit, cx: Option<&mut App>) {
+    fn commit(&self, edit: Edit, cx: &mut App) {
         let v = self.get_value();
         let o = self.context.options();
         if edit.start == v {
-            if let (Some(cx), Some(binding)) =
-                (cx, o.controller.as_ref().and_then(|c| c.1.as_ref()))
-            {
+            if let Some(binding) = o.controller.as_ref().and_then(|c| c.1.as_ref()) {
                 binding::end_edit(binding, cx);
             }
             return;
@@ -559,7 +559,7 @@ impl SliderApi {
         if let Some(cb) = &o.on_value_commit {
             cb(&v, &details);
         }
-        if let (Some(cx), Some(binding)) = (cx, o.controller.as_ref().and_then(|c| c.1.as_ref())) {
+        if let Some(binding) = o.controller.as_ref().and_then(|c| c.1.as_ref()) {
             binding::committed(binding, edit.start, v, &details, cx);
         }
     }
