@@ -24,7 +24,7 @@
 use crate::{
     form::{FormApi, form_of},
     foundation::forms::{Control, Members, Owner, Validity},
-    kernel::{Instance, PartContext, Primitive, PrimitiveContext, Scope, Slot},
+    kernel::{PartContext, Primitive, PrimitiveContext, PrimitiveInstance, Scope, SlotDefinition},
     label::{LabelApi, html_id, labels_of},
     parts::{PartElement, PartSpec, Provide, use_instance},
 };
@@ -121,7 +121,7 @@ impl From<ValidityKey> for FieldErrorMatch {
 pub struct FieldApi {
     context: PrimitiveContext<Self>,
     controls: Members<dyn Control>,
-    outer: RefCell<Weak<Instance<FieldApi>>>,
+    outer: RefCell<Weak<PrimitiveInstance<FieldApi>>>,
     texts: RefCell<HashMap<(&'static str, SharedString), SharedString>>,
 }
 
@@ -136,6 +136,14 @@ impl std::fmt::Debug for FieldApi {
 }
 
 impl Primitive for FieldApi {
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        crate::kernel::SlotFactory::default()
+            .slot(LabelPart::slot())
+            .slot(DescriptionPart::slot())
+            .slot(ErrorPart::slot())
+            .slot(LegendPart::slot())
+    }
+
     const NAME: &'static str = "field";
     type Options = FieldOptions;
     type State = FieldStore;
@@ -280,9 +288,9 @@ impl FieldApi {
 
 /// Puts a control in its field and its form, as it renders.
 pub(crate) fn join(
-    field: Option<&Rc<Instance<FieldApi>>>,
+    field: Option<&Rc<PrimitiveInstance<FieldApi>>>,
     control: &Rc<dyn Control>,
-    form: Option<&Rc<Instance<FormApi>>>,
+    form: Option<&Rc<PrimitiveInstance<FormApi>>>,
 ) {
     if let Some(field) = field {
         field.controls.join(control);
@@ -297,17 +305,17 @@ pub(crate) fn join(
 }
 
 /// The field around a control. A [`FieldSet`] is not one.
-pub(crate) fn field_around(scope: &Scope) -> Option<Rc<Instance<FieldApi>>> {
-    scope.find_where(|field: &Instance<FieldApi>| !field.options().set)
+pub(crate) fn field_around(scope: &Scope) -> Option<Rc<PrimitiveInstance<FieldApi>>> {
+    scope.find_where(|field: &PrimitiveInstance<FieldApi>| !field.options().set)
 }
 
 /// Whether a [`FieldSet`] around a control disables it.
 pub(crate) fn set_disables(scope: &Scope) -> bool {
-    let set = scope.find_where(|field: &Instance<FieldApi>| field.options().set);
+    let set = scope.find_where(|field: &PrimitiveInstance<FieldApi>| field.options().set);
     set.is_some_and(|set| set.is_disabled())
 }
 
-impl Owner for Instance<FieldApi> {
+impl Owner for PrimitiveInstance<FieldApi> {
     fn invalid(&self, controls: &[Rc<dyn Control>], cx: &mut App) {
         let own = self.own_controls();
         let mine = controls
@@ -345,8 +353,8 @@ impl PartSpec for LabelPart {
     type Props = ();
     type State = FieldState;
 
-    fn slot() -> Slot<FieldApi, (), FieldState> {
-        Slot::new("label", |_, part: &Part<()>| part.instance.field_state())
+    fn slot() -> SlotDefinition<FieldApi, (), FieldState> {
+        SlotDefinition::new("label", |_, part: &Part<()>| part.instance.field_state())
             .role(Role::Label)
             .on_mouse_down(|part, _, window, cx| {
                 if !part.instance.own_controls().is_empty() {
@@ -391,8 +399,8 @@ impl PartSpec for DescriptionPart {
     type Props = ();
     type State = FieldState;
 
-    fn slot() -> Slot<FieldApi, (), FieldState> {
-        Slot::new("description", |_, part: &Part<()>| {
+    fn slot() -> SlotDefinition<FieldApi, (), FieldState> {
+        SlotDefinition::new("description", |_, part: &Part<()>| {
             part.instance.field_state()
         })
     }
@@ -425,8 +433,8 @@ impl PartSpec for ErrorPart {
     type Props = FieldErrorMatch;
     type State = FieldErrorState;
 
-    fn slot() -> Slot<FieldApi, FieldErrorMatch, FieldErrorState> {
-        Slot::new("error", |_, part: &Part<FieldErrorMatch>| FieldErrorState {
+    fn slot() -> SlotDefinition<FieldApi, FieldErrorMatch, FieldErrorState> {
+        SlotDefinition::new("error", |_, part: &Part<FieldErrorMatch>| FieldErrorState {
             field: part.instance.field_state(),
             message: part.instance.validity().message,
         })
@@ -481,8 +489,8 @@ impl PartSpec for LegendPart {
     type Props = ();
     type State = FieldSetState;
 
-    fn slot() -> Slot<FieldApi, (), FieldSetState> {
-        Slot::new("legend", |_, part: &Part<()>| FieldSetState {
+    fn slot() -> SlotDefinition<FieldApi, (), FieldSetState> {
+        SlotDefinition::new("legend", |_, part: &Part<()>| FieldSetState {
             disabled: part.instance.is_disabled(),
         })
     }
@@ -622,9 +630,9 @@ fn mount(
     options: FieldOptions,
     window: &mut Window,
     cx: &mut App,
-) -> (Rc<Instance<FieldApi>>, Scope, ElementId) {
+) -> (Rc<PrimitiveInstance<FieldApi>>, Scope, ElementId) {
     let scope = Scope::current();
-    let outer = scope.find_where(|field: &Instance<FieldApi>| field.options().set);
+    let outer = scope.find_where(|field: &PrimitiveInstance<FieldApi>| field.options().set);
     let (field, id) = use_instance::<FieldApi>(id, options, window, cx);
     field
         .outer
@@ -724,9 +732,9 @@ pub(crate) struct FieldProps {
 
 /// What is around a control as it renders: its field, form and labels.
 pub(crate) struct Around {
-    field: Option<Rc<Instance<FieldApi>>>,
-    form: Option<Rc<Instance<FormApi>>>,
-    labels: Vec<Rc<Instance<LabelApi>>>,
+    field: Option<Rc<PrimitiveInstance<FieldApi>>>,
+    form: Option<Rc<PrimitiveInstance<FormApi>>>,
+    labels: Vec<Rc<PrimitiveInstance<LabelApi>>>,
     id: Option<SharedString>,
     set_disabled: bool,
 }
@@ -738,7 +746,7 @@ impl Around {
         Self {
             field: field_around(scope),
             form: form_of(form, scope),
-            labels: labels_of(scope.find::<Instance<LabelApi>>(), id.as_ref()),
+            labels: labels_of(scope.find::<PrimitiveInstance<LabelApi>>(), id.as_ref()),
             id,
             set_disabled: set_disables(scope),
         }
@@ -763,7 +771,7 @@ impl Around {
     }
 
     /// The form the control submits with, for Enter.
-    pub(crate) fn form(&self) -> Option<Rc<Instance<FormApi>>> {
+    pub(crate) fn form(&self) -> Option<Rc<PrimitiveInstance<FormApi>>> {
         self.form.clone()
     }
 }

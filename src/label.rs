@@ -13,7 +13,7 @@
 
 use crate::{
     foundation::forms::{Control, Members},
-    kernel::{Instance, PartContext, Primitive, PrimitiveContext, Slot},
+    kernel::{PartContext, Primitive, PrimitiveContext, PrimitiveInstance, SlotDefinition},
     parts::{PartSpec, Root, RootPart},
 };
 use gpui::{App, ElementId, SharedString, Window, accesskit::Role};
@@ -44,6 +44,10 @@ impl std::fmt::Debug for LabelApi {
 }
 
 impl Primitive for LabelApi {
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        crate::kernel::SlotFactory::default().slot(LabelPart::slot())
+    }
+
     const NAME: &'static str = "label";
     type Options = LabelOptions;
     type State = Option<SharedString>;
@@ -63,7 +67,7 @@ impl Primitive for LabelApi {
 
 thread_local! {
     static BY_ID: RefCell<HashMap<SharedString, Weak<dyn Control>>> = RefCell::default();
-    static LABELS: RefCell<HashMap<SharedString, Weak<Instance<LabelApi>>>> = RefCell::default();
+    static LABELS: RefCell<HashMap<SharedString, Weak<PrimitiveInstance<LabelApi>>>> = RefCell::default();
 }
 
 /// The id a label's `html_for` finds a control by.
@@ -91,9 +95,9 @@ impl LabelApi {
 /// The labels that name a control: the one around it, unless that one points
 /// elsewhere, and those whose `html_for` is its id.
 pub(crate) fn labels_of(
-    around: Option<Rc<Instance<LabelApi>>>,
+    around: Option<Rc<PrimitiveInstance<LabelApi>>>,
     id: Option<&SharedString>,
-) -> Vec<Rc<Instance<LabelApi>>> {
+) -> Vec<Rc<PrimitiveInstance<LabelApi>>> {
     let mut labels: Vec<_> = around
         .filter(|label| label.options().html_for.is_none())
         .into_iter()
@@ -108,7 +112,7 @@ pub(crate) fn labels_of(
 
 /// Lets labels find the control.
 pub(crate) fn join(
-    labels: &[Rc<Instance<LabelApi>>],
+    labels: &[Rc<PrimitiveInstance<LabelApi>>],
     control: &Rc<dyn Control>,
     id: Option<&SharedString>,
 ) {
@@ -133,8 +137,8 @@ impl PartSpec for LabelPart {
     type Props = ();
     type State = ();
 
-    fn slot() -> Slot<LabelApi, (), ()> {
-        Slot::new("root", |_, _: &PartContext<LabelApi, ()>| ())
+    fn slot() -> SlotDefinition<LabelApi, (), ()> {
+        SlotDefinition::new("root", |_, _: &PartContext<LabelApi, ()>| ())
             .role(Role::Label)
             .on_mouse_down(|part, event, window, _| {
                 // A double press doesn't select the label's text, and focus
@@ -175,7 +179,7 @@ impl PartSpec for LabelPart {
 
 impl RootPart for LabelPart {
     fn rendered(
-        label: &Rc<Instance<LabelApi>>,
+        label: &Rc<PrimitiveInstance<LabelApi>>,
         _: &crate::kernel::Scope,
         _: &mut Window,
         _: &mut App,

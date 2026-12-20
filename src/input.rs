@@ -22,7 +22,8 @@ use crate::{
     foundation::forms::{Control, ControlKind, FormData, Missing, Validity, ValidityKey},
     kernel::{
         Attrs, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
-        InputEvent, Instance, PartContext, Primitive, PrimitiveContext, Scope, Slot, create_change,
+        InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
+        SlotDefinition, create_change, create_controller,
     },
     parts::{PartElement, PartSpec, Root, RootPart},
     text::TextInput,
@@ -139,14 +140,25 @@ pub struct InputApi {
     context: PrimitiveContext<Self>,
     value: Change<InputStore, (), SharedString>,
     text: RefCell<Option<(Entity<TextInput>, Subscription)>>,
-    form: RefCell<Weak<Instance<FormApi>>>,
+    form: RefCell<Weak<PrimitiveInstance<FormApi>>>,
 }
 
 impl Primitive for InputApi {
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        crate::kernel::SlotFactory::default().slot(InputPart::slot())
+    }
+
     const NAME: &'static str = "input";
     type Options = InputOptions;
     type State = InputStore;
     type Key = ();
+
+    fn controller(options: &Self::Options) -> Option<Controller<Self>> {
+        options
+            .controller
+            .as_ref()
+            .map(|controller| controller.0.clone())
+    }
 
     fn state(options: &InputOptions) -> InputStore {
         let value = options
@@ -282,7 +294,7 @@ impl InputApi {
 
     /// Makes the text field the first time, and keeps it showing the value.
     fn join_text(
-        this: &Rc<Instance<Self>>,
+        this: &Rc<PrimitiveInstance<Self>>,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<TextInput> {
@@ -347,7 +359,7 @@ fn described(api: &InputApi, options: &InputOptions) -> Option<SharedString> {
     Some(said.join(". ").into())
 }
 
-impl Control for Instance<InputApi> {
+impl Control for PrimitiveInstance<InputApi> {
     fn kind(&self) -> ControlKind {
         ControlKind::Text
     }
@@ -425,8 +437,8 @@ impl PartSpec for InputPart {
     type Props = ();
     type State = InputState;
 
-    fn slot() -> Slot<InputApi, (), InputState> {
-        Slot::new("root", |_, part: &Part| part.instance.input_state()).on_key_down(
+    fn slot() -> SlotDefinition<InputApi, (), InputState> {
+        SlotDefinition::new("root", |_, part: &Part| part.instance.input_state()).on_key_down(
             |part, event, window, cx| {
                 let stroke = &event.keystroke;
                 // Enter submits the form the field is in.
@@ -451,7 +463,12 @@ impl PartSpec for InputPart {
 }
 
 impl RootPart for InputPart {
-    fn rendered(input: &Rc<Instance<InputApi>>, scope: &Scope, window: &mut Window, cx: &mut App) {
+    fn rendered(
+        input: &Rc<PrimitiveInstance<InputApi>>,
+        scope: &Scope,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let options = input.context.options();
         let around = Around::find(scope, options.form.as_ref(), None);
         let props = around.props();
@@ -460,15 +477,12 @@ impl RootPart for InputPart {
             next.field = props;
             input.set_options(next);
         }
-        if let Some(controller) = &options.controller {
-            controller.0.attach(input);
-        }
         let form = around.form();
         input
             .form
             .replace(form.as_ref().map_or_else(Weak::new, Rc::downgrade));
         around.join(input.clone());
-        if let Some(group) = scope.find::<Instance<InputGroupApi>>() {
+        if let Some(group) = scope.find::<PrimitiveInstance<InputGroupApi>>() {
             group.input.replace(Rc::downgrade(input));
         }
         InputApi::join_text(input, window, cx);
@@ -584,7 +598,7 @@ impl InputController {
     /// Makes a controller to pass to [`Input::controller`].
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self(create_controller())
     }
 
     /// The current value.
@@ -644,10 +658,16 @@ pub struct InputGroupState {
 #[derive(Debug)]
 pub struct InputGroupApi {
     context: PrimitiveContext<Self>,
-    input: RefCell<Weak<Instance<InputApi>>>,
+    input: RefCell<Weak<PrimitiveInstance<InputApi>>>,
 }
 
 impl Primitive for InputGroupApi {
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        crate::kernel::SlotFactory::default()
+            .slot(GroupPart::slot())
+            .slot(ClearPart::slot())
+    }
+
     const NAME: &'static str = "input";
     type Options = ();
     type State = ();
@@ -664,7 +684,7 @@ impl Primitive for InputGroupApi {
 }
 
 impl InputGroupApi {
-    fn input(&self) -> Option<Rc<Instance<InputApi>>> {
+    fn input(&self) -> Option<Rc<PrimitiveInstance<InputApi>>> {
         self.input.borrow().upgrade()
     }
 
@@ -703,8 +723,8 @@ impl PartSpec for GroupPart {
     type Props = ();
     type State = InputGroupState;
 
-    fn slot() -> Slot<InputGroupApi, (), InputGroupState> {
-        Slot::new("group", |_, part: &GroupContext<()>| {
+    fn slot() -> SlotDefinition<InputGroupApi, (), InputGroupState> {
+        SlotDefinition::new("group", |_, part: &GroupContext<()>| {
             part.instance.group_state()
         })
         // Presses on the group's own text and icons focus the field, like a label would.
@@ -769,8 +789,8 @@ impl PartSpec for ClearPart {
     type Props = ();
     type State = InputGroupState;
 
-    fn slot() -> Slot<InputGroupApi, (), InputGroupState> {
-        Slot::new("clear", |_, part: &GroupContext<()>| {
+    fn slot() -> SlotDefinition<InputGroupApi, (), InputGroupState> {
+        SlotDefinition::new("clear", |_, part: &GroupContext<()>| {
             part.instance.group_state()
         })
         .role(gpui::accesskit::Role::Button)

@@ -346,6 +346,162 @@
       "reason": "design.md forced adaptations: Rust callers supply the default reason explicitly because struct fields have no per-operation defaults"
     },
     {
+      "path": "kernel::PropKind",
+      "reason": "design.md forced adaptations: Rust needs an enum for the property kind union in primitive-types.ts"
+    },
+    {
+      "path": "kernel::SlotTypes",
+      "reason": "design.md forced adaptations: Rust extracts slot props and state through associated types in place of TypeScript conditional types"
+    },
+    {
+      "path": "kernel::On",
+      "reason": "design.md forced adaptations: GPUI listeners take distinct event types. Each event and its handler share an enum variant"
+    },
+    {
+      "path": "kernel::RenderedPart",
+      "reason": "design.md forced adaptations: GPUI rebuilds elements each frame. The rendered attributes, handlers and public state have a shorter lifetime than the persistent Part"
+    },
+    {
+      "path": "kernel::Primitive::project",
+      "reason": "design.md forced adaptations: Rust cannot spread partial objects. Preview, follow and delivery use a pure projection with typed changed keys"
+    },
+    {
+      "path": "kernel::PrimitiveContext::view_props",
+      "reason": "design.md forced adaptations: Rust has no heterogeneous object of optional render props. Typed nested reads scope the props to an instance view"
+    },
+    {
+      "path": "kernel::Subscription::new",
+      "reason": "design.md forced adaptations: Rust stores the cleanup returned by a slot binding in a guard that runs on drop"
+    },
+    {
+      "path": "kernel::Attrs::role",
+      "reason": "design.md forced adaptations: GPUI has no attribute dictionary. The role and data-slot returned by attrs(part) need named fields"
+    },
+    {
+      "path": "kernel::Attrs::slot",
+      "reason": "design.md forced adaptations: GPUI has no attribute dictionary. The role and data-slot returned by attrs(part) need named fields"
+    },
+    {
+      "path": "kernel::Part::with_props",
+      "reason": "design.md forced adaptations: Rust has no default arguments. This scopes the optional props argument of attrs, present, partState and press"
+    },
+    {
+      "path": "kernel::Primitive::LABEL",
+      "reason": "design.md forced adaptations: Rust represents the inline definition's label and asleep predicate and the options controller lookup on the Primitive trait"
+    },
+    {
+      "path": "kernel::Primitive::asleep",
+      "reason": "design.md forced adaptations: Rust represents the inline definition's label and asleep predicate and the options controller lookup on the Primitive trait"
+    },
+    {
+      "path": "kernel::Primitive::controller",
+      "reason": "design.md forced adaptations: Rust represents the inline definition's label and asleep predicate and the options controller lookup on the Primitive trait"
+    },
+    {
+      "path": "kernel::PrimitiveInstance::context",
+      "reason": "design.md forced adaptations: GPUI part callbacks need typed access to the context, store and options across render passes"
+    },
+    {
+      "path": "kernel::PrimitiveInstance::store",
+      "reason": "design.md forced adaptations: GPUI part callbacks need typed access to the context, store and options across render passes"
+    },
+    {
+      "path": "kernel::PrimitiveInstance::options",
+      "reason": "design.md forced adaptations: GPUI part callbacks need typed access to the context, store and options across render passes"
+    },
+    {
+      "path": "kernel::PrimitiveInstance::keep",
+      "reason": "design.md forced adaptations: GPUI keyed element state owns the instance and nested lifetimes handled by upstream keep.ts"
+    },
+    {
+      "path": "kernel::PrimitiveInstance::release",
+      "reason": "design.md forced adaptations: GPUI keyed element state owns the instance and nested lifetimes handled by upstream keep.ts"
+    },
+    {
+      "path": "kernel::PrimitiveInstance::keep_child",
+      "reason": "design.md forced adaptations: GPUI keyed element state owns the instance and nested lifetimes handled by upstream keep.ts"
+    },
+    {
+      "path": "kernel::PrimitiveInstance::is_destroyed",
+      "reason": "design.md forced adaptations: GPUI keyed element state owns the instance and nested lifetimes handled by upstream keep.ts"
+    },
+    {
+      "path": "kernel::PrimitiveInstance::use",
+      "reason": "design.md forced adaptations: primitive-types.ts declares use(feature) on PrimitiveInstance. Rust needs a raw identifier for use"
+    },
+    {
+      "path": "kernel::PropSchema::fields",
+      "reason": "design.md forced adaptations: Rust has no mapped object literals. These hold and declare named properties other than the optional id"
+    },
+    {
+      "path": "kernel::PropSchema::with",
+      "reason": "design.md forced adaptations: Rust has no mapped object literals. These hold and declare named properties other than the optional id"
+    },
+    {
+      "path": "kernel::PropSpec::Kind",
+      "reason": "design.md forced adaptations: Rust requires named variants for the three shapes of PropSpec in primitive-types.ts"
+    },
+    {
+      "path": "kernel::PropSpec::From",
+      "reason": "design.md forced adaptations: Rust requires named variants for the three shapes of PropSpec in primitive-types.ts"
+    },
+    {
+      "path": "kernel::PropSpec::Parse",
+      "reason": "design.md forced adaptations: Rust requires named variants for the three shapes of PropSpec in primitive-types.ts"
+    },
+    {
+      "path": "kernel::SlotDefinition::on_*",
+      "reason": "design.md forced adaptations: GPUI handlers receive distinct native types and capture is registered separately"
+    },
+    {
+      "path": "kernel::SlotDefinition::capture_key_down",
+      "reason": "design.md forced adaptations: GPUI handlers receive distinct native types and capture is registered separately"
+    },
+    {
+      "path": "kernel::SlotDefinition::key",
+      "reason": "design.md forced adaptations: Rust cannot read the value field of arbitrary props to derive a part key"
+    },
+    {
+      "path": "kernel::SlotDefinition::new",
+      "reason": "design.md forced adaptations: Rust has no callable object literal or inferred keys. A typed constructor and registry carry the slot name"
+    },
+    {
+      "path": "kernel::SlotDefinition::name",
+      "reason": "design.md forced adaptations: Rust has no callable object literal or inferred keys. A typed constructor and registry carry the slot name"
+    },
+    {
+      "path": "kernel::SlotFactory::slot",
+      "reason": "design.md forced adaptations: Rust has no callable object literal or inferred keys. A typed constructor and registry carry the slot name"
+    },
+    {
+      "path": "kernel::SlotDefinition::role",
+      "reason": "design.md forced adaptations: GPUI applies roles, focus, scrolling and hit testing through element methods instead of DOM attributes and CSS"
+    },
+    {
+      "path": "kernel::SlotDefinition::focusable",
+      "reason": "design.md forced adaptations: GPUI applies roles, focus, scrolling and hit testing through element methods instead of DOM attributes and CSS"
+    },
+    {
+      "path": "kernel::SlotDefinition::scrolls",
+      "reason": "design.md forced adaptations: GPUI applies roles, focus, scrolling and hit testing through element methods instead of DOM attributes and CSS"
+    },
+    {
+      "path": "kernel::SlotDefinition::occludes",
+      "reason": "design.md forced adaptations: GPUI applies roles, focus, scrolling and hit testing through element methods instead of DOM attributes and CSS"
+    },
+    {
+      "path": "kernel::SlotDefinition::part",
+      "reason": "design.md forced adaptations: GPUI needs a per-frame projection of a persistent part to construct its element"
+    },
+    {
+      "path": "kernel::WithFeatures::create",
+      "reason": "design.md forced adaptations: Rust does not support a callable factory object with optional generic type metadata"
+    },
+    {
+      "path": "kernel::WithFeatures::with_generic",
+      "reason": "design.md forced adaptations: Rust does not support a callable factory object with optional generic type metadata"
+    },
+    {
       "path": "kernel::ItemKey",
       "reason": "design.md forced adaptations: upstream `itemKey` reads an object's `value` or `id` at runtime; Rust can't read a field a type doesn't declare, so a key-only trait gives the default"
     },

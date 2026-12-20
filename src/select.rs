@@ -100,8 +100,8 @@ use crate::{
     foundation::forms::announcement,
     foundation::popup::{PopupElement, Top},
     kernel::{
-        ActionResult, CanceledAction, ChangeReason, ChangeSource, Controller, Instance,
-        PartContext, Pending, PromiseLike, Scope, Slot,
+        ActionResult, CanceledAction, ChangeReason, ChangeSource, Controller, PartContext, Pending,
+        PrimitiveInstance, PromiseLike, Scope, SlotDefinition, create_controller,
     },
     parts::{Mount, PartElement, PartSpec, Provide, use_instance},
     platform::{Align, Anchor, PositionOptions, Side},
@@ -198,7 +198,7 @@ impl<V: Into<Value>> IntoSelected for Option<V> {
 pub struct Select<T: 'static = SharedString, M: 'static = Single> {
     id: ElementId,
     options: SelectOptions,
-    controller: Option<SelectController<T, M>>,
+    marker: PhantomData<fn() -> (T, M)>,
     host: Div,
     children: Vec<AnyElement>,
 }
@@ -230,7 +230,7 @@ impl Select {
         Select {
             id: ElementId::CodeLocation(*Location::caller()),
             options: SelectOptions::default(),
-            controller: None,
+            marker: PhantomData,
             host: div(),
             children: Vec::new(),
         }
@@ -246,9 +246,10 @@ impl<T: 'static> Select<T> {
             id: self.id,
             options: SelectOptions {
                 multiple: true,
+                controller: None,
                 ..self.options
             },
-            controller: None,
+            marker: PhantomData,
             host: self.host,
             children: self.children,
         }
@@ -525,7 +526,7 @@ impl<T: 'static, M: 'static> Select<T, M> {
     /// Opens, closes, reads and sets the select from anywhere.
     #[must_use]
     pub fn controller(mut self, controller: &SelectController<T, M>) -> Self {
-        self.controller = Some(controller.clone());
+        self.options.controller = Some(controller.0.clone());
         self
     }
 }
@@ -555,9 +556,6 @@ impl<T: 'static, M: 'static> RenderOnce for Select<T, M> {
         self.options.field = around.props();
         let (select, id) = use_instance::<SelectApi>(self.id, self.options, window, cx);
         begin_frame(&select, window, cx);
-        if let Some(controller) = self.controller {
-            controller.0.attach(&select);
-        }
         around.join(select.clone());
         select.hold(&select);
         let said = select.announced.borrow().clone();
@@ -584,7 +582,7 @@ impl<T: 'static, M: 'static> Clone for SelectController<T, M> {
 
 impl<T: 'static, M: 'static> Default for SelectController<T, M> {
     fn default() -> Self {
-        Self(Controller::new(), PhantomData)
+        Self(create_controller(), PhantomData)
     }
 }
 
@@ -720,6 +718,10 @@ type Part<Props> = PartContext<SelectApi, Props>;
 
 macro_rules! parts {
     ($($(#[$doc:meta])* $name:ident = $spec:ident { $props:ty, $state:ty, $slot:expr $(, $($extra:item)+)? })*) => {
+        fn declared_slots() -> crate::kernel::SlotFactory<SelectApi> {
+            crate::kernel::SlotFactory::default()$(.slot($spec::slot()))*
+        }
+
         $(
             #[doc = concat!("The part behind [`", stringify!($name), "`].")]
             #[derive(Debug)]
@@ -730,7 +732,7 @@ macro_rules! parts {
                 type Props = $props;
                 type State = $state;
 
-                fn slot() -> Slot<SelectApi, $props, $state> {
+                fn slot() -> SlotDefinition<SelectApi, $props, $state> {
                     $slot
                 }
 
@@ -1280,7 +1282,7 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
 
 // Opening and closing that an owner or `default_open` asked for has no event
 // to run in, so it runs after this frame.
-fn begin_frame(select: &Rc<Instance<SelectApi>>, window: &mut Window, cx: &mut App) {
+fn begin_frame(select: &Rc<PrimitiveInstance<SelectApi>>, window: &mut Window, cx: &mut App) {
     select.listing.begin_frame();
     if select.needs_settling() {
         let select = select.clone();

@@ -1,3 +1,6 @@
+//! Upstream `foundation/kernel/part.ts`. Read a declared part with `part_state(&part)`.
+//! GPUI gives each persistent handle its focus and scroll state and rebuilds its element every frame.
+
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, ClickEvent, ElementId, EntityId, FocusHandle,
     InteractiveElement, Interactivity, KeyDownEvent, KeyUpEvent, LayoutId, MouseButton,
@@ -12,12 +15,18 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use super::{ChangeSource, Instance, Primitive, Scope, Subscription, store::Listeners};
+use super::{
+    BaseSlotProps, ChangeSource, Primitive, PrimitiveInstance, PropSchema, Scope, SlotName, Store,
+    StoreUpdate, Subscription, store::Listeners,
+};
 
 /// The parts of one instance, in the order they laid out in the current frame.
 #[derive(Debug, Default)]
 pub struct Parts {
-    elements: RefCell<HashMap<(&'static str, SharedString), Rc<PartHandle>>>,
+    elements: RefCell<HashMap<(SlotName, SharedString), Rc<PartHandle>>>,
+    // An adapter may still have a ref to an unmounted key. A new render
+    // must publish to that record without retaining its props here.
+    retired: RefCell<HashMap<(SlotName, SharedString), Weak<PartHandle>>>,
     frame: Cell<u64>,
     joined: Cell<usize>,
     partial: Cell<bool>,
@@ -39,6 +48,8 @@ pub struct PartHandle {
     prepare: RefCell<Option<Prepare>>,
     props: RefCell<Option<Rc<dyn Any>>>,
     props_listeners: RefCell<Listeners<()>>,
+    binding: RefCell<Weak<()>>,
+    registrations: Cell<usize>,
 }
 
 impl std::fmt::Debug for PartHandle {
@@ -62,7 +73,7 @@ type Prepare = Box<dyn FnOnce(Bounds<Pixels>, &mut Window)>;
 
 /// Held by a part's element state, which GPUI drops when the part leaves the
 /// tree, and keeps while a cached view reuses its last frame.
-pub(crate) struct Lease;
+pub(crate) struct Lease(pub(crate) OnceCell<Subscription>);
 
 /// Publishes the props from a committed render (`foundation/kernel/part.ts`).
 /// A discarded render leaves existing handlers and listeners untouched.
@@ -123,10 +134,14 @@ impl PartHandle {
     pub(crate) fn lease(&self) -> Rc<Lease> {
         let mut held = self.lease.borrow_mut();
         held.upgrade().unwrap_or_else(|| {
-            let lease = Rc::new(Lease);
+            let lease = Rc::new(Lease(OnceCell::new()));
             *held = Rc::downgrade(&lease);
             lease
         })
+    }
+
+    fn is_connected(&self) -> bool {
+        self.is_leased() || self.binding.borrow().strong_count() > 0
     }
 
     fn is_leased(&self) -> bool {
@@ -157,12 +172,33 @@ impl PartHandle {
 }
 
 impl Parts {
+    pub(super) fn lookup(&self, slot: SlotName, key: &str) -> Option<Rc<PartHandle>> {
+        self.elements
+            .borrow()
+            .get(&(slot, key.to_owned().into()))
+            .cloned()
+    }
+
+    pub(super) fn connected(&self, slot: SlotName, key: Option<&str>) -> Option<Rc<PartHandle>> {
+        self.elements
+            .borrow()
+            .iter()
+            .filter(|((name, k), part)| {
+                *name == slot && key.is_none_or(|key| key == k.as_ref()) && part.is_connected()
+            })
+            .min_by_key(|(_, part)| part.order.get())
+            .map(|(_, part)| part.clone())
+    }
+
     /// Starts a frame. Parts that left the tree are forgotten.
     pub fn begin_frame(&self) {
         let last = self.frame.get();
         self.elements.borrow_mut().retain(|_, part| {
             part.layout.set(None);
-            part.frame.get() == Some(last) || part.made.get() == last || part.is_leased()
+            part.frame.get() == Some(last)
+                || part.made.get() == last
+                || part.is_leased()
+                || part.registrations.get() > 0
         });
         self.frame.set(last + 1);
         self.joined.set(0);
@@ -209,7 +245,17 @@ impl Parts {
         self.elements
             .borrow_mut()
             .entry((slot, key.clone()))
-            .or_insert_with(|| {
+            .or_insert_with_key(|identity| {
+                if let Some(part) = self
+                    .retired
+                    .borrow_mut()
+                    .remove(identity)
+                    .and_then(|weak| weak.upgrade())
+                {
+                    part.made.set(self.frame.get());
+                    part.order.set(self.joined.replace(self.joined.get() + 1));
+                    return part;
+                }
                 Rc::new(PartHandle {
                     key: key.clone(),
                     focus: cx.focus_handle(),
@@ -217,13 +263,15 @@ impl Parts {
                     bounds: Cell::new(None),
                     made: Cell::new(self.frame.get()),
                     frame: Cell::new(None),
-                    order: Cell::new(0),
+                    order: Cell::new(self.joined.replace(self.joined.get() + 1)),
                     view: Cell::new(None),
                     layout: Cell::new(None),
                     lease: RefCell::default(),
                     prepare: RefCell::default(),
                     props: RefCell::default(),
                     props_listeners: RefCell::default(),
+                    binding: RefCell::default(),
+                    registrations: Cell::new(0),
                 })
             })
             .clone()
@@ -259,7 +307,7 @@ impl Parts {
             .borrow()
             .get(&(slot, SharedString::from(key.to_owned())))?
             .clone();
-        (part.frame.get() == Some(self.frame.get()) || part.is_leased()).then_some(part)
+        (part.frame.get() == Some(self.frame.get()) || part.is_connected()).then_some(part)
     }
 
     /// The parts of a slot in the tree, in the order they joined.
@@ -270,7 +318,7 @@ impl Parts {
             .borrow()
             .iter()
             .filter(|((name, _), part)| {
-                *name == slot && (part.frame.get() == Some(frame) || part.is_leased())
+                *name == slot && (part.frame.get() == Some(frame) || part.is_connected())
             })
             .map(|(_, part)| part.clone())
             .collect();
@@ -294,7 +342,7 @@ impl Parts {
             .borrow()
             .iter()
             .filter(|((name, _), part)| {
-                *name == slot && (part.frame.get() >= Some(recent) || part.is_leased())
+                *name == slot && (part.frame.get() >= Some(recent) || part.is_connected())
             })
             .map(|(_, part)| part)
             .max_by_key(|part| (part.frame.get(), Reverse(part.order.get())))
@@ -305,6 +353,10 @@ impl Parts {
 /// A part's accessibility properties, as plain data.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Attrs {
+    /// The declared accessibility role.
+    pub role: Option<Role>,
+    /// The upstream data-slot name, independent of the part key.
+    pub slot: Option<SharedString>,
     /// The accessible name.
     pub label: Option<SharedString>,
     /// A longer explanation, after the name.
@@ -331,7 +383,7 @@ pub struct Attrs {
 #[derive(Debug)]
 pub struct PartContext<P: Primitive, Props> {
     /// The instance the part belongs to.
-    pub instance: Rc<Instance<P>>,
+    pub instance: Rc<PrimitiveInstance<P>>,
     /// The part's own props.
     pub props: Rc<Props>,
     /// The part's focus and bounds.
@@ -354,6 +406,7 @@ impl<P: Primitive, Props> Clone for PartContext<P, Props> {
 impl<P: Primitive, Props: 'static> PartContext<P, Props> {
     // The GPUI listener may have been installed before a subsequent commit.
     fn for_event(&self) -> Self {
+        self.instance.api();
         let mut context = self.clone();
         if let Some(props) = self.handle.props() {
             context.props = props;
@@ -385,28 +438,43 @@ pub enum Focusable {
 type Read<P, Props, V> = fn(&<P as Primitive>::State, &PartContext<P, Props>) -> V;
 type Handler<P, Props, E> = fn(&PartContext<P, Props>, &E, &mut Window, &mut App);
 type OnPress<P, Props> = fn(&PartContext<P, Props>, Press<'_>, &mut Window, &mut App);
+type Bind<P, Props> = fn(&PartContext<P, Props>) -> Option<Subscription>;
 type Activate = Box<dyn FnMut(&mut Window, &mut App)>;
 
+/// A typed handler for one of a slot's GPUI events.
 #[derive(Debug)]
-enum On<P: Primitive, Props> {
+pub enum On<P: Primitive, Props> {
+    /// Typed GPUI `KeyDown` listener.
     KeyDown(Handler<P, Props, KeyDownEvent>),
+    /// Typed GPUI `KeyUp` listener.
     KeyUp(Handler<P, Props, KeyUpEvent>),
+    /// Typed GPUI `CaptureKeyDown` listener.
     CaptureKeyDown(Handler<P, Props, KeyDownEvent>),
+    /// Typed GPUI `MouseDown` listener.
     MouseDown(Handler<P, Props, MouseDownEvent>),
+    /// Typed GPUI `MouseUp` listener.
     MouseUp(Handler<P, Props, MouseUpEvent>),
+    /// Typed GPUI `MouseUpOut` listener.
     MouseUpOut(Handler<P, Props, MouseUpEvent>),
+    /// Typed GPUI `MouseMove` listener.
     MouseMove(Handler<P, Props, MouseMoveEvent>),
+    /// Typed GPUI `MouseDownOut` listener.
     MouseDownOut(Handler<P, Props, MouseDownEvent>),
 }
 
 /// One part of a component: its role, accessibility, state and events. It has
 /// no styles and no element. An adapter renders it.
 #[derive(Debug)]
-pub struct Slot<P: Primitive, Props, V> {
+pub struct SlotDefinition<P: Primitive, Props, V> {
+    pub(super) schema: PropSchema,
+    key: fn(&Props) -> SharedString,
+    bind: Option<Bind<P, Props>>,
+    pub(super) asleep: Option<Bind<P, Props>>,
+    connect: Option<fn(&PartHandle) -> Subscription>,
     name: &'static str,
     role: Option<Role>,
     state: Read<P, Props, V>,
-    present: Read<P, Props, bool>,
+    present: Option<Read<P, Props, bool>>,
     attrs: Read<P, Props, Attrs>,
     focusable: Read<P, Props, Focusable>,
     scrolls: bool,
@@ -419,21 +487,25 @@ macro_rules! events {
     ($($(#[$doc:meta])* $name:ident => $variant:ident($event:ty);)*) => {
         $($(#[$doc])*
         #[must_use]
-        pub fn $name(mut self, handler: Handler<P, Props, $event>) -> Self {
-            self.on.push(On::$variant(handler));
-            self
+        pub fn $name(self, handler: Handler<P, Props, $event>) -> Self {
+            self.on(On::$variant(handler))
         })*
     };
 }
 
-impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
+impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
     /// Names a part and reads the state that its styles and children see.
     pub fn new(name: &'static str, state: Read<P, Props, V>) -> Self {
         Self {
             name,
             role: None,
             state,
-            present: |_, _| true,
+            present: None,
+            schema: PropSchema::default(),
+            key: |_| SharedString::default(),
+            bind: None,
+            asleep: None,
+            connect: None,
             attrs: |_, _| Attrs::default(),
             focusable: |_, _| Focusable::No,
             scrolls: false,
@@ -453,7 +525,7 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
     /// Whether the part's element exists.
     #[must_use]
     pub fn present(mut self, present: Read<P, Props, bool>) -> Self {
-        self.present = present;
+        self.present = Some(present);
         self
     }
 
@@ -495,6 +567,61 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
         self
     }
 
+    /// Declares the properties this slot accepts.
+    #[must_use]
+    pub fn props(mut self, schema: PropSchema) -> Self {
+        self.schema = schema;
+        self
+    }
+
+    /// Reads the slot value as text when no explicit id was supplied.
+    #[must_use]
+    pub fn key(mut self, key: fn(&Props) -> SharedString) -> Self {
+        self.key = key;
+        self
+    }
+
+    /// Reads the public state with the supplied render props.
+    #[must_use]
+    pub fn state(&self, part: &PartContext<P, Props>) -> V {
+        (self.state)(&part.instance.get(), part)
+    }
+
+    /// Attaches a typed event handler.
+    #[must_use]
+    pub fn on(mut self, handler: On<P, Props>) -> Self {
+        self.on.push(handler);
+        self
+    }
+
+    /// Runs when this part is bound and the API is awake.
+    #[must_use]
+    pub fn bind(mut self, run: Bind<P, Props>) -> Self {
+        self.bind = Some(run);
+        self
+    }
+
+    /// Runs at binding time even before the API is initialized.
+    #[must_use]
+    pub fn asleep(mut self, run: Bind<P, Props>) -> Self {
+        self.asleep = Some(run);
+        self
+    }
+
+    /// Supplies a standalone connection to an element.
+    #[must_use]
+    pub fn connect(mut self, run: fn(&PartHandle) -> Subscription) -> Self {
+        self.connect = Some(run);
+        self
+    }
+
+    fn read_attrs(&self, state: &P::State, part: &PartContext<P, Props>) -> Attrs {
+        let mut attrs = (self.attrs)(state, part);
+        attrs.slot = Some(part_name::<P>(self.name, ""));
+        attrs.role = self.role.or(attrs.role);
+        attrs
+    }
+
     events! {
         /// Handles a key while the part or something inside it has focus. Skipped
         /// when the app's own handler called `prevent_default`.
@@ -523,39 +650,42 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
 
     /// Resolves the slot for one part. `None` when the part isn't present.
     #[must_use]
-    pub fn part(&self, context: &PartContext<P, Props>) -> Option<Part<V>> {
+    pub fn part(&self, context: &PartContext<P, Props>) -> Option<RenderedPart<V>> {
         let state = context.instance.store().get();
-        (self.present)(&state, context).then(|| {
-            let focus = match (self.focusable)(&state, context) {
-                Focusable::No => None,
-                focusable => Some((context.handle.focus.clone(), focusable == Focusable::Tab)),
-            };
-            Part {
-                name: part_name::<P>(self.name, &context.handle.key),
-                role: self.role,
-                attrs: (self.attrs)(&state, context),
-                state: (self.state)(&state, context),
-                focus,
-                scroll: self.scrolls.then(|| context.handle.scroll.clone()),
-                pointer: self.pointer(&Rc::new(OnceCell::from(context.clone()))),
-                handlers: self.handlers(context),
-                a11y_press: self.press.map(|press| {
-                    let context = context.clone();
-                    Box::new(move |window: &mut Window, cx: &mut App| {
-                        let source = ChangeSource::Virtual;
-                        press(
-                            &context.for_event(),
-                            Press {
-                                event: None,
-                                source,
-                            },
-                            window,
-                            cx,
-                        )
-                    }) as Activate
-                }),
-            }
-        })
+        self.present
+            .is_none_or(|read| read(&state, context))
+            .then(|| {
+                let focus = match (self.focusable)(&state, context) {
+                    Focusable::No => None,
+                    focusable => Some((context.handle.focus.clone(), focusable == Focusable::Tab)),
+                };
+                let attrs = self.read_attrs(&state, context);
+                RenderedPart {
+                    name: part_name::<P>(self.name, &context.handle.key),
+                    role: attrs.role,
+                    attrs,
+                    state: (self.state)(&state, context),
+                    focus,
+                    scroll: self.scrolls.then(|| context.handle.scroll.clone()),
+                    pointer: self.pointer(&Rc::new(OnceCell::from(context.clone()))),
+                    handlers: self.handlers(context),
+                    a11y_press: self.press.map(|press| {
+                        let context = context.clone();
+                        Box::new(move |window: &mut Window, cx: &mut App| {
+                            let source = ChangeSource::Virtual;
+                            press(
+                                &context.for_event(),
+                                Press {
+                                    event: None,
+                                    source,
+                                },
+                                window,
+                                cx,
+                            )
+                        }) as Activate
+                    }),
+                }
+            })
     }
 
     /// The part's mouse handlers. GPUI runs an element's mouse listeners from
@@ -676,7 +806,7 @@ pub(crate) type Attach = Box<dyn FnOnce(&mut Interactivity)>;
 pub(crate) type LatePart<P, Props> = Rc<OnceCell<PartContext<P, Props>>>;
 
 /// One part of this frame: its state, and the props its element takes.
-pub struct Part<V> {
+pub struct RenderedPart<V> {
     name: SharedString,
     role: Option<Role>,
     attrs: Attrs,
@@ -688,9 +818,9 @@ pub struct Part<V> {
     a11y_press: Option<Activate>,
 }
 
-impl<V> std::fmt::Debug for Part<V> {
+impl<V> std::fmt::Debug for RenderedPart<V> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Part")
+        f.debug_struct("RenderedPart")
             .field("name", &self.name)
             .field("role", &self.role)
             .field("attrs", &self.attrs)
@@ -700,7 +830,7 @@ impl<V> std::fmt::Debug for Part<V> {
     }
 }
 
-impl<V> Part<V> {
+impl<V> RenderedPart<V> {
     /// The state that styles and children see.
     pub fn state(&self) -> &V {
         &self.state
@@ -839,3 +969,6 @@ impl PartProps {
         element.children(self.children)
     }
 }
+
+mod api;
+pub use api::*;

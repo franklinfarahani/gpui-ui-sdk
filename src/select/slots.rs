@@ -7,7 +7,7 @@ use super::core::{
 use crate::{
     field::Around,
     foundation::list::{ListData, Row, Value, join_labels},
-    kernel::{Attrs, ChangeReason, Controller, Focusable, PartContext, Scope, Slot},
+    kernel::{Attrs, ChangeReason, Controller, Focusable, PartContext, Scope, SlotDefinition},
     platform::PopupGeometry,
     text::TextInput,
 };
@@ -77,8 +77,8 @@ fn name(api: &SelectApi) -> Option<SharedString> {
     label.or_else(|| api.options().field.label.clone())
 }
 
-pub(super) fn trigger() -> Slot<SelectApi, SelectTriggerProps, SelectTriggerState> {
-    Slot::new(
+pub(super) fn trigger() -> SlotDefinition<SelectApi, SelectTriggerProps, SelectTriggerState> {
+    SlotDefinition::new(
         "trigger",
         |state: &SelectState, part: &Part<SelectTriggerProps>| SelectTriggerState {
             open: state.open,
@@ -142,8 +142,8 @@ pub struct SelectLabelState {
     pub disabled: bool,
 }
 
-pub(super) fn label() -> Slot<SelectApi, (), SelectLabelState> {
-    Slot::new("label", |_, part: &Part<()>| SelectLabelState {
+pub(super) fn label() -> SlotDefinition<SelectApi, (), SelectLabelState> {
+    SlotDefinition::new("label", |_, part: &Part<()>| SelectLabelState {
         disabled: part.instance.is_disabled(),
     })
     .role(Role::Label)
@@ -190,8 +190,8 @@ pub struct SelectValueState {
     pub disabled: bool,
 }
 
-pub(super) fn value() -> Slot<SelectApi, SelectValueProps, SelectValueState> {
-    Slot::new(
+pub(super) fn value() -> SlotDefinition<SelectApi, SelectValueProps, SelectValueState> {
+    SlotDefinition::new(
         "value",
         |state: &SelectState, part: &Part<SelectValueProps>| {
             let labels = part.instance.labels();
@@ -243,8 +243,8 @@ fn content_state<Props>(open: bool, part: &Part<Props>) -> SelectContentState {
     }
 }
 
-pub(super) fn content() -> Slot<SelectApi, SelectContentProps, SelectContentState> {
-    Slot::new(
+pub(super) fn content() -> SlotDefinition<SelectApi, SelectContentProps, SelectContentState> {
+    SlotDefinition::new(
         "content",
         |state: &SelectState, part: &Part<SelectContentProps>| content_state(state.open, part),
     )
@@ -269,8 +269,8 @@ pub(super) fn content() -> Slot<SelectApi, SelectContentProps, SelectContentStat
     .on_mouse_down_out(|part, event, window, cx| part.instance.outside_down(event, window, cx))
 }
 
-pub(super) fn list() -> Slot<SelectApi, (), SelectContentState> {
-    Slot::new("list", |state: &SelectState, part: &Part<()>| {
+pub(super) fn list() -> SlotDefinition<SelectApi, (), SelectContentState> {
+    SlotDefinition::new("list", |state: &SelectState, part: &Part<()>| {
         content_state(state.open, part)
     })
     .scrolls()
@@ -290,8 +290,8 @@ pub struct SelectInputState {
     pub query: SharedString,
 }
 
-pub(super) fn input() -> Slot<SelectApi, SelectInputProps, SelectInputState> {
-    Slot::new(
+pub(super) fn input() -> SlotDefinition<SelectApi, SelectInputProps, SelectInputState> {
+    SlotDefinition::new(
         "input",
         |state: &SelectState, _: &Part<SelectInputProps>| SelectInputState {
             query: state.query.clone(),
@@ -391,8 +391,8 @@ pub(super) fn join_item(part: &Part<SelectItemProps>, text: SharedString) {
     }
 }
 
-pub(super) fn item() -> Slot<SelectApi, SelectItemProps, SelectItemState> {
-    Slot::new(
+pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemState> {
+    SlotDefinition::new(
         "item",
         |state: &SelectState, part: &Part<SelectItemProps>| SelectItemState {
             highlighted: state.highlighted.as_ref() == Some(part.props.value.key()),
@@ -400,6 +400,7 @@ pub(super) fn item() -> Slot<SelectApi, SelectItemProps, SelectItemState> {
             disabled: part.props.disabled,
         },
     )
+    .key(|props| props.value.key().clone())
     .role(Role::ListBoxOption)
     .present(|_, part| {
         part.instance
@@ -467,9 +468,9 @@ pub struct SelectItemIndicatorState {
     pub selected: bool,
 }
 
-pub(super) fn item_indicator() -> Slot<SelectApi, SelectItemIndicatorProps, SelectItemIndicatorState>
-{
-    Slot::new(
+pub(super) fn item_indicator()
+-> SlotDefinition<SelectApi, SelectItemIndicatorProps, SelectItemIndicatorState> {
+    SlotDefinition::new(
         "item-indicator",
         |state: &SelectState, part: &Part<SelectItemIndicatorProps>| SelectItemIndicatorState {
             selected: state.value.contains(&around_item(part).value),
@@ -502,8 +503,8 @@ pub(super) fn name_item(part: &Part<()>, text: SharedString) {
     api.texts.borrow_mut().insert(item.key.clone(), text);
 }
 
-pub(super) fn item_text() -> Slot<SelectApi, (), SelectItemTextState> {
-    Slot::new("item-text", |state: &SelectState, part: &Part<()>| {
+pub(super) fn item_text() -> SlotDefinition<SelectApi, (), SelectItemTextState> {
+    SlotDefinition::new("item-text", |state: &SelectState, part: &Part<()>| {
         let key = &around_item(part).key;
         let text = part.instance.texts.borrow().get(key).cloned();
         let text = text.or_else(|| part.instance.listing.label(key));
@@ -540,8 +541,8 @@ impl std::fmt::Debug for SelectItemIconProps {
     }
 }
 
-pub(super) fn item_icon() -> Slot<SelectApi, SelectItemIconProps, SelectIconState> {
-    Slot::new(
+pub(super) fn item_icon() -> SlotDefinition<SelectApi, SelectItemIconProps, SelectIconState> {
+    SlotDefinition::new(
         "item-icon",
         |state: &SelectState, part: &Part<SelectItemIconProps>| SelectIconState {
             mirror: part.props.mirror,
@@ -550,8 +551,8 @@ pub(super) fn item_icon() -> Slot<SelectApi, SelectItemIconProps, SelectIconStat
     )
 }
 
-pub(super) fn value_icon() -> Slot<SelectApi, (), SelectIconState> {
-    Slot::new("value-icon", |_, _: &Part<()>| SelectIconState {
+pub(super) fn value_icon() -> SlotDefinition<SelectApi, (), SelectIconState> {
+    SlotDefinition::new("value-icon", |_, _: &Part<()>| SelectIconState {
         mirror: false,
         highlighted: false,
     })
@@ -563,8 +564,8 @@ pub(super) fn value_icon() -> Slot<SelectApi, (), SelectIconState> {
     })
 }
 
-pub(super) fn group() -> Slot<SelectApi, (), ()> {
-    Slot::new("group", |_, _: &Part<()>| ())
+pub(super) fn group() -> SlotDefinition<SelectApi, (), ()> {
+    SlotDefinition::new("group", |_, _: &Part<()>| ())
         .role(Role::Group)
         .present(|_, part| part.instance.group_matches(part.handle.key()))
         .attrs(|_, part| Attrs {
@@ -578,13 +579,14 @@ pub(super) fn group() -> Slot<SelectApi, (), ()> {
         })
 }
 
-pub(super) fn group_label() -> Slot<SelectApi, (), ()> {
-    Slot::new("group-label", |_, _: &Part<()>| ())
+pub(super) fn group_label() -> SlotDefinition<SelectApi, (), ()> {
+    SlotDefinition::new("group-label", |_, _: &Part<()>| ())
 }
 
-pub(super) fn separator() -> Slot<SelectApi, (), ()> {
+pub(super) fn separator() -> SlotDefinition<SelectApi, (), ()> {
     // Nothing separates results, so a search hides it.
-    Slot::new("separator", |_, _: &Part<()>| ()).present(|_, part| !part.instance.is_searching())
+    SlotDefinition::new("separator", |_, _: &Part<()>| ())
+        .present(|_, part| !part.instance.is_searching())
 }
 
 /// What [`SelectEmpty`](super::SelectEmpty) shows.
@@ -596,8 +598,8 @@ pub struct SelectEmptyState {
     pub query: SharedString,
 }
 
-pub(super) fn empty() -> Slot<SelectApi, (), SelectEmptyState> {
-    Slot::new("empty", |state: &SelectState, part: &Part<()>| {
+pub(super) fn empty() -> SlotDefinition<SelectApi, (), SelectEmptyState> {
+    SlotDefinition::new("empty", |state: &SelectState, part: &Part<()>| {
         SelectEmptyState {
             status: part.instance.options().status,
             query: state.query.clone(),
@@ -619,8 +621,8 @@ pub struct SelectStatusState {
     pub count: usize,
 }
 
-pub(super) fn status() -> Slot<SelectApi, (), SelectStatusState> {
-    Slot::new("status", |_, part: &Part<()>| SelectStatusState {
+pub(super) fn status() -> SlotDefinition<SelectApi, (), SelectStatusState> {
+    SlotDefinition::new("status", |_, part: &Part<()>| SelectStatusState {
         status: part.instance.options().status,
         count: part.instance.listing.settled_len(),
     })
@@ -640,8 +642,8 @@ pub struct SelectClearState {
     pub disabled: bool,
 }
 
-pub(super) fn clear() -> Slot<SelectApi, SelectClearProps, SelectClearState> {
-    Slot::new("clear", |_, part: &Part<SelectClearProps>| {
+pub(super) fn clear() -> SlotDefinition<SelectApi, SelectClearProps, SelectClearState> {
+    SlotDefinition::new("clear", |_, part: &Part<SelectClearProps>| {
         SelectClearState {
             disabled: part.instance.is_locked(),
         }
@@ -673,8 +675,8 @@ pub struct SelectArrowState {
     pub offset: Pixels,
 }
 
-pub(super) fn arrow() -> Slot<SelectApi, (), SelectArrowState> {
-    Slot::new("arrow", |state: &SelectState, part: &Part<()>| {
+pub(super) fn arrow() -> SlotDefinition<SelectApi, (), SelectArrowState> {
+    SlotDefinition::new("arrow", |state: &SelectState, part: &Part<()>| {
         SelectArrowState {
             open: state.open,
             geometry: part.instance.geometry(),
@@ -738,8 +740,8 @@ fn select_all_state(part: &Part<()>) -> SelectSelectAllState {
     }
 }
 
-pub(super) fn select_all() -> Slot<SelectApi, (), SelectSelectAllState> {
-    Slot::new("select-all", |_, part: &Part<()>| select_all_state(part))
+pub(super) fn select_all() -> SlotDefinition<SelectApi, (), SelectSelectAllState> {
+    SlotDefinition::new("select-all", |_, part: &Part<()>| select_all_state(part))
         .role(Role::ListBoxOption)
         .present(|_, part| part.instance.options().multiple)
         .focusable(|_, _| Focusable::Programmatic)
@@ -779,13 +781,14 @@ pub struct SelectScrollArrowState {
     pub visible: bool,
 }
 
-pub(super) fn scroll_arrow<const DOWN: bool>() -> Slot<SelectApi, (), SelectScrollArrowState> {
+pub(super) fn scroll_arrow<const DOWN: bool>()
+-> SlotDefinition<SelectApi, (), SelectScrollArrowState> {
     let name = if DOWN {
         "scroll-down-arrow"
     } else {
         "scroll-up-arrow"
     };
-    Slot::new(name, |_, part: &Part<()>| SelectScrollArrowState {
+    SlotDefinition::new(name, |_, part: &Part<()>| SelectScrollArrowState {
         visible: part.instance.can_scroll(DOWN),
     })
     .present(|_, part| part.instance.can_scroll(DOWN))

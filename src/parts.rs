@@ -6,8 +6,8 @@
 //! popups and virtualized lists.
 
 use crate::kernel::{
-    Attrs, Controller, Instance, LatePart, Lease, PartContext, PartHandle, PartProps, Primitive,
-    Scope, Slot, commit,
+    Attrs, Controller, LatePart, Lease, PartContext, PartHandle, PartProps, Primitive,
+    PrimitiveInstance, Scope, SlotDefinition, commit,
 };
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, Empty, GlobalElementId, InspectorElementId,
@@ -47,6 +47,7 @@ pub(crate) fn wrap(
         scope,
         child: child.into_any_element(),
         id,
+        leases: handles.iter().map(|handle| handle.lease()).collect(),
         handles,
     }
     .into_any_element()
@@ -57,6 +58,7 @@ struct Scoped {
     child: AnyElement,
     id: Option<ElementId>,
     handles: Vec<Rc<PartHandle>>,
+    leases: Vec<Rc<Lease>>,
 }
 
 impl Element for Scoped {
@@ -102,7 +104,7 @@ impl Element for Scoped {
             }
         }
         if let Some(id) = id {
-            let leases: Vec<Rc<Lease>> = self.handles.iter().map(|handle| handle.lease()).collect();
+            let leases = std::mem::take(&mut self.leases);
             window.with_element_state(id, |_: Option<Vec<Rc<Lease>>>, _| ((), leases));
         }
         let child = &mut self.child;
@@ -139,7 +141,7 @@ pub trait PartSpec: Sized + 'static {
     type State: 'static;
 
     /// The part as the component's core defines it.
-    fn slot() -> Slot<Self::Primitive, Self::Props, Self::State>;
+    fn slot() -> SlotDefinition<Self::Primitive, Self::Props, Self::State>;
 
     /// Tells parts of the same slot apart, such as an item's value.
     #[must_use]
@@ -328,7 +330,7 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut scope = Scope::current();
         let slot = S::slot().name();
-        let instance = match scope.find::<Instance<S::Primitive>>() {
+        let instance = match scope.find::<PrimitiveInstance<S::Primitive>>() {
             Some(instance) => instance,
             None => {
                 let name = <S::Primitive as Primitive>::NAME;
@@ -391,9 +393,12 @@ impl<S: PartSpec> Mount<S> {
             mut element,
             context,
         } = self;
-        let Some(part) = S::slot().part(&context) else {
+        let slot = S::slot();
+        let Some(part) = slot.part(&context) else {
             return Empty.into_any_element();
         };
+        let lease = context.handle.lease();
+        lease.0.get_or_init(|| slot.start_binding(&context));
         for restyle in std::mem::take(&mut element.restyle) {
             element = restyle(element, part.state());
         }
@@ -436,7 +441,7 @@ impl<S: PartSpec> Mount<S> {
 
 /// GPUI's keyed state for a root. It drops when the root leaves the tree.
 pub(crate) struct Held<P: Primitive> {
-    pub instance: Rc<Instance<P>>,
+    pub instance: Rc<PrimitiveInstance<P>>,
     drawn: Cell<u64>,
 }
 
@@ -477,7 +482,7 @@ pub fn use_instance<P: Primitive>(
     options: P::Options,
     window: &mut Window,
     cx: &mut App,
-) -> (Rc<Instance<P>>, ElementId) {
+) -> (Rc<PrimitiveInstance<P>>, ElementId) {
     let draw = this_draw(cx);
     let counted = matches!(id, ElementId::CodeLocation(_));
     let mut own = id.clone();
@@ -485,7 +490,8 @@ pub fn use_instance<P: Primitive>(
     let mut options = Some(options);
     let held = loop {
         let held = window.use_keyed_state(own.clone(), cx, |_, cx| {
-            let instance = Rc::new(Instance::<P>::new(options.take().expect("made once")));
+            let instance = crate::kernel::define_primitive::<P>()
+                .create(own.to_string(), options.take().expect("made once"));
             instance.context().attach(cx.entity_id());
             instance.keep();
             Held {
@@ -529,11 +535,17 @@ pub trait RootPart: PartSpec<Props = ()> {
     fn prepare(_: &mut <Self::Primitive as Primitive>::Options, _: &Scope) {}
 
     /// Runs as the root renders, before its parts.
-    fn rendered(_: &Rc<Instance<Self::Primitive>>, _: &Scope, _: &mut Window, _: &mut App) {}
+    fn rendered(
+        _: &Rc<PrimitiveInstance<Self::Primitive>>,
+        _: &Scope,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
 
     /// A child the root adds after the app's, such as an announcement.
     #[must_use]
-    fn extra(_: &Rc<Instance<Self::Primitive>>) -> Option<AnyElement> {
+    fn extra(_: &Rc<PrimitiveInstance<Self::Primitive>>) -> Option<AnyElement> {
         None
     }
 }

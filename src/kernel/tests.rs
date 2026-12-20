@@ -519,7 +519,7 @@ impl Toggle {
     }
 }
 
-struct ToggleView(Rc<Instance<Toggle>>);
+struct ToggleView(Rc<PrimitiveInstance<Toggle>>);
 
 impl Focusable for ToggleView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -530,7 +530,7 @@ impl Focusable for ToggleView {
 
 impl Render for ToggleView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let slot = Slot::new("root", |state: &State, _: &PartContext<Toggle, bool>| {
+        let slot = SlotDefinition::new("root", |state: &State, _: &PartContext<Toggle, bool>| {
             state.checked
         })
         .role(Role::CheckBox)
@@ -568,7 +568,7 @@ fn renderer_activates_a_part_and_emits_a_typed_commit(cx: &mut TestAppContext) {
     let events = Commits::default();
     let (view, cx) = cx.add_window_view({
         let events = events.clone();
-        |_, _| ToggleView(Rc::new(Instance::new(events)))
+        |_, _| ToggleView(define_primitive::<Toggle>().create("toggle", events))
     });
     cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
     cx.simulate_accessibility_activation();
@@ -620,8 +620,8 @@ fn controller_follows_replacement_and_release() {
     });
     let read = || controller.instance().map(|number| number.store().get());
     assert_eq!(read(), None);
-    let first = Rc::new(Instance::new(1));
-    let second = Rc::new(Instance::new(2));
+    let first = define_primitive::<Number>().create("first", 1);
+    let second = define_primitive::<Number>().create("second", 2);
     controller.attach(&first);
     controller.attach(&second);
     controller.detach(&first);
@@ -640,7 +640,7 @@ fn controller_follows_replacement_and_release() {
 
 #[test]
 fn primitive_destroy_releases_effects_once_and_ignores_later_options() {
-    let model = Instance::<Number>::new(0);
+    let model = define_primitive::<Number>().create("number", 0);
     let log = Rc::new(RefCell::new(Vec::new()));
     model.context().when_kept({
         let log = log.clone();
@@ -677,7 +677,7 @@ fn primitive_destroy_releases_effects_once_and_ignores_later_options() {
 
 #[test]
 fn primitive_drop_releases_kept_work() {
-    let model = Instance::<Number>::new(0);
+    let model = define_primitive::<Number>().create("number", 0);
     let work = Rc::new(());
     model.context().when_kept({
         let work = Rc::downgrade(&work);
@@ -922,11 +922,11 @@ fn nested_primitives_keep_their_own_lifecycles() {
             Some(move || log.borrow_mut().push(stop))
         }
     };
-    let outer = Instance::<Number>::new(0);
+    let outer = define_primitive::<Number>().create("number", 0);
     outer
         .context()
         .when_kept(effect("outer start", "outer stop"));
-    let inner = Rc::new(Instance::<Number>::new(0));
+    let inner = define_primitive::<Number>().create("inner", 0);
     inner
         .context()
         .when_kept(effect("inner start", "inner stop"));
@@ -1015,7 +1015,7 @@ fn controlled_list_updates_keep_unchanged_identity_and_deliver_edited_data() {
         }
     }
     let mut items = Rc::new(vec![("Alpha", false), ("Beta", false)]);
-    let model = Instance::<List>::new(items.clone());
+    let model = define_primitive::<List>().create("list", items.clone());
     model.set_options(items.clone());
     assert!(Rc::ptr_eq(&model.store().get(), &items));
 
@@ -1213,8 +1213,9 @@ fn pending_actions_exclude_cancellation_and_popup_results() {
 // Upstream part.test.ts, including commits after handler installation.
 #[gpui::test]
 fn committed_props_reach_listeners_and_already_installed_handlers(cx: &mut TestAppContext) {
-    let (view, cx) =
-        cx.add_window_view(|_, _| ToggleView(Rc::new(Instance::new(Commits::default()))));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        ToggleView(define_primitive::<Toggle>().create("toggle", Commits::default()))
+    });
     let handle = cx.update(|window, cx| {
         let instance = &view.read(cx).0;
         let handle = instance.context().parts().first("root").unwrap();

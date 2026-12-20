@@ -58,32 +58,6 @@ impl fmt::Display for CheckError {
 
 impl Error for CheckError {}
 
-/// An inspectable part projection, usable without a window.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct PartSnapshot<A, S> {
-    /// Attributes the part exposes to the renderer.
-    pub attrs: A,
-    /// Public state the part exposes to consumers.
-    pub state: S,
-    /// Whether the part should render.
-    pub present: bool,
-}
-
-/// Reads a part's attributes without mounting it.
-pub fn part_attrs<A, S>(part: &PartSnapshot<A, S>) -> &A {
-    &part.attrs
-}
-
-/// Reads a part's public state without mounting it.
-pub fn part_state<A, S>(part: &PartSnapshot<A, S>) -> &S {
-    &part.state
-}
-
-/// Reports whether a part should render.
-pub fn part_present<A, S>(part: &PartSnapshot<A, S>) -> bool {
-    part.present
-}
-
 /// Compares two fresh, windowless render projections and returns the first.
 ///
 /// Construct the widget inside the closure on each call. The check detects
@@ -2241,15 +2215,10 @@ mod tests {
 
     #[test]
     fn windowless_part_reads_and_fresh_render_comparison() {
-        let render = || PartSnapshot {
-            attrs: Role::Button,
-            state: true,
-            present: true,
-        };
-        let part = check_server(render).unwrap();
-        assert_eq!(part_attrs(&part), &Role::Button);
-        assert!(part_state(&part));
-        assert!(part_present(&part));
+        assert_eq!(
+            check_server(|| (Role::Button, true)).unwrap(),
+            (Role::Button, true)
+        );
         let mut renders = 0;
         assert!(
             check_server(|| {

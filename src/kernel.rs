@@ -4,7 +4,7 @@
 //!
 //! ```
 //! # use gpui_ui_sdk::{checkbox::CheckboxApi, kernel::*};
-//! let controller = Controller::<CheckboxApi>::new();
+//! let controller = create_controller::<CheckboxApi>();
 //! ```
 //!
 //! Forced adaptations:
@@ -19,6 +19,9 @@
 //!   [`ActionResult`] distinguish a GPUI task from a popup result by type.
 //! - `undo-stack.ts` accepts fixed settings or a getter via [`UndoOptions`].
 //!   [`settle_draft`] uses the GPUI executor for the one-second timeout.
+//! - `primitive-types.ts` and `primitive.ts` use associated types on
+//!   [`Primitive`] and a [`SlotFactory`] because Rust has no mapped object
+//!   types. [`define_primitive`] produces a reusable factory.
 //! - `part.ts` keeps props by identity. [`commit`] publishes an [`Rc`](std::rc::Rc)
 //!   on the part's persistent handle because GPUI rebuilds elements each frame.
 //! - `live`, `direct` and `selects` limit which parts render → the root's view
@@ -44,6 +47,7 @@ mod history;
 mod item_key;
 mod part;
 mod primitive;
+mod primitive_types;
 mod scope;
 mod store;
 
@@ -57,8 +61,12 @@ pub use history::*;
 pub use item_key::*;
 pub use part::*;
 pub use primitive::*;
+pub use primitive_types::*;
 pub use scope::*;
 pub use store::*;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "kernel")))]
 mod tests;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "kernel")))]
+mod primitive_tests;

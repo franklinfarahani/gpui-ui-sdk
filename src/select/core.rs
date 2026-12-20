@@ -9,8 +9,9 @@ use crate::{
         popup::PopupLayout,
     },
     kernel::{
-        Change, ChangeDetails, ChangeOptions, ChangeReason, ChangeSource, EventDetails, InputEvent,
-        Instance, PartHandle, Press, Primitive, PrimitiveContext, create_change,
+        Change, ChangeDetails, ChangeOptions, ChangeReason, ChangeSource, Controller, EventDetails,
+        InputEvent, PartHandle, Press, Primitive, PrimitiveContext, PrimitiveInstance,
+        create_change,
     },
     navigation::Typeahead,
     platform::{PopupGeometry, PositionProps, compute_arrow},
@@ -182,6 +183,7 @@ type OnDismissAttempt = Rc<dyn Fn(&SelectDismissAttempt, &mut Window, &mut App)>
 /// The select's options. `Select` takes each as a method.
 #[derive(Clone)]
 pub struct SelectOptions {
+    pub(super) controller: Option<Controller<SelectApi>>,
     pub(super) value: Option<Vec<Value>>,
     pub(super) default_value: Vec<Value>,
     pub(super) has_default: bool,
@@ -220,6 +222,7 @@ pub struct SelectOptions {
 impl std::fmt::Debug for SelectOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SelectOptions")
+            .field("controller", &self.controller)
             .field("value", &self.value)
             .field("default_value", &self.default_value)
             .field("has_default", &self.has_default)
@@ -252,6 +255,7 @@ impl std::fmt::Debug for SelectOptions {
 impl Default for SelectOptions {
     fn default() -> Self {
         Self {
+            controller: None,
             value: None,
             default_value: Vec::new(),
             has_default: false,
@@ -378,7 +382,7 @@ pub struct SelectApi {
     pub(super) sheet: Cell<bool>,
     pub(super) announced: RefCell<Option<SharedString>>,
     announcing: RefCell<Option<gpui::Task<()>>>,
-    this: RefCell<std::rc::Weak<Instance<SelectApi>>>,
+    this: RefCell<std::rc::Weak<PrimitiveInstance<SelectApi>>>,
     pub(super) focus_out: RefCell<Option<Subscription>>,
     started: Cell<Option<web_time::Instant>>,
     pending: Cell<Option<InitialHighlight>>,
@@ -438,11 +442,19 @@ impl std::fmt::Debug for SelectApi {
 }
 
 impl Primitive for SelectApi {
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        super::declared_slots()
+    }
+
     const NAME: &'static str = "select";
     const LIVE: &'static [SelectKey] = &[SelectKey::Highlighted];
     type Options = SelectOptions;
     type State = SelectState;
     type Key = SelectKey;
+
+    fn controller(options: &Self::Options) -> Option<Controller<Self>> {
+        options.controller.clone()
+    }
 
     fn state(options: &SelectOptions) -> SelectState {
         SelectState {
@@ -1161,7 +1173,7 @@ impl SelectApi {
     }
 
     /// Remembers the select for work that runs later.
-    pub(crate) fn hold(&self, this: &Rc<Instance<SelectApi>>) {
+    pub(crate) fn hold(&self, this: &Rc<PrimitiveInstance<SelectApi>>) {
         self.this.replace(Rc::downgrade(this));
     }
 
@@ -1461,7 +1473,7 @@ impl SelectApi {
 
 /// Scrolls the list on every frame while the pointer is over the arrow.
 pub(super) fn scroll_while_over<const DOWN: bool>(
-    select: &Rc<Instance<SelectApi>>,
+    select: &Rc<PrimitiveInstance<SelectApi>>,
     arrow: &Rc<PartHandle>,
     window: &mut Window,
     cx: &mut App,
@@ -1472,7 +1484,7 @@ pub(super) fn scroll_while_over<const DOWN: bool>(
 }
 
 fn scroll_frame<const DOWN: bool>(
-    select: Rc<Instance<SelectApi>>,
+    select: Rc<PrimitiveInstance<SelectApi>>,
     arrow: Rc<PartHandle>,
     window: &mut Window,
     cx: &mut App,
@@ -1512,7 +1524,7 @@ fn row_slot(key: &str) -> &'static str {
 /// What the key of a select-all option starts with. No value's key does.
 pub(super) const SELECT_ALL: &str = "\u{e000}";
 
-impl Control for Instance<SelectApi> {
+impl Control for PrimitiveInstance<SelectApi> {
     fn disabled(&self) -> bool {
         self.is_disabled()
     }

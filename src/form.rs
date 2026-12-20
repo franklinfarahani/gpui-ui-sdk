@@ -4,7 +4,9 @@
 
 use crate::{
     foundation::forms::{Control, ControlKind, Members, Owner},
-    kernel::{Controller, Instance, Primitive, PrimitiveContext, Scope},
+    kernel::{
+        Controller, Primitive, PrimitiveContext, PrimitiveInstance, Scope, create_controller,
+    },
     parts::{Provide, use_instance},
 };
 use gpui::{
@@ -27,6 +29,7 @@ type OnReset = Rc<dyn Fn(&mut Window, &mut App)>;
 /// The form's options.
 #[derive(Clone, Default)]
 pub struct FormOptions {
+    controller: Option<FormController>,
     name: Option<SharedString>,
     no_validate: bool,
     on_submit: Option<OnSubmit>,
@@ -37,6 +40,7 @@ impl std::fmt::Debug for FormOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FormOptions")
             .field("name", &self.name)
+            .field("controller", &self.controller)
             .field("no_validate", &self.no_validate)
             .finish_non_exhaustive()
     }
@@ -63,6 +67,13 @@ impl Primitive for FormApi {
     type State = ();
     type Key = ();
 
+    fn controller(options: &Self::Options) -> Option<Controller<Self>> {
+        options
+            .controller
+            .as_ref()
+            .map(|controller| controller.0.clone())
+    }
+
     fn state(_: &FormOptions) {}
 
     fn setup(context: &PrimitiveContext<Self>) -> Self {
@@ -75,7 +86,7 @@ impl Primitive for FormApi {
 }
 
 thread_local! {
-    static NAMED: RefCell<HashMap<SharedString, Weak<Instance<FormApi>>>> = RefCell::default();
+    static NAMED: RefCell<HashMap<SharedString, Weak<PrimitiveInstance<FormApi>>>> = RefCell::default();
 }
 
 /// The form a control belongs to: the one its `form` option names, else the
@@ -83,10 +94,10 @@ thread_local! {
 pub(crate) fn form_of(
     named: Option<&SharedString>,
     scope: &Scope,
-) -> Option<Rc<Instance<FormApi>>> {
+) -> Option<Rc<PrimitiveInstance<FormApi>>> {
     match named {
         Some(name) => NAMED.with(|named| named.borrow().get(name).and_then(Weak::upgrade)),
-        None => scope.find::<Instance<FormApi>>(),
+        None => scope.find::<PrimitiveInstance<FormApi>>(),
     }
 }
 
@@ -165,7 +176,7 @@ impl FormController {
     /// Makes a controller to pass to [`Form::controller`].
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self(create_controller())
     }
 
     /// Validates the form and submits it, as a submit button does.
@@ -188,7 +199,6 @@ impl FormController {
 pub struct Form {
     id: ElementId,
     options: FormOptions,
-    controller: Option<FormController>,
     host: Div,
     children: Vec<AnyElement>,
 }
@@ -198,7 +208,6 @@ impl std::fmt::Debug for Form {
         f.debug_struct("Form")
             .field("id", &self.id)
             .field("options", &self.options)
-            .field("controller", &self.controller)
             .finish_non_exhaustive()
     }
 }
@@ -212,7 +221,6 @@ impl Form {
         Self {
             id: ElementId::CodeLocation(*Location::caller()),
             options: FormOptions::default(),
-            controller: None,
             host: div(),
             children: Vec::new(),
         }
@@ -255,7 +263,7 @@ impl Form {
     /// Submits and resets the form from outside it.
     #[must_use]
     pub fn controller(mut self, controller: &FormController) -> Self {
-        self.controller = Some(controller.clone());
+        self.options.controller = Some(controller.clone());
         self
     }
 }
@@ -284,9 +292,6 @@ impl RenderOnce for Form {
         let (form, id) = use_instance::<FormApi>(self.id, self.options, window, cx);
         if let Some(name) = name {
             NAMED.with(|named| named.borrow_mut().insert(name, Rc::downgrade(&form)));
-        }
-        if let Some(controller) = self.controller {
-            controller.0.attach(&form);
         }
         Scope::current()
             .with(form)

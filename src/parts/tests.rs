@@ -29,8 +29,8 @@ impl PartSpec for Press {
     type Props = &'static str;
     type State = (usize, &'static str, Option<&'static str>);
 
-    fn slot() -> Slot<Counter, &'static str, Self::State> {
-        Slot::new(
+    fn slot() -> SlotDefinition<Counter, &'static str, Self::State> {
+        SlotDefinition::new(
             "press",
             |count, part: &PartContext<Counter, &'static str>| {
                 (*count, *part.instance.options(), None)
@@ -54,8 +54,8 @@ impl PartSpec for Group {
     type Props = &'static str;
     type State = ();
 
-    fn slot() -> Slot<Counter, &'static str, ()> {
-        Slot::new("group", |_, _| ())
+    fn slot() -> SlotDefinition<Counter, &'static str, ()> {
+        SlotDefinition::new("group", |_, _| ())
     }
 
     fn key(props: &&'static str, _: &Scope) -> SharedString {

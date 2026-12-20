@@ -18,8 +18,8 @@ use crate::{
     foundation::forms::{Control, FormData, Members, Missing, Validity},
     kernel::{
         Attrs, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
-        Focusable, InputEvent, Instance, PartContext, Primitive, PrimitiveContext, Scope, Slot,
-        create_change,
+        Focusable, InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
+        SlotDefinition, create_change, create_controller,
     },
     parts::{PartElement, PartSpec, Root, RootPart},
 };
@@ -87,7 +87,7 @@ pub struct CheckboxOptions {
     parent: bool,
     controller: Option<CheckboxController>,
     field: FieldProps,
-    group: Option<Rc<Instance<CheckboxGroupApi>>>,
+    group: Option<Rc<PrimitiveInstance<CheckboxGroupApi>>>,
 }
 
 impl std::fmt::Debug for CheckboxOptions {
@@ -143,14 +143,27 @@ pub struct CheckboxState {
 pub struct CheckboxApi {
     context: PrimitiveContext<Self>,
     checked: Change<CheckboxStore, (), CheckedState>,
-    form: RefCell<Weak<Instance<FormApi>>>,
+    form: RefCell<Weak<PrimitiveInstance<FormApi>>>,
 }
 
 impl Primitive for CheckboxApi {
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        crate::kernel::SlotFactory::default()
+            .slot(CheckboxPart::slot())
+            .slot(IndicatorPart::slot())
+    }
+
     const NAME: &'static str = "checkbox";
     type Options = CheckboxOptions;
     type State = CheckboxStore;
     type Key = ();
+
+    fn controller(options: &Self::Options) -> Option<Controller<Self>> {
+        options
+            .controller
+            .as_ref()
+            .map(|controller| controller.0.clone())
+    }
 
     fn state(options: &CheckboxOptions) -> CheckboxStore {
         let checked = options
@@ -352,7 +365,7 @@ impl CheckboxApi {
     }
 }
 
-impl Control for Instance<CheckboxApi> {
+impl Control for PrimitiveInstance<CheckboxApi> {
     fn disabled(&self) -> bool {
         self.is_disabled()
     }
@@ -443,8 +456,8 @@ impl PartSpec for CheckboxPart {
     type Props = ();
     type State = CheckboxState;
 
-    fn slot() -> Slot<CheckboxApi, (), CheckboxState> {
-        Slot::new("root", |_, part: &Part<()>| part.instance.checkbox_state())
+    fn slot() -> SlotDefinition<CheckboxApi, (), CheckboxState> {
+        SlotDefinition::new("root", |_, part: &Part<()>| part.instance.checkbox_state())
             .role(Role::CheckBox)
             .focusable(|_, part| {
                 if part.instance.is_disabled() {
@@ -488,7 +501,7 @@ impl PartSpec for CheckboxPart {
 
 impl RootPart for CheckboxPart {
     fn prepare(options: &mut CheckboxOptions, scope: &Scope) {
-        let group = scope.find::<Instance<CheckboxGroupApi>>();
+        let group = scope.find::<PrimitiveInstance<CheckboxGroupApi>>();
         if let Some(group) = &group {
             // Inside a group, the group decides whether it's checked.
             options.checked = Some(if options.parent {
@@ -504,7 +517,12 @@ impl RootPart for CheckboxPart {
         options.group = group;
     }
 
-    fn rendered(checkbox: &Rc<Instance<CheckboxApi>>, scope: &Scope, _: &mut Window, _: &mut App) {
+    fn rendered(
+        checkbox: &Rc<PrimitiveInstance<CheckboxApi>>,
+        scope: &Scope,
+        _: &mut Window,
+        _: &mut App,
+    ) {
         let options = checkbox.context.options();
         let around = Around::find(scope, options.form.as_ref(), None);
         let props = around.props();
@@ -512,9 +530,6 @@ impl RootPart for CheckboxPart {
             let mut next = (*options).clone();
             next.field = props;
             checkbox.set_options(next);
-        }
-        if let Some(controller) = &options.controller {
-            controller.0.attach(checkbox);
         }
         if let Some(group) = &options.group
             && !options.parent
@@ -639,8 +654,8 @@ impl PartSpec for IndicatorPart {
     type Props = CheckboxIndicatorProps;
     type State = CheckboxState;
 
-    fn slot() -> Slot<CheckboxApi, CheckboxIndicatorProps, CheckboxState> {
-        Slot::new("indicator", |_, part: &Part<CheckboxIndicatorProps>| {
+    fn slot() -> SlotDefinition<CheckboxApi, CheckboxIndicatorProps, CheckboxState> {
+        SlotDefinition::new("indicator", |_, part: &Part<CheckboxIndicatorProps>| {
             part.instance.checkbox_state()
         })
         .present(|state, part| part.props.keep_mounted || state.checked != CheckedState::Unchecked)
@@ -675,7 +690,7 @@ impl CheckboxController {
     /// Makes a controller to pass to [`Checkbox::controller`].
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self(create_controller())
     }
 
     /// Checks it, or unchecks it. An indeterminate checkbox becomes checked.
@@ -773,14 +788,25 @@ pub struct CheckboxGroupState {
 pub struct CheckboxGroupApi {
     context: PrimitiveContext<Self>,
     value: Change<CheckboxGroupStore, (), Vec<SharedString>>,
-    children: Members<Instance<CheckboxApi>>,
+    children: Members<PrimitiveInstance<CheckboxApi>>,
 }
 
 impl Primitive for CheckboxGroupApi {
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        crate::kernel::SlotFactory::default().slot(GroupPart::slot())
+    }
+
     const NAME: &'static str = "checkbox";
     type Options = CheckboxGroupOptions;
     type State = CheckboxGroupStore;
     type Key = ();
+
+    fn controller(options: &Self::Options) -> Option<Controller<Self>> {
+        options
+            .controller
+            .as_ref()
+            .map(|controller| controller.0.clone())
+    }
 
     fn state(options: &CheckboxGroupOptions) -> CheckboxGroupStore {
         let value = options
@@ -841,7 +867,7 @@ impl CheckboxGroupApi {
         options.disabled || options.set_disabled
     }
 
-    fn child_list(&self) -> Vec<Rc<Instance<CheckboxApi>>> {
+    fn child_list(&self) -> Vec<Rc<PrimitiveInstance<CheckboxApi>>> {
         self.children.live()
     }
 
@@ -976,14 +1002,14 @@ impl CheckboxGroupApi {
             .collect()
     }
 
-    fn first_enabled(&self) -> Option<Rc<Instance<CheckboxApi>>> {
+    fn first_enabled(&self) -> Option<Rc<PrimitiveInstance<CheckboxApi>>> {
         self.child_list()
             .into_iter()
             .find(|child| !child.is_disabled())
     }
 }
 
-impl Control for Instance<CheckboxGroupApi> {
+impl Control for PrimitiveInstance<CheckboxGroupApi> {
     fn disabled(&self) -> bool {
         self.is_disabled()
     }
@@ -1031,8 +1057,8 @@ impl PartSpec for GroupPart {
     type Props = ();
     type State = CheckboxGroupState;
 
-    fn slot() -> Slot<CheckboxGroupApi, (), CheckboxGroupState> {
-        Slot::new(
+    fn slot() -> SlotDefinition<CheckboxGroupApi, (), CheckboxGroupState> {
+        SlotDefinition::new(
             "group",
             |state: &CheckboxGroupStore, part: &PartContext<CheckboxGroupApi, ()>| {
                 let options = part.instance.context.options();
@@ -1058,15 +1084,12 @@ impl RootPart for GroupPart {
     }
 
     fn rendered(
-        group: &Rc<Instance<CheckboxGroupApi>>,
+        group: &Rc<PrimitiveInstance<CheckboxGroupApi>>,
         scope: &Scope,
         _: &mut Window,
         _: &mut App,
     ) {
         let options = group.context.options();
-        if let Some(controller) = &options.controller {
-            controller.0.attach(group);
-        }
         // Its checkboxes join the field; the group joins the form for `required`.
         let around = Around::find(scope, options.form.as_ref(), None);
         around.join(group.clone());
@@ -1168,7 +1191,7 @@ impl CheckboxGroupController {
     /// Makes a controller to pass to [`CheckboxGroup::controller`].
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self(create_controller())
     }
 
     /// The values of the checked checkboxes.

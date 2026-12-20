@@ -18,8 +18,8 @@ use crate::{
     form::FormApi,
     foundation::forms::{Control, ControlKind, announcement},
     kernel::{
-        ActionDetails, ActionResult, Attrs, CanceledAction, ChangeSource, Focusable, Instance,
-        PartContext, Pending, Primitive, PrimitiveContext, Scope, Slot,
+        ActionDetails, ActionResult, Attrs, CanceledAction, ChangeSource, Focusable, PartContext,
+        Pending, Primitive, PrimitiveContext, PrimitiveInstance, Scope, SlotDefinition,
     },
     parts::{PartSpec, Root, RootPart},
 };
@@ -107,12 +107,16 @@ const PENDING_ANNOUNCE_DELAY: Duration = Duration::from_millis(1000);
 #[derive(Debug)]
 pub struct ButtonApi {
     context: PrimitiveContext<Self>,
-    form: RefCell<Weak<Instance<FormApi>>>,
-    this: RefCell<Weak<Instance<ButtonApi>>>,
+    form: RefCell<Weak<PrimitiveInstance<FormApi>>>,
+    this: RefCell<Weak<PrimitiveInstance<ButtonApi>>>,
     waits: RefCell<Vec<Task<()>>>,
 }
 
 impl Primitive for ButtonApi {
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        crate::kernel::SlotFactory::default().slot(ButtonPart::slot())
+    }
+
     const NAME: &'static str = "button";
     type Options = ButtonOptions;
     type State = ButtonStore;
@@ -211,7 +215,7 @@ impl ButtonApi {
     }
 }
 
-impl Control for Instance<ButtonApi> {
+impl Control for PrimitiveInstance<ButtonApi> {
     fn kind(&self) -> ControlKind {
         match self.context.options().kind {
             ButtonType::Submit => ControlKind::Submit,
@@ -264,8 +268,8 @@ impl PartSpec for ButtonPart {
     type Props = ();
     type State = ButtonState;
 
-    fn slot() -> Slot<ButtonApi, (), ButtonState> {
-        Slot::new("root", |_, part: &Part| part.instance.button_state())
+    fn slot() -> SlotDefinition<ButtonApi, (), ButtonState> {
+        SlotDefinition::new("root", |_, part: &Part| part.instance.button_state())
             .role(Role::Button)
             .focusable(|_, part| {
                 let options = part.instance.context.options();
@@ -311,7 +315,12 @@ impl RootPart for ButtonPart {
         options.set_disabled = crate::field::set_disables(scope);
     }
 
-    fn rendered(button: &Rc<Instance<ButtonApi>>, scope: &Scope, _: &mut Window, _: &mut App) {
+    fn rendered(
+        button: &Rc<PrimitiveInstance<ButtonApi>>,
+        scope: &Scope,
+        _: &mut Window,
+        _: &mut App,
+    ) {
         let options = button.context.options();
         let around = Around::find(scope, options.form.as_ref(), None);
         let form = around.form();
@@ -322,7 +331,7 @@ impl RootPart for ButtonPart {
         around.join(button.clone());
     }
 
-    fn extra(button: &Rc<Instance<ButtonApi>>) -> Option<AnyElement> {
+    fn extra(button: &Rc<PrimitiveInstance<ButtonApi>>) -> Option<AnyElement> {
         let store = button.context.store().get();
         let options = button.context.options();
         let text = options

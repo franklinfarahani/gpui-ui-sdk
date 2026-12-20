@@ -17,6 +17,13 @@ pub struct StoreUpdate<S, K> {
 #[must_use]
 pub struct Subscription(Option<Box<dyn FnOnce()>>);
 
+impl Subscription {
+    /// Runs the returned binding's cleanup when its guard is dropped.
+    pub fn new(cleanup: impl FnOnce() + 'static) -> Self {
+        Self(Some(Box::new(cleanup)))
+    }
+}
+
 impl std::fmt::Debug for Subscription {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Subscription").finish_non_exhaustive()
@@ -31,9 +38,9 @@ impl Drop for Subscription {
     }
 }
 
-type Listener<E> = Rc<dyn Fn(&E)>;
+type Callback<E> = Rc<dyn Fn(&E)>;
 
-pub(super) struct Listeners<E>(Rc<RefCell<BTreeMap<u64, Listener<E>>>>, u64);
+pub(super) struct Listeners<E>(Rc<RefCell<BTreeMap<u64, Callback<E>>>>, u64);
 
 impl<E> std::fmt::Debug for Listeners<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -81,10 +88,29 @@ impl<E: 'static> Listeners<E> {
 #[derive(Debug)]
 pub struct Store<S, K>(Rc<RefCell<Inner<S, K>>>);
 
+/// Observes a write, including its changed keys and delivery flags.
+pub type Listener<S, K> = dyn Fn(&StoreUpdate<S, K>);
+type Follow<S, K> = Rc<dyn Fn(&S) -> Option<(S, Vec<K>)>>;
+
+#[derive(Default)]
+struct Following<S, K> {
+    read: Option<Follow<S, K>>,
+    reading: Rc<std::cell::Cell<bool>>,
+}
+
+impl<S, K> std::fmt::Debug for Following<S, K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Following")
+            .field(&self.read.is_some())
+            .finish()
+    }
+}
+
 #[derive(Debug)]
 struct Inner<S, K> {
     state: S,
     viewed: Option<S>,
+    following: Following<S, K>,
     live: Vec<K>,
     renders: u64,
     writes: u64,
@@ -105,6 +131,10 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
         Self(Rc::new(RefCell::new(Inner {
             state: initial,
             viewed: None,
+            following: Following {
+                read: None,
+                reading: Rc::default(),
+            },
             live: live.into_iter().collect(),
             renders: 0,
             writes: 0,
@@ -118,7 +148,35 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
     #[must_use]
     pub fn get(&self) -> S {
         let inner = self.0.borrow();
-        inner.viewed.as_ref().unwrap_or(&inner.state).clone()
+        if let Some(viewed) = &inner.viewed {
+            return viewed.clone();
+        }
+        let state = inner.state.clone();
+        drop(inner);
+        self.followed(&state).map_or(state, |(next, _)| next)
+    }
+
+    /// Reads ahead of delivery. The projection returns the merged state and changed keys.
+    pub fn follow(&self, read: impl Fn(&S) -> Option<(S, Vec<K>)> + 'static) {
+        self.0.borrow_mut().following.read = Some(Rc::new(read));
+    }
+
+    fn followed(&self, state: &S) -> Option<(S, Vec<K>)> {
+        let inner = self.0.borrow();
+        let read = inner.following.read.clone()?;
+        let reading = inner.following.reading.clone();
+        drop(inner);
+        if reading.replace(true) {
+            return None;
+        }
+        struct Restore(Rc<std::cell::Cell<bool>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _restore = Restore(reading);
+        read(state)
     }
 
     pub(super) fn held(&self) -> S {
@@ -155,9 +213,19 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
     /// Applies a patch and reports whether state changed. Supply the keys changed
     /// by the patch. Pass an empty list to invalidate all parts.
     pub fn update(&self, changed: Vec<K>, delivered: bool, patch: impl FnOnce(&mut S)) -> bool {
-        let mut inner = self.0.borrow_mut();
-        let mut next = inner.state.clone();
+        if !delivered
+            && self.0.borrow().following.read.is_some()
+            && let Some((next, keys)) = self.followed(&self.held())
+        {
+            self.apply(keys, true, next);
+        }
+        let mut next = self.held();
         patch(&mut next);
+        self.apply(changed, delivered, next)
+    }
+
+    fn apply(&self, changed: Vec<K>, delivered: bool, next: S) -> bool {
+        let mut inner = self.0.borrow_mut();
         if next == inner.state {
             return false;
         }
