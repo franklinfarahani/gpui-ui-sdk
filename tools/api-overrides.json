@@ -362,6 +362,18 @@
       "reason": "design.md forced adaptations: GPUI rebuilds elements each frame. The rendered attributes, handlers and public state have a shorter lifetime than the persistent Part"
     },
     {
+      "path": "kernel::StatePatch",
+      "reason": "design.md forced adaptations: Rust needs typed field accessors to apply only the followed fields outside a local write"
+    },
+    {
+      "path": "kernel::Handlers",
+      "reason": "design.md forced adaptations: GPUI registers typed events and accessibility activation on a stateful element, so handlers returns an applicator"
+    },
+    {
+      "path": "kernel::SlotDefinition::requires_scope",
+      "reason": "design.md forced adaptations: GPUI supplies nested item data through a scope. Direct part construction must verify its owner before a nested slot reads it"
+    },
+    {
       "path": "kernel::Primitive::project",
       "reason": "design.md forced adaptations: Rust cannot spread partial objects. Preview, follow and delivery use a pure projection with typed changed keys"
     },

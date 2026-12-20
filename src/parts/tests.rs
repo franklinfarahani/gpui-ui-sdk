@@ -323,3 +323,58 @@ fn roots_made_in_one_place_keep_their_own_state(cx: &mut TestAppContext) {
     assert!(says(cx, "one/none/1"));
     assert!(says(cx, "two/none/0"));
 }
+
+#[gpui::test]
+fn feature_replaces_a_mounted_slots_state_binding_and_pointer_handler(cx: &mut TestAppContext) {
+    use crate::kernel::{Feature, SlotFactory, define_primitive};
+    struct Host(Rc<PrimitiveInstance<Counter>>);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.context().parts().begin_frame();
+            Scope::current().with(self.0.clone()).wrap(
+                PartElement::<Press>::with_props("replaced")
+                    .size(px(20.))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {})
+                    .with_state(|part, (count, name, _)| {
+                        let label = format!("{name}/{count}");
+                        part.child(div().size(px(1.)).debug_selector(move || label))
+                    }),
+            )
+        }
+    }
+    let instance = define_primitive::<Counter>().create("root", "before");
+    let (host, cx) = cx.add_window_view(|_, _| Host(instance.clone()));
+    assert!(says(cx, "before/0"));
+    host.update(cx, |host, cx| {
+        let replacement: SlotDefinition<Counter, &'static str, <Press as PartSpec>::State> =
+            SlotDefinition::new("press", |count, _: &PartContext<Counter, &'static str>| {
+                (*count, "after", None)
+            })
+            .bind(|part| {
+                part.instance
+                    .store()
+                    .update(vec![()], false, |value| *value += 2);
+                None
+            })
+            .on_mouse_down(|part, _, _, _| {
+                part.instance
+                    .store()
+                    .update(vec![()], false, |value| *value += 10);
+            });
+        host.0.r#use(Rc::new(Feature {
+            slots: SlotFactory::default().slot(replacement),
+            extend: None,
+        }));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(says(cx, "after/0"));
+    assert_eq!(instance.get(), 2);
+    let bounds = cx.debug_bounds("counter-press-replaced").unwrap();
+    cx.simulate_mouse_down(
+        bounds.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    assert_eq!(instance.get(), 12);
+}

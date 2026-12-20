@@ -6,8 +6,8 @@
 //! popups and virtualized lists.
 
 use crate::kernel::{
-    Attrs, Controller, LatePart, Lease, PartContext, PartHandle, PartProps, Primitive,
-    PrimitiveInstance, Scope, SlotDefinition, commit,
+    Attrs, Controller, LatePointer, Lease, PartContext, PartHandle, PartProps, PointerHandlers,
+    Primitive, PrimitiveInstance, Scope, SlotDefinition, commit,
 };
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, Empty, GlobalElementId, InspectorElementId,
@@ -196,7 +196,7 @@ type RenderPart<S> =
 #[derive(IntoElement)]
 pub struct PartElement<S: PartSpec> {
     props: Rc<S::Props>,
-    late: LatePart<S::Primitive, S::Props>,
+    late: Option<LatePointer>,
     id: Option<ElementId>,
     attrs: Attrs,
     host: Div,
@@ -219,17 +219,12 @@ impl<S: PartSpec> std::fmt::Debug for PartElement<S> {
 impl<S: PartSpec> PartElement<S> {
     /// Makes the part with its props. Components wrap this in `new` functions.
     pub fn with_props(props: S::Props) -> Self {
-        let late = LatePart::<S::Primitive, S::Props>::new(OnceCell::new());
-        let mut host = div();
-        for attach in S::slot().pointer(&late) {
-            attach(host.interactivity());
-        }
         Self {
             props: Rc::new(props),
-            late,
+            late: None,
             id: None,
             attrs: Attrs::default(),
-            host,
+            host: div(),
             children: Vec::new(),
             text: String::new(),
             restyle: Vec::new(),
@@ -319,7 +314,13 @@ impl<S: PartSpec> Styled for PartElement<S> {
 
 impl<S: PartSpec> InteractiveElement for PartElement<S> {
     fn interactivity(&mut self) -> &mut Interactivity {
-        self.host.interactivity()
+        let target = self.host.interactivity();
+        self.late.get_or_insert_with(|| {
+            let late = Rc::new(OnceCell::new());
+            PointerHandlers::attach(target, &late);
+            late
+        });
+        target
     }
 }
 
@@ -329,7 +330,8 @@ impl<S: PartSpec> StatefulInteractiveElement for PartElement<S> {}
 impl<S: PartSpec> RenderOnce for PartElement<S> {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mut scope = Scope::current();
-        let slot = S::slot().name();
+        let declared = S::slot();
+        let slot = declared.name();
         let instance = match scope.find::<PrimitiveInstance<S::Primitive>>() {
             Some(instance) => instance,
             None => {
@@ -350,7 +352,11 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
                 instance
             }
         };
-        let key = S::key(&self.props, &scope);
+        let definition = instance.resolve_slot::<S::Props, S::State>(slot);
+        let mut key = (definition.as_deref().unwrap_or(&declared).key)(&self.props);
+        if key.is_empty() {
+            key = S::key(&self.props, &scope);
+        }
         let context = PartContext {
             handle: instance
                 .context()
@@ -365,6 +371,7 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
         S::place(
             Mount {
                 element: self,
+                declared,
                 context,
             },
             window,
@@ -377,6 +384,7 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
 #[derive(Debug)]
 pub struct Mount<S: PartSpec> {
     element: PartElement<S>,
+    declared: SlotDefinition<S::Primitive, S::Props, S::State>,
     context: PartContext<S::Primitive, S::Props>,
 }
 
@@ -391,14 +399,18 @@ impl<S: PartSpec> Mount<S> {
     pub fn build(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let Self {
             mut element,
+            declared,
             context,
         } = self;
-        let slot = S::slot();
+        let resolved = context
+            .instance
+            .resolve_slot::<S::Props, S::State>(declared.name());
+        let slot = resolved.as_deref().unwrap_or(&declared);
         let Some(part) = slot.part(&context) else {
             return Empty.into_any_element();
         };
         let lease = context.handle.lease();
-        lease.0.get_or_init(|| slot.start_binding(&context));
+        lease.bind(resolved.clone(), || slot.start_binding(&context));
         for restyle in std::mem::take(&mut element.restyle) {
             element = restyle(element, part.state());
         }
@@ -415,13 +427,10 @@ impl<S: PartSpec> Mount<S> {
         let id = props.id().clone();
         let built = match element.render {
             Some(render) => render(props, &state, window, cx),
-            None => {
-                let _ = element.late.set(context.clone());
-                props
-                    .without_pointer()
-                    .apply(element.host)
-                    .into_any_element()
-            }
+            None => props
+                .defer_pointer(element.late)
+                .apply(element.host)
+                .into_any_element(),
         };
         wrap(
             S::provide(&context),

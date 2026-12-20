@@ -90,7 +90,69 @@ pub struct Store<S, K>(Rc<RefCell<Inner<S, K>>>);
 
 /// Observes a write, including its changed keys and delivery flags.
 pub type Listener<S, K> = dyn Fn(&StoreUpdate<S, K>);
-type Follow<S, K> = Rc<dyn Fn(&S) -> Option<(S, Vec<K>)>>;
+
+type WriteField<S> = Rc<dyn Fn(&mut S) -> bool>;
+
+/// The fields supplied by a renderer. Keeping their setters separate lets a local
+/// write take precedence over a followed value for the same key.
+pub struct StatePatch<S, K>(Vec<(K, WriteField<S>)>);
+
+impl<S, K> Default for StatePatch<S, K> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+impl<S, K: Clone> Clone for StatePatch<S, K> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+impl<S, K: std::fmt::Debug> std::fmt::Debug for StatePatch<S, K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(key, _)| key))
+            .finish()
+    }
+}
+impl<S: Clone + 'static, K: Clone + PartialEq> StatePatch<S, K> {
+    /// Supplies a field by key, including values that currently match held state.
+    pub fn set<V: PartialEq + Clone + 'static>(
+        &mut self,
+        key: K,
+        field: fn(&mut S) -> &mut V,
+        value: V,
+    ) {
+        let write: WriteField<S> = Rc::new(move |state| {
+            let current = field(state);
+            if *current == value {
+                return false;
+            }
+            current.clone_from(&value);
+            true
+        });
+        if let Some((_, old)) = self.0.iter_mut().find(|(k, _)| *k == key) {
+            *old = write;
+        } else {
+            self.0.push((key, write));
+        }
+    }
+
+    pub(super) fn merge(&self, state: &S, exclude: &[K]) -> Option<(S, Vec<K>)> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let mut next = state.clone();
+        let mut keys = Vec::new();
+        for (key, write) in &self.0 {
+            if !exclude.contains(key) && write(&mut next) {
+                keys.push(key.clone());
+            }
+        }
+        (!keys.is_empty()).then_some((next, keys))
+    }
+}
+
+type Follow<S, K> = Rc<dyn Fn(&S) -> StatePatch<S, K>>;
 
 #[derive(Default)]
 struct Following<S, K> {
@@ -153,15 +215,15 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
         }
         let state = inner.state.clone();
         drop(inner);
-        self.followed(&state).map_or(state, |(next, _)| next)
+        self.followed(&state, &[]).map_or(state, |(next, _)| next)
     }
 
-    /// Reads ahead of delivery. The projection returns the merged state and changed keys.
-    pub fn follow(&self, read: impl Fn(&S) -> Option<(S, Vec<K>)> + 'static) {
+    /// Reads a partial state ahead of delivery. Local writes own the keys they change.
+    pub fn follow(&self, read: impl Fn(&S) -> StatePatch<S, K> + 'static) {
         self.0.borrow_mut().following.read = Some(Rc::new(read));
     }
 
-    fn followed(&self, state: &S) -> Option<(S, Vec<K>)> {
+    fn followed(&self, state: &S, exclude: &[K]) -> Option<(S, Vec<K>)> {
         let inner = self.0.borrow();
         let read = inner.following.read.clone()?;
         let reading = inner.following.reading.clone();
@@ -176,7 +238,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             }
         }
         let _restore = Restore(reading);
-        read(state)
+        read(state).merge(state, exclude)
     }
 
     pub(super) fn held(&self) -> S {
@@ -215,7 +277,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
     pub fn update(&self, changed: Vec<K>, delivered: bool, patch: impl FnOnce(&mut S)) -> bool {
         if !delivered
             && self.0.borrow().following.read.is_some()
-            && let Some((next, keys)) = self.followed(&self.held())
+            && let Some((next, keys)) = self.followed(&self.held(), &changed)
         {
             self.apply(keys, true, next);
         }

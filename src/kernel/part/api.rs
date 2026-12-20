@@ -12,8 +12,22 @@ pub struct Part<P: Primitive, Props, V> {
 }
 
 impl<P: Primitive> PrimitiveInstance<P> {
+    // A feature replaces the entry of the same name on this instance.
+    pub(crate) fn resolve_slot<Props: 'static, V: 'static>(
+        &self,
+        slot: SlotName,
+    ) -> Option<Rc<SlotDefinition<P, Props, V>>> {
+        let features = self.features.borrow();
+        let slots = features
+            .iter()
+            .rev()
+            .find(|feature| feature.slots.contains(slot))
+            .map_or(self.slots.as_ref(), |feature| &feature.slots);
+        slots.get(slot)
+    }
+
     /// Resolves a slot and commits its props. The explicit id takes precedence over a value key.
-    /// Returns `None` for an unknown slot or a mismatched props or state type.
+    /// Returns `None` for an unknown slot, mismatched type or missing enclosing part.
     pub fn part<Props: 'static, V: 'static>(
         self: &Rc<Self>,
         slot: SlotName,
@@ -21,15 +35,11 @@ impl<P: Primitive> PrimitiveInstance<P> {
         props: Rc<Props>,
         cx: &mut App,
     ) -> Option<Part<P, Props, V>> {
-        let definition = {
-            let features = self.features.borrow();
-            let slots = features
-                .iter()
-                .rev()
-                .find(|feature| feature.slots.contains(slot))
-                .map_or(self.slots.as_ref(), |feature| &feature.slots);
-            slots.get::<Props, V>(slot)?
-        };
+        let definition = self.resolve_slot::<Props, V>(slot)?;
+        let around = Scope::current();
+        if !(definition.requires_scope)(self, &around) {
+            return None;
+        }
         let key = base.id.unwrap_or_else(|| (definition.key)(&props));
         let handle = self.context().parts().ensure(slot, &key, cx);
         commit(&handle, props.clone());
@@ -40,13 +50,20 @@ impl<P: Primitive> PrimitiveInstance<P> {
                 instance: self.clone(),
                 handle,
                 props,
-                around: Scope::current(),
+                around,
             },
         })
     }
 }
 
-impl<P: Primitive, Props: 'static, V> Part<P, Props, V> {
+impl<P: Primitive, Props: 'static, V: 'static> Part<P, Props, V> {
+    fn definition(&self) -> Rc<SlotDefinition<P, Props, V>> {
+        self.context
+            .instance
+            .resolve_slot(self.slot())
+            .unwrap_or_else(|| self.definition.clone())
+    }
+
     /// The declared slot name.
     #[must_use]
     pub fn slot(&self) -> SlotName {
@@ -148,29 +165,29 @@ impl<P: Primitive, Props: 'static, V> Part<P, Props, V> {
 
 /// Reads the slot's accessibility attributes with current state and props.
 #[must_use]
-pub fn attrs<P: Primitive, Props: 'static, V>(part: &Part<P, Props, V>) -> Attrs {
-    part.definition
+pub fn attrs<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) -> Attrs {
+    part.definition()
         .read_attrs(&part.store().get(), &part.current())
 }
 
 /// Reads a part's attributes for a test or renderer.
 #[must_use]
 #[doc(alias = "partAttrs")]
-pub fn part_attrs<P: Primitive, Props: 'static, V>(part: &Part<P, Props, V>) -> Attrs {
+pub fn part_attrs<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) -> Attrs {
     attrs(part)
 }
 
 /// Projects the current public slot state.
 #[must_use]
 #[doc(alias = "partState")]
-pub fn part_state<P: Primitive, Props: 'static, V>(part: &Part<P, Props, V>) -> V {
-    part.definition.state(&part.current())
+pub fn part_state<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) -> V {
+    part.definition().state(&part.current())
 }
 
 /// Whether this part renders now.
 #[must_use]
-pub fn present<P: Primitive, Props: 'static, V>(part: &Part<P, Props, V>) -> bool {
-    part.definition
+pub fn present<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) -> bool {
+    part.definition()
         .present
         .is_none_or(|read| read(&part.store().get(), &part.current()))
 }
@@ -178,22 +195,22 @@ pub fn present<P: Primitive, Props: 'static, V>(part: &Part<P, Props, V>) -> boo
 /// Reads a part's visibility for a test or renderer.
 #[must_use]
 #[doc(alias = "partPresent")]
-pub fn part_present<P: Primitive, Props: 'static, V>(part: &Part<P, Props, V>) -> bool {
+pub fn part_present<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) -> bool {
     present(part)
 }
 
 /// Whether this slot has a presence condition.
 #[must_use]
-pub fn conditional<P: Primitive, Props, V>(part: &Part<P, Props, V>) -> bool {
-    part.definition.present.is_some()
+pub fn conditional<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) -> bool {
+    part.definition().present.is_some()
 }
 
 /// Returns an activation with the props visible at the time of this read.
 #[must_use]
-pub fn press<P: Primitive, Props: 'static, V>(
+pub fn press<P: Primitive, Props: 'static, V: 'static>(
     part: &Part<P, Props, V>,
 ) -> Option<impl Fn(&mut Window, &mut App) + use<P, Props, V>> {
-    let handler = part.definition.press?;
+    let handler = part.definition().press?;
     let context = part.current();
     Some(move |window: &mut Window, cx: &mut App| {
         context.instance.api();
@@ -210,7 +227,7 @@ pub fn press<P: Primitive, Props: 'static, V>(
 }
 
 /// Subscribes after component listeners and retains the part until unsubscribe.
-pub fn subscribe<P: Primitive, Props: 'static, V>(
+pub fn subscribe<P: Primitive, Props: 'static, V: 'static>(
     part: &Part<P, Props, V>,
     listener: impl Fn(&StoreUpdate<P::State, P::Key>) + 'static,
 ) -> Subscription {
@@ -221,20 +238,24 @@ pub fn subscribe<P: Primitive, Props: 'static, V>(
 
 /// Starts a slot's standalone connection, if supplied.
 #[must_use]
-pub fn connect<P: Primitive, Props, V>(part: &Part<P, Props, V>) -> Option<Subscription> {
-    part.definition.connect.map(|run| run(&part.context.handle))
+pub fn connect<P: Primitive, Props: 'static, V: 'static>(
+    part: &Part<P, Props, V>,
+) -> Option<Subscription> {
+    part.definition()
+        .connect
+        .map(|run| run(&part.context.handle))
 }
 
 /// Binds a persistent GPUI handle. An older cleanup cannot detach a newer binding.
-pub fn bind<P: Primitive, Props: 'static, V>(part: &Part<P, Props, V>) -> Subscription {
+pub fn bind<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) -> Subscription {
     let lease = part.register();
     let binding = Rc::new(());
     part.context.handle.binding.replace(Rc::downgrade(&binding));
-    let hooks = part.definition.start_binding(&part.current());
+    let hooks = part.definition().start_binding(&part.current());
     Subscription::new(move || drop((lease, hooks, binding)))
 }
 
-impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
+impl<P: Primitive, Props: 'static, V: 'static> SlotDefinition<P, Props, V> {
     pub(crate) fn start_binding(&self, context: &PartContext<P, Props>) -> Subscription {
         let early = self.asleep.and_then(|run| run(context));
         let Some(run) = self.bind else {
@@ -263,14 +284,16 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
     }
 }
 
-/// Returns the slot's typed pointer and keyboard handlers.
-#[must_use]
-pub fn handlers<P: Primitive, Props, V>(part: &Part<P, Props, V>) -> &[On<P, Props>] {
-    &part.definition.on
+/// Collects the same native event and activation handlers used by the GPUI adapter.
+/// Apply them to a stateful element. Events read the latest committed props.
+pub fn handlers<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) -> Handlers {
+    part.definition().handlers(&part.current())
 }
 
 /// A mount callback for a persistent handle. Repeating the same state does nothing.
-pub fn r#ref<P: Primitive, Props: 'static, V>(part: &Part<P, Props, V>) -> impl FnMut(bool) + '_ {
+pub fn r#ref<P: Primitive, Props: 'static, V: 'static>(
+    part: &Part<P, Props, V>,
+) -> impl FnMut(bool) + '_ {
     let mut binding = None;
     move |connected| {
         if connected != binding.is_some() {

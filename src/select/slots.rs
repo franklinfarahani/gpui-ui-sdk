@@ -7,17 +7,21 @@ use super::core::{
 use crate::{
     field::Around,
     foundation::list::{ListData, Row, Value, join_labels},
-    kernel::{Attrs, ChangeReason, Controller, Focusable, PartContext, Scope, SlotDefinition},
+    kernel::{
+        Attrs, ChangeReason, Controller, Focusable, PartContext, PrimitiveInstance, Scope,
+        SlotDefinition,
+    },
     platform::PopupGeometry,
     text::TextInput,
 };
 use gpui::{App, AppContext, Pixels, SharedString, Toggled, Window, accesskit::Role};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 type Part<Props> = PartContext<SelectApi, Props>;
 
 /// The item around a part, such as its indicator.
 pub(super) struct AroundItem {
+    pub owner: Weak<PrimitiveInstance<SelectApi>>,
     pub key: SharedString,
     pub value: Value,
     pub labeled: bool,
@@ -448,6 +452,13 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
     })
 }
 
+// A nested Select can inherit the outer item's scope. It may only use its own item.
+fn has_item(instance: &PrimitiveInstance<SelectApi>, scope: &Scope) -> bool {
+    scope
+        .find::<AroundItem>()
+        .is_some_and(|item| std::ptr::eq(item.owner.as_ptr(), instance))
+}
+
 /// Whether the item around a part is highlighted or selected.
 fn around_item<Props>(part: &Part<Props>) -> Rc<AroundItem> {
     part.around
@@ -479,6 +490,7 @@ pub(super) fn item_indicator()
     .present(|state, part| {
         part.props.keep_mounted || state.value.contains(&around_item(part).value)
     })
+    .requires_scope(has_item)
 }
 
 /// What [`SelectItemText`](super::SelectItemText) shows.
@@ -515,6 +527,7 @@ pub(super) fn item_text() -> SlotDefinition<SelectApi, (), SelectItemTextState> 
             highlighted: state.highlighted.as_ref() == Some(key),
         }
     })
+    .requires_scope(has_item)
 }
 
 /// What the icon parts show.
@@ -549,6 +562,7 @@ pub(super) fn item_icon() -> SlotDefinition<SelectApi, SelectItemIconProps, Sele
             highlighted: state.highlighted.as_ref() == Some(&around_item(part).key),
         },
     )
+    .requires_scope(has_item)
 }
 
 pub(super) fn value_icon() -> SlotDefinition<SelectApi, (), SelectIconState> {

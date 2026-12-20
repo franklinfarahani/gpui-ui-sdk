@@ -73,7 +73,34 @@ type Prepare = Box<dyn FnOnce(Bounds<Pixels>, &mut Window)>;
 
 /// Held by a part's element state, which GPUI drops when the part leaves the
 /// tree, and keeps while a cached view reuses its last frame.
-pub(crate) struct Lease(pub(crate) OnceCell<Subscription>);
+#[derive(Default)]
+pub(crate) struct Lease {
+    binding: RefCell<Option<Subscription>>,
+    definition: RefCell<Option<Rc<dyn Any>>>,
+}
+
+impl Lease {
+    // Registered slots are shared within an instance. Rebind only when a
+    // feature replaces the slot, keeping the same lease across normal frames.
+    pub(crate) fn bind<P: Primitive, Props: 'static, V: 'static>(
+        &self,
+        slot: Option<Rc<SlotDefinition<P, Props, V>>>,
+        start: impl FnOnce() -> Subscription,
+    ) {
+        let next = slot.map(|slot| slot as Rc<dyn Any>);
+        let same = match (&*self.definition.borrow(), &next) {
+            (Some(old), Some(new)) => Rc::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if same && self.binding.borrow().is_some() {
+            return;
+        }
+        self.definition.replace(next);
+        drop(self.binding.take());
+        self.binding.replace(Some(start()));
+    }
+}
 
 /// Publishes the props from a committed render (`foundation/kernel/part.ts`).
 /// A discarded render leaves existing handlers and listeners untouched.
@@ -134,7 +161,7 @@ impl PartHandle {
     pub(crate) fn lease(&self) -> Rc<Lease> {
         let mut held = self.lease.borrow_mut();
         held.upgrade().unwrap_or_else(|| {
-            let lease = Rc::new(Lease(OnceCell::new()));
+            let lease = Rc::new(Lease::default());
             *held = Rc::downgrade(&lease);
             lease
         })
@@ -467,7 +494,8 @@ pub enum On<P: Primitive, Props> {
 #[derive(Debug)]
 pub struct SlotDefinition<P: Primitive, Props, V> {
     pub(super) schema: PropSchema,
-    key: fn(&Props) -> SharedString,
+    pub(crate) key: fn(&Props) -> SharedString,
+    requires_scope: fn(&PrimitiveInstance<P>, &Scope) -> bool,
     bind: Option<Bind<P, Props>>,
     pub(super) asleep: Option<Bind<P, Props>>,
     connect: Option<fn(&PartHandle) -> Subscription>,
@@ -503,6 +531,7 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
             present: None,
             schema: PropSchema::default(),
             key: |_| SharedString::default(),
+            requires_scope: |_, _| true,
             bind: None,
             asleep: None,
             connect: None,
@@ -581,6 +610,13 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         self
     }
 
+    /// Requires the enclosing part that supplies this slot's input.
+    #[must_use]
+    pub fn requires_scope(mut self, check: fn(&PrimitiveInstance<P>, &Scope) -> bool) -> Self {
+        self.requires_scope = check;
+        self
+    }
+
     /// Reads the public state with the supplied render props.
     #[must_use]
     pub fn state(&self, part: &PartContext<P, Props>) -> V {
@@ -651,6 +687,9 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
     /// Resolves the slot for one part. `None` when the part isn't present.
     #[must_use]
     pub fn part(&self, context: &PartContext<P, Props>) -> Option<RenderedPart<V>> {
+        if !(self.requires_scope)(&context.instance, &context.around) {
+            return None;
+        }
         let state = context.instance.store().get();
         self.present
             .is_none_or(|read| read(&state, context))
@@ -667,67 +706,15 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
                     state: (self.state)(&state, context),
                     focus,
                     scroll: self.scrolls.then(|| context.handle.scroll.clone()),
-                    pointer: self.pointer(&Rc::new(OnceCell::from(context.clone()))),
                     handlers: self.handlers(context),
-                    a11y_press: self.press.map(|press| {
-                        let context = context.clone();
-                        Box::new(move |window: &mut Window, cx: &mut App| {
-                            let source = ChangeSource::Virtual;
-                            press(
-                                &context.for_event(),
-                                Press {
-                                    event: None,
-                                    source,
-                                },
-                                window,
-                                cx,
-                            )
-                        }) as Activate
-                    }),
                 }
             })
     }
 
-    /// The part's mouse handlers. GPUI runs an element's mouse listeners from
-    /// the last one added to the first, so these are added before the app's
-    /// own, at a time when there is no context yet. Skipped when the app's
-    /// handler called `prevent_default`.
-    pub(crate) fn pointer(&self, context: &LatePart<P, Props>) -> Vec<Attach> {
-        let mut attach: Vec<Attach> = Vec::new();
-        for on in &self.on {
-            let context = context.clone();
-            attach.push(match *on {
-                On::MouseDown(run) => Box::new(move |i| {
-                    i.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                        if let Some(context) = context.get().filter(|_| !window.default_prevented())
-                        {
-                            run(&context.for_event(), event, window, cx)
-                        }
-                    })
-                }),
-                On::MouseUp(run) => Box::new(move |i| {
-                    i.on_mouse_up(MouseButton::Left, move |event, window, cx| {
-                        if let Some(context) = context.get().filter(|_| !window.default_prevented())
-                        {
-                            run(&context.for_event(), event, window, cx)
-                        }
-                    })
-                }),
-                On::MouseMove(run) => Box::new(move |i| {
-                    i.on_mouse_move(move |event, window, cx| {
-                        if let Some(context) = context.get().filter(|_| !window.default_prevented())
-                        {
-                            run(&context.for_event(), event, window, cx)
-                        }
-                    })
-                }),
-                _ => continue,
-            });
-        }
-        attach
-    }
-
-    fn handlers(&self, context: &PartContext<P, Props>) -> Vec<Attach> {
+    /// Both native rendering and the public handler set dispatch through
+    /// these callbacks. Each event resolves the current props at call time.
+    fn handlers(&self, context: &PartContext<P, Props>) -> Handlers {
+        let mut pointer = PointerHandlers::default();
         let mut attach: Vec<Attach> = Vec::new();
         if self.occludes {
             attach.push(Box::new(|i| i.occlude_mouse()));
@@ -754,7 +741,24 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
                         run(&context.for_event(), event, window, cx)
                     })
                 }),
-                On::MouseDown(_) | On::MouseUp(_) | On::MouseMove(_) => continue,
+                On::MouseDown(run) => {
+                    pointer.down.push(Box::new(move |e, w, cx| {
+                        run(&context.for_event(), e, w, cx)
+                    }));
+                    continue;
+                }
+                On::MouseUp(run) => {
+                    pointer.up.push(Box::new(move |e, w, cx| {
+                        run(&context.for_event(), e, w, cx)
+                    }));
+                    continue;
+                }
+                On::MouseMove(run) => {
+                    pointer.movement.push(Box::new(move |e, w, cx| {
+                        run(&context.for_event(), e, w, cx)
+                    }));
+                    continue;
+                }
                 On::MouseUpOut(run) => Box::new(move |i| {
                     i.on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
                         run(&context.for_event(), event, window, cx)
@@ -784,7 +788,25 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
                 })
             }));
         }
-        attach
+        Handlers {
+            pointer,
+            attach,
+            a11y_press: self.press.map(|press| {
+                let context = context.clone();
+                Box::new(move |window: &mut Window, cx: &mut App| {
+                    let source = ChangeSource::Virtual;
+                    press(
+                        &context.for_event(),
+                        Press {
+                            event: None,
+                            source,
+                        },
+                        window,
+                        cx,
+                    )
+                }) as Activate
+            }),
+        }
     }
 }
 
@@ -800,10 +822,84 @@ fn part_name<P: Primitive>(slot: &str, key: &str) -> SharedString {
     }
 }
 
-pub(crate) type Attach = Box<dyn FnOnce(&mut Interactivity)>;
+type Attach = Box<dyn FnOnce(&mut Interactivity)>;
+type PointerHandler<E> = Box<dyn Fn(&E, &mut Window, &mut App)>;
 
-/// A part's context, filled in once the part renders.
-pub(crate) type LatePart<P, Props> = Rc<OnceCell<PartContext<P, Props>>>;
+#[derive(Default)]
+pub(crate) struct PointerHandlers {
+    down: Vec<PointerHandler<MouseDownEvent>>,
+    up: Vec<PointerHandler<MouseUpEvent>>,
+    movement: Vec<PointerHandler<MouseMoveEvent>>,
+}
+
+// GPUI bubbles in reverse registration order. If the app installs listeners
+// before the instance is known, reserve their slot's place and fill it at mount.
+pub(crate) type LatePointer = Rc<OnceCell<PointerHandlers>>;
+
+impl PointerHandlers {
+    pub(crate) fn attach(target: &mut Interactivity, late: &LatePointer) {
+        macro_rules! listen {
+            ($method:ident, $field:ident $(,$button:expr)?) => {
+                if late.get().is_none_or(|pointer|!pointer.$field.is_empty()){
+                    let late=late.clone();
+                    target.$method($($button,)? move |event,window,cx|{
+                        if let Some(pointer)=late.get(){
+                            for run in &pointer.$field {
+                                if !window.default_prevented(){run(event,window,cx);}
+                            }
+                        }
+                    });
+                }
+            };
+        }
+        listen!(on_mouse_down, down, MouseButton::Left);
+        listen!(on_mouse_up, up, MouseButton::Left);
+        listen!(on_mouse_move, movement);
+    }
+}
+
+/// Native event, click and accessibility handlers for one part.
+#[must_use]
+pub struct Handlers {
+    pointer: PointerHandlers,
+    attach: Vec<Attach>,
+    a11y_press: Option<Activate>,
+}
+
+impl std::fmt::Debug for Handlers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Handlers")
+            .field("activation", &self.a11y_press.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Handlers {
+    /// Attaches native handlers. GPUI converts keyboard activation into a click on a focused element.
+    pub fn apply<E: InteractiveElement>(self, mut element: Stateful<E>) -> Stateful<E>
+    where
+        Stateful<E>: StatefulInteractiveElement,
+    {
+        if !self.pointer.down.is_empty()
+            || !self.pointer.up.is_empty()
+            || !self.pointer.movement.is_empty()
+        {
+            PointerHandlers::attach(
+                element.interactivity(),
+                &Rc::new(OnceCell::from(self.pointer)),
+            );
+        }
+        for attach in self.attach {
+            attach(element.interactivity());
+        }
+        if let Some(mut press) = self.a11y_press {
+            element = element.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                press(window, cx)
+            });
+        }
+        element
+    }
+}
 
 /// One part of this frame: its state, and the props its element takes.
 pub struct RenderedPart<V> {
@@ -813,9 +909,7 @@ pub struct RenderedPart<V> {
     state: V,
     focus: Option<(FocusHandle, bool)>,
     scroll: Option<ScrollHandle>,
-    pointer: Vec<Attach>,
-    handlers: Vec<Attach>,
-    a11y_press: Option<Activate>,
+    handlers: Handlers,
 }
 
 impl<V> std::fmt::Debug for RenderedPart<V> {
@@ -850,9 +944,7 @@ impl<V> RenderedPart<V> {
             attrs: self.attrs,
             focus: self.focus,
             scroll: self.scroll,
-            pointer: self.pointer,
             handlers: self.handlers,
-            a11y_press: self.a11y_press,
             children,
         };
         (self.state, props)
@@ -869,9 +961,7 @@ pub struct PartProps {
     attrs: Attrs,
     focus: Option<(FocusHandle, bool)>,
     scroll: Option<ScrollHandle>,
-    pointer: Vec<Attach>,
-    handlers: Vec<Attach>,
-    a11y_press: Option<Activate>,
+    handlers: Handlers,
     children: Vec<AnyElement>,
 }
 
@@ -904,8 +994,10 @@ impl PartProps {
     }
 
     /// Leaves out the mouse handlers, for an element that already has them.
-    pub(crate) fn without_pointer(mut self) -> Self {
-        self.pointer.clear();
+    pub(crate) fn defer_pointer(mut self, late: Option<LatePointer>) -> Self {
+        if let Some(late) = late {
+            let _ = late.set(std::mem::take(&mut self.handlers.pointer));
+        }
         self
     }
 
@@ -916,9 +1008,6 @@ impl PartProps {
     where
         Stateful<E>: StatefulInteractiveElement + ParentElement,
     {
-        for attach in self.pointer.into_iter().chain(self.handlers) {
-            attach(element.interactivity());
-        }
         if let Some((focus, tab_stop)) = self.focus {
             element = element.track_focus(&focus.tab_stop(tab_stop));
         }
@@ -930,11 +1019,7 @@ impl PartProps {
         if let Some(role) = self.role {
             element = element.role(role);
         }
-        if let Some(mut press) = self.a11y_press {
-            element = element.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                press(window, cx)
-            });
-        }
+        let mut element = self.handlers.apply(element);
         let attrs = self.attrs;
         if let Some(label) = attrs.label {
             element = element.aria_label(label);

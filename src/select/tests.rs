@@ -1461,3 +1461,74 @@ fn typing_pauses_say_how_many_items_match(cx: &mut TestAppContext) {
     assert_eq!(held.as_deref(), Some("2 for ch"));
     assert_eq!(said(&mut page), ["2 for ch"]);
 }
+
+#[gpui::test]
+fn kernel_item_parts_require_an_item_from_their_select(cx: &mut TestAppContext) {
+    use crate::kernel::{BaseSlotProps, define_primitive, part_present, part_state};
+
+    cx.update(|cx| {
+        let factory = define_primitive::<SelectApi>();
+        let owner = factory.create(
+            "owner",
+            SelectOptions {
+                default_value: vec!["chosen".into()],
+                ..SelectOptions::default()
+            },
+        );
+        let other = factory.create("other", SelectOptions::default());
+
+        let text = |instance: &Rc<PrimitiveInstance<SelectApi>>, cx: &mut App| {
+            instance.part::<(), SelectItemTextState>(
+                "item-text",
+                BaseSlotProps::default(),
+                Rc::new(()),
+                cx,
+            )
+        };
+        let indicator = |instance: &Rc<PrimitiveInstance<SelectApi>>, cx: &mut App| {
+            instance.part::<SelectItemIndicatorProps, SelectItemIndicatorState>(
+                "item-indicator",
+                BaseSlotProps::default(),
+                Rc::new(SelectItemIndicatorProps::default()),
+                cx,
+            )
+        };
+        let icon = |instance: &Rc<PrimitiveInstance<SelectApi>>, cx: &mut App| {
+            instance.part::<SelectItemIconProps, SelectIconState>(
+                "item-icon",
+                BaseSlotProps::default(),
+                Rc::new(SelectItemIconProps::default()),
+                cx,
+            )
+        };
+
+        assert!(text(&owner, cx).is_none());
+        assert!(indicator(&owner, cx).is_none());
+        assert!(icon(&owner, cx).is_none());
+
+        let scope = ItemPart::provide(&PartContext {
+            instance: owner.clone(),
+            props: Rc::new(SelectItemProps {
+                value: "chosen".into(),
+                label: None,
+                disabled: false,
+                index: None,
+            }),
+            handle: owner.context().parts().ensure("item", &"chosen".into(), cx),
+            around: Scope::default().with(owner.clone()),
+        });
+        scope.clone().with(other.clone()).enter(|| {
+            assert!(text(&other, cx).is_none());
+            assert!(indicator(&other, cx).is_none());
+            assert!(icon(&other, cx).is_none());
+        });
+
+        scope.enter(|| {
+            assert!(!part_state(&text(&owner, cx).unwrap()).highlighted);
+            let chosen = indicator(&owner, cx).unwrap();
+            assert!(part_present(&chosen));
+            assert!(part_state(&chosen).selected);
+            assert!(!part_state(&icon(&owner, cx).unwrap()).highlighted);
+        });
+    });
+}

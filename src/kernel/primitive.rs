@@ -9,8 +9,8 @@ use std::{
 };
 
 use super::{
-    ChangeSource, Controller, Feature, PartHandle, PropSchema, SlotFactory, SlotName, Store,
-    Subscription, TypesOf, part::Parts, with_source,
+    ChangeSource, Controller, Feature, PartHandle, PropSchema, SlotFactory, SlotName, StatePatch,
+    Store, Subscription, TypesOf, part::Parts, with_source,
 };
 
 /// One component's options, state and behavior, without any elements.
@@ -62,10 +62,10 @@ pub trait Primitive: Sized + 'static {
     }
 
     /// Projects synchronized fields onto held state without performing a write.
-    /// Return the merged state and the keys changed by this projection.
+    /// Supply only the fields controlled or derived from the current options.
     #[must_use]
-    fn project(_: &Self::Options, _: &Self::State) -> Option<(Self::State, Vec<Self::Key>)> {
-        None
+    fn project(_: &Self::Options, _: &Self::State) -> StatePatch<Self::State, Self::Key> {
+        StatePatch::default()
     }
 
     /// The state an instance starts with.
@@ -309,7 +309,9 @@ impl<P: Primitive> std::fmt::Debug for PrimitiveInstance<P> {
 impl<P: Primitive> PrimitiveInstance<P> {
     pub(super) fn make(id: SharedString, options: P::Options, slots: Rc<SlotFactory<P>>) -> Self {
         let base = P::state(&options);
-        let initial = P::project(&options, &base).map_or(base, |(state, _)| state);
+        let initial = P::project(&options, &base)
+            .merge(&base, &[])
+            .map_or(base, |(state, _)| state);
         let store = Store::new(initial, P::LIVE.iter().cloned());
         let context = PrimitiveContext(Rc::new(Shared {
             id,
@@ -401,7 +403,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
     #[must_use]
     pub fn preview(&self, next: &P::Options, rendering: bool) -> Option<P::State> {
         let current = self.get();
-        let (state, keys) = P::project(next, &current)?;
+        let (state, keys) = P::project(next, &current).merge(&current, &[])?;
         (state != current && (!rendering || keys.iter().any(|k| !P::LIVE.contains(k))))
             .then_some(state)
     }
@@ -414,9 +416,12 @@ impl<P: Primitive> PrimitiveInstance<P> {
     /// Reads the renderer's current options ahead of delivery.
     pub fn follow(&self, current: impl Fn() -> Rc<P::Options> + 'static) {
         let shared = Rc::downgrade(&self.context.0);
-        let last = RefCell::new(None);
+        let last = RefCell::new(StatePatch::default());
         self.store().follow(move |state| {
-            if shared.upgrade()?.lifecycle.get() == Lifecycle::Destroyed {
+            if shared
+                .upgrade()
+                .is_none_or(|shared| shared.lifecycle.get() == Lifecycle::Destroyed)
+            {
                 return last.borrow().clone();
             }
             let projected = P::project(&current(), state);
@@ -450,7 +455,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
                 self.api();
             }
             let held = self.store().held();
-            let mut synced = P::project(&options, &held);
+            let mut synced = P::project(&options, &held).merge(&held, &[]);
             let listeners = self.context.0.listeners.borrow().clone();
             let mut source = None;
             for listener in listeners {
@@ -458,7 +463,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
             }
             let landed = self.store().held();
             if landed != held {
-                synced = P::project(&options, &landed);
+                synced = P::project(&options, &landed).merge(&landed, &[]);
             }
             with_source(source, || {
                 if let Some((state, keys)) = synced {

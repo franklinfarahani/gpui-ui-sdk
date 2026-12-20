@@ -834,16 +834,13 @@ parts! {
 
     /// One option.
     SelectItem = ItemPart { SelectItemProps, SelectItemState, slots::item(),
-        fn key(props: &SelectItemProps, _: &Scope) -> SharedString {
-            props.value.key().clone()
-        }
-
         fn bind(part: &Part<SelectItemProps>, text: SharedString, _: &mut Window, _: &mut App) {
             slots::join_item(part, text);
         }
 
         fn provide(part: &Part<SelectItemProps>) -> Scope {
             part.around.clone().with(Rc::new(AroundItem {
+                owner: Rc::downgrade(&part.instance),
                 key: part.props.value.key().clone(),
                 value: part.props.value.clone(),
                 labeled: part.props.label.is_some(),

@@ -35,22 +35,15 @@ impl Primitive for List {
     fn options() -> PropSchema {
         PropSchema::default().with("count", PropKind::Number)
     }
-    fn project(options: &Options, state: &Self::State) -> Option<(Self::State, Vec<u8>)> {
-        let mut next = *state;
-        let mut keys = vec![];
-        if let Some(count) = options.count
-            && count != state.0
-        {
-            next.0 = count;
-            keys.push(0);
+    fn project(options: &Options, _: &Self::State) -> StatePatch<Self::State, u8> {
+        let mut patch = StatePatch::default();
+        if let Some(count) = options.count {
+            patch.set(0, |state: &mut Self::State| &mut state.0, count);
         }
-        if let Some(live) = options.live
-            && live != state.1
-        {
-            next.1 = live;
-            keys.push(1);
+        if let Some(live) = options.live {
+            patch.set(1, |state| &mut state.1, live);
         }
-        (!keys.is_empty()).then_some((next, keys))
+        patch
     }
     fn setup(context: &PrimitiveContext<Self>) -> Self {
         context.options().log.borrow_mut().push("setup");
@@ -403,4 +396,125 @@ fn native_listener_guard_releases_the_callback_before_the_frame_ends(cx: &mut Te
         assert_eq!(count.get(), 1);
         let _native = on(&mut target, gpui::Interactivity::on_key_down, |_, _, _| {});
     });
+}
+
+#[test]
+fn local_writes_own_overlapping_followed_keys() {
+    let instance = define_primitive::<List>().create("l", Options::default());
+    instance.follow(|| {
+        Rc::new(Options {
+            count: Some(7),
+            live: Some(3),
+            ..Default::default()
+        })
+    });
+    let updates = Rc::new(RefCell::new(Vec::new()));
+    let heard = updates.clone();
+    let _guard = instance.store().subscribe(move |update| {
+        heard
+            .borrow_mut()
+            .push((update.previous, update.changed.clone(), update.delivered));
+    });
+    assert!(instance.store().update(vec![0], false, |state| state.0 = 7));
+    assert_eq!(
+        *updates.borrow(),
+        [((2, 0), vec![1], true), ((2, 3), vec![0], false)]
+    );
+    assert_eq!(instance.store().writes(), 1);
+}
+
+#[test]
+fn destruction_preserves_unrelated_writes_without_an_intervening_read() {
+    let instance = define_primitive::<List>().create("l", Options::default());
+    instance.follow(|| {
+        Rc::new(Options {
+            count: Some(7),
+            ..Default::default()
+        })
+    });
+    instance
+        .store()
+        .update(vec![1], false, |state| state.1 = state.0);
+    instance.destroy();
+    assert_eq!(instance.get(), (7, 7));
+}
+
+#[gpui::test]
+fn already_created_parts_read_the_current_feature(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create("l", Options::default());
+    cx.update(|cx| {
+        let before = item(&instance, 1, "One", cx);
+        assert!(!part_state(&before));
+        instance.r#use(Rc::new(Feature {
+            slots: SlotFactory::default().slot(
+                SlotDefinition::new("item", |_, _: &PartContext<List, Item>| true)
+                    .key(|props| props.0.to_string().into())
+                    .present(|_, _| false)
+                    .role(Role::Button),
+            ),
+            extend: None,
+        }));
+        assert!(part_state(&before));
+        assert!(!present(&before));
+        assert_eq!(attrs(&before).role, Some(Role::Button));
+        assert!(press(&before).is_none());
+    });
+}
+
+#[gpui::test]
+fn public_handlers_activate_with_latest_props_and_wake_on_keyboard(cx: &mut TestAppContext) {
+    use gpui::{InteractiveElement, KeyUpEvent, Keystroke, div};
+    struct Button {
+        instance: Rc<PrimitiveInstance<List>>,
+        focus: gpui::FocusHandle,
+    }
+    impl gpui::Render for Button {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let part = self
+                .instance
+                .part::<Item, bool>(
+                    "item",
+                    BaseSlotProps {
+                        id: Some("same".into()),
+                    },
+                    Rc::new(Item(1, "Before")),
+                    cx,
+                )
+                .unwrap();
+            let native = handlers(&part);
+            self.instance
+                .part::<Item, bool>(
+                    "item",
+                    BaseSlotProps {
+                        id: Some("same".into()),
+                    },
+                    Rc::new(Item(2, "After")),
+                    cx,
+                )
+                .unwrap();
+            native.apply(div().id("item").track_focus(&self.focus))
+        }
+    }
+    let instance = define_primitive::<List>().create(
+        "l",
+        Options {
+            asleep: true,
+            ..Options::default()
+        },
+    );
+    let (view, cx) = cx.add_window_view(|_, cx| Button {
+        instance: instance.clone(),
+        focus: cx.focus_handle(),
+    });
+    cx.update(|window, cx| view.read(cx).focus.clone().focus(window, cx));
+    assert!(instance.awake().is_none());
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(instance.awake().map(|api| api.pressed.get()), Some(2));
 }
