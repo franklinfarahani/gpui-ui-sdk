@@ -7,7 +7,7 @@
 
 use crate::kernel::{
     Attrs, Controller, Instance, LatePart, Lease, PartContext, PartHandle, PartProps, Primitive,
-    Scope, Slot,
+    Scope, Slot, commit,
 };
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, Empty, GlobalElementId, InspectorElementId,
@@ -358,6 +358,7 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
             instance,
             around: scope,
         };
+        commit(&context.handle, context.props.clone());
         S::bind(&context, std::mem::take(&mut self.text).into(), window, cx);
         S::place(
             Mount {

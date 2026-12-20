@@ -15,8 +15,9 @@ fn dialog_action_blocks_dismissal_until_success(cx: &mut TestAppContext) {
         let attempts = attempts.clone();
         let (id, popup) = host.update(cx, |host, cx| {
             host.open(
-                AlertDialog::build("Confirm", body).on_dismiss_attempt(move |reason| {
-                    attempts.borrow_mut().push(reason);
+                AlertDialog::build("Confirm", body).on_dismiss_attempt(move |details| {
+                    assert!(matches!(details.event, Some(InputEvent::Key(_))));
+                    attempts.borrow_mut().push(details.reason);
                 }),
                 window,
                 cx,
@@ -45,7 +46,7 @@ fn dialog_action_blocks_dismissal_until_success(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_keystrokes("escape");
     assert_eq!(host.read_with(cx, |host, _| host.top()), Some(id));
-    assert_eq!(*attempts.borrow(), [DismissReason::EscapeKey]);
+    assert_eq!(*attempts.borrow(), [DismissAttemptReason::EscapeKey]);
     executor.advance_clock(Duration::from_millis(100));
     cx.run_until_parked();
     assert_eq!(host.read_with(cx, |host, _| host.top()), None);
@@ -54,7 +55,7 @@ fn dialog_action_blocks_dismissal_until_success(cx: &mut TestAppContext) {
         events.borrow().last(),
         Some(&OverlayEvent::Closed {
             id,
-            reason: DismissReason::Action,
+            reason: ChangeReason::Action,
             value: Some("confirm".into()),
         }),
     );
@@ -307,7 +308,7 @@ fn dialog_outside_press_refused_then_escape_closes(cx: &mut TestAppContext) {
             host.open(
                 Dialog::build("Details", body)
                     .close_on_outside_press(false)
-                    .on_dismiss_attempt(move |reason| attempts.borrow_mut().push(reason)),
+                    .on_dismiss_attempt(move |details| attempts.borrow_mut().push(details.reason)),
                 window,
                 cx,
             )
@@ -316,7 +317,7 @@ fn dialog_outside_press_refused_then_escape_closes(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     cx.simulate_click(point(px(5.), px(5.)), Modifiers::none());
-    assert_eq!(*attempts.borrow(), [DismissReason::OutsidePress]);
+    assert_eq!(*attempts.borrow(), [DismissAttemptReason::OutsidePress]);
     assert_eq!(host.read_with(cx, |host, _| host.top()), Some(id));
     cx.simulate_keystrokes("escape");
     assert_eq!(host.read_with(cx, |host, _| host.top()), None);
@@ -332,7 +333,7 @@ fn non_dismissible_dialog_refuses_escape_but_allows_close_controls(cx: &mut Test
             host.open(
                 Dialog::build("Details", body)
                     .dismissible(false)
-                    .on_dismiss_attempt(move |reason| attempts.borrow_mut().push(reason)),
+                    .on_dismiss_attempt(move |details| attempts.borrow_mut().push(details.reason)),
                 window,
                 cx,
             )
@@ -340,7 +341,7 @@ fn non_dismissible_dialog_refuses_escape_but_allows_close_controls(cx: &mut Test
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("escape");
-    assert_eq!(*attempts.borrow(), [DismissReason::EscapeKey]);
+    assert_eq!(*attempts.borrow(), [DismissAttemptReason::EscapeKey]);
     assert_eq!(host.read_with(cx, |host, _| host.top()), Some(id));
     cx.update(|window, cx| popup.update(cx, |popup, cx| popup.submit(None, window, cx)));
     cx.run_until_parked();
@@ -435,7 +436,7 @@ fn dialog_result_resolves_with_value_only_after_close(cx: &mut TestAppContext) {
     assert_eq!(
         result.try_recv().unwrap(),
         Some(OverlayResult {
-            reason: DismissReason::Programmatic,
+            reason: ChangeReason::Imperative,
             value: Some("saved".into()),
         })
     );
@@ -461,7 +462,7 @@ fn dialog_result_resolves_on_host_release(cx: &mut TestAppContext) {
     assert_eq!(
         result.try_recv().unwrap(),
         Some(OverlayResult {
-            reason: DismissReason::Unmount,
+            reason: ChangeReason::Unmount,
             value: None,
         })
     );
@@ -478,7 +479,7 @@ fn dialog_abort_resolves_and_cannot_affect_another_opening(cx: &mut TestAppConte
             assert!(matches!(
                 opened,
                 Err(OverlayResult {
-                    reason: DismissReason::Programmatic,
+                    reason: ChangeReason::Imperative,
                     value: None
                 })
             ));
@@ -499,7 +500,7 @@ fn dialog_abort_resolves_and_cannot_affect_another_opening(cx: &mut TestAppConte
     assert_eq!(host.read_with(cx, |host, _| host.top()), None);
     assert_eq!(
         result.try_recv().unwrap().unwrap().reason,
-        DismissReason::Programmatic
+        ChangeReason::Imperative
     );
 
     let (stale_abort, signal) = oneshot::channel();
@@ -615,7 +616,7 @@ fn pending_non_modal_dialog_leaves_page_clicks_to_the_page(cx: &mut TestAppConte
                 Dialog::build("Pending", body)
                     .modality(Modality::NonModal)
                     .close_on_outside_press(true)
-                    .on_dismiss_attempt(move |reason| attempts.borrow_mut().push(reason)),
+                    .on_dismiss_attempt(move |details| attempts.borrow_mut().push(details.reason)),
                 window,
                 cx,
             )
@@ -743,7 +744,7 @@ fn keyboard_focus_opens_preview_and_tab_enters_it(cx: &mut TestAppContext) {
             OverlayEvent::Opened(id),
             OverlayEvent::Closed {
                 id,
-                reason: DismissReason::EscapeKey,
+                reason: ChangeReason::EscapeKey,
                 value: None
             },
         ]
@@ -773,7 +774,7 @@ fn keyboard_focus_opens_preview_and_tab_enters_it(cx: &mut TestAppContext) {
         events.borrow().last(),
         Some(&OverlayEvent::Closed {
             id,
-            reason: DismissReason::FocusOut,
+            reason: ChangeReason::FocusOut,
             value: None
         })
     );
@@ -953,7 +954,7 @@ fn shared_hover_reanchors_the_mounted_preview_and_passes_payload(cx: &mut TestAp
             OverlayEvent::Opened(id),
             OverlayEvent::Closed {
                 id,
-                reason: DismissReason::OutsidePress,
+                reason: ChangeReason::OutsidePress,
                 value: None
             },
         ]

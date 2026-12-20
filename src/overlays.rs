@@ -5,6 +5,10 @@ mod drawer_touch;
 
 pub use agent::{PopupAgentButton, PopupControl};
 
+use crate::kernel::{
+    ActionResult, CanceledAction, ChangeReason, DismissAttemptDetails, DismissAttemptReason,
+    InputEvent, Pending, is_dismissal,
+};
 use crate::motion::{Presence, PresenceMotion, animate_in, animate_out};
 use drawer_touch::DrawerTouch;
 use futures_channel::oneshot;
@@ -75,27 +79,14 @@ pub enum TriggerModality {
     Touch,
 }
 
-/// Why a layer was asked to close.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DismissReason {
-    /// Escape reached the top layer.
-    EscapeKey,
-    /// The pointer pressed outside the layer and its trigger.
-    OutsidePress,
-    /// The window lost activation.
-    WindowBlur,
-    /// Keyboard or programmatic focus left the layer.
-    FocusOut,
-    /// The user activated a close control.
-    ClosePress,
-    /// An asynchronous close control finished successfully.
-    Action,
-    /// The application requested closure.
-    Programmatic,
-    /// The owning host was released while this popup was open.
-    Unmount,
-    /// The user swiped a drawer toward its owning edge.
-    Swipe,
+// A popup can outlive the action that opened it. Its result never holds
+// the triggering control pending (upstream `popupResult`).
+impl crate::kernel::PromiseLike for oneshot::Receiver<OverlayResult> {}
+
+impl ActionResult for oneshot::Receiver<OverlayResult> {
+    fn into_pending(self) -> Result<Option<Pending>, CanceledAction> {
+        Ok(None)
+    }
 }
 
 /// A layer in one window's overlay stack.
@@ -112,7 +103,7 @@ pub enum OverlayEvent {
         /// The closed layer.
         id: LayerId,
         /// The reason it closed.
-        reason: DismissReason,
+        reason: ChangeReason,
         /// A value submitted by a close control or controller.
         value: Option<SharedString>,
     },
@@ -122,7 +113,7 @@ pub enum OverlayEvent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverlayResult {
     /// Why the popup closed.
-    pub reason: DismissReason,
+    pub reason: ChangeReason,
     /// The value supplied by the close control or controller, if any.
     pub value: Option<SharedString>,
 }
@@ -242,7 +233,7 @@ type Content = Rc<dyn Fn(Option<&SharedString>, &mut Window, &mut Context<Popup>
 type Contains = Rc<dyn Fn(Point<Pixels>) -> bool>;
 type ExitPaint = Rc<dyn Fn(Bounds<Pixels>, f32, &mut Window, &mut App)>;
 
-type CloseRequest = Rc<dyn Fn(DismissReason, Option<&str>) -> bool>;
+type CloseRequest = Rc<dyn Fn(ChangeReason, Option<&str>) -> bool>;
 
 #[derive(Debug)]
 struct DrawerState {
@@ -301,7 +292,7 @@ pub struct Popup {
     final_focus: Option<FocusHandle>,
     allow_close: Option<CloseRequest>,
     controlled: bool,
-    on_refused: Option<Rc<dyn Fn(DismissReason)>>,
+    on_refused: Option<Rc<dyn Fn(DismissAttemptDetails)>>,
     contains: Option<Contains>,
     drawer: Option<DrawerState>,
     mounted: Option<Mounted>,
@@ -572,7 +563,7 @@ impl Popup {
                         cx.notify();
                     });
                     if succeeded {
-                        host.request_close(id, DismissReason::Action, value, window, cx);
+                        host.request_close(id, ChangeReason::Action, value, window, cx);
                     }
                 });
             });
@@ -750,7 +741,7 @@ impl Popup {
     #[must_use]
     pub fn on_close_request(
         mut self,
-        allow: impl Fn(DismissReason, Option<&str>) -> bool + 'static,
+        allow: impl Fn(ChangeReason, Option<&str>) -> bool + 'static,
     ) -> Self {
         self.allow_close = Some(Rc::new(allow));
         self
@@ -767,7 +758,10 @@ impl Popup {
 
     /// Called when a dismissal gesture is refused.
     #[must_use]
-    pub fn on_dismiss_attempt(mut self, callback: impl Fn(DismissReason) + 'static) -> Self {
+    pub fn on_dismiss_attempt(
+        mut self,
+        callback: impl Fn(DismissAttemptDetails) + 'static,
+    ) -> Self {
         self.on_refused = Some(Rc::new(callback));
         self
     }
@@ -815,7 +809,7 @@ impl Popup {
         // The host may read the surface to run the closing policy.
         window.defer(cx, move |window, cx| {
             let _ = host.update(cx, |host, cx| {
-                host.request_close(id, DismissReason::ClosePress, value, window, cx);
+                host.request_close(id, ChangeReason::ClosePress, value, window, cx);
             });
         });
     }
@@ -1467,7 +1461,7 @@ struct Entry {
     hover: Option<HoverLayer>,
     press_trigger: Option<ElementId>,
     focus_trigger: Option<FocusHandle>,
-    pending_close: Option<(DismissReason, Option<SharedString>)>,
+    pending_close: Option<(ChangeReason, Option<SharedString>)>,
     result: Option<oneshot::Sender<OverlayResult>>,
     _abort: Option<Task<()>>,
     _agent_mount: Option<agent::PopupRegistration>,
@@ -1477,7 +1471,7 @@ impl Drop for Entry {
     fn drop(&mut self) {
         if let Some(result) = self.result.take() {
             let _ = result.send(OverlayResult {
-                reason: DismissReason::Unmount,
+                reason: ChangeReason::Unmount,
                 value: None,
             });
         }
@@ -1717,7 +1711,7 @@ impl OverlayHost {
                     .map(|entry| entry.id)
                     .collect();
                 for id in layers {
-                    this.request_close(id, DismissReason::WindowBlur, None, window, cx);
+                    this.request_close(id, ChangeReason::WindowBlur, None, window, cx);
                 }
             }
         });
@@ -1823,7 +1817,7 @@ impl OverlayHost {
     ) -> Result<(LayerId, Entity<Popup>, oneshot::Receiver<OverlayResult>), OverlayResult> {
         if matches!(abort.try_recv(), Ok(Some(()))) {
             return Err(OverlayResult {
-                reason: DismissReason::Programmatic,
+                reason: ChangeReason::Imperative,
                 value: None,
             });
         }
@@ -2000,7 +1994,7 @@ impl OverlayHost {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.request_close(id, DismissReason::Programmatic, value, window, cx)
+        self.request_close(id, ChangeReason::Imperative, value, window, cx)
     }
 
     /// Applies the owner's closed state without issuing another close request.
@@ -2020,7 +2014,7 @@ impl OverlayHost {
         let (reason, value) = entry
             .pending_close
             .take()
-            .unwrap_or((DismissReason::Programmatic, None));
+            .unwrap_or((ChangeReason::Imperative, None));
         self.finish_close(id, reason, value, window, cx)
     }
 
@@ -2031,8 +2025,20 @@ impl OverlayHost {
     fn request_close(
         &mut self,
         id: LayerId,
-        reason: DismissReason,
+        reason: ChangeReason,
         value: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.request_close_from(id, reason, value, None, window, cx)
+    }
+
+    fn request_close_from(
+        &mut self,
+        id: LayerId,
+        reason: ChangeReason,
+        value: Option<SharedString>,
+        event: Option<InputEvent>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -2040,34 +2046,32 @@ impl OverlayHost {
             return false;
         };
         let popup = entry.popup.read(cx);
-        let page_press = reason == DismissReason::OutsidePress
+        let page_press = reason == ChangeReason::OutsidePress
             && matches!(popup.presentation, Presentation::Center)
             && popup.effective_modality() == Modality::NonModal;
-        if popup.action_pending() && reason != DismissReason::Programmatic {
-            if matches!(
-                reason,
-                DismissReason::EscapeKey | DismissReason::OutsidePress | DismissReason::Swipe
-            ) && !page_press
+        let refused = |popup: &Popup| {
+            if !page_press
+                && let Ok(reason) = DismissAttemptReason::try_from(reason)
                 && let Some(callback) = &popup.on_refused
             {
-                callback(reason);
+                callback(DismissAttemptDetails { reason, event });
             }
+        };
+        if popup.action_pending() && reason != ChangeReason::Imperative {
+            refused(popup);
             return false;
         }
-        if reason == DismissReason::ClosePress && popup.action_error.is_some() {
+        if reason == ChangeReason::ClosePress && popup.action_error.is_some() {
             entry.popup.update(cx, |popup, cx| {
                 popup.action_error = None;
                 cx.notify();
             });
         }
         let popup = entry.popup.read(cx);
-        let gesture = !matches!(
-            reason,
-            DismissReason::ClosePress | DismissReason::Action | DismissReason::Programmatic
-        );
+        let gesture = is_dismissal(reason);
         let enabled = match reason {
-            DismissReason::EscapeKey => popup.escape,
-            DismissReason::OutsidePress => popup.outside_enabled(),
+            ChangeReason::EscapeKey => popup.escape,
+            ChangeReason::OutsidePress => popup.outside_enabled(),
             _ => true,
         };
         let disabled = gesture && (!popup.dismissible || !enabled);
@@ -2080,13 +2084,7 @@ impl OverlayHost {
             entry.pending_close = None;
         }
         if disabled || vetoed {
-            if gesture
-                && !matches!(reason, DismissReason::FocusOut | DismissReason::WindowBlur)
-                && !page_press
-                && let Some(callback) = &popup.on_refused
-            {
-                callback(reason);
-            }
+            refused(popup);
             return false;
         }
 
@@ -2100,7 +2098,7 @@ impl OverlayHost {
     fn finish_close(
         &mut self,
         id: LayerId,
-        reason: DismissReason,
+        reason: ChangeReason,
         value: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2166,7 +2164,7 @@ impl OverlayHost {
                     }
                 } else {
                     OverlayResult {
-                        reason: DismissReason::Programmatic,
+                        reason: ChangeReason::Imperative,
                         value: None,
                     }
                 };
@@ -2193,8 +2191,8 @@ impl OverlayHost {
                 true
             }
         });
-        if reason != DismissReason::WindowBlur
-            && reason != DismissReason::FocusOut
+        if reason != ChangeReason::WindowBlur
+            && reason != ChangeReason::FocusOut
             && (focus_in_removed || self.top().is_none() && window.focused(cx).is_none())
         {
             if let Some(handle) = restore {
@@ -2210,7 +2208,7 @@ impl OverlayHost {
                 window.blur(cx);
             }
         }
-        if reason != DismissReason::WindowBlur {
+        if reason != ChangeReason::WindowBlur {
             self.keep_focus_in_trap(window, cx);
         }
 
@@ -2398,7 +2396,7 @@ impl OverlayHost {
             && !popup.focus_handle(cx).contains_focused(window, cx)
             && !self.focus_is_in_descendant(id, window, cx)
         {
-            self.request_close(id, DismissReason::Programmatic, None, window, cx);
+            self.request_close(id, ChangeReason::Imperative, None, window, cx);
         }
     }
 
@@ -2470,7 +2468,7 @@ impl OverlayHost {
                 }
                 return;
             }
-            if popup.focus_out && !self.request_close(id, DismissReason::FocusOut, None, window, cx)
+            if popup.focus_out && !self.request_close(id, ChangeReason::FocusOut, None, window, cx)
             {
                 return;
             }
@@ -2681,7 +2679,14 @@ impl OverlayHost {
             }
         } else if event.button == MouseButton::Left {
             for id in layers {
-                self.request_close(id, DismissReason::OutsidePress, None, window, cx);
+                self.request_close_from(
+                    id,
+                    ChangeReason::OutsidePress,
+                    None,
+                    Some(InputEvent::MouseDown(event.clone())),
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -2701,7 +2706,14 @@ impl OverlayHost {
                 }) {
                     break;
                 }
-                self.request_close(id, DismissReason::OutsidePress, None, window, cx);
+                self.request_close_from(
+                    id,
+                    ChangeReason::OutsidePress,
+                    None,
+                    Some(InputEvent::MouseUp(event.clone())),
+                    window,
+                    cx,
+                );
             }
         }
         if self.consume_release {
@@ -2734,7 +2746,14 @@ impl OverlayHost {
                 false
             });
             if dismiss {
-                self.request_close(id, DismissReason::Swipe, None, window, cx);
+                self.request_close_from(
+                    id,
+                    ChangeReason::Swipe,
+                    None,
+                    Some(InputEvent::MouseUp(event.clone())),
+                    window,
+                    cx,
+                );
             }
         }
     }
@@ -2879,7 +2898,14 @@ impl Render for OverlayHost {
                                 .is_some_and(|escape| escape(window, cx))
                         });
                     if !handled {
-                        this.request_close(id, DismissReason::EscapeKey, None, window, cx);
+                        this.request_close_from(
+                            id,
+                            ChangeReason::EscapeKey,
+                            None,
+                            Some(InputEvent::Key(event.clone())),
+                            window,
+                            cx,
+                        );
                     }
                     window.prevent_default();
                     cx.stop_propagation();
@@ -3246,7 +3272,7 @@ mod tests {
                     .into_any_element()
             })
             .focus_targets(Some(first.clone()), None)
-            .on_dismiss_attempt(move |reason| refused.set(Some(reason)));
+            .on_dismiss_attempt(move |details| refused.set(Some(details.reason)));
             let id = host.update(cx, |host, cx| host.open(dialog, window, cx).0);
             (id, first, last)
         });
@@ -3255,7 +3281,7 @@ mod tests {
         let mods = Modifiers::default();
         cx.simulate_mouse_down(outside, MouseButton::Left, mods);
         cx.simulate_mouse_up(outside, MouseButton::Left, mods);
-        assert_eq!(refused.get(), Some(DismissReason::OutsidePress));
+        assert_eq!(refused.get(), Some(DismissAttemptReason::OutsidePress));
         assert_eq!(host.read_with(cx, |host, _| host.top()), Some(id));
         cx.update(|window, _| assert!(first.is_focused(window)));
         cx.simulate_keystrokes("shift-tab");
@@ -3337,7 +3363,7 @@ mod tests {
         assert_eq!(host.read_with(cx, |host, _| host.top()), Some(outer));
         assert_eq!(
             *log.borrow(),
-            [DismissReason::OutsidePress, DismissReason::OutsidePress]
+            [ChangeReason::OutsidePress, ChangeReason::OutsidePress]
         );
     }
 
@@ -3408,7 +3434,7 @@ mod tests {
             host.update(cx, |host, cx| {
                 assert!(host.request_close(
                     id,
-                    DismissReason::EscapeKey,
+                    ChangeReason::EscapeKey,
                     Some("kept".into()),
                     window,
                     cx,
@@ -3431,7 +3457,7 @@ mod tests {
                 OverlayEvent::Opened(id),
                 OverlayEvent::Closed {
                     id,
-                    reason: DismissReason::EscapeKey,
+                    reason: ChangeReason::EscapeKey,
                     value: Some("kept".into()),
                 },
             ],
@@ -3456,11 +3482,11 @@ mod tests {
                     Dialog::build("Confirm", body)
                         .controlled()
                         .on_close_request(move |reason, value| {
-                            if reason == DismissReason::Programmatic {
+                            if reason == ChangeReason::Imperative {
                                 assert_eq!(value, Some("superseded"));
                                 return true;
                             }
-                            assert_eq!((reason, value), (DismissReason::EscapeKey, None));
+                            assert_eq!((reason, value), (ChangeReason::EscapeKey, None));
                             attempts.set(attempts.get() + 1);
                             false
                         }),
@@ -3493,7 +3519,7 @@ mod tests {
                 OverlayEvent::Opened(id),
                 OverlayEvent::Closed {
                     id,
-                    reason: DismissReason::Programmatic,
+                    reason: ChangeReason::Imperative,
                     value: None,
                 },
             ],
@@ -3709,8 +3735,8 @@ mod tests {
         assert_eq!(
             *decisions.borrow(),
             [
-                (DismissReason::ClosePress, "vetoed".to_owned()),
-                (DismissReason::ClosePress, "accepted".to_owned()),
+                (ChangeReason::ClosePress, "vetoed".to_owned()),
+                (ChangeReason::ClosePress, "accepted".to_owned()),
             ]
         );
         assert_eq!(
@@ -3719,7 +3745,7 @@ mod tests {
                 OverlayEvent::Opened(id),
                 OverlayEvent::Closed {
                     id,
-                    reason: DismissReason::ClosePress,
+                    reason: ChangeReason::ClosePress,
                     value: Some("accepted".into()),
                 },
             ]

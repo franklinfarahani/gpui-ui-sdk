@@ -1,8 +1,7 @@
-//! Framework-independent collection models for tree views, command palettes,
-//! and undoable edits.
+//! Framework-independent collection models for tree views and command palettes.
 
 use crate::controls::CheckState;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 /// A tree node with a typed key and application payload.
@@ -477,133 +476,9 @@ fn score_folded(text: &str, needle: &str) -> f64 {
     0.1 + 0.4 * bonus as f64 / (2 * count) as f64
 }
 
-/// A bounded history of state snapshots with optional edit grouping.
-#[derive(Debug, Clone)]
-pub struct UndoHistory<T> {
-    entries: VecDeque<T>,
-    index: usize,
-    limit: usize,
-    group_delay: std::time::Duration,
-    group: Option<(String, std::time::Duration)>,
-}
-
-impl<T> UndoHistory<T> {
-    /// Starts history with an initial snapshot. The limit counts undo steps.
-    pub fn new(initial: T, limit: usize) -> Self {
-        Self {
-            entries: VecDeque::from([initial]),
-            index: 0,
-            limit,
-            group_delay: std::time::Duration::from_millis(500),
-            group: None,
-        }
-    }
-
-    /// Sets how long consecutive edits can share an entry.
-    pub fn set_group_delay(&mut self, delay: std::time::Duration) {
-        self.group_delay = delay;
-    }
-
-    /// Returns the snapshot at the history cursor.
-    #[must_use]
-    pub fn current(&self) -> &T {
-        &self.entries[self.index]
-    }
-
-    /// Records a standalone snapshot and discards any redo entries.
-    pub fn record(&mut self, state: T) {
-        self.seal();
-        self.push(state);
-    }
-
-    /// Records a snapshot at a caller-provided monotonic time. Consecutive
-    /// nonempty group names join when the gap is less than the grouping delay.
-    pub fn record_grouped(&mut self, state: T, group: &str, time: std::time::Duration) {
-        if group.is_empty() {
-            self.record(state);
-            return;
-        }
-        let joins = self
-            .group
-            .as_ref()
-            .is_some_and(|(previous_group, previous_time)| {
-                previous_group == group
-                    && time
-                        .checked_sub(*previous_time)
-                        .is_some_and(|gap| gap < self.group_delay)
-            });
-        if joins {
-            self.entries[self.index] = state;
-        } else {
-            self.push(state);
-        }
-        self.group = Some((group.to_owned(), time));
-    }
-
-    /// Ends the current edit group.
-    pub fn seal(&mut self) {
-        self.group = None;
-    }
-
-    /// Reports whether undo can move the cursor.
-    #[must_use]
-    pub fn can_undo(&self) -> bool {
-        self.index > 0
-    }
-
-    /// Reports whether redo can move the cursor.
-    #[must_use]
-    pub fn can_redo(&self) -> bool {
-        self.index + 1 < self.entries.len()
-    }
-
-    /// Ends grouping and moves to the preceding snapshot, if present.
-    pub fn undo(&mut self) -> Option<&T> {
-        self.seal();
-        if !self.can_undo() {
-            return None;
-        }
-        self.index -= 1;
-        Some(self.current())
-    }
-
-    /// Ends grouping and moves to the following snapshot, if present.
-    pub fn redo(&mut self) -> Option<&T> {
-        self.seal();
-        if !self.can_redo() {
-            return None;
-        }
-        self.index += 1;
-        Some(self.current())
-    }
-
-    /// Updates all retained snapshots without creating an undo entry.
-    pub fn map(&mut self, mut update: impl FnMut(&mut T)) {
-        self.entries.iter_mut().for_each(&mut update);
-    }
-
-    /// Discards history and makes this the only retained snapshot.
-    pub fn reset(&mut self, state: T) {
-        self.entries.clear();
-        self.entries.push_back(state);
-        self.index = 0;
-        self.seal();
-    }
-
-    fn push(&mut self, state: T) {
-        self.entries.truncate(self.index + 1);
-        self.entries.push_back(state);
-        if self.entries.len() - 1 > self.limit {
-            self.entries.pop_front();
-        }
-        self.index = self.entries.len() - 1;
-    }
-}
-
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "collections")))]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn node(key: u8, parent: Option<u8>, branch: bool, disabled: bool) -> TreeNode<u8, String> {
         TreeNode {
@@ -807,51 +682,5 @@ mod tests {
         };
         assert_eq!(ranked("PUSH"), [1, 2, 0]);
         assert_eq!(ranked("  "), [0, 1, 2, 3]);
-    }
-
-    #[test]
-    fn bounded_history_and_redo_invalidation() {
-        let mut history = UndoHistory::new(0, 2);
-        for state in 1..=3 {
-            history.record(state);
-        }
-        assert_eq!(history.undo(), Some(&2));
-        assert_eq!(history.undo(), Some(&1));
-        assert_eq!(history.undo(), None);
-        assert_eq!(history.redo(), Some(&2));
-        history.record(4);
-        assert_eq!(history.redo(), None);
-        assert_eq!(history.current(), &4);
-        history.map(|state| *state *= 10);
-        assert_eq!(history.undo(), Some(&20));
-        assert_eq!(history.redo(), Some(&40));
-        history.reset(9);
-        assert!(!history.can_undo());
-        assert!(!history.can_redo());
-        assert_eq!(history.current(), &9);
-
-        let mut single = UndoHistory::new(0, 0);
-        single.record(1);
-        assert_eq!(single.current(), &1);
-        assert_eq!(single.undo(), None);
-    }
-
-    #[test]
-    fn grouping_ends_at_delay_seal_or_navigation() {
-        let mut history = UndoHistory::new("", 100);
-        let ms = Duration::from_millis;
-        history.record_grouped("a", "insert", ms(0));
-        history.record_grouped("ab", "insert", ms(499));
-        history.record_grouped("abc", "insert", ms(999));
-        history.seal();
-        history.record_grouped("abcd", "insert", ms(1000));
-        assert_eq!(history.undo(), Some(&"abc"));
-        assert_eq!(history.undo(), Some(&"ab"));
-        assert_eq!(history.redo(), Some(&"abc"));
-        history.record_grouped("abce", "insert", ms(1001));
-        assert!(!history.can_redo());
-        assert_eq!(history.undo(), Some(&"abc"));
-        assert_eq!(history.undo(), Some(&"ab"));
-        assert_eq!(history.undo(), Some(&""));
     }
 }

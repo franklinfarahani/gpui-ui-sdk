@@ -17,8 +17,9 @@ use crate::{
     form::FormApi,
     foundation::forms::{Control, FormData, Members, Missing, Validity},
     kernel::{
-        Attrs, Cause, Change, ChangeDetails, ChangeReason, Controller, EventDetails, Focusable,
-        InputEvent, Instance, PartContext, Primitive, PrimitiveContext, Scope, Slot,
+        Attrs, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
+        Focusable, InputEvent, Instance, PartContext, Primitive, PrimitiveContext, Scope, Slot,
+        create_change,
     },
     parts::{PartElement, PartSpec, Root, RootPart},
 };
@@ -60,12 +61,11 @@ type Interaction = EventDetails<ChangeReason, InputEvent>;
 type OnChange<T> = Rc<dyn Fn(&T, &mut CheckboxDetails, &mut Window, &mut App)>;
 
 fn how(reason: ChangeReason, event: Option<InputEvent>) -> Interaction {
-    let source = reason.source(event.as_ref().map(InputEvent::source), Cause::default());
-    Interaction {
-        reason,
+    ChangeOptions {
         event,
-        source,
+        ..Default::default()
     }
+    .resolve(reason)
 }
 
 fn imperative() -> Interaction {
@@ -166,7 +166,7 @@ impl Primitive for CheckboxApi {
     fn setup(context: &PrimitiveContext<Self>) -> Self {
         let api = Self {
             context: context.clone(),
-            checked: Change::new(
+            checked: create_change(
                 context.store().clone(),
                 (),
                 |state| &state.checked,
@@ -797,7 +797,7 @@ impl Primitive for CheckboxGroupApi {
     fn setup(context: &PrimitiveContext<Self>) -> Self {
         let api = Self {
             context: context.clone(),
-            value: Change::new(
+            value: create_change(
                 context.store().clone(),
                 (),
                 |state| &state.value,

@@ -127,7 +127,13 @@ fn drawer_native_touch_reports_refusal_and_respects_controlled_close(cx: &mut Te
                         .snap_points([px(120.)], 0, None)
                         .dismissible(dismissible)
                         .controlled()
-                        .on_dismiss_attempt(move |reason| reasons.borrow_mut().push(reason)),
+                        .on_dismiss_attempt(move |details| {
+                            assert!(matches!(
+                                details.event,
+                                Some(crate::kernel::InputEvent::TouchDrag(_))
+                            ));
+                            reasons.borrow_mut().push(details.reason)
+                        }),
                     window,
                     cx,
                 )
@@ -151,7 +157,7 @@ fn drawer_native_touch_reports_refusal_and_respects_controlled_close(cx: &mut Te
             host.read_with(cx, |host, _| {
                 assert_eq!(
                     host.entry(id).unwrap().pending_close,
-                    Some((DismissReason::Swipe, None))
+                    Some((ChangeReason::Swipe, None))
                 );
             });
             cx.update(|window, cx| {
@@ -160,10 +166,10 @@ fn drawer_native_touch_reports_refusal_and_respects_controlled_close(cx: &mut Te
                 })
             });
         } else {
-            assert_eq!(reasons.take(), [DismissReason::Swipe]);
+            assert_eq!(reasons.take(), [DismissAttemptReason::Swipe]);
             cx.update(|window, cx| {
                 host.update(cx, |host, cx| {
-                    assert!(host.request_close(id, DismissReason::Programmatic, None, window, cx));
+                    assert!(host.request_close(id, ChangeReason::Imperative, None, window, cx));
                     assert!(host.apply_controlled_close(id, window, cx));
                 })
             });

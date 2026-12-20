@@ -1,4 +1,4 @@
-use super::{DismissReason, DrawerState, OverlayHost, Popup, Presentation, Side};
+use super::{ChangeReason, DrawerState, OverlayHost, Popup, Presentation, Side};
 use crate::motion::{
     SheetEffect, SheetMachine, SheetPhysics, SheetSnapReason, VelocityOptions, VelocityTracker,
     create_velocity_tracker, solve_spring,
@@ -233,7 +233,14 @@ impl OverlayHost {
             (dismiss, attempt)
         });
         if dismiss || attempt {
-            self.request_close(id, DismissReason::Swipe, None, window, cx);
+            self.request_close_from(
+                id,
+                ChangeReason::Swipe,
+                None,
+                Some(crate::kernel::InputEvent::TouchDrag(event.clone())),
+                window,
+                cx,
+            );
         }
         if dismiss && self.entry(id).is_some() {
             popup.update(cx, |popup, cx| {

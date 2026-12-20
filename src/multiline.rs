@@ -14,9 +14,9 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::kernel::TextChangeDetails;
 use crate::text::{
-    ChangeDetails, FormSubmission, InputHistory, TextChangeHandler, TextChangeReason,
-    allows_text_change,
+    FormSubmission, InputHistory, TextChangeHandler, TextChangeReason, allows_text_change,
 };
 
 /// Which key submits a textarea with a configured submit callback.
@@ -339,7 +339,7 @@ impl Textarea {
     /// Installs a synchronous handler for requested value changes.
     pub fn on_value_change(
         &mut self,
-        handler: impl Fn(&str, &mut ChangeDetails<TextChangeReason>) + 'static,
+        handler: impl Fn(&str, &mut TextChangeDetails<TextChangeReason>) + 'static,
     ) {
         self.value_change = Some(Box::new(handler));
     }

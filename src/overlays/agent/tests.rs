@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
     agent::{Access, Agent, Query},
-    overlays::{DismissReason, OverlayEvent, Placement},
+    kernel::ChangeReason,
+    overlays::{OverlayEvent, Placement},
 };
 use futures_channel::oneshot;
 use gpui::{AppContext, IntoElement, Styled, TestAppContext, div, px};
@@ -262,7 +263,7 @@ async fn popup_agent_button_refusal_requests_close_and_respects_owner_veto(
             Some(
                 popup()
                     .on_close_request(move |reason, _| {
-                        assert_eq!(reason, DismissReason::Programmatic);
+                        assert_eq!(reason, ChangeReason::Imperative);
                         !owner.get()
                     })
                     .agent_button(

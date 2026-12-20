@@ -4,305 +4,181 @@ use std::{
     rc::Rc,
 };
 
-/// Shared reasons for a primitive interaction. Custom primitives can use their own reason type.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ChangeReason {
-    /// The `trigger-press` reason.
-    #[doc(alias = "trigger-press")]
-    TriggerPress,
-    /// The `trigger-hover` reason.
-    #[doc(alias = "trigger-hover")]
-    TriggerHover,
-    /// The `trigger-focus` reason.
-    #[doc(alias = "trigger-focus")]
-    TriggerFocus,
-    /// The `item-press` reason.
-    #[doc(alias = "item-press")]
-    ItemPress,
-    /// The `close-press` reason.
-    #[doc(alias = "close-press")]
-    ClosePress,
-    /// The `press` reason.
-    #[doc(alias = "press")]
-    Press,
-    /// The `list-navigation` reason.
-    #[doc(alias = "list-navigation")]
-    ListNavigation,
-    /// The `link-press` reason.
-    #[doc(alias = "link-press")]
-    LinkPress,
-    /// The `item-hover` reason.
-    #[doc(alias = "item-hover")]
-    ItemHover,
-    /// The `outside-press` reason.
-    #[doc(alias = "outside-press")]
-    OutsidePress,
-    /// The `escape-key` reason.
-    #[doc(alias = "escape-key")]
-    EscapeKey,
-    /// The `focus-out` reason.
-    #[doc(alias = "focus-out")]
-    FocusOut,
-    /// The `focus-in` reason.
-    #[doc(alias = "focus-in")]
-    FocusIn,
-    /// The `window-blur` reason.
-    #[doc(alias = "window-blur")]
-    WindowBlur,
-    /// The `submenu-switch` reason.
-    #[doc(alias = "submenu-switch")]
-    SubmenuSwitch,
-    /// The `parent-close` reason.
-    #[doc(alias = "parent-close")]
-    ParentClose,
-    /// The `anchor-hidden` reason.
-    #[doc(alias = "anchor-hidden")]
-    AnchorHidden,
-    /// The `trigger-release` reason.
-    #[doc(alias = "trigger-release")]
-    TriggerRelease,
-    /// The `find-in-page` reason.
-    #[doc(alias = "find-in-page")]
-    FindInPage,
-    /// The `item-removed` reason.
-    #[doc(alias = "item-removed")]
-    ItemRemoved,
-    /// The `reset` reason.
-    #[doc(alias = "reset")]
-    Reset,
-    /// The `restore` reason.
-    #[doc(alias = "restore")]
-    Restore,
-    /// The `storage-sync` reason.
-    #[doc(alias = "storage-sync")]
-    StorageSync,
-    /// The `swipe` reason.
-    #[doc(alias = "swipe")]
-    Swipe,
-    /// The `scroll` reason.
-    #[doc(alias = "scroll")]
-    Scroll,
-    /// The `handle-press` reason.
-    #[doc(alias = "handle-press")]
-    HandlePress,
-    /// The `handle-key` reason.
-    #[doc(alias = "handle-key")]
-    HandleKey,
-    /// The `content-resize` reason.
-    #[doc(alias = "content-resize")]
-    ContentResize,
-    /// The `back` reason.
-    #[doc(alias = "back")]
-    Back,
-    /// The `imperative` reason.
-    #[doc(alias = "imperative")]
-    Imperative,
-    /// The `shortcut` reason.
-    #[doc(alias = "shortcut")]
-    Shortcut,
-    /// The `timeout` reason.
-    #[doc(alias = "timeout")]
-    Timeout,
-    /// The `action` reason.
-    #[doc(alias = "action")]
-    Action,
-    /// The `unmount` reason.
-    #[doc(alias = "unmount")]
-    Unmount,
-    /// The `clear-press` reason.
-    #[doc(alias = "clear-press")]
-    ClearPress,
-    /// The `input-change` reason.
-    #[doc(alias = "input-change")]
-    InputChange,
-    /// The `history-key` reason.
-    #[doc(alias = "history-key")]
-    HistoryKey,
-    /// The `remove-press` reason.
-    #[doc(alias = "remove-press")]
-    RemovePress,
-    /// The `input-commit` reason.
-    #[doc(alias = "input-commit")]
-    InputCommit,
-    /// The `step-key` reason.
-    #[doc(alias = "step-key")]
-    StepKey,
-    /// The `track-press` reason.
-    #[doc(alias = "track-press")]
-    TrackPress,
-    /// The `drag` reason.
-    #[doc(alias = "drag")]
-    Drag,
-    /// The `move-key` reason.
-    #[doc(alias = "move-key")]
-    MoveKey,
-    /// The `collapse` reason.
-    #[doc(alias = "collapse")]
-    Collapse,
-    /// The `handle-reset` reason.
-    #[doc(alias = "handle-reset")]
-    HandleReset,
-    /// The `resize` reason.
-    #[doc(alias = "resize")]
-    Resize,
-    /// The `increment-press` reason.
-    #[doc(alias = "increment-press")]
-    IncrementPress,
-    /// The `decrement-press` reason.
-    #[doc(alias = "decrement-press")]
-    DecrementPress,
-    /// The `wheel` reason.
-    #[doc(alias = "wheel")]
-    Wheel,
-    /// The `scrub` reason.
-    #[doc(alias = "scrub")]
-    Scrub,
-    /// The `accessibility-adjust` reason.
+/// The event associated with each reason in `foundation/kernel/details.ts`.
+/// Each constructor accepts the native event for that reason. Reasons without
+/// an event take no argument. Mixed event families use [`InputEvent`].
+///
+/// ```
+/// # use gpui_ui_sdk::kernel::{ChangeReason, ReasonVocabulary};
+/// let details = ReasonVocabulary::escape_key(None);
+/// assert_eq!(details.reason, ChangeReason::EscapeKey);
+/// ```
+#[derive(Debug)]
+pub struct ReasonVocabulary;
+
+macro_rules! reasons {
+    ($($(#[$alias:meta])* $name:ident => $variant:ident, $wire:literal $(, $event:ty, $source:expr)?;)*) => {
+        /// Shared reasons for a primitive interaction. Custom primitives can use their own reason type.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum ChangeReason {
+            $(
+                #[doc = concat!("The `", $wire, "` reason.")]
+                #[doc(alias = $wire)]
+                $variant,
+            )*
+        }
+
+        impl ChangeReason {
+            /// The upstream spelling of this reason.
+            #[must_use]
+            pub fn as_str(self) -> &'static str {
+                match self { $( Self::$variant => $wire, )* }
+            }
+        }
+
+        impl ReasonVocabulary {
+            $(reasons!(@constructor $(#[$alias])* $name, $variant, $wire $(, $event, $source)?);)*
+        }
+    };
+    (@constructor $(#[$alias:meta])* $name:ident, $variant:ident, $wire:literal, $event:ty, $source:expr) => {
+        #[doc = concat!("An interaction caused by `", $wire, "`.")]
+        $(#[$alias])*
+        #[must_use]
+        pub fn $name(event: Option<$event>) -> EventDetails<ChangeReason, $event> {
+            let reason = ChangeReason::$variant;
+            let source = reason.source(event.as_ref().map($source), Cause::default());
+            EventDetails { reason, event, source }
+        }
+    };
+    (@constructor $(#[$alias:meta])* $name:ident, $variant:ident, $wire:literal) => {
+        #[doc = concat!("An interaction caused by `", $wire, "`.")]
+        $(#[$alias])*
+        #[must_use]
+        pub fn $name() -> EventDetails<ChangeReason> {
+            let reason = ChangeReason::$variant;
+            EventDetails { reason, event: None, source: reason.source(None, Cause::default()) }
+        }
+    };
+}
+
+reasons! {
     #[doc(alias = "accessibility-adjust")]
-    AccessibilityAdjust,
-    /// The `drop` reason.
-    #[doc(alias = "drop")]
-    Drop,
-    /// The `paste` reason.
-    #[doc(alias = "paste")]
-    Paste,
-    /// The `picker` reason.
-    #[doc(alias = "picker")]
-    Picker,
-    /// The `caret-move` reason.
+    accessibility_adjust => AccessibilityAdjust, "accessibility-adjust", InputEvent, InputEvent::source;
+    action => Action, "action", InputEvent, InputEvent::source;
+    #[doc(alias = "anchor-hidden")]
+    anchor_hidden => AnchorHidden, "anchor-hidden";
+    back => Back, "back", InputEvent, InputEvent::source;
     #[doc(alias = "caret-move")]
-    CaretMove,
-    /// The `cut` reason.
-    #[doc(alias = "cut")]
-    Cut,
-    /// The `undo` reason.
-    #[doc(alias = "undo")]
-    Undo,
-    /// The `redo` reason.
-    #[doc(alias = "redo")]
-    Redo,
-    /// The `image-load` reason.
-    #[doc(alias = "image-load")]
-    ImageLoad,
-    /// The `image-error` reason.
-    #[doc(alias = "image-error")]
-    ImageError,
-    /// The `src-change` reason.
-    #[doc(alias = "src-change")]
-    SrcChange,
-    /// The `toggle-press` reason.
-    #[doc(alias = "toggle-press")]
-    TogglePress,
-    /// The `form-submit` reason.
-    #[doc(alias = "form-submit")]
-    FormSubmit,
-    /// The `page-hide` reason.
-    #[doc(alias = "page-hide")]
-    PageHide,
-    /// The `previous-press` reason.
-    #[doc(alias = "previous-press")]
-    PreviousPress,
-    /// The `next-press` reason.
-    #[doc(alias = "next-press")]
-    NextPress,
-    /// The `first-press` reason.
+    caret_move => CaretMove, "caret-move", InputEvent, InputEvent::source;
+    #[doc(alias = "clear-press")]
+    clear_press => ClearPress, "clear-press", InputEvent, InputEvent::source;
+    #[doc(alias = "close-press")]
+    close_press => ClosePress, "close-press", InputEvent, InputEvent::source;
+    collapse => Collapse, "collapse", InputEvent, InputEvent::source;
+    #[doc(alias = "content-resize")]
+    content_resize => ContentResize, "content-resize";
+    cut => Cut, "cut", InputEvent, InputEvent::source;
+    #[doc(alias = "decrement-press")]
+    decrement_press => DecrementPress, "decrement-press", InputEvent, InputEvent::source;
+    drag => Drag, "drag", InputEvent, InputEvent::source;
+    drop => Drop, "drop", InputEvent, InputEvent::source;
+    #[doc(alias = "escape-key")]
+    escape_key => EscapeKey, "escape-key", gpui::KeyDownEvent, |_| ChangeSource::Keyboard;
+    #[doc(alias = "find-in-page")]
+    find_in_page => FindInPage, "find-in-page", InputEvent, InputEvent::source;
     #[doc(alias = "first-press")]
-    FirstPress,
-    /// The `last-press` reason.
+    first_press => FirstPress, "first-press", InputEvent, InputEvent::source;
+    #[doc(alias = "focus-in")]
+    focus_in => FocusIn, "focus-in", InputEvent, InputEvent::source;
+    #[doc(alias = "focus-out")]
+    focus_out => FocusOut, "focus-out", InputEvent, InputEvent::source;
+    #[doc(alias = "form-submit")]
+    form_submit => FormSubmit, "form-submit", InputEvent, InputEvent::source;
+    #[doc(alias = "handle-key")]
+    handle_key => HandleKey, "handle-key", gpui::KeyDownEvent, |_| ChangeSource::Keyboard;
+    #[doc(alias = "handle-press")]
+    handle_press => HandlePress, "handle-press", InputEvent, InputEvent::source;
+    #[doc(alias = "handle-reset")]
+    handle_reset => HandleReset, "handle-reset", InputEvent, InputEvent::source;
+    #[doc(alias = "history-key")]
+    history_key => HistoryKey, "history-key", gpui::KeyDownEvent, |_| ChangeSource::Keyboard;
+    #[doc(alias = "image-error")]
+    image_error => ImageError, "image-error", InputEvent, InputEvent::source;
+    #[doc(alias = "image-load")]
+    image_load => ImageLoad, "image-load", InputEvent, InputEvent::source;
+    imperative => Imperative, "imperative";
+    #[doc(alias = "increment-press")]
+    increment_press => IncrementPress, "increment-press", InputEvent, InputEvent::source;
+    #[doc(alias = "input-change")]
+    input_change => InputChange, "input-change", InputEvent, InputEvent::source;
+    #[doc(alias = "input-commit")]
+    input_commit => InputCommit, "input-commit", InputEvent, InputEvent::source;
+    #[doc(alias = "item-hover")]
+    item_hover => ItemHover, "item-hover", InputEvent, InputEvent::source;
+    #[doc(alias = "item-press")]
+    item_press => ItemPress, "item-press", InputEvent, InputEvent::source;
+    #[doc(alias = "item-removed")]
+    item_removed => ItemRemoved, "item-removed";
     #[doc(alias = "last-press")]
-    LastPress,
+    last_press => LastPress, "last-press", InputEvent, InputEvent::source;
+    #[doc(alias = "link-press")]
+    link_press => LinkPress, "link-press", InputEvent, InputEvent::source;
+    #[doc(alias = "list-navigation")]
+    list_navigation => ListNavigation, "list-navigation", gpui::KeyDownEvent, |_| ChangeSource::Keyboard;
+    #[doc(alias = "move-key")]
+    move_key => MoveKey, "move-key", gpui::KeyDownEvent, |_| ChangeSource::Keyboard;
+    #[doc(alias = "next-press")]
+    next_press => NextPress, "next-press", InputEvent, InputEvent::source;
+    #[doc(alias = "outside-press")]
+    outside_press => OutsidePress, "outside-press", InputEvent, InputEvent::source;
+    #[doc(alias = "page-hide")]
+    page_hide => PageHide, "page-hide", InputEvent, InputEvent::source;
+    #[doc(alias = "parent-close")]
+    parent_close => ParentClose, "parent-close";
+    paste => Paste, "paste", InputEvent, InputEvent::source;
+    picker => Picker, "picker", InputEvent, InputEvent::source;
+    press => Press, "press", InputEvent, InputEvent::source;
+    #[doc(alias = "previous-press")]
+    previous_press => PreviousPress, "previous-press", InputEvent, InputEvent::source;
+    redo => Redo, "redo", InputEvent, InputEvent::source;
+    #[doc(alias = "remove-press")]
+    remove_press => RemovePress, "remove-press", InputEvent, InputEvent::source;
+    reset => Reset, "reset";
+    resize => Resize, "resize";
+    restore => Restore, "restore";
+    scroll => Scroll, "scroll", InputEvent, InputEvent::source;
+    scrub => Scrub, "scrub", InputEvent, InputEvent::source;
+    shortcut => Shortcut, "shortcut", gpui::KeyDownEvent, |_| ChangeSource::Keyboard;
+    #[doc(alias = "src-change")]
+    src_change => SrcChange, "src-change";
+    #[doc(alias = "step-key")]
+    step_key => StepKey, "step-key", gpui::KeyDownEvent, |_| ChangeSource::Keyboard;
+    #[doc(alias = "storage-sync")]
+    storage_sync => StorageSync, "storage-sync", InputEvent, InputEvent::source;
+    #[doc(alias = "submenu-switch")]
+    submenu_switch => SubmenuSwitch, "submenu-switch", InputEvent, InputEvent::source;
+    swipe => Swipe, "swipe", InputEvent, InputEvent::source;
+    timeout => Timeout, "timeout";
+    #[doc(alias = "toggle-press")]
+    toggle_press => TogglePress, "toggle-press", InputEvent, InputEvent::source;
+    #[doc(alias = "track-press")]
+    track_press => TrackPress, "track-press", InputEvent, InputEvent::source;
+    #[doc(alias = "trigger-focus")]
+    trigger_focus => TriggerFocus, "trigger-focus", InputEvent, InputEvent::source;
+    #[doc(alias = "trigger-hover")]
+    trigger_hover => TriggerHover, "trigger-hover", InputEvent, InputEvent::source;
+    #[doc(alias = "trigger-press")]
+    trigger_press => TriggerPress, "trigger-press", InputEvent, InputEvent::source;
+    #[doc(alias = "trigger-release")]
+    trigger_release => TriggerRelease, "trigger-release", InputEvent, InputEvent::source;
+    undo => Undo, "undo", InputEvent, InputEvent::source;
+    unmount => Unmount, "unmount";
+    wheel => Wheel, "wheel", gpui::ScrollEvent, |_| ChangeSource::Mouse;
+    #[doc(alias = "window-blur")]
+    window_blur => WindowBlur, "window-blur", InputEvent, InputEvent::source;
 }
 
 impl ChangeReason {
-    /// Returns the shared SDK name for this reason.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::TriggerPress => "trigger-press",
-            Self::TriggerHover => "trigger-hover",
-            Self::TriggerFocus => "trigger-focus",
-            Self::ItemPress => "item-press",
-            Self::ClosePress => "close-press",
-            Self::Press => "press",
-            Self::ListNavigation => "list-navigation",
-            Self::LinkPress => "link-press",
-            Self::ItemHover => "item-hover",
-            Self::OutsidePress => "outside-press",
-            Self::EscapeKey => "escape-key",
-            Self::FocusOut => "focus-out",
-            Self::FocusIn => "focus-in",
-            Self::WindowBlur => "window-blur",
-            Self::SubmenuSwitch => "submenu-switch",
-            Self::ParentClose => "parent-close",
-            Self::AnchorHidden => "anchor-hidden",
-            Self::TriggerRelease => "trigger-release",
-            Self::FindInPage => "find-in-page",
-            Self::ItemRemoved => "item-removed",
-            Self::Reset => "reset",
-            Self::Restore => "restore",
-            Self::StorageSync => "storage-sync",
-            Self::Swipe => "swipe",
-            Self::Scroll => "scroll",
-            Self::HandlePress => "handle-press",
-            Self::HandleKey => "handle-key",
-            Self::ContentResize => "content-resize",
-            Self::Back => "back",
-            Self::Imperative => "imperative",
-            Self::Shortcut => "shortcut",
-            Self::Timeout => "timeout",
-            Self::Action => "action",
-            Self::Unmount => "unmount",
-            Self::ClearPress => "clear-press",
-            Self::InputChange => "input-change",
-            Self::HistoryKey => "history-key",
-            Self::RemovePress => "remove-press",
-            Self::InputCommit => "input-commit",
-            Self::StepKey => "step-key",
-            Self::TrackPress => "track-press",
-            Self::Drag => "drag",
-            Self::MoveKey => "move-key",
-            Self::Collapse => "collapse",
-            Self::HandleReset => "handle-reset",
-            Self::Resize => "resize",
-            Self::IncrementPress => "increment-press",
-            Self::DecrementPress => "decrement-press",
-            Self::Wheel => "wheel",
-            Self::Scrub => "scrub",
-            Self::AccessibilityAdjust => "accessibility-adjust",
-            Self::Drop => "drop",
-            Self::Paste => "paste",
-            Self::Picker => "picker",
-            Self::CaretMove => "caret-move",
-            Self::Cut => "cut",
-            Self::Undo => "undo",
-            Self::Redo => "redo",
-            Self::ImageLoad => "image-load",
-            Self::ImageError => "image-error",
-            Self::SrcChange => "src-change",
-            Self::TogglePress => "toggle-press",
-            Self::FormSubmit => "form-submit",
-            Self::PageHide => "page-hide",
-            Self::PreviousPress => "previous-press",
-            Self::NextPress => "next-press",
-            Self::FirstPress => "first-press",
-            Self::LastPress => "last-press",
-        }
-    }
-
-    /// Whether this interaction dismissed a layer.
-    #[must_use]
-    pub fn is_dismissal(self) -> bool {
-        matches!(
-            self,
-            Self::EscapeKey
-                | Self::OutsidePress
-                | Self::FocusOut
-                | Self::WindowBlur
-                | Self::Back
-                | Self::Swipe
-        )
-    }
-
     /// Resolves this reason using the native event and an explicitly propagated cause.
     #[must_use]
     pub fn source(self, event: Option<ChangeSource>, cause: Cause) -> ChangeSource {
@@ -401,13 +277,6 @@ impl Cause {
         run()
     }
 
-    fn for_callback(source: ChangeSource) -> Self {
-        Self {
-            source: Some(source),
-            acting_for: Self::current().acting_for,
-        }
-    }
-
     /// Carries an interaction's reported source forward to an operation it caused.
     pub fn from_interaction<R, E>(details: &EventDetails<R, E>) -> Self {
         Self {
@@ -415,6 +284,17 @@ impl Cause {
             acting_for: None,
         }
     }
+}
+
+/// Runs a callback in the initiating interaction, restoring the outer cause
+/// even if the callback unwinds. Pass `None` to clear the current source.
+#[doc(alias = "withSource")]
+pub fn with_source<T>(source: impl Into<Option<ChangeSource>>, run: impl FnOnce() -> T) -> T {
+    Cause {
+        source: source.into(),
+        ..Cause::current()
+    }
+    .run(run)
 }
 
 /// The GPUI event behind an interaction.
@@ -430,6 +310,8 @@ pub enum InputEvent {
     MouseUp(gpui::MouseUpEvent),
     /// The pointer moved.
     MouseMove(gpui::MouseMoveEvent),
+    /// A direct touch drag, including a swipe.
+    TouchDrag(gpui::TouchDragEvent),
 }
 
 impl InputEvent {
@@ -438,8 +320,43 @@ impl InputEvent {
     pub fn source(&self) -> ChangeSource {
         match self {
             Self::Key(_) | Self::Click(gpui::ClickEvent::Keyboard(_)) => ChangeSource::Keyboard,
-            Self::Click(gpui::ClickEvent::Touch(_)) => ChangeSource::Touch,
+            Self::Click(gpui::ClickEvent::Touch(_)) | Self::TouchDrag(_) => ChangeSource::Touch,
             _ => ChangeSource::Mouse,
+        }
+    }
+}
+
+/// Optional overrides supplied to a primitive operation.
+#[derive(Clone, Debug)]
+pub struct ChangeOptions<R = ChangeReason, E = InputEvent> {
+    /// Replaces the operation's default reason.
+    pub reason: Option<R>,
+    /// Native event that initiated the operation.
+    pub event: Option<E>,
+}
+
+impl<R, E> Default for ChangeOptions<R, E> {
+    fn default() -> Self {
+        Self {
+            reason: None,
+            event: None,
+        }
+    }
+}
+
+impl ChangeOptions {
+    /// Supplies the operation's default reason and resolves the input source.
+    #[must_use]
+    pub fn resolve(self, default: ChangeReason) -> EventDetails<ChangeReason, InputEvent> {
+        let reason = self.reason.unwrap_or(default);
+        let source = reason.source(
+            self.event.as_ref().map(InputEvent::source),
+            Cause::default(),
+        );
+        EventDetails {
+            reason,
+            event: self.event,
+            source,
         }
     }
 }
@@ -487,6 +404,54 @@ impl<R, E> std::ops::Deref for ChangeDetails<R, E> {
     }
 }
 
+/// A text proposal, including whether an input method is composing it.
+#[derive(Clone, Debug)]
+pub struct TextChangeDetails<R = ChangeReason, E = InputEvent> {
+    /// What prompted this edit.
+    pub reason: R,
+    /// The event behind the edit, when available.
+    pub event: Option<E>,
+    /// How the interaction began.
+    pub source: ChangeSource,
+    /// Whether the input method still has marked text.
+    pub composing: bool,
+    canceled: bool,
+}
+
+impl<R, E> TextChangeDetails<R, E> {
+    pub(crate) fn dispatch(
+        interaction: EventDetails<R, E>,
+        composing: bool,
+        callback: impl FnOnce(&mut Self),
+    ) -> bool {
+        let EventDetails {
+            reason,
+            event,
+            source,
+        } = interaction;
+        let mut details = Self {
+            reason,
+            event,
+            source,
+            composing,
+            canceled: false,
+        };
+        with_source(source, || callback(&mut details));
+        details.canceled
+    }
+
+    /// Vetoes the proposed edit.
+    pub fn cancel(&mut self) {
+        self.canceled = true;
+    }
+
+    /// Whether the listener vetoed this edit.
+    #[must_use]
+    pub fn canceled(&self) -> bool {
+        self.canceled
+    }
+}
+
 /// Runs a cancelable non-state callback and returns whether it was vetoed.
 pub fn dispatch<T, R, E>(
     value: &T,
@@ -497,8 +462,47 @@ pub fn dispatch<T, R, E>(
         interaction,
         canceled: false,
     };
-    Cause::for_callback(details.interaction.source).run(|| callback(value, &mut details));
+    with_source(details.interaction.source, || callback(value, &mut details));
     details.canceled()
+}
+
+/// Creates the writer for a single field. Keep one writer per field per primitive.
+/// The field accessors select the value type. The callback selects its reasons.
+///
+/// ```
+/// # use gpui_ui_sdk::kernel::*;
+/// let store = Store::new(false, []);
+/// let open = create_change(store, "open", |s| s, |s, next| *s = next);
+/// assert!(open.request(true, ReasonVocabulary::trigger_press(None), |_, _| {}));
+/// assert!(open.get());
+/// ```
+///
+/// A boolean field cannot receive a string.
+/// ```compile_fail
+/// # use gpui_ui_sdk::kernel::*;
+/// let open = create_change(Store::new(false, []), "open", |s| s, |s, next| *s = next);
+/// open.request("yes", ReasonVocabulary::timeout(), |_, _| {});
+/// ```
+#[doc(alias = "createChange")]
+pub fn create_change<S, K, T>(
+    store: Store<S, K>,
+    key: K,
+    read: fn(&S) -> &T,
+    write: fn(&mut S, T),
+) -> Change<S, K, T> {
+    Change {
+        store,
+        key,
+        read,
+        write,
+        channel: RefCell::new(Channel {
+            sequence: 0,
+            control_revision: 0,
+            controlled: false,
+            pending: None,
+            active: Vec::new(),
+        }),
+    }
 }
 
 /// A typed writer for one field of a primitive's store.
@@ -531,23 +535,6 @@ impl<T> Drop for Active<'_, T> {
 impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + PartialEq>
     Change<S, K, T>
 {
-    /// Creates the writer for a single field. Keep one writer per field per primitive.
-    pub fn new(store: Store<S, K>, key: K, read: fn(&S) -> &T, write: fn(&mut S, T)) -> Self {
-        Self {
-            store,
-            key,
-            read,
-            write,
-            channel: RefCell::new(Channel {
-                sequence: 0,
-                control_revision: 0,
-                controlled: false,
-                pending: None,
-                active: Vec::new(),
-            }),
-        }
-    }
-
     /// Reads the value currently displayed.
     pub fn get(&self) -> T {
         (self.read)(&self.store.get()).clone()
@@ -586,6 +573,31 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         interaction: EventDetails<R, E>,
         callback: impl FnOnce(&T, &mut ChangeDetails<R, E>),
     ) -> bool {
+        let source = interaction.source;
+        self.request_with(value, source, |value| {
+            dispatch(value, interaction, callback)
+        })
+    }
+
+    /// Proposes a text edit with the native input method's composition state.
+    pub fn request_text<R, E>(
+        &self,
+        value: T,
+        interaction: EventDetails<R, E>,
+        composing: bool,
+        callback: impl FnOnce(&T, &mut TextChangeDetails<R, E>),
+    ) -> bool {
+        self.request_with(value, interaction.source, |value| {
+            TextChangeDetails::dispatch(interaction, composing, |details| callback(value, details))
+        })
+    }
+
+    fn request_with(
+        &self,
+        value: T,
+        source: ChangeSource,
+        canceled: impl FnOnce(&T) -> bool,
+    ) -> bool {
         let value = Rc::new(value);
         let (sequence, revision, controlled) = {
             let mut channel = self.channel.borrow_mut();
@@ -604,10 +616,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
             )
         };
         let _active = Active(&self.channel);
-        let source = interaction.source;
-        if dispatch(&value, interaction, |value, details| {
-            callback(value, details)
-        }) {
+        if canceled(&value) {
             return false;
         }
         let mut channel = self.channel.borrow_mut();
@@ -618,7 +627,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
             channel.pending = Some(((*value).clone(), source));
         } else {
             drop(channel);
-            Cause::for_callback(source).run(|| {
+            with_source(source, || {
                 self.store.update(vec![self.key.clone()], false, |state| {
                     (self.write)(state, (*value).clone())
                 });
@@ -626,26 +635,33 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         }
         true
     }
+}
 
-    /// Reports interaction completion with the current value. Commits cannot be vetoed.
-    pub fn commit<R, E>(
-        &self,
-        details: CommitDetails<R, E>,
-        callback: impl FnOnce(&T, &CommitDetails<R, E>),
-    ) {
-        self.commit_value(&self.get(), details, callback);
-    }
-
-    /// Reports the value that finished the interaction, including a proposal
-    /// that the controlled owner has yet to apply.
-    pub fn commit_value<R, E>(
-        &self,
-        value: &T,
-        details: CommitDetails<R, E>,
-        callback: impl FnOnce(&T, &CommitDetails<R, E>),
-    ) {
+/// Binds a non-cancelable callback for the end of an interaction. The value
+/// can be a proposal that a controlled owner has yet to apply.
+///
+/// ```
+/// # use gpui_ui_sdk::kernel::*;
+/// let mut commit = create_commit(|value: &u32, details: &CommitDetails<ChangeReason, InputEvent>| {
+///     assert_eq!((*value, details.reason), (1, ChangeReason::Drag));
+/// });
+/// commit(&1, ReasonVocabulary::drag(None));
+/// ```
+///
+/// A callback restricted to a component's reason type rejects other reasons.
+/// ```compile_fail
+/// # use gpui_ui_sdk::kernel::*;
+/// enum SliderReason { Drag }
+/// let mut commit = create_commit(|_: &u32, _: &CommitDetails<SliderReason>| {});
+/// commit(&1, ReasonVocabulary::timeout());
+/// ```
+#[doc(alias = "createCommit")]
+pub fn create_commit<T, R, E>(
+    mut callback: impl FnMut(&T, &CommitDetails<R, E>),
+) -> impl FnMut(&T, CommitDetails<R, E>) {
+    move |value, details| {
         if !is_destroying() {
-            Cause::for_callback(details.source).run(|| callback(value, &details));
+            with_source(details.source, || callback(value, &details));
         }
     }
 }

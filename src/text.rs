@@ -19,6 +19,9 @@
 //!
 //! Single-line text and password fields backed by the native input method.
 //! GPUI has no text field, so this crate draws them.
+use crate::kernel::{
+    Cause, ChangeDetails, ChangeReason, ChangeSource, EventDetails, TextChangeDetails, dispatch,
+};
 use std::ops::Range;
 
 use gpui::{
@@ -111,22 +114,7 @@ pub enum PasswordVisibilityReason {
     Imperative,
 }
 
-/// Details available synchronously before a requested change is applied.
-#[derive(Debug)]
-pub struct ChangeDetails<R> {
-    /// The interaction that proposed the change.
-    pub reason: R,
-    canceled: bool,
-}
-
-impl<R> ChangeDetails<R> {
-    /// Keeps the current value.
-    pub fn cancel(&mut self) {
-        self.canceled = true;
-    }
-}
-
-pub(crate) type TextChangeHandler = Box<dyn Fn(&str, &mut ChangeDetails<TextChangeReason>)>;
+pub(crate) type TextChangeHandler = Box<dyn Fn(&str, &mut TextChangeDetails<TextChangeReason>)>;
 type VisibilityHandler = Box<dyn Fn(bool, &mut ChangeDetails<PasswordVisibilityReason>)>;
 
 pub(crate) fn allows_text_change(
@@ -134,14 +122,26 @@ pub(crate) fn allows_text_change(
     value: &str,
     reason: TextChangeReason,
 ) -> bool {
-    let mut details = ChangeDetails {
-        reason,
-        canceled: false,
+    let Some(handler) = handler else { return true };
+    let change = match reason {
+        TextChangeReason::InputChange => ChangeReason::InputChange,
+        TextChangeReason::HistoryKey => ChangeReason::HistoryKey,
+        TextChangeReason::ClearPress => ChangeReason::ClearPress,
+        TextChangeReason::Reset => ChangeReason::Reset,
+        TextChangeReason::Imperative => ChangeReason::Imperative,
     };
-    if let Some(handler) = handler {
-        handler(value, &mut details);
-    }
-    !details.canceled
+    let input = (reason == TextChangeReason::HistoryKey).then_some(ChangeSource::Keyboard);
+    let source = change.source(input, Cause::current());
+    // These fields ask for approval only when the native composition finishes.
+    !TextChangeDetails::dispatch(
+        EventDetails {
+            reason,
+            event: None,
+            source,
+        },
+        false,
+        |details| handler(value, details),
+    )
 }
 
 #[derive(Debug, Clone, Default)]
@@ -461,7 +461,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     /// Installs a synchronous handler for requested value changes.
     pub fn on_value_change(
         &mut self,
-        handler: impl Fn(&str, &mut ChangeDetails<TextChangeReason>) + 'static,
+        handler: impl Fn(&str, &mut TextChangeDetails<TextChangeReason>) + 'static,
     ) {
         self.value_change = Some(Box::new(handler));
     }
@@ -1120,17 +1120,26 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         if self.revealed == visible {
             return true;
         }
-        let mut details = ChangeDetails {
-            reason,
-            canceled: false,
+        let change = match reason {
+            PasswordVisibilityReason::TogglePress => ChangeReason::TogglePress,
+            PasswordVisibilityReason::FormSubmit => ChangeReason::FormSubmit,
+            PasswordVisibilityReason::Reset => ChangeReason::Reset,
+            PasswordVisibilityReason::Imperative => ChangeReason::Imperative,
         };
-        if let Some(handler) = &self.visibility_change {
-            handler(visible, &mut details);
+        let details = EventDetails {
+            reason,
+            event: None,
+            source: change.source(None, Cause::current()),
+        };
+        if let Some(handler) = &self.visibility_change
+            && dispatch(&visible, details, |value, details| handler(*value, details))
+        {
+            return false;
         }
-        if !details.canceled && !self.visibility_controlled {
+        if !self.visibility_controlled {
             self.apply_visibility(visible, cx);
         }
-        !details.canceled
+        true
     }
 }
 

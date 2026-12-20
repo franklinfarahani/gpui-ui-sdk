@@ -5,13 +5,14 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Toggled, Window, accesskit::Role,
 };
 use std::{
+    any::Any,
     cell::{Cell, OnceCell, RefCell},
     cmp::Reverse,
     collections::HashMap,
     rc::{Rc, Weak},
 };
 
-use super::{ChangeSource, Instance, Primitive, Scope};
+use super::{ChangeSource, Instance, Primitive, Scope, Subscription, store::Listeners};
 
 /// The parts of one instance, in the order they laid out in the current frame.
 #[derive(Debug, Default)]
@@ -36,6 +37,8 @@ pub struct PartHandle {
     layout: Cell<Option<LayoutId>>,
     lease: RefCell<Weak<Lease>>,
     prepare: RefCell<Option<Prepare>>,
+    props: RefCell<Option<Rc<dyn Any>>>,
+    props_listeners: RefCell<Listeners<()>>,
 }
 
 impl std::fmt::Debug for PartHandle {
@@ -61,7 +64,38 @@ type Prepare = Box<dyn FnOnce(Bounds<Pixels>, &mut Window)>;
 /// tree, and keeps while a cached view reuses its last frame.
 pub(crate) struct Lease;
 
+/// Publishes the props from a committed render (`foundation/kernel/part.ts`).
+/// A discarded render leaves existing handlers and listeners untouched.
+/// Committing the same props object twice only notifies listeners once.
+pub fn commit<Props: 'static>(part: &PartHandle, props: Rc<Props>) {
+    let props: Rc<dyn Any> = props;
+    if part
+        .props
+        .borrow()
+        .as_ref()
+        .is_some_and(|old| Rc::ptr_eq(old, &props))
+    {
+        return;
+    }
+    part.props.replace(Some(props));
+    let notify = part.props_listeners.borrow().snapshot();
+    notify(&());
+}
+
 impl PartHandle {
+    /// The last committed props of this slot's type.
+    #[must_use]
+    pub fn props<Props: 'static>(&self) -> Option<Rc<Props>> {
+        self.props.borrow().as_ref()?.clone().downcast().ok()
+    }
+
+    /// Listens for new committed props until the subscription is dropped.
+    pub fn on_props(&self, listener: impl Fn() + 'static) -> Subscription {
+        self.props_listeners
+            .borrow_mut()
+            .subscribe(move |()| listener())
+    }
+
     /// The part's key, which tells items of one slot apart.
     pub fn key(&self) -> &SharedString {
         &self.key
@@ -188,6 +222,8 @@ impl Parts {
                     layout: Cell::new(None),
                     lease: RefCell::default(),
                     prepare: RefCell::default(),
+                    props: RefCell::default(),
+                    props_listeners: RefCell::default(),
                 })
             })
             .clone()
@@ -312,6 +348,17 @@ impl<P: Primitive, Props> Clone for PartContext<P, Props> {
             handle: self.handle.clone(),
             around: self.around.clone(),
         }
+    }
+}
+
+impl<P: Primitive, Props: 'static> PartContext<P, Props> {
+    // The GPUI listener may have been installed before a subsequent commit.
+    fn for_event(&self) -> Self {
+        let mut context = self.clone();
+        if let Some(props) = self.handle.props() {
+            context.props = props;
+        }
+        context
     }
 }
 
@@ -497,7 +544,7 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
                     Box::new(move |window: &mut Window, cx: &mut App| {
                         let source = ChangeSource::Virtual;
                         press(
-                            &context,
+                            &context.for_event(),
                             Press {
                                 event: None,
                                 source,
@@ -524,7 +571,7 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
                     i.on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         if let Some(context) = context.get().filter(|_| !window.default_prevented())
                         {
-                            run(context, event, window, cx)
+                            run(&context.for_event(), event, window, cx)
                         }
                     })
                 }),
@@ -532,7 +579,7 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
                     i.on_mouse_up(MouseButton::Left, move |event, window, cx| {
                         if let Some(context) = context.get().filter(|_| !window.default_prevented())
                         {
-                            run(context, event, window, cx)
+                            run(&context.for_event(), event, window, cx)
                         }
                     })
                 }),
@@ -540,7 +587,7 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
                     i.on_mouse_move(move |event, window, cx| {
                         if let Some(context) = context.get().filter(|_| !window.default_prevented())
                         {
-                            run(context, event, window, cx)
+                            run(&context.for_event(), event, window, cx)
                         }
                     })
                 }),
@@ -561,28 +608,32 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
                 On::KeyDown(run) => Box::new(move |i| {
                     i.on_key_down(move |event, window, cx| {
                         if !window.default_prevented() {
-                            run(&context, event, window, cx)
+                            run(&context.for_event(), event, window, cx)
                         }
                     })
                 }),
                 On::KeyUp(run) => Box::new(move |i| {
                     i.on_key_up(move |event, window, cx| {
                         if !window.default_prevented() {
-                            run(&context, event, window, cx)
+                            run(&context.for_event(), event, window, cx)
                         }
                     })
                 }),
                 On::CaptureKeyDown(run) => Box::new(move |i| {
-                    i.capture_key_down(move |event, window, cx| run(&context, event, window, cx))
+                    i.capture_key_down(move |event, window, cx| {
+                        run(&context.for_event(), event, window, cx)
+                    })
                 }),
                 On::MouseDown(_) | On::MouseUp(_) | On::MouseMove(_) => continue,
                 On::MouseUpOut(run) => Box::new(move |i| {
                     i.on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
-                        run(&context, event, window, cx)
+                        run(&context.for_event(), event, window, cx)
                     })
                 }),
                 On::MouseDownOut(run) => Box::new(move |i| {
-                    i.on_mouse_down_out(move |event, window, cx| run(&context, event, window, cx))
+                    i.on_mouse_down_out(move |event, window, cx| {
+                        run(&context.for_event(), event, window, cx)
+                    })
                 }),
             });
         }
@@ -599,7 +650,7 @@ impl<P: Primitive, Props: 'static, V> Slot<P, Props, V> {
                         ClickEvent::Keyboard(_) => ChangeSource::Keyboard,
                     };
                     let event = Some(event);
-                    press(&context, Press { event, source }, window, cx)
+                    press(&context.for_event(), Press { event, source }, window, cx)
                 })
             }));
         }

@@ -18,8 +18,8 @@ use crate::{
     form::FormApi,
     foundation::forms::{Control, ControlKind, announcement},
     kernel::{
-        Attrs, ChangeSource, Focusable, Instance, PartContext, Primitive, PrimitiveContext, Scope,
-        Slot,
+        ActionDetails, ActionResult, Attrs, CanceledAction, ChangeSource, Focusable, Instance,
+        PartContext, Pending, Primitive, PrimitiveContext, Scope, Slot,
     },
     parts::{PartSpec, Root, RootPart},
 };
@@ -29,8 +29,6 @@ use gpui::{
 };
 use std::{
     cell::RefCell,
-    future::Future,
-    pin::Pin,
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -48,41 +46,11 @@ pub enum ButtonType {
 }
 
 /// What a button's action receives: how it was pressed.
-#[derive(Clone, Copy, Debug)]
-pub struct ButtonActionDetails {
-    /// How it was pressed, like the mouse or the keyboard.
-    pub source: ChangeSource,
-}
+pub type ButtonActionDetails = ActionDetails;
 
-type Pending = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
-
-/// What an action returns. `()` finishes at once. A task makes the button
-/// pending until it finishes, and an error it ends with goes to the state.
-#[diagnostic::on_unimplemented(
-    message = "a button's action can't return `{Self}`",
-    note = "upstream `action` returns anything, and a promise keeps the button pending until it settles",
-    note = "return `()`, or a `Task<Result<(), E>>` whose error displays"
-)]
-pub trait ActionResult {
-    #[doc(hidden)]
-    fn into_pending(self) -> Option<Pending>;
-}
-
-impl ActionResult for () {
-    fn into_pending(self) -> Option<Pending> {
-        None
-    }
-}
-
-impl<E: std::fmt::Display + 'static> ActionResult for Task<Result<(), E>> {
-    fn into_pending(self) -> Option<Pending> {
-        Some(Box::pin(async move {
-            self.await.map_err(|error| error.to_string().into())
-        }))
-    }
-}
-
-type Action = Rc<dyn Fn(&ButtonActionDetails, &mut Window, &mut App) -> Option<Pending>>;
+type Action = Rc<
+    dyn Fn(&ButtonActionDetails, &mut Window, &mut App) -> Result<Option<Pending>, CanceledAction>,
+>;
 
 /// The button's options.
 #[derive(Clone, Default)]
@@ -193,12 +161,12 @@ impl ButtonApi {
         self.write(|store| store.error = None, cx);
         let options = self.context.options();
         let details = ButtonActionDetails { source };
-        let pending = options
-            .action
-            .as_ref()
-            .and_then(|action| action(&details, window, cx));
-        if let Some(pending) = pending {
-            self.wait(pending, cx);
+        if let Some(action) = &options.action {
+            match action(&details, window, cx) {
+                Err(_) => return,
+                Ok(Some(pending)) => self.wait(pending, cx),
+                Ok(None) => {}
+            }
         }
         let form = self.form.borrow().upgrade();
         match (options.kind, form) {

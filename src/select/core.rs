@@ -9,8 +9,8 @@ use crate::{
         popup::PopupLayout,
     },
     kernel::{
-        Cause, Change, ChangeDetails, ChangeReason, ChangeSource, EventDetails, InputEvent,
-        Instance, PartHandle, Press, Primitive, PrimitiveContext,
+        Change, ChangeDetails, ChangeOptions, ChangeReason, ChangeSource, EventDetails, InputEvent,
+        Instance, PartHandle, Press, Primitive, PrimitiveContext, create_change,
     },
     navigation::Typeahead,
     platform::{PopupGeometry, PositionProps, compute_arrow},
@@ -464,19 +464,19 @@ impl Primitive for SelectApi {
         let store = context.store();
         let api = Self {
             context: context.clone(),
-            value: Change::new(
+            value: create_change(
                 store.clone(),
                 SelectKey::Value,
                 |state| &state.value,
                 |state, value| state.value = value,
             ),
-            open: Change::new(
+            open: create_change(
                 store.clone(),
                 SelectKey::Open,
                 |state| &state.open,
                 |state, open| state.open = open,
             ),
-            query: Change::new(
+            query: create_change(
                 store.clone(),
                 SelectKey::Query,
                 |state| &state.query,
@@ -526,12 +526,11 @@ impl Primitive for SelectApi {
 
 /// An interaction with the source its reason and event give it.
 pub(super) fn how(reason: ChangeReason, event: Option<InputEvent>) -> Interaction {
-    let source = reason.source(event.as_ref().map(InputEvent::source), Cause::default());
-    Interaction {
-        reason,
+    ChangeOptions {
         event,
-        source,
+        ..Default::default()
     }
+    .resolve(reason)
 }
 
 impl SelectApi {
@@ -1244,7 +1243,7 @@ impl SelectApi {
             return false;
         }
         let options = self.options();
-        if how.reason.is_dismissal() && !options.dismissible {
+        if crate::kernel::is_dismissal(how.reason) && !options.dismissible {
             let tried = !matches!(
                 how.reason,
                 ChangeReason::FocusOut | ChangeReason::WindowBlur

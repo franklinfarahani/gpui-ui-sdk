@@ -326,6 +326,26 @@
       "reason": "design.md forced adaptations: `bindLayer`'s `contains` callback needs a named Rust type, and takes a point, since GPUI events have no target node"
     },
     {
+      "path": "kernel::ActionResult",
+      "reason": "design.md forced adaptations: an action returning a task, a popup result, a cancellation or unit needs a common Rust return contract"
+    },
+    {
+      "path": "kernel::PromiseLike",
+      "reason": "design.md forced adaptations: Rust cannot probe for a then method at runtime. GPUI tasks and popup receivers are distinguished by type"
+    },
+    {
+      "path": "kernel::CanceledAction",
+      "reason": "design.md forced adaptations: the unique canceledAction symbol needs a concrete Rust type"
+    },
+    {
+      "path": "kernel::UndoOptions",
+      "reason": "design.md forced adaptations: createUndoStack accepts a settings object or a getter. Rust needs a named type for that union"
+    },
+    {
+      "path": "kernel::ChangeOptions::resolve",
+      "reason": "design.md forced adaptations: Rust callers supply the default reason explicitly because struct fields have no per-operation defaults"
+    },
+    {
       "path": "kernel::ItemKey",
       "reason": "design.md forced adaptations: upstream `itemKey` reads an object's `value` or `id` at runtime; Rust can't read a field a type doesn't declare, so a key-only trait gives the default"
     },

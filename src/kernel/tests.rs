@@ -36,7 +36,7 @@ fn details() -> EventDetails<ChangeReason> {
 }
 
 fn change(store: Store<State, Key>) -> Change<State, Key, bool> {
-    Change::new(
+    create_change(
         store,
         Key::Checked,
         |s| &s.checked,
@@ -63,21 +63,21 @@ fn veto_controlled_reply_and_commit_are_distinct() {
     }));
     assert!(model_writes.borrow().is_empty());
     assert_eq!(value.sync(Some(false)), None);
-    value.commit_value(&true, details(), |committed, details| {
+    create_commit(|committed: &bool, details| {
         assert!(*committed);
         assert_eq!(details.reason, ChangeReason::Press);
         assert_eq!(details.source, ChangeSource::Keyboard);
         assert!(!value.get());
-    });
+    })(&true, details());
     assert!(!value.get());
     assert_eq!(value.sync(Some(true)), Some(ChangeSource::Keyboard));
     assert!(value.get());
     assert_eq!(&*model_writes.borrow(), &[true]);
     assert!(!value.request(true, details(), |_, _| panic!("unchanged proposal")));
-    value.commit(details(), |value, details| {
+    create_commit(|value: &bool, details| {
         assert!(*value);
         assert_eq!(details.source, ChangeSource::Keyboard);
-    });
+    })(&value.get(), details());
     value.sync(None);
     assert!(value.request(false, details(), |_, _| {}));
     assert!(!value.get());
@@ -85,22 +85,15 @@ fn veto_controlled_reply_and_commit_are_distinct() {
 
 #[test]
 fn commit_carries_the_drag_handle_event_and_origin() {
-    let channel = Change::new(
-        store(),
-        Key::Position,
-        |s| &s.live_position,
-        |s, value| s.live_position = value,
-    );
     let mut commits = Vec::new();
-    channel.commit_value(
+    create_commit(|value, details| {
+        commits.push((*value, details.reason, details.source, details.event));
+    })(
         &30,
         EventDetails {
             reason: (ChangeReason::Drag, "outer"),
             source: ChangeSource::Mouse,
             event: None::<()>,
-        },
-        |value, details| {
-            commits.push((*value, details.reason, details.source, details.event));
         },
     );
     assert_eq!(
@@ -132,14 +125,14 @@ fn event_and_cascade_sources_follow_the_shared_reason_rules() {
         ChangeReason::Reset.source(None, agent),
         ChangeSource::Virtual
     );
-    assert!(ChangeReason::EscapeKey.is_dismissal());
+    assert!(is_dismissal(ChangeReason::EscapeKey));
     assert_eq!(ChangeReason::EscapeKey.as_str(), "escape-key");
 }
 
 #[test]
 fn reentrant_proposals_use_the_last_value() {
     let store = Store::new(0, []);
-    let number = Change::new(store, "value", |value| value, |held, value| *held = value);
+    let number = create_change(store, "value", |value| value, |held, value| *held = value);
     assert!(number.request(10, details(), |_, _| {
         assert!(!number.request(10, details(), |_, _| panic!("duplicate")));
         assert!(number.request(5, details(), |_, _| {}));
@@ -155,7 +148,7 @@ fn reentrant_proposals_use_the_last_value() {
 fn change_and_commit_callbacks_carry_the_interaction_source() {
     let model = store();
     let checked = change(model.clone());
-    let position = Change::new(
+    let position = create_change(
         model.clone(),
         Key::Position,
         |state| &state.live_position,
@@ -179,10 +172,10 @@ fn change_and_commit_callbacks_carry_the_interaction_source() {
     }));
     assert!(checked.get());
     assert_eq!(position.get(), 5);
-    checked.commit(details(), |value, _| {
+    create_commit(|value: &bool, _| {
         assert!(*value);
         set_position(10);
-    });
+    })(&checked.get(), details());
     assert_eq!(position.get(), 10);
     assert_eq!(Cause::current(), Cause::default());
 }
@@ -360,17 +353,124 @@ fn final_owner_reply_clears_the_resting_draft_immediately() {
 }
 
 #[test]
+fn bounded_history_and_redo_invalidation() {
+    let mut history = create_undo_stack(
+        0,
+        UndoStackOptions {
+            limit: 2,
+            ..Default::default()
+        },
+    );
+    for state in 1..=3 {
+        history.record(state, None, None);
+    }
+    assert_eq!(history.undo(), Some(&2));
+    assert_eq!(history.undo(), Some(&1));
+    assert_eq!(history.undo(), None);
+    assert_eq!(history.redo(), Some(&2));
+    history.record(4, None, None);
+    assert_eq!(history.redo(), None);
+    history.map(|state| state * 10);
+    assert_eq!(history.undo(), Some(&20));
+    assert_eq!(history.redo(), Some(&40));
+    history.reset(9);
+    assert!(!history.can_undo());
+    assert!(!history.can_redo());
+
+    let mut single = create_undo_stack(
+        0,
+        UndoStackOptions {
+            limit: 0,
+            ..Default::default()
+        },
+    );
+    single.record(1, None, None);
+    assert_eq!(single.undo(), None);
+}
+
+#[test]
+fn grouping_ends_at_delay_seal_or_navigation() {
+    let mut history = create_undo_stack("", UndoStackOptions::default());
+    let ms = Duration::from_millis;
+    history.record("a", Some("insert"), Some(ms(0)));
+    history.record("ab", Some("insert"), Some(ms(499)));
+    history.record("abc", Some("insert"), Some(ms(999)));
+    history.seal();
+    history.record("abcd", Some("insert"), Some(ms(1000)));
+    assert_eq!(history.undo(), Some(&"abc"));
+    assert_eq!(history.undo(), Some(&"ab"));
+    assert_eq!(history.redo(), Some(&"abc"));
+    history.record("abce", Some("insert"), Some(ms(1001)));
+    assert!(!history.can_redo());
+    assert_eq!(history.undo(), Some(&"abc"));
+    assert_eq!(history.undo(), Some(&"ab"));
+    assert_eq!(history.undo(), Some(&""));
+}
+
+// Upstream test/token-input-model.test.ts and test/rebuilt-blocks.test.ts.
+#[test]
 fn undo_groups_edits_and_discards_redo_on_new_edit() {
-    let mut undo = UndoStack::new("");
-    let options = UndoStackOptions::default();
-    undo.record("a", Some("typing"), Duration::ZERO, options);
-    undo.record("ab", Some("typing"), Duration::from_millis(100), options);
+    let mut undo = create_undo_stack("", UndoStackOptions::default());
+    for (value, millis) in [("a", 0), ("ab", 100), ("abc", 200)] {
+        undo.record(value, Some("insert"), Some(Duration::from_millis(millis)));
+    }
     assert_eq!(undo.undo(), Some(&""));
-    assert_eq!(undo.redo(), Some(&"ab"));
-    assert_eq!(undo.undo(), Some(&""));
-    undo.record("c", Some("typing"), Duration::from_millis(200), options);
+    assert!(!undo.can_undo());
+    assert_eq!(undo.redo(), Some(&"abc"));
     assert!(!undo.can_redo());
     assert_eq!(undo.undo(), Some(&""));
+    undo.record("c", None, None);
+    assert!(!undo.can_redo());
+    assert_eq!(undo.undo(), Some(&""));
+}
+
+#[test]
+fn undo_starts_a_new_entry_after_pauses_group_changes_and_seal() {
+    let mut undo = create_undo_stack("", UndoStackOptions::default());
+    for (value, group, millis) in [
+        ("a", Some("insert"), 0),
+        ("ab", Some("insert"), 700),
+        ("a", Some("delete"), 710),
+        ("a@x", None, 720),
+        ("a@xy", Some("insert"), 730),
+    ] {
+        undo.record(value, group, Some(Duration::from_millis(millis)));
+    }
+    undo.seal();
+    undo.record("a@xyz", Some("insert"), Some(Duration::from_millis(740)));
+    for value in ["a@xy", "a@x", "a", "ab", "a", ""] {
+        assert_eq!(undo.undo(), Some(&value));
+    }
+}
+
+#[test]
+fn undo_applies_current_options_and_can_rewrite_or_reset_history() {
+    let options = Rc::new(std::cell::Cell::new(None));
+    let mut undo = create_undo_stack(0, {
+        let options = options.clone();
+        move || options.get()
+    });
+    options.set(Some(UndoStackOptions {
+        limit: 2,
+        ..UndoStackOptions::default()
+    }));
+    for value in 1..=5 {
+        undo.record(value, None, None);
+    }
+    undo.map(|value| value * 2);
+    assert_eq!(undo.undo(), Some(&8));
+    assert_eq!(undo.undo(), Some(&6));
+    assert_eq!(undo.undo(), None);
+    undo.reset(12);
+    assert!(!undo.can_undo());
+    assert!(!undo.can_redo());
+
+    for value in 13..=15 {
+        undo.record(value, None, None);
+    }
+    assert_eq!(undo.undo(), Some(&14));
+    assert_eq!(undo.undo(), Some(&13));
+    assert_eq!(undo.undo(), None);
 }
 
 struct Toggle {
@@ -408,13 +508,12 @@ impl Toggle {
             source: press.source,
         };
         if self.value.request(proposed, interaction.clone(), |_, _| {}) {
-            self.value
-                .commit_value(&proposed, interaction, |value, details| {
-                    self.context
-                        .options()
-                        .borrow_mut()
-                        .push((*value, details.source));
-                });
+            create_commit(|value, details| {
+                self.context
+                    .options()
+                    .borrow_mut()
+                    .push((*value, details.source));
+            })(&proposed, interaction);
             self.context.notify(cx);
         }
     }
@@ -431,7 +530,7 @@ impl Focusable for ToggleView {
 
 impl Render for ToggleView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let slot = Slot::new("root", |state: &State, _: &PartContext<Toggle, ()>| {
+        let slot = Slot::new("root", |state: &State, _: &PartContext<Toggle, bool>| {
             state.checked
         })
         .role(Role::CheckBox)
@@ -441,12 +540,16 @@ impl Render for ToggleView {
             toggled: Some(state.checked.into()),
             ..Attrs::default()
         })
-        .press(|part, press, _, cx| part.instance.press(press, cx));
+        .press(|part, press, _, cx| {
+            if *part.props {
+                part.instance.press(press, cx);
+            }
+        });
         self.0.context().attach(cx.entity_id());
         self.0.context().parts().begin_frame();
         let part = PartContext {
             instance: self.0.clone(),
-            props: Rc::new(()),
+            props: Rc::new(true),
             handle: self
                 .0
                 .context()
@@ -552,7 +655,7 @@ fn primitive_destroy_releases_effects_once_and_ignores_later_options() {
         let change = change(store());
         move || {
             log.borrow_mut().push("destroy");
-            change.commit(details(), |_, _| panic!("destruction committed an edit"));
+            create_commit(|_, _| panic!("destruction committed an edit"))(&change.get(), details());
         }
     });
 
@@ -603,34 +706,54 @@ fn repeated_draft_target_settles_when_the_owner_already_shows_it() {
     assert_eq!(draft.resting(), None);
 }
 
-#[test]
-fn refused_undo_and_redo_preserve_the_history_position() {
-    let mut history = UndoStack::<_, ()>::new(1);
-    history.record(2, None, Duration::ZERO, UndoStackOptions::default());
-    let store = Store::new(2, [()]);
-    let writer = Change::new(store, (), |state| state, |state, value| *state = value);
-    writer.sync(Some(2));
+// Upstream test/drag-helpers.test.ts.
+#[gpui::test]
+fn settle_draft_clears_on_immediate_and_late_writes(cx: &mut TestAppContext) {
+    let store = Store::new((1, Some(2)), [()]);
+    let clear = || {
+        let store = store.clone();
+        move || {
+            store.update(vec![()], false, |state| state.1 = None);
+        }
+    };
 
-    assert_eq!(
-        history.undo_if(|&value| {
-            assert!(writer.request(value, details(), |_, _| {}));
-            writer.get() == value
-        }),
-        None
-    );
-    assert_eq!(writer.get(), 2);
-    assert!(history.can_undo());
-    assert!(!history.can_redo());
-    assert_eq!(
-        history.undo_if(|&value| {
-            writer.sync(Some(value));
-            writer.get() == value
-        }),
-        Some(&1)
-    );
-    assert_eq!(history.redo_if(|_| false), None);
-    assert!(history.can_redo());
-    assert_eq!(writer.get(), 1);
+    cx.update(|cx| drop(settle_draft(&store, |state| state.0, 0, clear(), cx)));
+    assert_eq!(store.get().1, None);
+    store.update(vec![()], false, |state| state.1 = Some(2));
+    cx.update(|cx| drop(settle_draft(&store, |state| state.0, 1, clear(), cx)));
+    store.update(vec![()], false, |state| state.1 = Some(3));
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(store.get().1, Some(3));
+    store.update(vec![()], false, |state| state.0 = 2);
+    assert_eq!(store.get().1, None);
+}
+
+#[gpui::test]
+fn settle_draft_clears_once_at_the_deadline_and_stop_cancels(cx: &mut TestAppContext) {
+    let store = Store::new(1, [()]);
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let clear = || {
+        let calls = calls.clone();
+        move || calls.set(calls.get() + 1)
+    };
+    let stop = cx.update(|cx| settle_draft(&store, |value| *value, 1, clear(), cx));
+    stop();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    store.update(vec![()], false, |value| *value = 2);
+    assert_eq!(calls.get(), 0);
+
+    cx.update(|cx| drop(settle_draft(&store, |value| *value, 2, clear(), cx)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(999));
+    cx.run_until_parked();
+    assert_eq!(calls.get(), 0);
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(calls.get(), 1);
+    store.update(vec![()], false, |value| *value = 3);
+    assert_eq!(calls.get(), 1);
 }
 
 #[test]
@@ -943,4 +1066,173 @@ fn button_types_and_the_elements_that_take_them() {
     for name in ["div", "a", "select"] {
         assert!(!takes_button_type(name));
     }
+}
+
+// Upstream details.test.ts and change-callbacks.test.ts.
+#[test]
+fn reason_vocabulary_preserves_native_events_and_resolves_nested_sources() {
+    let key = KeyDownEvent {
+        keystroke: Keystroke::parse("escape").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    let escape = ReasonVocabulary::escape_key(Some(key.clone()));
+    assert_eq!(escape.source, ChangeSource::Keyboard);
+    assert_eq!(escape.event.unwrap().keystroke.key, "escape");
+    let options = ChangeOptions {
+        reason: Some(ChangeReason::EscapeKey),
+        event: Some(InputEvent::Key(key)),
+    };
+    assert_eq!(
+        options.resolve(ChangeReason::Imperative).source,
+        ChangeSource::Keyboard
+    );
+    assert_eq!(
+        ReasonVocabulary::parent_close().source,
+        ChangeSource::Programmatic
+    );
+    with_source(ChangeSource::Keyboard, || {
+        assert_eq!(
+            ReasonVocabulary::parent_close().source,
+            ChangeSource::Keyboard
+        );
+        assert_eq!(
+            ChangeReason::ItemPress.source(Some(ChangeSource::Programmatic), Cause::default()),
+            ChangeSource::Keyboard
+        );
+        for reason in [
+            ChangeReason::Imperative,
+            ChangeReason::ItemRemoved,
+            ChangeReason::Unmount,
+            ChangeReason::Reset,
+            ChangeReason::Restore,
+            ChangeReason::Timeout,
+            ChangeReason::Resize,
+            ChangeReason::PageHide,
+            ChangeReason::ImageLoad,
+            ChangeReason::ImageError,
+        ] {
+            assert_eq!(
+                reason.source(Some(ChangeSource::Keyboard), Cause::default()),
+                ChangeSource::Programmatic
+            );
+        }
+        assert_eq!(
+            with_source(None, || ReasonVocabulary::parent_close().source),
+            ChangeSource::Programmatic
+        );
+        assert_eq!(
+            with_source(ChangeSource::Agent, || ReasonVocabulary::reset().source),
+            ChangeSource::Agent
+        );
+        assert_eq!(Cause::current().source, Some(ChangeSource::Keyboard));
+    });
+    assert_eq!(Cause::current(), Cause::default());
+}
+
+#[test]
+fn dismissal_reasons_distinguish_gestures_from_focus_changes_and_explicit_closes() {
+    for reason in ["escape-key", "outside-press", "back", "swipe"] {
+        let gesture = reason.parse::<DismissAttemptReason>().unwrap();
+        assert!(is_dismissal(gesture));
+        assert!(is_dismissal(reason));
+    }
+    for reason in [ChangeReason::FocusOut, ChangeReason::WindowBlur] {
+        assert!(is_dismissal(reason));
+        assert!(DismissAttemptReason::try_from(reason).is_err());
+    }
+    for reason in [
+        "trigger-press",
+        "close-press",
+        "item-press",
+        "imperative",
+        "action",
+        "custom",
+    ] {
+        assert!(!is_dismissal(reason));
+    }
+}
+
+#[test]
+fn text_proposals_carry_composition_and_can_be_canceled() {
+    let change = create_change(Store::new("", []), (), |s| s, |s, value| *s = value);
+    let details = ReasonVocabulary::input_change(None);
+    assert!(
+        !change.request_text("ka", details.clone(), true, |value, details| {
+            assert_eq!(*value, "ka");
+            assert!(details.composing);
+            assert_eq!(details.reason, ChangeReason::InputChange);
+            assert!(!details.canceled());
+            details.cancel();
+            assert!(details.canceled());
+        })
+    );
+    assert_eq!(change.get(), "");
+    assert!(
+        change.request_text("か", details, false, |_, details| assert!(
+            !details.composing
+        ))
+    );
+    assert_eq!(change.get(), "か");
+}
+
+#[test]
+fn pending_actions_exclude_cancellation_and_popup_results() {
+    assert!(!is_promise(&()));
+    assert!(!is_promise(&CANCELED_ACTION));
+    assert!(matches!(
+        CANCELED_ACTION.into_pending(),
+        Err(CANCELED_ACTION)
+    ));
+    let (_, popup) = futures_channel::oneshot::channel::<crate::overlays::OverlayResult>();
+    assert!(!is_promise(&popup));
+    assert!(matches!(popup.into_pending(), Ok(None)));
+    assert!(is_promise(&gpui::Task::ready(42)));
+    let pending = gpui::Task::ready(Ok::<(), &str>(()));
+    assert!(is_promise(&pending));
+    assert!(matches!(pending.into_pending(), Ok(Some(_))));
+}
+
+// Upstream part.test.ts, including commits after handler installation.
+#[gpui::test]
+fn committed_props_reach_listeners_and_already_installed_handlers(cx: &mut TestAppContext) {
+    let (view, cx) =
+        cx.add_window_view(|_, _| ToggleView(Rc::new(Instance::new(Commits::default()))));
+    let handle = cx.update(|window, cx| {
+        let instance = &view.read(cx).0;
+        let handle = instance.context().parts().first("root").unwrap();
+        handle.focus().focus(window, cx);
+        handle
+    });
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let listen = |name| {
+        let heard = heard.clone();
+        let part = Rc::downgrade(&handle);
+        handle.on_props(move || {
+            heard
+                .borrow_mut()
+                .push((name, *part.upgrade().unwrap().props::<bool>().unwrap()))
+        })
+    };
+    let _first = listen("first");
+    let second = listen("second");
+    let disabled = Rc::new(false);
+    commit(&handle, disabled.clone());
+    commit(&handle, disabled);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    assert!(!view.read_with(cx, |toggle, _| toggle.0.value.get()));
+    drop(second);
+    commit(&handle, Rc::new(true));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    assert!(view.read_with(cx, |toggle, _| toggle.0.value.get()));
+    assert_eq!(
+        *heard.borrow(),
+        [("first", false), ("second", false), ("first", true)]
+    );
 }
