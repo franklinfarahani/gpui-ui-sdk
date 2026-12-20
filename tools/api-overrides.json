@@ -1803,6 +1803,14 @@
     {
       "path": "segmented_control::SegmentedControlIndicatorState::bounds",
       "reason": "design.md forced adaptations: The native indicator exposes the measured bounds relative to its root in place of CSS variables."
+    },
+    {
+      "path": "rating::RatingOptions::rtl",
+      "reason": "design.md forced adaptations: GPUI exposes no computed text direction to standalone radio controls."
+    },
+    {
+      "path": "segmented_control::SegmentedControlOptions::rtl",
+      "reason": "design.md forced adaptations: GPUI exposes no computed text direction to standalone radio controls."
     }
   ]
 }

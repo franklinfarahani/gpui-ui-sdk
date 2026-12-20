@@ -11,15 +11,15 @@ use std::{
 type HitPath = dyn Fn(Point<Pixels>, &Window, &App) -> Option<Vec<ScrollTarget>>;
 type TargetsList<K> = RefCell<Vec<(K, Rc<PartHandle>)>>;
 
-/// Native scroll configuration. The host supplies the nested scrollports under the pointer.
+/// Native scroll configuration for a drag.
 #[derive(Clone, Default)]
 pub enum DragScroll {
-    /// Use the bound scrollports and default edge settings.
+    /// Use enclosing SDK scrollports, starting with the innermost.
     #[default]
     Auto,
     /// Do not scroll.
     Disabled,
-    /// Refresh the hit path on every frame.
+    /// Supply a hit path each frame, including any plain GPUI containers outside the SDK.
     Custom(AutoScrollOptions, Rc<HitPath>),
 }
 impl std::fmt::Debug for DragScroll {
@@ -69,15 +69,30 @@ impl<K: Clone + Eq + 'static> Targets<K> {
             .map(|(_, p)| p.clone())
     }
     pub(super) fn scrollports(&self) -> Vec<ScrollTarget> {
-        self.0
-            .borrow()
-            .iter()
-            .map(|(_, p)| ScrollTarget {
-                id: Rc::as_ptr(p) as usize,
-                handle: p.scroll().clone(),
-                inset: ScrollInset::default(),
-            })
-            .collect()
+        let mut seen = std::collections::HashSet::new();
+        let mut targets = Vec::new();
+        for (_, part) in self.0.borrow().iter() {
+            let path = part.scroll_path.borrow();
+            let fallback = [(Rc::as_ptr(part) as usize, part.scroll().clone())];
+            let ports = path
+                .as_ref()
+                .map_or(fallback.as_slice(), |path| path.0.as_slice());
+            for (depth, (id, handle)) in ports.iter().enumerate().rev() {
+                if !seen.insert(*id) {
+                    break; // This port and its parents were collected together.
+                }
+                targets.push((
+                    std::cmp::Reverse(depth),
+                    ScrollTarget {
+                        id: *id,
+                        handle: handle.clone(),
+                        inset: ScrollInset::default(),
+                    },
+                ));
+            }
+        }
+        targets.sort_by_key(|(depth, _)| *depth);
+        targets.into_iter().map(|(_, target)| target).collect()
     }
 }
 
@@ -108,7 +123,7 @@ pub(super) fn begin<T: 'static>(
     let moved = started.clone();
     let ended = started.clone();
     let track = Rc::new(track);
-    let scroller = if matches!(scroll, DragScroll::Disabled) {
+    let scroller = if !preview || matches!(scroll, DragScroll::Disabled) {
         None
     } else {
         let mut options = match scroll {

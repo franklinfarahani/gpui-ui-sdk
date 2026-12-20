@@ -420,9 +420,10 @@ impl Transfer {
         }
     }
     fn follow(&mut self) {
+        self.expire_pending(Instant::now());
         if let Some(read) = &self.options.key {
             let current = read();
-            if current != self.lists || !self.pending.is_empty() {
+            if current != self.lists || self.pending.contains(&current) {
                 self.replace_lists(current);
             }
         }
@@ -497,7 +498,6 @@ impl Transfer {
     /// Picks up and gathers the enabled members of the supplied item's group.
     pub fn grab(&mut self, key: &str, input: ReorderInput) -> bool {
         self.follow();
-        self.expire_pending(Instant::now());
         if self.draft.is_some() || self.disabled(key) {
             return false;
         }
@@ -624,7 +624,10 @@ impl Transfer {
     #[doc(alias = "moveTo")]
     pub fn move_to(&mut self, list: &str, index: usize) -> bool {
         self.follow();
-        self.expire_pending(Instant::now());
+        self.move_synced(list, index)
+    }
+
+    fn move_synced(&mut self, list: &str, index: usize) -> bool {
         let Some(draft) = self.draft.as_ref() else {
             return false;
         };
@@ -658,7 +661,7 @@ impl Transfer {
     ///
     /// Only on a broken internal invariant: a draft always contains its block.
     pub fn key(&mut self, key: ReorderKey) -> bool {
-        self.expire_pending(Instant::now());
+        self.follow();
         let Some(draft) = self.draft.as_ref().filter(|d| !d.pointer) else {
             return false;
         };
@@ -670,7 +673,7 @@ impl Transfer {
             ReorderKey::Home => 0,
             ReorderKey::End => items.len(),
         };
-        self.move_to(&name.clone(), next)
+        self.move_synced(&name.clone(), next)
     }
 
     /// Moves the keyboard draft to the next eligible list in the given direction.
@@ -679,7 +682,7 @@ impl Transfer {
     ///
     /// Only on a broken internal invariant: a draft always contains its block.
     pub fn across(&mut self, forward: bool) -> bool {
-        self.expire_pending(Instant::now());
+        self.follow();
         let Some(draft) = self.draft.as_ref().filter(|d| !d.pointer) else {
             return false;
         };
@@ -695,7 +698,7 @@ impl Transfer {
             return false;
         };
         names.drain(..=at);
-        names.into_iter().any(|name| self.move_to(&name, index))
+        names.into_iter().any(|name| self.move_synced(&name, index))
     }
 
     /// Updates a pointer pickup using registered list and row bounds. The list
@@ -706,7 +709,7 @@ impl Transfer {
         lists: impl IntoIterator<Item = (impl AsRef<str>, Bounds<Pixels>)>,
         row: impl Fn(&str) -> Option<Bounds<Pixels>>,
     ) -> bool {
-        self.expire_pending(Instant::now());
+        self.follow();
         let Some(draft) = self.draft.as_ref().filter(|d| d.pointer) else {
             return false;
         };
@@ -729,7 +732,7 @@ impl Transfer {
                 pointer.y > middle
             })
             .count();
-        self.move_to(name, index)
+        self.move_synced(name, index)
     }
 
     /// Commits the draft once if changed and approved, or clears a rejected draft.
@@ -740,7 +743,6 @@ impl Transfer {
     /// commits.
     pub fn drop(&mut self) -> bool {
         self.follow();
-        self.expire_pending(Instant::now());
         if self.draft.is_none() {
             return false;
         }
@@ -777,7 +779,6 @@ impl Transfer {
     /// Moves one item immediately, using the same veto callback as a drop.
     pub fn r#move(&mut self, key: &str, list: &str, index: usize) -> bool {
         self.follow();
-        self.expire_pending(Instant::now());
         let lists = self.latest();
         if locate(lists, key).is_none() {
             return false;
@@ -971,7 +972,10 @@ impl Transfer {
                         }
                         _ => 0,
                     };
-                    let draft = self.draft.as_ref().expect("draft is active");
+                    self.follow();
+                    let Some(draft) = self.draft.as_ref() else {
+                        return MoveKeyResult::Handled;
+                    };
                     let (_, at) =
                         locate(&draft.lists, &draft.keys[0]).expect("draft contains its block");
                     let end = draft.lists[0].1.len() - draft.keys.len();
@@ -979,7 +983,7 @@ impl Transfer {
                         && let Some(next) = at.checked_add_signed(step)
                         && next <= end
                     {
-                        self.move_to("", next);
+                        self.move_synced("", next);
                     }
                 }
             }
@@ -1240,7 +1244,7 @@ impl Reorder {
         rtl: bool,
         bounds: impl IntoIterator<Item = (impl AsRef<str>, Bounds<Pixels>)>,
     ) -> bool {
-        self.expire_pending(Instant::now());
+        self.transfer.follow();
         let Some(draft) = self.draft().filter(|d| d.pointer) else {
             return false;
         };
@@ -1258,7 +1262,7 @@ impl Reorder {
                 .filter(|(key, _)| remaining.contains(key.as_ref()))
                 .map(|(_, rect)| rect),
         );
-        self.move_to(index)
+        self.transfer.move_synced("", index)
     }
 
     /// Handles GPUI keystrokes. For a grid, supply the number of items in its first row.
@@ -1354,6 +1358,40 @@ mod tests {
             rtl,
             columns,
         )
+    }
+
+    #[test]
+    fn keyboard_steps_use_the_latest_owner_position() {
+        let order = Rc::new(RefCell::new(keys(&["a", "b", "c"])));
+        let read = order.clone();
+        let mut reorder = create_reorder(
+            vec![],
+            ReorderOptions {
+                key: Some(Box::new(move || read.borrow().clone())),
+                ..Default::default()
+            },
+        );
+        press(&mut reorder, "b", "space", false, 1);
+        order.borrow_mut().insert(0, "x".into());
+        press(&mut reorder, "b", "down", false, 1);
+        assert_eq!(reorder.order(), ["x", "a", "c", "b"]);
+
+        let lists = Rc::new(RefCell::new(vec![
+            ("left".into(), keys(&["a", "b"])),
+            ("right".into(), keys(&["c", "d", "e"])),
+        ]));
+        let read = lists.clone();
+        let mut transfer = create_transfer(
+            vec![],
+            TransferOptions {
+                key: Some(Box::new(move || read.borrow().clone())),
+                ..Default::default()
+            },
+        );
+        assert!(transfer.grab("b", ReorderInput::Keyboard));
+        lists.borrow_mut()[0].1.insert(0, "x".into());
+        assert!(transfer.across(true));
+        assert_eq!(transfer.lists()[1].1, ["c", "d", "b", "e"]);
     }
 
     struct KeyboardReorderView {

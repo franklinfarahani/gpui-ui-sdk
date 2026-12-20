@@ -27,7 +27,7 @@ fn segmented_group_publishes_orientation_and_checks_the_radio_reached(cx: &mut T
     let (_, visual) = cx.add_window_view(|_, _| {
         View(SegmentedControlOptions {
             controller: Some(controller.clone()),
-            default_value: Some("a".into()),
+            default_value: Some(Some("a".into())),
             orientation: SegmentedControlOrientation::Vertical,
             ..Default::default()
         })
@@ -53,7 +53,7 @@ fn segmented_focus_skips_the_disabled_checked_option(cx: &mut TestAppContext) {
     let (_, visual) = cx.add_window_view(|_, _| {
         View(SegmentedControlOptions {
             controller: Some(controller.clone()),
-            default_value: Some("b".into()),
+            default_value: Some(Some("b".into())),
             ..Default::default()
         })
     });
@@ -72,7 +72,7 @@ fn read_only_segmented_control_moves_focus_without_changing_selection(cx: &mut T
     let (_, visual) = cx.add_window_view(|_, _| {
         View(SegmentedControlOptions {
             controller: Some(controller.clone()),
-            default_value: Some("a".into()),
+            default_value: Some(Some("a".into())),
             read_only: true,
             ..Default::default()
         })
@@ -227,7 +227,7 @@ fn segmented_indicator_tracks_hover_without_changing_value(cx: &mut TestAppConte
     let mut visual = crate::testing::mount(cx, |_, _| {
         View(SegmentedControlOptions {
             controller: Some(controller.clone()),
-            default_value: Some("a".into()),
+            default_value: Some(Some("a".into())),
             ..Default::default()
         })
     });
@@ -245,4 +245,98 @@ fn segmented_indicator_tracks_hover_without_changing_value(cx: &mut TestAppConte
     assert_eq!(controller.get_value().as_deref(), Some("a"));
     visual.hover(gpui::point(px(10.), px(160.)));
     assert_eq!(instance.geometry.get(), Some(selected));
+}
+
+#[gpui::test]
+fn segmented_rtl_and_unavailable_form_items(cx: &mut TestAppContext) {
+    let controller = create_segmented_control_controller();
+    let (_, visual) = cx.add_window_view(|_, _| {
+        View(SegmentedControlOptions {
+            controller: Some(controller.clone()),
+            default_value: Some(Some("a".into())),
+            rtl: true,
+            r#loop: Some(false),
+            required: true,
+            name: Some("choice".into()),
+            ..Default::default()
+        })
+    });
+    visual.update(|window, cx| controller.focus(window, cx));
+    // Horizontal arrows skip the disabled item in both directions.
+    visual.simulate_keystrokes("left");
+    assert_eq!(controller.get_value().as_deref(), Some("c"));
+    visual.simulate_keystrokes("right");
+    assert_eq!(controller.get_value().as_deref(), Some("a"));
+    visual.simulate_keystrokes("left");
+    assert_eq!(controller.get_value().as_deref(), Some("c"));
+    visual.update(|_, cx| {
+        let instance = controller.0.instance().unwrap();
+        let entries = || {
+            let mut data = FormData::default();
+            Control::entries(instance.as_ref(), &mut data);
+            data
+        };
+        assert_eq!(entries().get("choice").map(|v| v.as_str()), Some("c"));
+        assert!(Control::validity(instance.as_ref()).is_valid());
+        assert!(controller.set_value(Some("absent".into()), Default::default(), cx));
+        assert!(entries().is_empty());
+        assert!(!Control::validity(instance.as_ref()).is_valid());
+        instance.set_options(SegmentedControlOptions {
+            value: Some(Some("b".into())),
+            name: Some("choice".into()),
+            required: true,
+            ..Default::default()
+        });
+        assert!(entries().is_empty());
+        assert!(!Control::validity(instance.as_ref()).is_valid());
+    });
+}
+
+#[gpui::test]
+fn segmented_control_remembers_the_last_delivered_reset_default(cx: &mut TestAppContext) {
+    struct EmptyView;
+    impl Render for EmptyView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+        }
+    }
+    let (_, visual) = cx.add_window_view(|_, _| EmptyView);
+    visual.update(|window, cx| {
+        let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sent = requests.clone();
+        let controlled = crate::kernel::define_primitive::<SegmentedControlApi>().create(
+            "controlled-reset",
+            SegmentedControlOptions {
+                value: Some(Some("a".into())),
+                default_value: Some(None),
+                on_value_change: Some(Rc::new(move |value, _| {
+                    sent.borrow_mut().push(value.clone())
+                })),
+                ..Default::default()
+            },
+        );
+        Control::reset(controlled.as_ref(), window, cx);
+        assert_eq!(*requests.borrow(), [None]);
+        let instance = crate::kernel::define_primitive::<SegmentedControlApi>().create(
+            "reset-check",
+            SegmentedControlOptions {
+                default_value: Some(Some("a".into())),
+                ..Default::default()
+            },
+        );
+        instance.set_options(SegmentedControlOptions {
+            default_value: Some(Some("c".into())),
+            ..Default::default()
+        });
+        instance.set_options(SegmentedControlOptions::default());
+        Control::reset(instance.as_ref(), window, cx);
+        assert_eq!(instance.get_value(), Some("c".into()));
+        instance.set_options(SegmentedControlOptions {
+            default_value: Some(None),
+            ..Default::default()
+        });
+        instance.set_options(SegmentedControlOptions::default());
+        Control::reset(instance.as_ref(), window, cx);
+        assert_eq!(instance.get_value(), None);
+    });
 }

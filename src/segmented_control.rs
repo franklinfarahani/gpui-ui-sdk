@@ -65,8 +65,11 @@ pub struct SegmentedControlOptions {
     /// Controlled value, which may be empty.
     pub value: Option<Option<SharedString>>,
     /// Initially selected value.
+    /// Use `Some(None)` to clear the reset default explicitly.
     #[doc(alias = "defaultValue")]
-    pub default_value: Option<SharedString>,
+    pub default_value: Option<Option<SharedString>>,
+    /// Whether horizontal arrow navigation follows right-to-left layout.
+    pub rtl: bool,
     /// Called on a proposed change.
     #[doc(alias = "onValueChange")]
     pub on_value_change: Option<Listener>,
@@ -193,9 +196,12 @@ impl Primitive for SegmentedControlApi {
         let value = options
             .value
             .clone()
-            .unwrap_or_else(|| options.default_value.clone());
+            .unwrap_or_else(|| options.default_value.clone().flatten());
         SegmentedControlStore {
-            initial: value.clone(),
+            initial: options
+                .default_value
+                .clone()
+                .unwrap_or_else(|| value.clone()),
             value,
         }
     }
@@ -222,6 +228,11 @@ impl Primitive for SegmentedControlApi {
     }
 
     fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
+        if let Some(default) = context.options().default_value.clone() {
+            context
+                .store()
+                .update(vec![()], true, |state| state.initial = default);
+        }
         let previous = self.get_value();
         self.selected.sync(context.options().value.clone());
         self.observe_change(previous);
@@ -355,6 +366,16 @@ impl SegmentedControlApi {
         options.field_disabled || options.disabled || options.toolbar_disabled
     }
 
+    fn submitted_value(&self) -> Option<SharedString> {
+        let key = self.get_value()?;
+        self.context
+            .parts()
+            .get("item", &key)?
+            .props::<SegmentedControlItemProps>()
+            .filter(|props| !props.disabled)
+            .map(|_| key)
+    }
+
     fn state_for(&self, props: &SegmentedControlItemProps) -> SegmentedControlItemState {
         let options = self.context.options();
         SegmentedControlItemState {
@@ -423,7 +444,10 @@ impl SegmentedControlApi {
         if event.keystroke.modifiers.modified() || window.default_prevented() {
             return;
         }
+        let rtl = self.context.options().rtl;
         let direction = match event.keystroke.key.as_str() {
+            "left" if rtl => 1,
+            "right" if rtl => -1,
             "left" | "up" => -1,
             "right" | "down" => 1,
             _ => return,
@@ -468,14 +492,14 @@ impl Control for PrimitiveInstance<SegmentedControlApi> {
         options.required && !options.toolbar_disabled
     }
     fn validity(&self) -> Validity {
-        if self.required() && self.get_value().is_none() {
+        if self.required() && self.submitted_value().is_none() {
             Validity::missing(Missing::Select)
         } else {
             Validity::default()
         }
     }
     fn entries(&self, data: &mut FormData) {
-        if let (Some(name), Some(value)) = (&self.context.options().name, self.get_value()) {
+        if let (Some(name), Some(value)) = (&self.context.options().name, self.submitted_value()) {
             data.append(name.clone(), value);
         }
     }
@@ -620,7 +644,19 @@ impl SegmentedControl {
     #[must_use]
     #[doc(alias = "defaultValue")]
     pub fn default_value(self, value: impl Into<SharedString>) -> Self {
-        self.set(|options| options.default_value = Some(value.into()))
+        self.set(|options| options.default_value = Some(Some(value.into())))
+    }
+
+    /// Sets an explicit empty default for form reset.
+    #[must_use]
+    pub fn clear_default_value(self) -> Self {
+        self.set(|options| options.default_value = Some(None))
+    }
+
+    /// Reverses horizontal arrow navigation for a right-to-left layout.
+    #[must_use]
+    pub fn rtl(self, enabled: bool) -> Self {
+        self.set(|options| options.rtl = enabled)
     }
 
     /// Registers a cancellable change handler.

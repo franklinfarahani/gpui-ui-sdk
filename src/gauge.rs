@@ -601,6 +601,7 @@ macro_rules! gauge_parts {
                 _: &mut Window,
                 cx: &mut App,
             ) {
+                let text = p.handle.explicit_label.borrow().clone().unwrap_or(text);
                 let id = Rc::as_ptr(&p.handle) as usize;
                 let context = p.instance.context();
                 if context.store().update(vec![()], false, |s| {
@@ -614,7 +615,8 @@ macro_rules! gauge_parts {
                 }
             }
         }
-        /// Label supplying the root's accessible name.
+        /// Label supplying the root's accessible name. Use `aria_label` on
+        /// this part when its content is nested in a styled element.
         pub type $label = PartElement<Label>;
         impl $label {
             /// Create a label.

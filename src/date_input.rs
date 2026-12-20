@@ -14,7 +14,7 @@ use crate::{
     kernel::{
         Attrs, ChangeDetails, ChangeOptions, ChangeSource, Controller, EventDetails, Focusable,
         InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, PropKind,
-        PropSchema, Scope, SlotDefinition, SlotFactory, create_controller, dispatch,
+        PropSchema, Scope, SlotDefinition, SlotFactory, create_controller, dispatch, elements,
     },
     parts::{Mount, PartElement, PartSpec, Root, RootPart},
 };
@@ -61,8 +61,9 @@ pub struct SegmentedOptions<const DATE: bool, G: SegmentedGranularity> {
     /// Owner-provided value. The inner `None` controls an empty input.
     pub value: Option<Option<SharedString>>,
     /// Initial value for an uncontrolled input and its reset value.
+    /// The outer `None` omits the default. The inner `None` supplies an empty default.
     #[doc(alias = "defaultValue")]
-    pub default_value: Option<SharedString>,
+    pub default_value: Option<Option<SharedString>>,
     /// Called with the proposed ISO value and cancellable details.
     #[doc(alias = "onValueChange")]
     pub on_value_change: Option<OnChange>,
@@ -353,6 +354,7 @@ pub struct SegmentedApi<const DATE: bool, G: SegmentedGranularity> {
     editor: RefCell<Option<(Entity<SegmentedInput<DATE>>, Subscription)>>,
     form: RefCell<Weak<PrimitiveInstance<FormApi>>>,
     problem: Cell<Option<DateInputProblem>>,
+    initial: RefCell<Option<SharedString>>,
 }
 
 /// API of a date input.
@@ -387,8 +389,8 @@ impl<const DATE: bool, G: SegmentedGranularity> Primitive for SegmentedApi<DATE,
             options
                 .value
                 .as_ref()
-                .unwrap_or(&options.default_value)
-                .as_deref(),
+                .or(options.default_value.as_ref())
+                .and_then(Option::as_deref),
         )
     }
     fn setup(context: &PrimitiveContext<Self>) -> Self {
@@ -397,9 +399,13 @@ impl<const DATE: bool, G: SegmentedGranularity> Primitive for SegmentedApi<DATE,
             editor: RefCell::default(),
             form: RefCell::default(),
             problem: Cell::default(),
+            initial: RefCell::new(context.options().default_value.clone().flatten()),
         }
     }
     fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
+        if let Some(initial) = context.options().default_value.clone() {
+            self.initial.replace(initial);
+        }
         if self.native().is_some() {
             return;
         }
@@ -544,15 +550,15 @@ impl<const DATE: bool, G: SegmentedGranularity> SegmentedApi<DATE, G> {
         if editor.disabled() {
             return;
         }
-        let index = match segment {
-            Some(key) => editor
-                .layout
-                .iter()
-                .position(|field| field_key(*field) == key),
-            None => Some(0),
-        };
-        if let Some(focus) = index.and_then(|index| editor.focus.get(index)).cloned() {
-            focus.focus(window, cx);
+        let parts = elements(&self.context, "segment");
+        if let Some(part) = parts.iter().find(|part| {
+            segment.is_none_or(|segment| part.key().as_str() == segment)
+                && editor
+                    .layout
+                    .iter()
+                    .any(|field| field_key(*field) == part.key().as_str())
+        }) {
+            part.focus().focus(window, cx);
         }
     }
 
@@ -753,10 +759,20 @@ impl<const DATE: bool, G: SegmentedGranularity> RootPart for SegmentedRootPart<D
             });
             instance.editor.replace(Some((editor.clone(), observe)));
             editor.update(cx, |editor, _| {
-                let initial = options
-                    .default_value
+                let initial = instance
+                    .initial
+                    .borrow()
                     .as_deref()
                     .and_then(SegmentedInput::<DATE>::parse_iso);
+                let weak = Rc::downgrade(instance);
+                editor.segment_order = Some(Rc::new(move || {
+                    weak.upgrade().map_or_else(Vec::new, |instance| {
+                        elements(&instance.context, "segment")
+                            .iter()
+                            .map(|part| part.key().clone())
+                            .collect()
+                    })
+                }));
                 let value = carried
                     .as_deref()
                     .and_then(SegmentedInput::<DATE>::parse_iso);
@@ -768,10 +784,7 @@ impl<const DATE: bool, G: SegmentedGranularity> RootPart for SegmentedRootPart<D
         };
         editor.update(cx, |editor, cx| {
             editor.options = editor_settings;
-            editor.initial = options
-                .default_value
-                .as_deref()
-                .and_then(SegmentedInput::<DATE>::parse_iso);
+
             if let Some(value) = &options.value {
                 let value = value.as_deref().and_then(SegmentedInput::<DATE>::parse_iso);
                 editor.set_controlled_value(value, cx);
@@ -853,8 +866,9 @@ impl<const DATE: bool, G: SegmentedGranularity> Control
     fn reset(&self, _: &mut Window, cx: &mut App) {
         let options = self.context.options();
         if options.value.is_none() || options.default_value.is_some() {
+            let initial = self.initial.borrow().clone();
             self.set_value(
-                options.default_value.as_deref(),
+                initial.as_deref(),
                 DateInputChangeOptions {
                     reason: Some(DateInputValueChangeReason::Reset),
                     ..Default::default()
@@ -889,7 +903,13 @@ impl<const DATE: bool, G: SegmentedGranularity> Root<SegmentedRootPart<DATE, G>>
     #[must_use]
     #[doc(alias = "defaultValue")]
     pub fn default_value(self, value: impl Into<SharedString>) -> Self {
-        self.set(|options| options.default_value = Some(value.into()))
+        self.set(|options| options.default_value = Some(Some(value.into())))
+    }
+
+    /// Sets an explicitly empty default, including for a controlled reset.
+    #[must_use]
+    pub fn clear_default_value(self) -> Self {
+        self.set(|options| options.default_value = Some(None))
     }
 
     /// Smallest visible unit.
@@ -1200,7 +1220,7 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             DateInput::from_options(DateInputOptions {
                 controller: Some(self.0.clone()),
-                default_value: Some("2024-02-29".into()),
+                default_value: Some(Some("2024-02-29".into())),
                 locale: Some("en-GB".into()),
                 on_value_change: Some(Rc::new(|value, details| {
                     if value.as_deref() == Some("2025-03-01") {
@@ -1273,7 +1293,7 @@ mod tests {
             "time",
             TimeInputOptions {
                 granularity: TimeInputGranularity::Second,
-                default_value: Some("14:25".into()),
+                default_value: Some(Some("14:25".into())),
                 hour_cycle: Some(HourCycle::H12),
                 ..Default::default()
             },
@@ -1382,5 +1402,60 @@ mod tests {
             assert!(controller.clear(Default::default(), cx));
             assert_eq!(controller.get_value(), None);
         });
+    }
+    #[gpui::test]
+    fn segment_focus_follows_the_mounted_order(cx: &mut TestAppContext) {
+        struct Partial(DateInputController);
+        impl Render for Partial {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                DateInput::new()
+                    .controller(self.0.clone())
+                    .child(DateInputSegment::new("day"))
+                    .child(DateInputSegment::new("year"))
+            }
+        }
+        let controller = create_date_input_controller();
+        let (_, visual) = cx.add_window_view(|_, _| Partial(controller.clone()));
+        let assert_focused = |expected, window: &Window| {
+            let instance = controller.0.instance().unwrap();
+            let part = instance.context.parts().get("segment", expected).unwrap();
+            assert!(part.focus().is_focused(window));
+        };
+        visual.update(|window, cx| {
+            controller.focus(None, window, cx);
+            assert_focused("day", window);
+        });
+        visual.simulate_keystrokes("right");
+        visual.update(|window, _| assert_focused("year", window));
+        visual.simulate_keystrokes("left 1 5");
+        visual.update(|window, _| assert_focused("year", window));
+    }
+
+    #[gpui::test]
+    fn controlled_time_reset_can_explicitly_request_an_empty_value(cx: &mut TestAppContext) {
+        type Requests = Rc<RefCell<Vec<(Option<SharedString>, DateInputValueChangeReason)>>>;
+        struct Controlled(crate::form::FormController, Requests);
+        impl Render for Controlled {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let requests = self.1.clone();
+                crate::form::Form::new().controller(&self.0).child(
+                    TimeInput::new()
+                        .value(Some("09:15".into()))
+                        .clear_default_value()
+                        .on_value_change(move |value, details| {
+                            requests.borrow_mut().push((value, details.reason))
+                        })
+                        .child(TimeInputSegment::new("hour")),
+                )
+            }
+        }
+        let form = crate::form::FormController::new();
+        let requests = Requests::default();
+        let (_, visual) = cx.add_window_view(|_, _| Controlled(form.clone(), requests.clone()));
+        visual.update(|window, cx| form.reset(window, cx));
+        assert_eq!(
+            *requests.borrow(),
+            [(None, DateInputValueChangeReason::Reset)]
+        );
     }
 }

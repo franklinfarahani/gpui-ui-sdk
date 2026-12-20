@@ -409,3 +409,71 @@ fn app_watchers_see_mounted_roots_and_unmounts(cx: &mut TestAppContext) {
     }
     assert_eq!(*log.borrow(), ["mount", "unmount", "mount"]);
 }
+
+#[gpui::test]
+fn dragging_a_bound_row_scrolls_its_enclosing_part(cx: &mut TestAppContext) {
+    use crate::drag_and_drop::{DragBinding, Reorder, ReorderOptions, create_reorder};
+    use gpui::{MouseButton, MouseDownEvent, ScrollHandle, point};
+    struct Host(
+        Rc<PrimitiveInstance<Counter>>,
+        ScrollHandle,
+        Option<DragBinding>,
+    );
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.0.context().parts().begin_frame();
+            Scope::current().with(self.0.clone()).wrap(
+                div()
+                    .children(self.2.as_ref().map(DragBinding::listener))
+                    .child(
+                        group("list")
+                            .w(px(100.))
+                            .h(px(100.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.1)
+                            .child(PartElement::<Press>::with_props("a").h(px(36.)))
+                            .child(PartElement::<Press>::with_props("b").h(px(220.))),
+                    ),
+            )
+        }
+    }
+    let instance = crate::kernel::define_primitive::<Counter>().create("root", "list");
+    let scroll = ScrollHandle::new();
+    let (host, cx) = cx.add_window_view(|_, _| Host(instance.clone(), scroll.clone(), None));
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let owner = Rc::new(std::cell::RefCell::new(create_reorder(
+        vec!["a".into(), "b".into()],
+        ReorderOptions {
+            slot: "press",
+            preview: true,
+            ..Default::default()
+        },
+    )));
+    let _rows = ["a", "b"].map(|key| {
+        owner.borrow().bind(
+            "press",
+            instance.context().parts().get("press", key).unwrap(),
+        )
+    });
+    let down = MouseDownEvent {
+        position: point(px(20.), px(15.)),
+        button: MouseButton::Left,
+        ..Default::default()
+    };
+    let binding = Reorder::pointerdown(&owner, &down, "a", false).unwrap();
+    host.update(cx, |host, cx| {
+        host.2 = Some(binding);
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let edge = point(px(20.), scroll.bounds().bottom() - px(1.));
+    cx.simulate_mouse_move(edge, MouseButton::Left, Default::default());
+    for _ in 0..3 {
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    let offset = scroll.offset();
+    assert!(offset.y < px(0.));
+    cx.simulate_mouse_up(edge, MouseButton::Left, Default::default());
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(scroll.offset(), offset);
+}

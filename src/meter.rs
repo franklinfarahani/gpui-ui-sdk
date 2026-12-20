@@ -205,7 +205,11 @@ mod tests {
                 Meter::new(128.5)
                     .max(1024.)
                     .format(NumberFormat::Custom(&|v| format!("{v} GB")))
-                    .child(MeterLabel::new().child("Disk"))
+                    .child(
+                        MeterLabel::new()
+                            .aria_label("Disk")
+                            .child(gpui::div().child("Disk")),
+                    )
                     .child(MeterTrack::new().child(MeterIndicator::new()))
                     .child(MeterValue::new())
             }
@@ -213,9 +217,17 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| View);
         cx.simulate_accessibility_activation();
         let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-        for text in ["Meter", "Disk", "128.5 GB", "numeric_value"] {
+        for text in ["Meter", "128.5 GB", "numeric_value"] {
             assert!(tree.contains(text), "{tree}");
         }
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let meter = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|n| n["aria"]["role"] == "Meter")
+            .unwrap();
+        assert_eq!(meter["aria"]["label"], "Disk");
     }
 
     #[gpui::test]

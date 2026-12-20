@@ -30,7 +30,7 @@ fn rating_accepts_thirds_and_rejects_scores_between_its_radios(cx: &mut TestAppC
     cx.update(|cx| {
         let mut options = RatingOptions {
             step: 1. / 3.,
-            default_value: Some(3.),
+            default_value: Some(Some(3.)),
             ..Default::default()
         };
         let make = define_primitive::<RatingApi>();
@@ -89,7 +89,7 @@ fn pressing_the_selected_rating_only_clears_a_deselectable_score(cx: &mut TestAp
         let (_, visual) = cx.add_window_view(|_, _| {
             View(RatingOptions {
                 controller: Some(controller.clone()),
-                default_value: Some(3.),
+                default_value: Some(Some(3.)),
                 deselectable,
                 ..Default::default()
             })
@@ -115,7 +115,7 @@ fn half_star_radios_and_read_only_ratings_have_score_names(cx: &mut TestAppConte
     let (_, visual) = cx.add_window_view(|_, _| {
         View(RatingOptions {
             step: 0.5,
-            default_value: Some(2.5),
+            default_value: Some(Some(2.5)),
             ..Default::default()
         })
     });
@@ -130,7 +130,7 @@ fn half_star_radios_and_read_only_ratings_have_score_names(cx: &mut TestAppConte
     assert_eq!(tree.matches("RadioButton").count(), 10);
     let (_, visual) = cx.add_window_view(|_, _| {
         View(RatingOptions {
-            default_value: Some(4.2),
+            default_value: Some(Some(4.2)),
             read_only: true,
             ..Default::default()
         })
@@ -154,7 +154,7 @@ fn rating_hovers_without_selecting_and_can_disable_preview(cx: &mut TestAppConte
         let (_, visual) = cx.add_window_view(|_, _| {
             View(RatingOptions {
                 controller: Some(controller.clone()),
-                default_value: Some(1.),
+                default_value: Some(Some(1.)),
                 preview_on_hover,
                 ..Default::default()
             })
@@ -191,20 +191,23 @@ fn rating_hovers_without_selecting_and_can_disable_preview(cx: &mut TestAppConte
 
 #[gpui::test]
 fn rating_arrow_navigation_stops_at_the_end_unless_looping(cx: &mut TestAppContext) {
-    for enabled in [true, false] {
+    for (enabled, rtl) in [(true, false), (false, false), (true, true), (false, true)] {
         let controller = create_rating_controller();
         let (_, visual) = cx.add_window_view(|_, _| {
             View(RatingOptions {
                 controller: Some(controller.clone()),
+                rtl,
                 max: 3,
-                default_value: Some(3.),
+                default_value: Some(Some(3.)),
                 r#loop: Some(enabled),
                 ..Default::default()
             })
         });
         visual.update(|window, cx| controller.focus(window, cx));
-        visual.simulate_keystrokes("right");
+        visual.simulate_keystrokes(if rtl { "left" } else { "right" });
         assert_eq!(controller.get_value(), Some(if enabled { 1. } else { 3. }));
+        visual.simulate_keystrokes(if rtl { "right" } else { "left" });
+        assert_eq!(controller.get_value(), Some(if enabled { 3. } else { 2. }));
     }
 }
 
@@ -261,7 +264,7 @@ fn fractional_rating_radios_move_selection_with_keyboard(cx: &mut TestAppContext
     let (_, visual) = cx.add_window_view(|_, _| {
         View(RatingOptions {
             controller: Some(controller.clone()),
-            default_value: Some(2.5),
+            default_value: Some(Some(2.5)),
             step: 0.5,
             ..Default::default()
         })
@@ -278,7 +281,7 @@ fn field_disabled_rating_blocks_focus_and_change(cx: &mut TestAppContext) {
     let (_, visual) = cx.add_window_view(|_, _| {
         View(RatingOptions {
             controller: Some(controller.clone()),
-            default_value: Some(3.),
+            default_value: Some(Some(3.)),
             field_disabled: true,
             ..Default::default()
         })
@@ -289,5 +292,52 @@ fn field_disabled_rating_blocks_focus_and_change(cx: &mut TestAppContext) {
         assert!(!rating.is_focused(window, cx));
         assert!(rating.disabled());
         assert!(!controller.set_value(Some(4.), Default::default(), cx));
+    });
+}
+
+#[gpui::test]
+fn rating_remembers_the_last_delivered_reset_default(cx: &mut TestAppContext) {
+    struct EmptyView;
+    impl Render for EmptyView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+        }
+    }
+    let (_, visual) = cx.add_window_view(|_, _| EmptyView);
+    visual.update(|window, cx| {
+        let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let sent = requests.clone();
+        let controlled = crate::kernel::define_primitive::<RatingApi>().create(
+            "controlled-reset",
+            RatingOptions {
+                value: Some(Some(2.)),
+                default_value: Some(None),
+                on_value_change: Some(Rc::new(move |value, _| sent.borrow_mut().push(*value))),
+                ..Default::default()
+            },
+        );
+        Control::reset(controlled.as_ref(), window, cx);
+        assert_eq!(*requests.borrow(), [None]);
+        let instance = crate::kernel::define_primitive::<RatingApi>().create(
+            "reset-check",
+            RatingOptions {
+                default_value: Some(Some(2.)),
+                ..Default::default()
+            },
+        );
+        instance.set_options(RatingOptions {
+            default_value: Some(Some(4.)),
+            ..Default::default()
+        });
+        instance.set_options(RatingOptions::default());
+        Control::reset(instance.as_ref(), window, cx);
+        assert_eq!(instance.get_value(), Some(4.));
+        instance.set_options(RatingOptions {
+            default_value: Some(None),
+            ..Default::default()
+        });
+        instance.set_options(RatingOptions::default());
+        Control::reset(instance.as_ref(), window, cx);
+        assert_eq!(instance.get_value(), None);
     });
 }

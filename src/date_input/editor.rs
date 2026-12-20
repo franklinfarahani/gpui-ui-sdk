@@ -324,6 +324,7 @@ pub(super) struct SegmentedInput<const DATE: bool> {
     on_value_change: Option<ValueChangeHandler>,
     pub(super) event: Option<InputEvent>,
     pub(super) focus: Vec<FocusHandle>,
+    pub(super) segment_order: Option<Rc<dyn Fn() -> Vec<SharedString>>>,
 }
 
 impl<const DATE: bool> std::fmt::Debug for SegmentedInput<DATE> {
@@ -436,6 +437,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
             on_value_change: None,
             event: None,
             focus: Vec::new(),
+            segment_order: None,
         };
         view.load(initial);
         view.value = view.complete();
@@ -855,13 +857,33 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         done
     }
 
-    fn move_focus(&self, index: usize, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(target) = index
-            .checked_add_signed(delta)
-            .and_then(|index| self.focus.get(index))
-        {
-            target.focus(window, cx);
-        }
+    fn move_focus(
+        &self,
+        index: usize,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let target = if let Some(order) = &self.segment_order {
+            let mounted: Vec<_> = order()
+                .iter()
+                .filter_map(|key| {
+                    self.layout
+                        .iter()
+                        .position(|field| super::field_key(*field) == key.as_str())
+                })
+                .collect();
+            *mounted.get(
+                mounted
+                    .iter()
+                    .position(|at| *at == index)?
+                    .checked_add_signed(delta)?,
+            )?
+        } else {
+            index.checked_add_signed(delta)?
+        };
+        self.focus.get(target)?.focus(window, cx);
+        Some(target)
     }
 
     pub(super) fn key(
@@ -1049,11 +1071,10 @@ impl<const DATE: bool> SegmentedInput<DATE> {
             };
             handled = true;
             if move_next {
-                if index + 1 == self.layout.len() {
+                let Some(target) = self.move_focus(index, 1, window, cx) else {
                     break;
-                }
-                self.move_focus(index, 1, window, cx);
-                index += 1;
+                };
+                index = target;
                 self.auto_advanced_to = digit_character(character).map(|_| index);
             }
         }

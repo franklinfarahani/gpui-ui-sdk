@@ -163,7 +163,7 @@ pub trait PartSpec: Sized + 'static {
     }
 
     /// Runs as the part joins the frame, before its state is read. `text` is
-    /// what its children say, when they are plain text.
+    /// the text of its plain text children.
     fn bind(
         _: &PartContext<Self::Primitive, Self::Props>,
         _text: SharedString,
@@ -213,6 +213,7 @@ pub struct PartElement<S: PartSpec> {
     id: Option<ElementId>,
     attrs: Attrs,
     host: Div,
+    scroll: Option<gpui::ScrollHandle>,
     children: Vec<AnyElement>,
     text: String,
     restyle: Vec<Restyle<S>>,
@@ -238,6 +239,7 @@ impl<S: PartSpec> PartElement<S> {
             id: None,
             attrs: Attrs::default(),
             host: div(),
+            scroll: None,
             children: Vec::new(),
             text: String::new(),
             restyle: Vec::new(),
@@ -338,7 +340,12 @@ impl<S: PartSpec> InteractiveElement for PartElement<S> {
 }
 
 // The part always has an ID by the time it renders.
-impl<S: PartSpec> StatefulInteractiveElement for PartElement<S> {}
+impl<S: PartSpec> StatefulInteractiveElement for PartElement<S> {
+    fn track_scroll(mut self, handle: &gpui::ScrollHandle) -> Self {
+        self.scroll = Some(handle.clone());
+        self
+    }
+}
 
 impl<S: PartSpec> RenderOnce for PartElement<S> {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -387,6 +394,10 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
             around: scope,
         };
         commit(&context.handle, context.props.clone());
+        context
+            .handle
+            .explicit_label
+            .replace(self.attrs.label.clone());
         S::bind(&context, std::mem::take(&mut self.text).into(), window, cx);
         S::place(
             Mount {
@@ -442,6 +453,24 @@ impl<S: PartSpec> Mount<S> {
             element.children.extend(S::children(&context, part.state()));
         }
         let (state, mut props) = part.into_props(element.id, element.children);
+        // GPUI does not expose a hit element's ancestors. Share the native
+        // scroll handles through the same scope that carries part context.
+        let mut scope = S::provide(&context);
+        let mut path = context.around.find::<crate::kernel::ScrollPath>();
+        let overflow = &element.host.style().overflow;
+        props.scroll = props.scroll.or(element.scroll).or_else(|| {
+            (overflow.x == Some(gpui::Overflow::Scroll)
+                || overflow.y == Some(gpui::Overflow::Scroll))
+            .then(|| context.handle.scroll().clone())
+        });
+        if let Some(handle) = &props.scroll {
+            let ports = path.get_or_insert_with(Default::default);
+            Rc::make_mut(ports)
+                .0
+                .push((Rc::as_ptr(&context.handle) as usize, handle.clone()));
+            scope = scope.with(ports.clone());
+        }
+        context.handle.scroll_path.replace(path);
         if element.attrs.label.is_some() {
             props.attrs_mut().label = element.attrs.label;
         }
@@ -456,12 +485,7 @@ impl<S: PartSpec> Mount<S> {
                 .apply(element.host)
                 .into_any_element(),
         };
-        wrap(
-            S::provide(&context),
-            built,
-            Some(id),
-            vec![context.handle.clone()],
-        )
+        wrap(scope, built, Some(id), vec![context.handle.clone()])
     }
 
     /// Lays out only the children, without showing them, so that the parts
@@ -677,7 +701,12 @@ impl<S: RootPart> InteractiveElement for Root<S> {
     }
 }
 
-impl<S: RootPart> StatefulInteractiveElement for Root<S> {}
+impl<S: RootPart> StatefulInteractiveElement for Root<S> {
+    fn track_scroll(mut self, handle: &gpui::ScrollHandle) -> Self {
+        self.part = self.part.track_scroll(handle);
+        self
+    }
+}
 
 /// GPUI element names are local to their window.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]

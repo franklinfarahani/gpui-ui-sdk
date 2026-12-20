@@ -8,10 +8,10 @@ use crate::{
         InputEvent, Primitive, PrimitiveContext, PropKind, PropSchema, Scope, SlotDefinition,
         SlotFactory, StatePatch, create_change, create_controller, dispatch, elements,
     },
-    motion::{PanelBinding, PanelOpening, PanelOptions},
+    motion::{PanelOpening, PanelOptions},
     parts::{Mount, PartElement, PartSpec, Root, RootPart},
 };
-use gpui::{AnyElement, App, Entity, Role, SharedString, Window};
+use gpui::{AnyElement, App, Role, SharedString, Window};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 /// Why a disclosure changed.
@@ -225,7 +225,6 @@ pub struct AccordionApi {
     context: PrimitiveContext<Self>,
     pending: Rc<RefCell<PendingReason<PanelOpening>>>,
     opened: Rc<RefCell<HashMap<SharedString, PanelOpening>>>,
-    panels: RefCell<HashMap<SharedString, Entity<PanelBinding>>>,
     change: Change<AccordionState, &'static str, Vec<SharedString>>,
 }
 
@@ -305,7 +304,6 @@ impl Primitive for AccordionApi {
             opened,
             context: context.clone(),
             change,
-            panels: RefCell::default(),
         }
     }
     fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
@@ -822,7 +820,8 @@ impl PartSpec for HeaderPart {
 /// Implementation of the trigger slot.
 #[derive(Debug)]
 pub struct TriggerPart;
-/// The accordion trigger.
+/// The accordion trigger. Its text names the associated panel.
+/// Use `aria_label` on the trigger when its content is nested in a styled element.
 pub type AccordionTrigger = PartElement<TriggerPart>;
 
 impl AccordionTrigger {
@@ -847,6 +846,18 @@ impl PartSpec for TriggerPart {
     type State = AccordionTriggerState;
     fn key(_: &Self::Props, around: &Scope) -> SharedString {
         item_key(around)
+    }
+    fn bind(
+        part: &crate::kernel::PartContext<AccordionApi, Self::Props>,
+        text: SharedString,
+        _: &mut Window,
+        cx: &mut App,
+    ) {
+        let text = part.handle.explicit_label.borrow().clone().unwrap_or(text);
+        if *part.handle.accessible_text.borrow() != text {
+            part.handle.accessible_text.replace(text);
+            part.instance.context.notify(cx);
+        }
     }
     fn slot() -> SlotDefinition<AccordionApi, Self::Props, Self::State> {
         SlotDefinition::<AccordionApi, AccordionTriggerProps, _>::new("trigger", |_, p| {
@@ -959,12 +970,15 @@ impl PartSpec for PanelPart {
                 .props
                 .hidden_until_found
                 .unwrap_or(api.options().hidden_until_found);
-        let mut panels = api.panels.borrow_mut();
-        let mut panel = panels.get(key).cloned();
-        if panel.is_none() {
+        // The panel's state belongs to consecutive renders of this part,
+        // including renders where the panel is closed.
+        let state_key = gpui::ElementId::Name(
+            format!("accordion-panel-state-{:p}", Rc::as_ptr(&part.handle)).into(),
+        );
+        let panel = window.use_keyed_state(state_key, cx, |_, cx| {
             let target = Rc::downgrade(api);
             let key = key.clone();
-            let made = bind_panel(
+            bind_panel(
                 open,
                 PanelOptions {
                     // Unstyled GPUI parts have no implicit CSS animation.
@@ -988,33 +1002,29 @@ impl PartSpec for PanelPart {
                     ..Default::default()
                 },
                 cx,
-            );
-            panels.insert(part.handle.key().clone(), made.clone());
-            panel = Some(made);
-        }
-        drop(panels);
+            )
+        });
+        let panel = panel.read(cx).clone();
         if !open
             && part.handle.focus().contains_focused(window, cx)
             && let Some(trigger) = api.context.element("trigger", Some(key))
         {
             trigger.focus().focus(window, cx);
         }
-        if let Some(panel) = panel {
-            panel.update(cx, |panel, cx| {
-                if panel.is_open(cx) != open {
-                    let mode = if open {
-                        api.opened
-                            .borrow()
-                            .get(key)
-                            .copied()
-                            .unwrap_or(PanelOpening::Mount)
-                    } else {
-                        PanelOpening::Animate
-                    };
-                    panel.set_open(open, mode, window, cx);
-                }
-            });
-        }
+        panel.update(cx, |panel, cx| {
+            if panel.is_open(cx) != open {
+                let mode = if open {
+                    api.opened
+                        .borrow()
+                        .get(key)
+                        .copied()
+                        .unwrap_or(PanelOpening::Mount)
+                } else {
+                    PanelOpening::Animate
+                };
+                panel.set_open(open, mode, window, cx);
+            }
+        });
         if !open && retain {
             return mount.hidden();
         }
@@ -1025,7 +1035,21 @@ impl PartSpec for PanelPart {
             p.instance.item_state(p.handle.key(), false)
         })
         .requires_scope(|instance, scope| owned_item(instance, scope).is_some())
-        .role(Role::Region)
+        .attrs(|_, part| {
+            let label = part
+                .instance
+                .context
+                .element("trigger", Some(part.handle.key()))
+                .and_then(|handle| {
+                    let text = handle.accessible_text.borrow();
+                    (!text.is_empty()).then(|| text.clone())
+                });
+            Attrs {
+                role: Some(Role::Region),
+                label,
+                ..Default::default()
+            }
+        })
         .focusable(|_, _| Focusable::Programmatic)
         .present(|_, p| {
             let o = p.instance.options();

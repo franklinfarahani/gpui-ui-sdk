@@ -65,8 +65,11 @@ pub struct RatingOptions {
     /// Controlled value, which may be empty.
     pub value: Option<Option<f64>>,
     /// Initially selected value.
+    /// Use `Some(None)` to clear the reset default explicitly.
     #[doc(alias = "defaultValue")]
-    pub default_value: Option<f64>,
+    pub default_value: Option<Option<f64>>,
+    /// Whether horizontal arrow navigation follows right-to-left layout.
+    pub rtl: bool,
     /// Called on a proposed change.
     #[doc(alias = "onValueChange")]
     pub on_value_change: Option<Listener>,
@@ -201,9 +204,9 @@ impl Primitive for RatingApi {
     }
 
     fn state(options: &Self::Options) -> Self::State {
-        let value = options.value.unwrap_or(options.default_value);
+        let value = options.value.unwrap_or(options.default_value.flatten());
         RatingStore {
-            initial: value,
+            initial: options.default_value.unwrap_or(value),
             value,
         }
     }
@@ -227,6 +230,11 @@ impl Primitive for RatingApi {
     }
 
     fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
+        if let Some(default) = context.options().default_value {
+            context
+                .store()
+                .update(vec![()], true, |state| state.initial = default);
+        }
         let previous = self.get_value();
         self.selected.sync(context.options().value);
         self.observe_change(previous);
@@ -302,13 +310,6 @@ impl RatingApi {
         if self.is_disabled() || self.context.options().read_only {
             return false;
         }
-        if value.as_ref().is_some_and(|value| {
-            self.context
-                .props::<RatingRadioProps>("radio", &score_key(*value))
-                .is_some_and(|props| props.disabled)
-        }) {
-            return false;
-        }
         let value = if let Some(value) = value {
             let Some(score) = self.aligned_score(value) else {
                 return false;
@@ -317,6 +318,13 @@ impl RatingApi {
         } else {
             None
         };
+        if value.as_ref().is_some_and(|value| {
+            self.context
+                .props::<RatingRadioProps>("radio", &score_key(*value))
+                .is_some_and(|props| props.disabled)
+        }) {
+            return false;
+        }
         let reason = details
             .reason
             .unwrap_or(RatingValueChangeReason::Imperative);
@@ -442,7 +450,10 @@ impl RatingApi {
         if event.keystroke.modifiers.modified() || window.default_prevented() {
             return;
         }
+        let rtl = self.context.options().rtl;
         let direction = match event.keystroke.key.as_str() {
+            "left" if rtl => 1,
+            "right" if rtl => -1,
             "left" | "up" => -1,
             "right" | "down" => 1,
             _ => return,
@@ -641,7 +652,19 @@ impl Rating {
     #[must_use]
     #[doc(alias = "defaultValue")]
     pub fn default_value(self, value: f64) -> Self {
-        self.set(|options| options.default_value = Some(value))
+        self.set(|options| options.default_value = Some(Some(value)))
+    }
+
+    /// Sets an explicit empty default for form reset.
+    #[must_use]
+    pub fn clear_default_value(self) -> Self {
+        self.set(|options| options.default_value = Some(None))
+    }
+
+    /// Reverses horizontal arrow navigation for a right-to-left layout.
+    #[must_use]
+    pub fn rtl(self, enabled: bool) -> Self {
+        self.set(|options| options.rtl = enabled)
     }
 
     /// Registers a cancellable change handler.
@@ -878,6 +901,7 @@ impl Default for RatingOptions {
         Self {
             value: None,
             default_value: None,
+            rtl: false,
             on_value_change: None,
             disabled: false,
             read_only: false,

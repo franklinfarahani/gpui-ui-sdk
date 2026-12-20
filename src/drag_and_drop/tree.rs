@@ -185,6 +185,7 @@ struct PendingRows<K> {
     authoritative: Vec<TreeReorderRow<K>>,
     earlier: Vec<Vec<TreeReorderRow<K>>>,
     deadline: web_time::Instant,
+    settled: std::cell::OnceCell<Vec<TreeReorderRow<K>>>,
 }
 
 /// Reorders whole subtrees with a provisional draft and a validated commit.
@@ -211,14 +212,7 @@ pub fn create_tree_reorder<K: Clone + Eq + Hash + ToString + 'static>(
 ) -> Result<TreeReorder<K>, InvalidTreeRows> {
     let options = options.into();
     let rows = options.key.as_ref().map_or(rows, |read| read());
-    let mut keys = HashSet::new();
-    let mut next_max = 0;
-    for row in &rows {
-        if row.depth > next_max || !keys.insert(&row.key) {
-            return Err(InvalidTreeRows);
-        }
-        next_max = row.depth + 1;
-    }
+    validate_rows(&rows)?;
     Ok(TreeReorder {
         rows,
         draft: None,
@@ -227,6 +221,18 @@ pub fn create_tree_reorder<K: Clone + Eq + Hash + ToString + 'static>(
         announcement: None,
         pending: None,
     })
+}
+
+fn validate_rows<K: Eq + Hash>(rows: &[TreeReorderRow<K>]) -> Result<(), InvalidTreeRows> {
+    let mut keys = HashSet::new();
+    let mut next_max = 0;
+    for row in rows {
+        if row.depth > next_max || !keys.insert(&row.key) {
+            return Err(InvalidTreeRows);
+        }
+        next_max = row.depth + 1;
+    }
+    Ok(())
 }
 
 /// Index after the last descendant, or the length for an absent row.
@@ -323,9 +329,31 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
     pub fn announcement(&self) -> Option<&str> {
         self.announcement.as_deref()
     }
-    /// Register a visible tree row until its guard drops.
-    pub fn bind(&self, key: K, part: Rc<PartHandle>) -> Subscription {
-        self.items.bind(key, part)
+    /// Register a visible tree row and cancel keyboard moves when focus leaves it.
+    /// Keep the returned guard for the lifetime of the row.
+    pub fn bind(
+        owner: &Rc<RefCell<Self>>,
+        key: K,
+        part: Rc<PartHandle>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> Subscription {
+        let registration = owner.borrow().items.bind(key.clone(), part.clone());
+        let weak = Rc::downgrade(owner);
+        let blur = window.on_focus_out(part.focus(), cx, move |_, window, _| {
+            if let Some(owner) = weak.upgrade() {
+                let mut tree = owner.borrow_mut();
+                if tree
+                    .draft
+                    .as_ref()
+                    .is_some_and(|draft| !draft.pointer && draft.key == key)
+                {
+                    tree.cancel();
+                    window.refresh();
+                }
+            }
+        });
+        Subscription::new(move || drop((registration, blur)))
     }
     /// Commit the current draft through the configured setter.
     pub fn drop(&mut self) -> bool {
@@ -391,17 +419,12 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         let depth = tree.rows[Self::index(&tree.rows, key)?].depth;
         let start = event.position;
         let key = key.clone();
-        let scroll = if tree.options.preview {
-            &tree.options.create_auto_scroll
-        } else {
-            &DragScroll::Disabled
-        };
         super::binding::begin(
             owner,
             event,
             &part,
             tree.options.preview,
-            scroll,
+            &tree.options.create_auto_scroll,
             |tree| tree.items.scrollports(),
             move |tree| {
                 if !tree.grab(&key, true) {
@@ -444,7 +467,16 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         if let Some(pending) = &self.pending
             && web_time::Instant::now() >= pending.deadline
         {
-            return &pending.authoritative;
+            // A controlled owner may acknowledge between input events. Resolve
+            // its value once at expiry, even if the next operation is a read.
+            return pending.settled.get_or_init(|| {
+                self.options
+                    .key
+                    .as_ref()
+                    .map(|read| read())
+                    .filter(|rows| validate_rows(rows).is_ok())
+                    .unwrap_or_else(|| pending.authoritative.clone())
+            });
         }
         &self.rows
     }
@@ -584,10 +616,10 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
     ///
     /// Only on a broken internal invariant: a draft always contains its grabbed row.
     pub fn set_rows(&mut self, rows: Vec<TreeReorderRow<K>>) -> Result<(), InvalidTreeRows> {
-        let next = create_tree_reorder(rows, self.options.max_depth)?;
+        validate_rows(&rows)?;
         self.pending = None;
         let active = self.draft.is_some();
-        self.rebase(next.rows);
+        self.rebase(rows);
         if active && let Some(write) = &self.options.draft {
             write(self.draft.as_ref());
         }
@@ -739,18 +771,22 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         {
             return None;
         }
-        if self.options.key.is_some() {
+        if self.options.key.as_ref().is_some_and(|read| read() != rows) {
             let deadline = web_time::Instant::now() + std::time::Duration::from_secs(1);
             if let Some(pending) = &mut self.pending {
+                pending.settled.take();
                 pending.earlier.push(self.rows.clone());
                 pending.deadline = deadline;
             } else {
                 self.pending = Some(PendingRows {
                     authoritative: self.rows.clone(),
                     earlier: Vec::new(),
+                    settled: Default::default(),
                     deadline,
                 });
             }
+        } else {
+            self.pending = None;
         }
         self.rows = rows;
         Some(change)
@@ -872,6 +908,93 @@ mod tests {
 
     fn notes() -> Vec<TreeReorderRow<char>> {
         outline(&[('i', 0), ('p', 0), ('s', 1), ('c', 2), ('a', 1), ('z', 0)])
+    }
+
+    #[test]
+    fn tree_reads_acknowledged_rows_after_the_deadline_without_another_move() {
+        for synchronous in [true, false] {
+            let owner = Rc::new(RefCell::new(outline(&[('a', 0), ('b', 0)])));
+            let read = owner.clone();
+            let write = owner.clone();
+            let mut tree = create_tree_reorder(
+                vec![],
+                TreeReorderOptions {
+                    key: Some(Box::new(move || read.borrow().clone())),
+                    set: Some(Box::new(move |next, _| {
+                        if synchronous {
+                            write.replace(next.to_vec());
+                        }
+                        true
+                    })),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(tree.r#move(&'a', None, 0));
+            let accepted = outline(&[('b', 0), ('a', 0)]);
+            if synchronous {
+                assert!(tree.pending.is_none());
+            } else {
+                owner.replace(accepted.clone());
+                tree.pending.as_mut().unwrap().deadline = web_time::Instant::now();
+            }
+            assert_eq!(tree.rows(), accepted);
+        }
+    }
+
+    #[gpui::test]
+    fn tree_blur_cancels_keyboard_pickup_but_not_a_pointer_drag(cx: &mut gpui::TestAppContext) {
+        use gpui::{div, prelude::*};
+        struct View(gpui::FocusHandle, gpui::FocusHandle);
+        impl Render for View {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl IntoElement {
+                div()
+                    .child(div().id("row").track_focus(&self.0).child("Row"))
+                    .child(div().id("outside").track_focus(&self.1).child("Outside"))
+            }
+        }
+        let tree = Rc::new(RefCell::new(create_tree_reorder(rows(), None).unwrap()));
+        let part = cx.update(|cx| crate::kernel::Parts::default().ensure("row", &"a".into(), cx));
+        let (view, cx) = cx.add_window_view(|_, cx| View(part.focus().clone(), cx.focus_handle()));
+        let _guard =
+            cx.update(|window, cx| TreeReorder::bind(&tree, 'a', part.clone(), window, cx));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        for pointer in [false, true] {
+            cx.update(|window, cx| {
+                assert!(window.is_window_active());
+                part.focus().focus(window, cx);
+                window.draw(cx).clear(cx);
+                assert!(part.focus().is_focused(window));
+            });
+            if pointer {
+                assert!(tree.borrow_mut().grab(&'a', true));
+            } else {
+                let event = gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("space").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                assert_eq!(
+                    tree.borrow_mut().keydown(&event, &'a', false),
+                    MoveKeyResult::Handled
+                );
+            }
+            assert!(tree.borrow_mut().place_before(None, 0));
+            cx.update(|window, cx| {
+                view.read(cx).1.clone().focus(window, cx);
+                window.draw(cx).clear(cx);
+                assert!(view.read(cx).1.is_focused(window));
+            });
+            assert_eq!(tree.borrow().moving(&'a'), pointer);
+            if !pointer {
+                assert_eq!(tree.borrow().rows(), rows());
+            }
+        }
     }
 
     #[test]

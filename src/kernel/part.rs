@@ -33,11 +33,18 @@ pub struct Parts {
     refreshed: Cell<bool>,
 }
 
+/// The enclosing SDK scrollports, shared by descendants until the next scrollport.
+#[derive(Clone, Default)]
+pub(crate) struct ScrollPath(pub(crate) Vec<(usize, ScrollHandle)>);
+
 /// What the API needs of a part's element: focus, scrolling and where it is.
 pub struct PartHandle {
     key: SharedString,
+    pub(crate) explicit_label: RefCell<Option<SharedString>>,
+    pub(crate) accessible_text: RefCell<SharedString>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    pub(crate) scroll_path: RefCell<Option<Rc<ScrollPath>>>,
     bounds: Cell<Option<Bounds<Pixels>>>,
     traversal: Cell<(u64, usize)>,
     made: Cell<u64>,
@@ -314,8 +321,11 @@ impl Parts {
                 }
                 Rc::new(PartHandle {
                     key: key.clone(),
+                    explicit_label: RefCell::default(),
+                    accessible_text: RefCell::default(),
                     focus: cx.focus_handle(),
                     scroll: ScrollHandle::new(),
+                    scroll_path: RefCell::default(),
                     bounds: Cell::new(None),
                     traversal: Cell::default(),
                     made: Cell::new(self.frame.get()),
@@ -1102,7 +1112,7 @@ pub struct PartProps {
     role: Option<Role>,
     attrs: Attrs,
     focus: Option<(FocusHandle, bool)>,
-    scroll: Option<ScrollHandle>,
+    pub(crate) scroll: Option<ScrollHandle>,
     handlers: Handlers,
     children: Vec<AnyElement>,
 }

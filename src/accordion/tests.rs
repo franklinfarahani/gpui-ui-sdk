@@ -236,7 +236,11 @@ fn accordion_renders_only_open_regions_and_marks_their_triggers_expanded(cx: &mu
                 ["first item", "closed", "kept", "find"].map(|key| {
                     AccordionItem::new()
                         .value(key)
-                        .child(AccordionTrigger::new().aria_label(key).child(key))
+                        .child(
+                            AccordionTrigger::new()
+                                .aria_label(key)
+                                .child(gpui::div().child(key)),
+                        )
                         .child(
                             AccordionPanel::new()
                                 .keep_mounted(key == "kept")
@@ -259,8 +263,58 @@ fn accordion_renders_only_open_regions_and_marks_their_triggers_expanded(cx: &mu
             .count(),
         1
     );
+    let region = nodes
+        .values()
+        .find(|n| n["aria"]["role"] == "Region")
+        .unwrap();
+    assert_eq!(region["aria"]["label"], "first item");
     for key in ["first item", "closed", "kept", "find"] {
-        let trigger = nodes.values().find(|n| n["aria"]["label"] == key).unwrap();
+        let trigger = nodes
+            .values()
+            .find(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == key)
+            .unwrap();
         assert_eq!(trigger["aria"]["expanded"], key == "first item");
     }
+}
+
+#[gpui::test]
+fn remounting_an_open_panel_does_not_report_a_transition(cx: &mut TestAppContext) {
+    struct View {
+        mounted: bool,
+        open: bool,
+        settled: Rc<std::cell::Cell<usize>>,
+    }
+    impl Render for View {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Accordion::new()
+                .id("group")
+                .value(self.open.then_some("item"))
+                .when(self.mounted, |root| {
+                    let settled = self.settled.clone();
+                    root.child(
+                        AccordionItem::new()
+                            .value("item")
+                            .on_open_change_complete(move |_| settled.set(settled.get() + 1))
+                            .child(AccordionTrigger::new().child("Item"))
+                            .child(AccordionPanel::new().child("Panel")),
+                    )
+                })
+        }
+    }
+    let settled = Rc::new(std::cell::Cell::new(0));
+    let (view, cx) = cx.add_window_view(|_, _| View {
+        mounted: true,
+        open: false,
+        settled: settled.clone(),
+    });
+    for (mounted, open) in [(false, true), (true, true)] {
+        view.update(cx, |view, cx| {
+            view.mounted = mounted;
+            view.open = open;
+            cx.notify();
+        });
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    assert_eq!(settled.get(), 0);
 }

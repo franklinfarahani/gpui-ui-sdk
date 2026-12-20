@@ -360,6 +360,9 @@ impl CellRangeGrid {
     }
 
     fn drag_at(&mut self, point: Point<Pixels>, cx: &mut Context<Self>) {
+        // The scroller can move after the last prepaint. Test the pointer
+        // against the cells at the offset their bounds were measured at.
+        let point = point - (self.scroll.offset() - self.measured_offset.get());
         let hit = self
             .bounds
             .borrow()
@@ -379,8 +382,10 @@ impl CellRangeGrid {
         }
     }
 
-    fn schedule_scroll(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+    fn schedule_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dragging {
+            // Even at the scroll limit an outside pointer extends to the edge.
+            self.extend_to_pointer(window, cx);
             self.scroller.update(
                 window.mouse_position(),
                 Some(vec![crate::drag_and_drop::ScrollTarget {
@@ -400,6 +405,10 @@ impl CellRangeGrid {
             return;
         }
         cx.notify();
+        self.extend_to_pointer(window, cx);
+    }
+
+    fn extend_to_pointer(&mut self, window: &Window, cx: &mut Context<Self>) {
         let viewport = self.scroll.bounds();
         let point = window.mouse_position();
         let hit = gpui::point(
@@ -557,6 +566,7 @@ impl Render for CellRangeGrid {
             });
         }
         let columns = self.selection.grid.columns;
+        let drag_owner = cx.weak_entity();
         let finish_drag = cx.listener(|this, _, _, _| {
             this.dragging = false;
             this.scroller.stop();
@@ -587,15 +597,26 @@ impl Render for CellRangeGrid {
                     this.cancel_pending_focus(window, cx);
                 }),
             )
-            .on_mouse_move(
-                cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                    if this.dragging {
-                        this.drag_at(event.position, cx);
-                        this.schedule_scroll(window, cx);
-                    }
-                }),
+            .child(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |_, (), window, _| {
+                        // A drag can cross the viewport in a single mouse event.
+                        window.on_mouse_event(
+                            move |_: &gpui::MouseMoveEvent, phase, window, cx| {
+                                if phase == gpui::DispatchPhase::Capture {
+                                    let _ = drag_owner.update(cx, |grid, cx| {
+                                        if grid.dragging {
+                                            grid.schedule_scroll(window, cx);
+                                        }
+                                    });
+                                }
+                            },
+                        );
+                    },
+                )
+                .absolute(),
             )
-            .on_mouse_exit(cx.listener(|this, _, window, cx| this.schedule_scroll(window, cx)))
             .on_mouse_up(MouseButton::Left, finish_drag)
             .on_mouse_up_out(MouseButton::Left, finish_outside)
             .children(
@@ -1110,6 +1131,37 @@ mod tests {
         cx.update(|window, _| assert!(handles[1].is_focused(window)));
         cx.simulate_keystrokes("down");
         cx.update(|window, _| assert!(handles[0].is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn stationary_pointer_extends_through_the_final_scroll_frame(cx: &mut TestAppContext) {
+        let (host, cx) = cx.add_window_view(|_, cx| VirtualGridHost {
+            grid: cx.new(|cx| {
+                CellRangeGrid::new(
+                    GridNavigation::new(1),
+                    (0..10).map(|row| Item::new(row.to_string())).collect(),
+                    cx,
+                )
+            }),
+            other: cx.focus_handle(),
+        });
+        let grid = cx.update(|_, cx| host.read(cx).grid.clone());
+        render_grid_frame(cx);
+        let viewport = cx.update(|_, cx| grid.read(cx).scroll.bounds());
+        let start = gpui::point(viewport.left() + px(5.), viewport.top() + px(5.));
+        let end = gpui::point(start.x, viewport.bottom() + px(10.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        for _ in 0..30 {
+            render_grid_frame(cx);
+        }
+        cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        cx.update(|_, cx| {
+            let grid = grid.read(cx);
+            assert!(grid.scroll.max_offset().y > px(0.));
+            assert_eq!(grid.scroll.offset().y, -grid.scroll.max_offset().y);
+            assert_eq!(grid.selection.range().unwrap().end, GridCell::new(9, 0));
+        });
     }
 
     #[gpui::test]
