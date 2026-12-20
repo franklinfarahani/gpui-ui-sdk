@@ -229,3 +229,27 @@ fn bounded_controls_recognize_their_written_values_after_origin_subtraction() {
         Some(10.2)
     );
 }
+
+#[test]
+fn public_number_parsing_strips_locale_grouping_before_validation() {
+    for (text, locale, expected) in [
+        ("1,", "en-US", 1.0),
+        ("1,,234,.5", "en-US", 1234.5),
+        ("1  234,5", "fr-FR", 1234.5),
+        ("1 234, 5", "fr-FR", 1234.5),
+        ("1’'234.5", "de-CH", 1234.5),
+    ] {
+        assert_eq!(parse_number(text, Some(locale), None), Some(expected));
+        assert!(is_partial_number(text, Some(locale), None, true));
+    }
+    for (text, locale) in [("1.2,34", "en-US"), ("1,5.3", "de-DE")] {
+        assert_eq!(parse_number(text, Some(locale), None), None);
+        assert!(!is_partial_number(text, Some(locale), None, true));
+    }
+    assert_eq!(parse_number(",", Some("en-US"), None), None);
+    assert!(!is_partial_number("-1,", Some("en-US"), None, false));
+
+    let native = NumberFormatOptions::new("en-US");
+    assert_eq!(native.parse("1,"), None);
+    assert!(!native.is_partial("1,,2"));
+}

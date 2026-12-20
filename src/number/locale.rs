@@ -89,6 +89,12 @@ impl Default for NumberFormatOptions {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Grouping {
+    Strict,
+    Strip,
+}
+
 struct Symbols {
     decimal: char,
     group: char,
@@ -438,7 +444,11 @@ impl NumberFormatOptions {
     /// Parses a finite localized value.
     #[must_use]
     pub fn parse(&self, text: &str) -> Option<f64> {
-        let mut normalized = self.normalize(text, false)?;
+        self.parse_with_grouping(text, Grouping::Strict)
+    }
+
+    pub(super) fn parse_with_grouping(&self, text: &str, grouping: Grouping) -> Option<f64> {
+        let mut normalized = self.normalize(text, false, grouping)?;
         if self.style == NumberStyle::Percent {
             // Parse at the right scale in one conversion to avoid double rounding.
             normalized.push_str("e-2");
@@ -455,11 +465,20 @@ impl NumberFormatOptions {
     /// Tests an edit with optional support for negative values.
     #[must_use]
     pub fn is_partial_with_sign(&self, text: &str, allow_negative: bool) -> bool {
-        self.normalize(text, true)
+        self.is_partial_with_grouping(text, allow_negative, Grouping::Strict)
+    }
+
+    pub(super) fn is_partial_with_grouping(
+        &self,
+        text: &str,
+        allow_negative: bool,
+        grouping: Grouping,
+    ) -> bool {
+        self.normalize(text, true, grouping)
             .is_some_and(|text| allow_negative || !text.starts_with('-'))
     }
 
-    fn normalize(&self, text: &str, partial: bool) -> Option<String> {
+    fn normalize(&self, text: &str, partial: bool, grouping: Grouping) -> Option<String> {
         let symbols = self.symbols();
         let text: String = text
             .nfkc()
@@ -571,10 +590,22 @@ impl NumberFormatOptions {
         } else if let Some(sign) = sign {
             result.push(sign);
         }
+        let space_group = symbols.group.is_whitespace();
+        if grouping == Grouping::Strip
+            && !space_group
+            && bare
+                .split_once(symbols.decimal)
+                .is_some_and(|(_, fraction)| fraction.contains(symbols.group))
+        {
+            return None;
+        }
         let mut decimal = false;
         let mut grouped = false;
         for ch in bare.chars() {
-            if ch.is_whitespace() && !symbols.group.is_whitespace() {
+            let is_group = ch == symbols.group || (symbols.group == '’' && ch == '\'');
+            if (ch.is_whitespace() && (grouping == Grouping::Strip || !space_group))
+                || (grouping == Grouping::Strip && is_group)
+            {
                 continue;
             }
             if let Some(digit) = digit(ch) {
@@ -586,10 +617,7 @@ impl NumberFormatOptions {
                 }
                 decimal = true;
                 result.push('.');
-            } else if ch == symbols.group
-                || (symbols.group.is_whitespace() && ch.is_whitespace())
-                || (symbols.group == '’' && ch == '\'')
-            {
+            } else if is_group || (space_group && ch.is_whitespace()) {
                 if decimal || grouped || !result.ends_with(|ch: char| ch.is_ascii_digit()) {
                     return None;
                 }

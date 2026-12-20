@@ -162,6 +162,7 @@ impl Palette {
         range: StepRange,
         value: f64,
     ) -> Stateful<Div> {
+        let range = range.bounded();
         let (min, max) = range.bounds();
         let fraction = range.gauge_fraction(Some(value)).unwrap_or_default();
         div()

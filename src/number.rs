@@ -131,7 +131,7 @@ pub fn parse_number(
     locale: Option<&str>,
     format: Option<&NumberFormatOptions>,
 ) -> Option<f64> {
-    number_formatter(locale, format).parse(text)
+    number_formatter(locale, format).parse_with_grouping(text, locale::Grouping::Strip)
 }
 
 /// Checks whether text could still become a number in the locale's format.
@@ -143,7 +143,11 @@ pub fn is_partial_number(
     format: Option<&NumberFormatOptions>,
     allow_negative: bool,
 ) -> bool {
-    number_formatter(locale, format).is_partial_with_sign(text, allow_negative)
+    number_formatter(locale, format).is_partial_with_grouping(
+        text,
+        allow_negative,
+        locale::Grouping::Strip,
+    )
 }
 
 /// Options for interpreting a numeric keystroke.

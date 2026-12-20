@@ -83,7 +83,7 @@ pub struct RovingFocusOptions<P> {
     pub claims: Option<ItemRule<P>>,
     /// Custom movement in response to a native key press.
     pub r#move: Option<MoveRule<P>>,
-    /// Reveals an item before focusing it.
+    /// Reveals a requested item when it cannot yet take focus.
     pub reveal: Option<Rc<dyn Fn(SharedString)>>,
     /// Runs once after joined or removed items have been processed.
     #[doc(alias = "onItemsChange")]
@@ -435,6 +435,22 @@ impl<P: 'static> RovingFocus<P> {
         members.blur = None;
     }
 
+    fn focus_rendered(&self, key: &SharedString, window: &mut Window, cx: &mut App) -> bool {
+        let Some(item) = self
+            .items()
+            .into_iter()
+            .find(|item| &item.key == key && item.el.focus().is_rendered(window))
+        else {
+            return false;
+        };
+        self.clear_pending();
+        self.members.borrow_mut().holder = Some(item.key.clone());
+        self.remember(item.key.clone());
+        self.set_stop(Some(item.key));
+        item.el.focus().focus(window, cx);
+        true
+    }
+
     fn finish(&self, window: &mut Window, cx: &mut App) {
         let rebind = self.members.borrow_mut().rebind.take();
         if let Some((key, origin)) = rebind
@@ -469,16 +485,7 @@ impl<P: 'static> RovingFocus<P> {
             }
             return;
         }
-        if let Some(item) = self
-            .items()
-            .into_iter()
-            .find(|item| item.key == pending.key && item.el.focus().is_rendered(window))
-        {
-            self.clear_pending();
-            self.members.borrow_mut().holder = Some(pending.key.clone());
-            self.remember(pending.key);
-            item.el.focus().focus(window, cx);
-        }
+        self.focus_rendered(&pending.key, window, cx);
     }
 
     fn wait(&self, window: &mut Window, cx: &mut App) {
@@ -523,10 +530,14 @@ impl<P: 'static> RovingFocus<P> {
     pub fn focus(&self, key: Option<SharedString>, window: &mut Window, cx: &mut App) {
         self.clear_pending();
         self.check();
+        let allow_reveal = key.is_some();
         let key = key
             .or_else(|| (self.options.key.get)())
             .or_else(|| self.items().first().map(|item| item.key.clone()));
         let Some(key) = key else { return };
+        if self.focus_rendered(&key, window, cx) || !allow_reveal {
+            return;
+        }
         self.members.borrow_mut().pending = Some(PendingRovingMove {
             key: key.clone(),
             origin: window.focused(cx),
@@ -779,11 +790,16 @@ mod tests {
                     self.items.push(part);
                 }
             }
-            div().child(div().track_focus(&self.other)).children(
-                self.items
-                    .iter()
-                    .map(|part| div().track_focus(part.focus())),
-            )
+            div()
+                .child(div().track_focus(&self.other))
+                .children(self.items.iter().map(|part| {
+                    let focus = part.focus().clone();
+                    div().track_focus(&focus).on_key_down(cx.listener(
+                        move |view, event, window, cx| {
+                            view.group.keydown(event, &focus, false, window, cx);
+                        },
+                    ))
+                }))
         }
     }
 
@@ -804,6 +820,25 @@ mod tests {
             commit(&items[2].el, Rc::new((true, true)));
             group.check();
             assert_eq!(group.tab_index(&items[0]), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn moving_to_a_rendered_roving_item_does_not_reveal_it(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| ExampleRoving::new(cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            view.read(cx)
+                .group
+                .clone()
+                .focus(Some("two".into()), window, cx);
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert!(view.items[2].focus().is_focused(window));
+            assert_eq!((view.group.options.key.get)().as_deref(), Some("three"));
+            assert!(view.reveal.borrow().is_empty());
         });
     }
 
@@ -876,7 +911,7 @@ mod tests {
     fn newer_focus_or_keyboard_input_cancels_a_late_move(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| ExampleRoving::new(cx));
         for (key, expected) in [
-            ("home", Some(1)),
+            ("home", Some(0)),
             ("explicit", Some(1)),
             ("other", Some(2)),
             ("blur", None),
@@ -884,7 +919,8 @@ mod tests {
             cx.update(|window, cx| {
                 window.draw(cx).clear(cx);
                 view.update(cx, |view, cx| {
-                    view.group.focus(Some("two".into()), window, cx);
+                    let from = if key == "home" { "one" } else { "two" };
+                    view.group.focus(Some(from.into()), window, cx);
                     view.group.focus(Some(key.into()), window, cx);
                 });
                 window.draw(cx).clear(cx);
@@ -910,7 +946,7 @@ mod tests {
                     expected.map(|i| view.items[i].focus()),
                     "{key}"
                 );
-                let stop = if expected == Some(2) { "three" } else { "two" };
+                let stop = view.items[expected.unwrap_or(1)].key().as_ref();
                 assert_eq!(
                     (view.group.options.key.get)().as_deref(),
                     Some(stop),

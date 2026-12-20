@@ -157,16 +157,31 @@ impl GridArithmetic {
     fn position(self, value: f64, range: StepRange) -> f64 {
         let base = step_base(range);
         let count = (value - base) / range.step;
-        let count: f64 = format!("{count:.14e}").parse().unwrap_or(count);
-        if matches!(self, Self::Native) && count.is_finite() {
-            // Subtracting a large origin can bury a step in cancellation
-            // noise. Recognize the exact decimal the control wrote to its grid.
-            let index = count.round();
-            if round_to(base + index * range.step, precision_of(range)) == value {
-                return index;
-            }
+        if matches!(self, Self::Upstream) {
+            return format!("{count:.14e}").parse().unwrap_or(count);
         }
-        count
+
+        // Native controls must recognize both grid points and ties after
+        // subtracting a nonzero origin, without discarding large indices.
+        let half = (count * 2.0).round() / 2.0;
+        let error = value.abs().max(base.abs()) * f64::EPSILON / range.step
+            + 2.0 * count.abs() * f64::EPSILON;
+        if (count - half).abs() <= error.min(0.125) {
+            half
+        } else {
+            count
+        }
+    }
+
+    // The last decimal rounding can cross a native bound by one ULP.
+    // Clamp the reconstructed value after rounding, as the controls did.
+    fn native_step(index: f64, range: StepRange) -> f64 {
+        let value = index.mul_add(range.step, range.min);
+        let precision = precision_of(range);
+        let rounded = format!("{value:.precision$}")
+            .parse::<f64>()
+            .unwrap_or(value);
+        rounded.max(range.min).min(range.max)
     }
 }
 
@@ -195,7 +210,10 @@ pub(super) fn grid_max(range: StepRange, arithmetic: GridArithmetic) -> f64 {
     }
     let base = step_base(range);
     let steps = arithmetic.position(range.max, range).floor();
-    round_to(base + steps * range.step, precision_of(range))
+    match arithmetic {
+        GridArithmetic::Native => GridArithmetic::native_step(steps, range),
+        GridArithmetic::Upstream => round_to(base + steps * range.step, precision_of(range)),
+    }
 }
 
 fn snap_to_step(value: f64, range: StepRange, arithmetic: GridArithmetic) -> f64 {
@@ -204,6 +222,10 @@ fn snap_to_step(value: f64, range: StepRange, arithmetic: GridArithmetic) -> f64
     }
     let base = step_base(range);
     let position = arithmetic.position(value, range);
+    if matches!(arithmetic, GridArithmetic::Native) {
+        return GridArithmetic::native_step(position.round(), range)
+            .min(grid_max(range, arithmetic));
+    }
     let nearest = if position.fract() >= 0.5 || position.fract() < -0.5 {
         position.round()
     } else {
@@ -239,6 +261,9 @@ pub(super) fn grid_step(
     } else {
         position.ceil()
     };
+    if matches!(arithmetic, GridArithmetic::Native) {
+        return GridArithmetic::native_step(from + steps, range).min(grid_max(range, arithmetic));
+    }
     let next = base + (from + steps) * range.step;
     round_to(
         clamp(next, range.min, grid_max(range, arithmetic)),

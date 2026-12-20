@@ -140,13 +140,13 @@ impl PointerKind {
         })
     }
 
-    /// Seeds a store field with the initial state and follows it after deferred attachment.
+    /// Writes the current state on deferred attachment and follows later changes.
+    /// Dropping the subscription before attachment leaves the field untouched.
     pub fn follow(
         source: &Entity<Self>,
         store: impl PointerKindStore,
         cx: &mut App,
     ) -> crate::kernel::Subscription {
-        store.set(source.read(cx).initial_state);
         follow(
             source,
             |kind, _| kind.get(),
@@ -222,6 +222,39 @@ mod tests {
             PointerKindState::default()
         );
         assert_eq!(pointer_kind_of(None), PointerKindState::default());
+    }
+
+    #[gpui::test]
+    fn pointer_follow_defers_writing_until_attached(cx: &mut gpui::TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+        struct Projection(Rc<Cell<PointerKindState>>);
+        impl PointerKindStore for Projection {
+            fn get(&self) -> PointerKindState {
+                self.0.get()
+            }
+
+            fn set(&self, value: PointerKindState) {
+                self.0.set(value);
+            }
+        }
+
+        let untouched = pointer_kind_of(Some("?1"));
+        let canceled = Rc::new(Cell::new(untouched));
+        let active = Rc::new(Cell::new(untouched));
+        let (_kind, _guard) = cx.update(|cx| {
+            let kind = create_pointer_kind(PointerKindOptions::default(), cx);
+            kind.update(cx, |kind, cx| {
+                kind.state.observe_mouse();
+                cx.notify();
+            });
+            drop(PointerKind::follow(&kind, Projection(canceled.clone()), cx));
+            let guard = PointerKind::follow(&kind, Projection(active.clone()), cx);
+            assert_eq!(canceled.get(), untouched);
+            assert_eq!(active.get(), untouched);
+            (kind, guard)
+        });
+        assert_eq!(canceled.get(), untouched);
+        assert_eq!(active.get().pointer, PointerPrecision::Fine);
     }
 
     #[gpui::test]

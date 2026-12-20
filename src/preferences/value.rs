@@ -246,13 +246,13 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
         })
     }
 
-    /// Seeds a field with the initial choice and follows future changes after deferred attachment.
+    /// Writes the current state on deferred attachment and follows later changes.
+    /// Dropping the subscription before attachment leaves the field untouched.
     pub fn follow(
         source: &Entity<Self>,
         store: impl PreferenceStore<T>,
         cx: &mut App,
     ) -> crate::kernel::Subscription {
-        store.set(source.read(cx).initial_state().clone());
         follow(
             source,
             |preference, _| preference.value.clone(),
@@ -636,13 +636,13 @@ impl ColorScheme {
         })
     }
 
-    /// Seeds a field with the initial scheme and follows it after deferred attachment.
+    /// Writes the current state on deferred attachment and follows later changes.
+    /// Dropping the subscription before attachment leaves the field untouched.
     pub fn follow(
         source: &Entity<Self>,
         store: impl ColorSchemeStore,
         cx: &mut App,
     ) -> crate::kernel::Subscription {
-        store.set(source.read(cx).initial_state());
         follow(
             source,
             Self::get,
@@ -1106,6 +1106,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn preference_follow_defers_writing_until_attached(cx: &mut TestAppContext) {
+        struct Projection(Rc<Cell<u8>>);
+        impl PreferenceStore<u8> for Projection {
+            fn get(&self) -> u8 {
+                self.0.get()
+            }
+
+            fn set(&self, value: u8) {
+                self.0.set(value);
+            }
+        }
+
+        let canceled = Rc::new(Cell::new(0));
+        let active = Rc::new(Cell::new(0));
+        let (_choice, _guard) = cx.update(|cx| {
+            let choice = create_preference(
+                PreferenceOptions {
+                    values: vec![1, 2],
+                    default_value: 1,
+                    attribute: "data-choice".into(),
+                    global: false,
+                    storage: None,
+                    on_value_change: None,
+                },
+                cx,
+            );
+            choice.update(cx, |choice, cx| {
+                assert!(choice.set(2, ChangeOptions::default(), cx));
+            });
+            drop(Preference::follow(
+                &choice,
+                Projection(canceled.clone()),
+                cx,
+            ));
+            let guard = Preference::follow(&choice, Projection(active.clone()), cx);
+            assert_eq!(canceled.get(), 0);
+            assert_eq!(active.get(), 0);
+            (choice, guard)
+        });
+        assert_eq!(canceled.get(), 0);
+        assert_eq!(active.get(), 2);
+    }
+
+    #[gpui::test]
     fn dropping_follow_before_deferred_attachment_keeps_seeded_state(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
         struct Projection(Rc<Cell<ColorSchemeState>>);
@@ -1117,7 +1161,7 @@ mod tests {
                 self.0.set(value);
             }
         }
-        let seeded = snapshot(ColorSchemeValue::System, SystemColorScheme::Unknown);
+        let seeded = snapshot(ColorSchemeValue::Light, SystemColorScheme::Light);
         let canceled = Rc::new(Cell::new(seeded));
         let active = Rc::new(Cell::new(seeded));
         let (_window, _follow) = cx.update(|cx| {

@@ -124,6 +124,27 @@ impl StepRange {
         Some(Self { min, max, step })
     }
 
+    /// Native controls require a finite, ordered domain. Use the gauge
+    /// defaults for missing bounds and collapse an unusable span to its start.
+    pub(crate) fn bounded(self) -> Self {
+        let min = if self.min.is_finite() { self.min } else { 0.0 };
+        let max = if self.max.is_finite() {
+            self.max
+        } else {
+            100.0
+        };
+        let max = if (max - min).is_finite() {
+            max.max(min)
+        } else {
+            min
+        };
+        Self::new(min, max, self.step).unwrap_or(Self {
+            min,
+            max,
+            step: 1.0,
+        })
+    }
+
     /// Returns the configured bounds.
     #[must_use]
     pub(crate) fn bounds(self) -> (f64, f64) {
@@ -303,6 +324,25 @@ mod tests {
         assert_eq!(number.step_by(0.4, -1), 0.3);
         assert_eq!(StepRange::new(0.0, 0.3, 0.1).unwrap().max_on_grid(), 0.3);
         assert!(StepRange::new(8.0, 1.0, 1.0).is_none());
+    }
+
+    #[test]
+    fn native_grid_preserves_half_steps_and_exact_large_indices() {
+        let range = StepRange::new(100.0, 101.0, 0.1).unwrap();
+        assert_eq!(range.snap(100.05), 100.1);
+        assert_eq!(range.snap(100.04999), 100.0);
+        let large = StepRange::new(0.0, 1_000_000_000_000_001.0, 1.0).unwrap();
+        assert_eq!(large.max_on_grid(), large.max);
+        assert_eq!(large.snap(large.max), large.max);
+        assert_eq!(large.step_by(large.max - 1., 1), large.max);
+    }
+
+    #[test]
+    fn native_grid_never_rounds_past_the_maximum() {
+        let range = StepRange::new(0., 0.29999999999999993, 0.1).unwrap();
+        assert_eq!(range.max_on_grid(), range.max);
+        assert_eq!(range.snap(range.max), range.max);
+        assert_eq!(range.step_by(0.2, 1), range.max);
     }
 
     #[test]

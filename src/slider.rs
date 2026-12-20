@@ -71,6 +71,7 @@ impl Slider {
         value: f64,
         cx: &mut Context<Self>,
     ) -> Self {
+        let range = range.bounded();
         Self {
             label: label.into(),
             range,
@@ -865,6 +866,19 @@ mod tests {
         cx.simulate_mouse_up(outside_left, MouseButton::Left, modifiers);
         cx.simulate_mouse_move(mid, MouseButton::Left, modifiers);
         assert_eq!(slider.read_with(cx, |slider, _| slider.value()), 0.0);
+    }
+
+    #[gpui::test]
+    fn end_keeps_the_slider_inside_its_decimal_range(cx: &mut TestAppContext) {
+        let range = StepRange {
+            min: 0.,
+            max: 0.29999999999999993,
+            step: 0.1,
+        };
+        let (slider, cx) = cx.add_window_view(|_, cx| Slider::new("Volume", range, 0., cx));
+        cx.update(|window, cx| slider.read(cx).focus_handle(cx).focus(window, cx));
+        cx.simulate_keystrokes("end");
+        assert_eq!(slider.read_with(cx, |slider, _| slider.value()), range.max);
     }
 
     #[gpui::test]

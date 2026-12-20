@@ -38,6 +38,7 @@ impl std::fmt::Debug for Meter {
 impl Meter {
     /// Builds a meter. The step on the supplied range does not affect measurements.
     pub fn new(label: impl Into<SharedString>, range: StepRange, value: f64) -> Self {
+        let range = range.bounded();
         let (min, max) = range.bounds();
         Self {
             label: label.into(),

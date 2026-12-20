@@ -92,6 +92,7 @@ impl RangeSlider {
         options: RangeSliderOptions,
         cx: &mut Context<Self>,
     ) -> Self {
+        let range = range.bounded();
         let values = normalize(range, values, options.minimum_gap);
         let focus = (0..values.len())
             .map(|_| cx.focus_handle().tab_stop(true))
@@ -136,6 +137,7 @@ impl RangeSlider {
 
     /// Updates the numeric range, keeping thumb values inside the new bounds.
     pub fn set_range(&mut self, range: StepRange, cx: &mut Context<Self>) {
+        let range = range.bounded();
         self.range = range;
         let values = normalize(range, self.values.iter().copied(), self.options.minimum_gap);
         self.drag = None;
@@ -889,6 +891,48 @@ mod tests {
     #[cfg(debug_assertions)]
     use gpui::Modifiers;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn range_slider_normalizes_invalid_domains_on_create_and_update(cx: &mut TestAppContext) {
+        let inverted = StepRange {
+            min: 10.,
+            max: 0.,
+            step: 0.,
+        };
+        let (slider, cx) = cx.add_window_view(|_, cx| {
+            RangeSlider::new(
+                "Price",
+                inverted,
+                [2., 8.],
+                RangeSliderOptions::default(),
+                cx,
+            )
+        });
+        cx.update(|_, cx| {
+            slider.update(cx, |slider, cx| {
+                assert_eq!(slider.values(), [10., 10.]);
+                slider.set_range(
+                    StepRange {
+                        min: f64::NAN,
+                        max: f64::INFINITY,
+                        step: -1.,
+                    },
+                    cx,
+                );
+                assert_eq!(
+                    slider.range,
+                    StepRange {
+                        min: 0.,
+                        max: 100.,
+                        step: 1.
+                    }
+                );
+                slider.set_values([3., 9.], cx);
+                slider.set_range(inverted, cx);
+                assert_eq!(slider.values(), [10., 10.]);
+            });
+        });
+    }
 
     #[gpui::test]
     fn range_controller_normalizes_values_and_honors_locks(cx: &mut TestAppContext) {

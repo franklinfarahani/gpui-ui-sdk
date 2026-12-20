@@ -293,13 +293,9 @@ impl GridFocus {
             if window.window_handle() == window_id
                 && let (Some(bindings), Some(options)) = (watch.upgrade(), options.upgrade())
             {
-                let group = Self { options, bindings };
-                let still_on_cell = window
-                    .focused(cx)
-                    .is_some_and(|el| group.place_of(&el).is_some() && el.is_rendered(window));
-                if !still_on_cell {
-                    group.cancel(window, cx, false);
-                }
+                // Every new key ends the pending move. If it occurred on a
+                // mounted cell, preserve the stop so navigation can continue.
+                Self { options, bindings }.cancel(window, cx, false);
             }
         });
         let origin = self
@@ -592,6 +588,34 @@ mod tests {
             window.draw(cx).clear(cx);
             window.simulate_next_frame(cx);
             assert!(view.read(cx).handles[1].is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn a_key_on_a_cell_cancels_waiting_grid_focus_without_rolling_back_the_stop(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| ExampleGrid::new(cx));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            view.update(cx, |view, cx| {
+                view.grid
+                    .focus(GridCell::new(0, 0), GridFocusMove::default(), window, cx);
+                view.grid
+                    .focus(GridCell::new(2, 2), GridFocusMove::default(), window, cx);
+            });
+        });
+        cx.simulate_keystrokes("escape");
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.reveal_last = true;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+            let view = view.read(cx);
+            assert!(view.handles[0].is_focused(window));
+            assert_eq!(view.grid.active(), Some(GridCell::new(2, 2)));
         });
     }
 
