@@ -35,7 +35,18 @@ impl<P: Primitive> PrimitiveInstance<P> {
         props: Rc<Props>,
         cx: &mut App,
     ) -> Option<Part<P, Props, V>> {
-        let definition = self.resolve_slot::<Props, V>(slot)?;
+        let Some(definition) = self.resolve_slot::<Props, V>(slot) else {
+            if !self.slots.contains(slot)
+                && !self
+                    .features
+                    .borrow()
+                    .iter()
+                    .any(|f| f.slots.contains(slot))
+            {
+                super::super::dev::warn_missing(&self.slots, slot, self.id());
+            }
+            return None;
+        };
         let around = Scope::current();
         if !(definition.requires_scope)(self, &around) {
             return None;
@@ -232,8 +243,19 @@ pub fn subscribe<P: Primitive, Props: 'static, V: 'static>(
     listener: impl Fn(&StoreUpdate<P::State, P::Key>) + 'static,
 ) -> Subscription {
     let lease = part.register();
-    let heard = part.store().subscribe_skipping(Vec::new(), listener);
-    Subscription::new(move || drop((lease, heard)))
+    let definition = part.definition();
+    let listener = Rc::new(listener);
+    let skip = definition.selects.iter().map(|s| s.key.clone()).collect();
+    let context = part.current();
+    let narrowed: Vec<_> = definition
+        .selects
+        .iter()
+        .filter_map(|s| s.join(&context, listener.clone()))
+        .collect();
+    let heard = part
+        .store()
+        .subscribe_skipping(skip, move |event| listener(event));
+    Subscription::new(move || drop((lease, heard, narrowed)))
 }
 
 /// Starts a slot's standalone connection, if supplied.
@@ -320,4 +342,55 @@ pub fn on<E: 'static>(
         }),
     );
     Subscription::new(move || drop(listener))
+}
+
+/// Stable subscription identity for the current slot and props.
+/// Prefix each selected string with its length so separators in values stay unambiguous.
+#[must_use]
+#[doc(alias = "selectedKeys")]
+pub fn selected_keys<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    let context = part.current();
+    for read in &part.definition().selects {
+        let values = (read.values)(&context);
+        if !out.is_empty() {
+            out.push('|');
+        }
+        write!(out, "{}={}:", read.name, values.len()).unwrap();
+        for (index, value) in values.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            write!(out, "s{}:{value}", value.encode_utf16().count()).unwrap();
+        }
+    }
+    out
+}
+
+/// Names read from the renderer's delivered state, including key membership.
+#[must_use]
+pub fn followed<'a, P: Primitive, Props: 'static, V: 'static>(
+    part: &Part<P, Props, V>,
+    synced: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut names = vec![String::from("#keys")];
+    let definition = part.definition();
+    let context = part.current();
+    for key in synced {
+        if let Some(read) = definition
+            .selects
+            .iter()
+            .find(|read| read.name == key && !read.custom())
+        {
+            names.extend(
+                (read.values)(&context)
+                    .iter()
+                    .map(|value| format!("{key}:{value}")),
+            );
+        } else {
+            names.push(key.to_owned());
+        }
+    }
+    names
 }

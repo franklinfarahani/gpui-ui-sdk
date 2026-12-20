@@ -231,10 +231,10 @@ fn live_changes_reach_selectors_without_invalidating_full_render() {
     assert!(store.update(vec![Key::Position], false, |s| s.live_position = 1));
     assert_eq!(&*calls.borrow(), &["component", "position part", "live"]);
     assert_eq!(store.renders(), 0);
-    assert_eq!(store.writes(), 1);
+    assert_eq!(writes(&store), 1);
     assert!(store.update(vec![Key::Checked], true, |s| s.checked = true));
     assert_eq!(store.renders(), 1);
-    assert_eq!(store.writes(), 1);
+    assert_eq!(writes(&store), 1);
     assert!(!store.update(vec![Key::Checked], false, |s| s.checked = true));
     assert_eq!(
         &*calls.borrow(),
@@ -640,7 +640,7 @@ fn controller_follows_replacement_and_release() {
 
 #[test]
 fn primitive_destroy_releases_effects_once_and_ignores_later_options() {
-    let model = define_primitive::<Number>().create("number", 0);
+    let model = unwatched(|| define_primitive::<Number>().create("number", 0));
     let log = Rc::new(RefCell::new(Vec::new()));
     model.context().when_kept({
         let log = log.clone();
@@ -909,48 +909,6 @@ fn input_history_sync_sees_entries_appended_to_the_same_list() {
     entries.push("two");
     history.sync(&entries);
     assert!(history.step(HistoryDirection::Up, "", |value| *value == "two"));
-}
-
-#[test]
-fn nested_primitives_keep_their_own_lifecycles() {
-    let log = Rc::new(RefCell::new(Vec::new()));
-    let effect = |start, stop| {
-        let log = log.clone();
-        move || {
-            log.borrow_mut().push(start);
-            let log = log.clone();
-            Some(move || log.borrow_mut().push(stop))
-        }
-    };
-    let outer = define_primitive::<Number>().create("number", 0);
-    outer
-        .context()
-        .when_kept(effect("outer start", "outer stop"));
-    let inner = define_primitive::<Number>().create("inner", 0);
-    inner
-        .context()
-        .when_kept(effect("inner start", "inner stop"));
-    outer.keep_child(inner.clone());
-
-    assert!(log.borrow().is_empty());
-    outer.keep();
-    assert_eq!(*log.borrow(), ["outer start", "inner start"]);
-    inner.destroy();
-    assert_eq!(*log.borrow(), ["outer start", "inner start", "inner stop"]);
-    outer.release();
-    outer.keep();
-    outer.destroy();
-    assert_eq!(
-        *log.borrow(),
-        [
-            "outer start",
-            "inner start",
-            "inner stop",
-            "outer stop",
-            "outer start",
-            "outer stop"
-        ]
-    );
 }
 
 #[test]
@@ -1253,4 +1211,134 @@ fn committed_props_reach_listeners_and_already_installed_handlers(cx: &mut TestA
         *heard.borrow(),
         [("first", false), ("second", false), ("first", true)]
     );
+}
+
+#[test]
+fn typed_store_patches_report_only_changed_fields_and_replace_fanout() {
+    let store = Store::new((0, 1), ["live"]);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    store.set_fanout(|_| panic!("replaced fanout ran"));
+    store.set_fanout({
+        let log = log.clone();
+        move |event| {
+            assert_eq!(event.previous, (0, 1));
+            assert_eq!(event.changed, ["live"]);
+            assert!(event.live_only && !event.delivered);
+            log.borrow_mut().push("fanout");
+        }
+    });
+    let _part = store.subscribe_skipping(vec!["constructor"], {
+        let log = log.clone();
+        move |_| log.borrow_mut().push("part")
+    });
+    let _component = store.subscribe({
+        let log = log.clone();
+        move |_| log.borrow_mut().push("component")
+    });
+    let mut patch = StatePatch::default();
+    patch.set("other", |state: &mut (i32, i32)| &mut state.0, 0);
+    patch.set("live", |state| &mut state.1, 2);
+    store.set(patch.clone(), false);
+    store.set(patch, false);
+    assert_eq!(store.get(), (0, 2));
+    assert_eq!(writes(&store), 1);
+    assert_eq!(*log.borrow(), ["component", "part", "fanout"]);
+}
+
+#[test]
+fn touched_tracks_nullable_fields_lists_records_and_membership() {
+    use serde_json::json;
+    let before =
+        json!({"field":null,"record":{"constructor":1,"same":2},"items":["a","b","c"],"old":true});
+    let after = json!({"field":"one","items":["a","d","c"],"new":{"__proto__":true},"record":{"constructor":2,"same":2,"toString":3}});
+    let mut heard = Vec::new();
+    touched(
+        before.as_object().unwrap(),
+        after.as_object().unwrap(),
+        |key| heard.push(key.to_owned()),
+    );
+    assert_eq!(
+        heard,
+        [
+            "field",
+            "field:null",
+            "field:one",
+            "items",
+            "items:b",
+            "items:d",
+            "new",
+            "new:__proto__",
+            "record",
+            "record:constructor",
+            "record:toString",
+            "#keys"
+        ]
+    );
+    touched(
+        after.as_object().unwrap(),
+        after.clone().as_object().unwrap(),
+        |_| panic!("unchanged record"),
+    );
+    assert!(same_slot_state(&after, &after.clone()));
+    assert!(!same_slot_state(&before, &after));
+}
+
+#[test]
+fn skipping_keys_does_not_skip_prototype_names() {
+    let store = Store::new(false, []);
+    let heard = Rc::new(std::cell::Cell::new(false));
+    let _guard = store.subscribe_skipping(vec!["other"], {
+        let heard = heard.clone();
+        move |_| heard.set(true)
+    });
+    store.update(vec!["constructor"], false, |s| *s = true);
+    assert!(heard.get());
+}
+
+#[gpui::test]
+fn only_pending_controlled_requests_warn_after_the_deadline(cx: &mut TestAppContext) {
+    use super::dev::{WARNINGS, enabled};
+    if !enabled() {
+        return;
+    }
+    WARNINGS.take();
+    let instance = define_primitive::<Number>().create("p3", 0);
+    let writer = create_change(instance.store().clone(), (), |s| s, |s, next| *s = next);
+    writer.sync(Some(0));
+    let request = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            writer.request_for(
+                instance.context(),
+                "value",
+                1,
+                ReasonVocabulary::imperative(),
+                cx,
+                |_, _, _| {},
+            )
+        })
+    };
+    let advance = |cx: &mut TestAppContext, ms| {
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.run_until_parked();
+    };
+    assert!(request(cx));
+    advance(cx, 1500);
+    let messages = WARNINGS.take();
+    assert_eq!(messages.len(), 1);
+    assert!(
+        messages[0]
+            .contains("number#p3: asked for a change to `value` (`imperative`, `programmatic`)")
+    );
+    for delay in [0, 600] {
+        assert!(request(cx));
+        advance(cx, delay);
+        writer.sync(Some(1));
+        writer.sync(Some(0));
+        advance(cx, 1500);
+        assert!(WARNINGS.take().is_empty());
+    }
+    assert!(request(cx));
+    instance.destroy();
+    advance(cx, 1500);
+    assert!(WARNINGS.take().is_empty());
 }

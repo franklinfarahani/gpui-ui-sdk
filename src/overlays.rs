@@ -7,7 +7,7 @@ pub use agent::{PopupAgentButton, PopupControl};
 
 use crate::kernel::{
     ActionResult, CanceledAction, ChangeReason, DismissAttemptDetails, DismissAttemptReason,
-    InputEvent, Pending, is_dismissal,
+    InputEvent, Pending, is_dismissal, is_focus_from_keyboard,
 };
 use crate::motion::{Presence, PresenceMotion, animate_in, animate_out};
 use drawer_touch::DrawerTouch;
@@ -1067,7 +1067,7 @@ impl Popover {
         let id = id.into();
         let weak = host.downgrade();
         let enter = window.on_focus_in(trigger, cx, move |window, cx| {
-            if !window.last_input_was_keyboard() {
+            if !is_focus_from_keyboard(window) {
                 return;
             }
             if weak

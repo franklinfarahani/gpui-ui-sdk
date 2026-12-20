@@ -125,6 +125,84 @@
     },
     {
       "match": {
+        "id": "kernel::applyAttrs"
+      },
+      "reason": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
+    },
+    {
+      "match": {
+        "id": "kernel::applyGiven"
+      },
+      "reason": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
+    },
+    {
+      "match": {
+        "id": "kernel::applyRenderAttrs"
+      },
+      "reason": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
+    },
+    {
+      "match": {
+        "id": "kernel::releaseAttrs"
+      },
+      "reason": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
+    },
+    {
+      "match": {
+        "id": "kernel::markAuthored"
+      },
+      "reason": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
+    },
+    {
+      "match": {
+        "id": "kernel::yieldToAuthor"
+      },
+      "reason": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
+    },
+    {
+      "match": {
+        "id": "kernel::direct"
+      },
+      "reason": "design.md forced adaptations: GPUI cannot mutate persistent element attributes between renders. Each frame reads current slot attributes and applies them to the new element"
+    },
+    {
+      "match": {
+        "id": "kernel::directNames"
+      },
+      "reason": "design.md forced adaptations: GPUI cannot mutate persistent element attributes between renders. Each frame reads current slot attributes and applies them to the new element"
+    },
+    {
+      "match": {
+        "id": "kernel::SlotDefinition.direct"
+      },
+      "reason": "design.md forced adaptations: GPUI cannot mutate persistent element attributes between renders. Each frame reads current slot attributes and applies them to the new element"
+    },
+    {
+      "match": {
+        "id": "kernel::madeLabel"
+      },
+      "reason": "design.md forced adaptations: GPUI uses focus handles and AccessKit node identities. No DOM id or generated aria-labelledby string is assigned or rewritten"
+    },
+    {
+      "match": {
+        "id": "kernel::takeOwnId"
+      },
+      "reason": "design.md forced adaptations: GPUI uses focus handles and AccessKit node identities. No DOM id or generated aria-labelledby string is assigned or rewritten"
+    },
+    {
+      "match": {
+        "id": "kernel::noteEarlyText"
+      },
+      "reason": "design.md forced adaptations: Native GPUI has no pre-script HTML input or hydration commit. Binding writes run as part of the GPUI mount"
+    },
+    {
+      "match": {
+        "id": "kernel::runBindWrites"
+      },
+      "reason": "design.md forced adaptations: Native GPUI has no pre-script HTML input or hydration commit. Binding writes run as part of the GPUI mount"
+    },
+    {
+      "match": {
         "id": "storage::StorageScriptOptions"
       },
       "reason": "design.md forced adaptations: GPUI renders no HTML and runs no scripts, and the first frame already reads the saved value"
@@ -362,6 +440,34 @@
       "reason": "design.md forced adaptations: GPUI rebuilds elements each frame. The rendered attributes, handlers and public state have a shorter lifetime than the persistent Part"
     },
     {
+      "path": "kernel::ListSnapshotKind",
+      "reason": "design.md forced adaptations: Rust cannot inspect arbitrary option keys or infer controlled versus data list identity from a schema at runtime"
+    },
+    {
+      "path": "kernel::Live",
+      "reason": "design.md forced adaptations: the generic live reader needs a named type to carry the state and props used to update GPUI accessibility fields"
+    },
+    {
+      "path": "kernel::Selects",
+      "reason": "design.md forced adaptations: Rust needs a named type for the selected field and its typed reader"
+    },
+    {
+      "path": "kernel::Selects::reader",
+      "reason": "design.md forced adaptations: Rust needs a distinct constructor for an upstream custom Reader that reports changed names directly"
+    },
+    {
+      "path": "kernel::PrimitiveContext::derive_from_options",
+      "reason": "design.md forced adaptations: the typed context carries the option and state types for deriveFromOptions"
+    },
+    {
+      "path": "kernel::PrimitiveContext::derive_state",
+      "reason": "design.md forced adaptations: the typed context owns the derived store subscription and the state projection for deriveState"
+    },
+    {
+      "path": "kernel::WithFeatures::watch",
+      "reason": "design.md forced adaptations: GPUI lacks a global document. The typed primitive factory scopes watcher registration and earlier instances"
+    },
+    {
       "path": "kernel::StatePatch",
       "reason": "design.md forced adaptations: Rust needs typed field accessors to apply only the followed fields outside a local write"
     },
@@ -420,18 +526,6 @@
     {
       "path": "kernel::PrimitiveInstance::options",
       "reason": "design.md forced adaptations: GPUI part callbacks need typed access to the context, store and options across render passes"
-    },
-    {
-      "path": "kernel::PrimitiveInstance::keep",
-      "reason": "design.md forced adaptations: GPUI keyed element state owns the instance and nested lifetimes handled by upstream keep.ts"
-    },
-    {
-      "path": "kernel::PrimitiveInstance::release",
-      "reason": "design.md forced adaptations: GPUI keyed element state owns the instance and nested lifetimes handled by upstream keep.ts"
-    },
-    {
-      "path": "kernel::PrimitiveInstance::keep_child",
-      "reason": "design.md forced adaptations: GPUI keyed element state owns the instance and nested lifetimes handled by upstream keep.ts"
     },
     {
       "path": "kernel::PrimitiveInstance::is_destroyed",

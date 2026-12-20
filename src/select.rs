@@ -640,7 +640,7 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
         window: &mut Window,
         cx: &mut App,
     ) -> impl Future<Output = (ChangeReason, ChangeSource)> + ActionResult + use<T, M> {
-        let select = self.0.instance();
+        let select = self.0.for_action("open");
         let closed = select.and_then(|select| {
             let closed = select.wait();
             select.show(InitialHighlight::Selected, imperative(), window, cx);
@@ -652,7 +652,7 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
     /// Closes the list. Returns false when that was canceled or it was closed.
     pub fn close(&self, window: &mut Window, cx: &mut App) -> bool {
         self.0
-            .instance()
+            .for_action("close")
             .is_some_and(|select| select.hide(imperative(), true, window, cx))
     }
 
@@ -661,7 +661,7 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
         if self.is_open() {
             self.close(window, cx)
         } else {
-            self.0.instance().is_some_and(|select| {
+            self.0.for_action("toggle").is_some_and(|select| {
                 select.show(InitialHighlight::Selected, imperative(), window, cx)
             })
         }
@@ -669,25 +669,31 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
 
     /// Selects nothing. Returns false when nothing changed.
     pub fn clear(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.set(Vec::new(), window, cx)
+        self.set("clear", Vec::new(), window, cx)
     }
 
-    fn set(&self, value: Vec<Value>, window: &mut Window, cx: &mut App) -> bool {
+    fn set(
+        &self,
+        action: &'static str,
+        value: Vec<Value>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         self.0
-            .instance()
+            .for_action(action)
             .is_some_and(|select| select.set_value(value, imperative(), window, cx))
     }
 
     /// Returns the value to its default, as a form's reset does.
     pub fn reset(&self, window: &mut Window, cx: &mut App) {
-        if let Some(select) = self.0.instance() {
+        if let Some(select) = self.0.for_action("reset") {
             select.reset(window, cx);
         }
     }
 
     /// Moves focus to the trigger.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(select) = self.0.instance() {
+        if let Some(select) = self.0.for_action("focus") {
             select.focus(window, cx);
         }
     }
@@ -710,7 +716,7 @@ impl<T: 'static, M: SelectMode<T>> SelectController<T, M> {
     /// or it was canceled, or the select is disabled or read-only.
     #[doc(alias = "setValue")]
     pub fn set_value(&self, value: M::Value, window: &mut Window, cx: &mut App) -> bool {
-        self.set(M::write(value), window, cx)
+        self.set("setValue", M::write(value), window, cx)
     }
 }
 

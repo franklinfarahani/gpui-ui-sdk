@@ -68,6 +68,15 @@ impl Primitive for List {
                 )
                 .key(|props| props.0.to_string().into())
                 .role(Role::ListBoxOption)
+                .selects(selects::<List, Item>(
+                    0,
+                    "count",
+                    |part| vec![part.props.0.to_string().into()],
+                    |state| state.0.into(),
+                ))
+                .live(live::<List, Item>(|state, part, attrs| {
+                    attrs.selected = Some(state.0 == part.props.0);
+                }))
                 .attrs(|_, part| Attrs {
                     label: Some(part.props.1.into()),
                     ..Attrs::default()
@@ -368,7 +377,7 @@ fn followed_options_settle_when_a_listener_writes() {
         ..Options::default()
     });
     assert_eq!(instance.get(), (5, 5));
-    assert_eq!(instance.store().writes(), 1);
+    assert_eq!(writes(instance.store()), 1);
 }
 
 #[gpui::test]
@@ -420,7 +429,7 @@ fn local_writes_own_overlapping_followed_keys() {
         *updates.borrow(),
         [((2, 0), vec![1], true), ((2, 3), vec![0], false)]
     );
-    assert_eq!(instance.store().writes(), 1);
+    assert_eq!(writes(instance.store()), 1);
 }
 
 #[test]
@@ -517,4 +526,247 @@ fn public_handlers_activate_with_latest_props_and_wake_on_keyboard(cx: &mut Test
         keystroke: Keystroke::parse("enter").unwrap(),
     });
     assert_eq!(instance.awake().map(|api| api.pressed.get()), Some(2));
+}
+
+#[test]
+fn primitives_created_in_setup_follow_the_outer_lifecycle() {
+    type Log = Rc<RefCell<Vec<&'static str>>>;
+
+    struct Node(Option<Rc<PrimitiveInstance<Self>>>);
+    impl Primitive for Node {
+        const NAME: &'static str = "node";
+        type Options = (Log, bool);
+        type State = ();
+        type Key = ();
+
+        fn state(_: &Self::Options) -> Self::State {}
+
+        fn setup(context: &PrimitiveContext<Self>) -> Self {
+            let (log, has_child) = &*context.options();
+            let events = log.clone();
+            let (start, stop) = if *has_child {
+                ("outer start", "outer stop")
+            } else {
+                ("inner start", "inner stop")
+            };
+            context.when_kept(move || {
+                events.borrow_mut().push(start);
+                let events = events.clone();
+                Some(move || events.borrow_mut().push(stop))
+            });
+            Self(
+                has_child.then(|| define_primitive::<Self>().create("inner", (log.clone(), false))),
+            )
+        }
+    }
+
+    let log = Log::default();
+    let outer = unwatched(|| define_primitive::<Node>().create("outer", (log.clone(), true)));
+    assert!(log.borrow().is_empty());
+    keep(&outer);
+    assert_eq!(*log.borrow(), ["outer start", "inner start"]);
+    outer.api().0.as_ref().unwrap().destroy();
+    assert_eq!(*log.borrow(), ["outer start", "inner start", "inner stop"]);
+    release(&outer);
+    keep(&outer);
+    outer.destroy();
+    assert_eq!(
+        *log.borrow(),
+        [
+            "outer start",
+            "inner start",
+            "inner stop",
+            "outer stop",
+            "outer start",
+            "outer stop",
+        ]
+    );
+}
+
+#[gpui::test]
+fn selected_keys_follow_committed_props_and_reach_only_moved_items(cx: &mut TestAppContext) {
+    for count in [10, 500, 2000] {
+        let instance = define_primitive::<List>().create("list", Options::default());
+        cx.update(|cx| {
+            let root = instance
+                .part::<(), ()>("root", BaseSlotProps::default(), Rc::new(()), cx)
+                .unwrap();
+            assert_eq!(selected_keys(&root), "");
+            let items: Vec<_> = (0..count).map(|i| item(&instance, i, "One", cx)).collect();
+            assert_eq!(
+                followed(&items[2], ["count", "live"]),
+                ["#keys", "count:2", "live"]
+            );
+            let before = selected_keys(&items[2]);
+            items[2].with_props(Rc::new(Item(7, "Seven")), |preview| {
+                assert_ne!(selected_keys(preview), before);
+            });
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let guards: Vec<_> = items
+                .iter()
+                .enumerate()
+                .map(|(index, part)| {
+                    let log = log.clone();
+                    subscribe(part, move |_| log.borrow_mut().push(index))
+                })
+                .collect();
+            let _component = instance.subscribe({
+                let log = log.clone();
+                move || log.borrow_mut().push(count as usize)
+            });
+            assert_eq!(attrs(&items[2]).selected, Some(true));
+            instance.store().update(vec![0], false, |state| state.0 = 9);
+            assert_eq!(*log.borrow(), [count as usize, 2, 9]);
+            assert_eq!(attrs(&items[2]).selected, Some(false));
+            assert_eq!(attrs(&items[9]).selected, Some(true));
+            drop(guards);
+            log.borrow_mut().clear();
+            instance.store().update(vec![0], false, |state| state.0 = 2);
+            assert_eq!(*log.borrow(), [count as usize]);
+            let _next = instance
+                .part::<Item, bool>(
+                    "item",
+                    BaseSlotProps {
+                        id: Some("2".into()),
+                    },
+                    Rc::new(Item(4, "Four")),
+                    cx,
+                )
+                .unwrap();
+            assert_ne!(selected_keys(&items[2]), before);
+        });
+    }
+}
+
+#[gpui::test]
+fn connected_elements_follow_current_tree_order(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create("list", Options::default());
+    let (view, cx) = cx.add_window_view(|_, _| TestView);
+    cx.update(|_, cx| {
+        let parts = instance.context().parts();
+        let a = item(&instance, 1, "One", cx);
+        let b = item(&instance, 2, "Two", cx);
+        let bound_a = bind(&a);
+        let _bound_b = bind(&b);
+        let keys = || {
+            elements(instance.context(), "item")
+                .iter()
+                .map(|handle| handle.props::<Item>().unwrap().0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(), [1, 2]);
+        parts.begin_frame();
+        parts.join("item", b.key(), view.entity_id(), cx);
+        parts.join("item", a.key(), view.entity_id(), cx);
+        assert_eq!(keys(), [2, 1]);
+        drop(bound_a);
+        assert_eq!(keys(), [2]);
+    });
+}
+
+#[test]
+fn derivations_see_prior_fields_in_previews_delivery_and_local_writes() {
+    let instance = define_primitive::<List>().create("derived", Options::default());
+    let context = instance.context();
+    context.derive_from_options(|_, synced, _| {
+        let mut result = StatePatch::default();
+        result.set(1, |state: &mut (u32, u32)| &mut state.1, synced.0 + 1);
+        result
+    });
+    let store = instance.store().clone();
+    context.derive_state(false, move |state| {
+        assert_eq!(&store.get(), state);
+        let mut result = StatePatch::default();
+        result.set(1, |state: &mut (u32, u32)| &mut state.1, state.0 * 2);
+        result
+    });
+    let next = Options {
+        count: Some(5),
+        ..Options::default()
+    };
+    assert_eq!(instance.preview(&next, false), Some((5, 10)));
+    assert_eq!(instance.get(), (2, 0));
+    instance.set_options(next);
+    assert_eq!(instance.get(), (5, 10));
+    instance.store().update(vec![0], false, |s| s.0 = 7);
+    assert_eq!(instance.get(), (7, 14));
+    instance.store().update(vec![1], false, |s| s.1 = 3);
+    assert_eq!(instance.get(), (7, 3));
+    instance.follow(|| {
+        Rc::new(Options {
+            count: Some(9),
+            ..Options::default()
+        })
+    });
+    assert_eq!(instance.get(), (9, 18));
+    instance.destroy();
+}
+
+#[test]
+fn watchers_join_earlier_instances_and_stop_on_release_or_drop() {
+    let factory = define_primitive::<List>();
+    let first = factory.create("first", Options::default());
+    let later = unwatched(|| factory.create("later", Options::default()));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let observer = factory.watch({
+        let log = log.clone();
+        move |instance| {
+            let id = instance.id().clone();
+            log.borrow_mut().push(format!("+{id}"));
+            let log = log.clone();
+            Subscription::new(move || log.borrow_mut().push(format!("-{id}")))
+        }
+    });
+    assert_eq!(*log.borrow(), ["+first"]);
+    keep(&later);
+    release(&first);
+    keep(&first);
+    drop(later);
+    drop(observer);
+    release(&first);
+    assert_eq!(
+        *log.borrow(),
+        ["+first", "+later", "-first", "+first", "-later", "-first"]
+    );
+}
+
+#[gpui::test]
+fn custom_readers_can_name_one_item_or_wake_the_group(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create("grid", Options::default());
+    instance.r#use(Rc::new(Feature {
+        slots: SlotFactory::default().slot(
+            SlotDefinition::new("cell", |_, _: &PartContext<List, Item>| ())
+                .key(|props| props.0.to_string().into())
+                .selects(Selects::<List, Item>::reader(
+                    0,
+                    "range",
+                    |part| vec![part.handle.key().clone()],
+                    |_, state, notify| {
+                        if state.0 == 0 {
+                            return true;
+                        }
+                        notify(&state.0.to_string());
+                        false
+                    },
+                )),
+        ),
+        extend: None,
+    }));
+    cx.update(|cx| {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let _guards = [1, 2, 3].map(|id| {
+            let part = instance
+                .part::<_, ()>("cell", BaseSlotProps::default(), Rc::new(Item(id, "")), cx)
+                .unwrap();
+            assert_eq!(followed(&part, ["range"]), ["#keys", "range"]);
+            let log = log.clone();
+            subscribe(&part, move |_| log.borrow_mut().push(id))
+        });
+        instance.store().update(vec![0], false, |state| state.0 = 1);
+        assert_eq!(log.take(), [1]);
+        instance.store().update(vec![0], false, |state| state.0 = 0);
+        assert_eq!(log.take(), [1, 2, 3]);
+        instance.store().touch();
+        assert_eq!(log.take(), [1, 2, 3]);
+    });
 }

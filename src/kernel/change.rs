@@ -500,6 +500,7 @@ pub fn create_change<S, K, T>(
             control_revision: 0,
             controlled: false,
             pending: None,
+            warning: None,
             active: Vec::new(),
         }),
     }
@@ -521,6 +522,7 @@ struct Channel<T> {
     control_revision: u64,
     controlled: bool,
     pending: Option<(T, ChangeSource)>,
+    warning: Option<super::Subscription>,
     active: Vec<Rc<T>>,
 }
 
@@ -553,6 +555,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         }
         channel.control_revision += 1;
         channel.controlled = controlled.is_some();
+        channel.warning = None;
         let pending = channel.pending.take();
         drop(channel);
         let value = controlled?;
@@ -577,6 +580,58 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         self.request_with(value, source, |value| {
             dispatch(value, interaction, callback)
         })
+    }
+
+    // Component writers have a native executor and a named option. Bare store
+    // writers have neither. Only an accepted, still-pending request starts a timer.
+    pub(crate) fn request_for<P: super::Primitive<State = S, Key = K>, E>(
+        &self,
+        context: &super::PrimitiveContext<P>,
+        name: &'static str,
+        value: T,
+        interaction: EventDetails<ChangeReason, E>,
+        cx: &mut gpui::App,
+        callback: impl FnOnce(&T, &mut ChangeDetails<ChangeReason, E>, &mut gpui::App),
+    ) -> bool
+    where
+        T: 'static,
+    {
+        let reason = interaction.reason;
+        let sequence = self.channel.borrow().sequence;
+        let changed = self.request(value, interaction, |value, details| {
+            callback(value, details, cx)
+        });
+        if changed && super::dev::enabled() {
+            let mut channel = self.channel.borrow_mut();
+            if channel.sequence == sequence + 1
+                && let Some((asked, source)) = &channel.pending
+            {
+                let request = match (name, (asked as &dyn std::any::Any).downcast_ref::<bool>()) {
+                    ("open", Some(true)) => "to open".to_owned(),
+                    ("open", Some(false)) => "to close".to_owned(),
+                    _ => format!("for a change to `{name}`"),
+                };
+                let source = format!("{source:?}").to_lowercase();
+                let id = context.id().clone();
+                let alive = context.alive();
+                let timer = cx.background_executor().timer(super::LATE_VALUE_WAIT);
+                let task = cx.spawn(async move |_| {
+                    timer.await;
+                    if alive() {
+                        super::warn(
+                            format_args!(
+                                "asked {request} (`{}`, `{source}`), and `{name}` stayed unchanged. \
+                                 Update it in the change callback or call `details.cancel()` there to refuse.",
+                                reason.as_str()
+                            ),
+                            Some((P::LABEL, Some(&id))),
+                        );
+                    }
+                });
+                channel.warning = Some(super::Subscription::new(move || drop(task)));
+            }
+        }
+        changed
     }
 
     /// Proposes a text edit with the native input method's composition state.

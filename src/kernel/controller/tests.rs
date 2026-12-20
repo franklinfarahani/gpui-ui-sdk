@@ -1,7 +1,7 @@
 //! Behavior from upstream `test/controller-swap.test.ts`.
 
 use super::*;
-use crate::kernel::PrimitiveContext;
+use crate::kernel::{PrimitiveContext, unwatched};
 use std::cell::Cell;
 
 struct Counter;
@@ -26,7 +26,9 @@ impl Primitive for Counter {
 }
 
 fn counter(controller: &Controller<Counter>) -> Rc<PrimitiveInstance<Counter>> {
-    crate::kernel::define_primitive::<Counter>().create("counter", Some(controller.clone()))
+    unwatched(|| {
+        crate::kernel::define_primitive::<Counter>().create("counter", Some(controller.clone()))
+    })
 }
 
 #[test]
@@ -47,6 +49,11 @@ fn controller_attaches_only_when_kept_and_detaches_on_release_and_destroy() {
     instance.keep();
     assert!(second.is_attached());
     instance.destroy();
+    assert!(!second.is_attached());
+    instance.set_options(Some(first.clone()));
+    instance.keep();
+    instance.set_options(Some(second.clone()));
+    assert!(!first.is_attached());
     assert!(!second.is_attached());
 }
 
@@ -84,4 +91,44 @@ fn forwarding_and_subscriptions_follow_the_latest_attachment() {
     drop(subscription);
     third.store().update(vec![()], false, |value| *value = 3);
     assert_eq!(notifications.get(), 5);
+}
+
+#[test]
+fn unwatched_restores_the_outer_lifecycle_after_nesting_and_unwind() {
+    use crate::kernel::define_primitive;
+
+    let controller = create_controller::<Counter>();
+    let factory = define_primitive::<Counter>();
+    unwatched(|| {
+        let _inner = unwatched(|| factory.create("inner", Some(controller.clone())));
+        let _outer = factory.create("outer", Some(controller.clone()));
+        assert!(!controller.is_attached());
+    });
+
+    assert!(std::panic::catch_unwind(|| unwatched(|| panic!("abandon render"))).is_err());
+    let _direct = factory.create("direct", Some(controller.clone()));
+    assert!(controller.is_attached());
+}
+
+#[test]
+fn only_unattached_actions_warn_once_before_the_first_attachment() {
+    use crate::kernel::dev::{WARNINGS, enabled};
+    if !enabled() {
+        return;
+    }
+    WARNINGS.take();
+    let controller = create_controller::<Counter>();
+    assert!(controller.instance().is_none());
+    assert!(WARNINGS.take().is_empty());
+    assert!(controller.for_action("select").is_none());
+    assert!(controller.for_action("select").is_none());
+    let messages = WARNINGS.take();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("select() was called before its component attached"));
+    let instance = counter(&controller);
+    instance.keep();
+    assert!(controller.for_action("setValue").is_some());
+    instance.destroy();
+    assert!(controller.for_action("setValue").is_none());
+    assert!(WARNINGS.take().is_empty());
 }

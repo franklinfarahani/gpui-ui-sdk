@@ -1,5 +1,6 @@
 //! Tooltip, hover-card, and toast views for GPUI.
 
+use crate::kernel::{ChangeSource, is_focus_from_keyboard, source_of};
 use crate::motion::{VelocityTracker, create_velocity_tracker};
 use gpui::{
     Anchor, AnyElement, App, Bounds, Context, EventEmitter, FocusHandle, Focusable, HitboxBehavior,
@@ -213,7 +214,7 @@ impl<K: 'static, P: Clone + 'static> HoverController<K, P> {
         let _ = self.0.update(cx, |view, cx| {
             if view.options.disabled
                 || reason == HoverReason::TriggerFocus
-                    && (!window.last_input_was_keyboard() || view.consume_restored_focus(&focus))
+                    && (!is_focus_from_keyboard(window) || view.consume_restored_focus(&focus))
             {
                 return;
             }
@@ -481,7 +482,7 @@ impl<K: 'static, P: Clone + 'static> HoverOverlay<K, P> {
         let subscriptions = vec![
             cx.on_focus_in(&focus, window, |this, window, cx| {
                 let focus = this.focus.clone();
-                if this.consume_restored_focus(&focus) || !window.last_input_was_keyboard() {
+                if this.consume_restored_focus(&focus) || !is_focus_from_keyboard(window) {
                     return;
                 }
                 if this.external_trigger.take().is_some() {
@@ -1689,7 +1690,7 @@ impl Toaster {
         let window_handle = window.window_handle();
         let subscriptions = vec![
             cx.on_focus_in(&focus, window, |this, window, cx| {
-                this.focused |= window.last_input_was_keyboard();
+                this.focused |= is_focus_from_keyboard(window);
                 this.sync_timers(cx);
                 cx.notify();
             }),
@@ -1983,7 +1984,7 @@ impl Toaster {
         }
         if let Some(window) = window.as_ref() {
             self.pointer = window.mouse_position();
-            if window.last_input_was_touch() {
+            if source_of(None, window) == ChangeSource::Touch {
                 self.hovered = false;
             }
         }

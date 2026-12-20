@@ -73047,7 +73047,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
   },
   {
    "id": "kernel::applyGiven",
@@ -73062,7 +73063,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
   },
   {
    "id": "kernel::applyRenderAttrs",
@@ -73077,7 +73079,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
   },
   {
    "id": "kernel::attrs",
@@ -74998,7 +75001,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI cannot mutate persistent element attributes between renders. Each frame reads current slot attributes and applies them to the new element"
   },
   {
    "id": "kernel::directNames",
@@ -75013,7 +75017,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI cannot mutate persistent element attributes between renders. Each frame reads current slot attributes and applies them to the new element"
   },
   {
    "id": "kernel::DismissAttemptDetails",
@@ -75568,7 +75573,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI uses focus handles and AccessKit node identities. No DOM id or generated aria-labelledby string is assigned or rewritten"
   },
   {
    "id": "kernel::markAuthored",
@@ -75583,7 +75589,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
   },
   {
    "id": "kernel::Named",
@@ -75617,7 +75624,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: Native GPUI has no pre-script HTML input or hydration commit. Binding writes run as part of the GPUI mount"
   },
   {
    "id": "kernel::on",
@@ -78289,7 +78297,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
   },
   {
    "id": "kernel::renderVersion",
@@ -78319,7 +78328,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: Native GPUI has no pre-script HTML input or hydration commit. Binding writes run as part of the GPUI mount"
   },
   {
    "id": "kernel::sameSlotState",
@@ -78538,7 +78548,8 @@
     "owners": [
      "SlotDefinition"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI cannot mutate persistent element attributes between renders. Each frame reads current slot attributes and applies them to the new element"
   },
   {
    "id": "kernel::SlotDefinition.live",
@@ -78713,7 +78724,7 @@
   },
   {
    "id": "kernel::SlotName",
-   "kind": "object",
+   "kind": "type",
    "module": "kernel",
    "layer": 2,
    "name": "SlotName",
@@ -78727,1057 +78738,6 @@
      "enum",
      "trait",
      "union"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.anchor",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "anchor",
-   "parent": "kernel::SlotName",
-   "doc": "Returns an `<a>` HTML anchor element and sets the name attribute to the text value",
-   "type": "(name: string) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "anchor",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.at",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "at",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a new String consisting of the single UTF-16 code unit located at the specified index.",
-   "type": "(index: number) => string | undefined",
-   "rust": {
-    "module": "kernel",
-    "name": "at",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.big",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "big",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a `<big>` HTML element",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "big",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.blink",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "blink",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a `<blink>` HTML element",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "blink",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.bold",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "bold",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a `<b>` HTML element",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "bold",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.charAt",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "charAt",
-   "parent": "kernel::SlotName",
-   "doc": "Returns the character at the specified index.",
-   "type": "(pos: number) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "char_at",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.charCodeAt",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "charCodeAt",
-   "parent": "kernel::SlotName",
-   "doc": "Returns the Unicode value of the character at the specified location.",
-   "type": "(index: number) => number",
-   "rust": {
-    "module": "kernel",
-    "name": "char_code_at",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.codePointAt",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "codePointAt",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a nonnegative integer Number less than 1114112 (0x110000) that is the code point\nvalue of the UTF-16 encoded code point starting at the string element at position pos in\nthe String resulting from converting this object to a String.\nIf there is no element at that position, the result is undefined.\nIf a valid UTF-16 surrogate pair does not begin at pos, the result is the code unit at pos.",
-   "type": "(pos: number) => number | undefined",
-   "rust": {
-    "module": "kernel",
-    "name": "code_point_at",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.concat",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "concat",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a string that contains the concatenation of two or more strings.",
-   "type": "(...strings: string[]) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "concat",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.endsWith",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "endsWith",
-   "parent": "kernel::SlotName",
-   "doc": "Returns true if the sequence of elements of searchString converted to a String is the\nsame as the corresponding elements of this object (converted to a String) starting at\nendPosition – length(this). Otherwise returns false.",
-   "type": "(searchString: string, endPosition?: number | undefined) => boolean",
-   "rust": {
-    "module": "kernel",
-    "name": "ends_with",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.fixed",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "fixed",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a `<tt>` HTML element",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "fixed",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.fontcolor",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "fontcolor",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a `<font>` HTML element and sets the color attribute value",
-   "type": "(color: string) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "fontcolor",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.fontsize",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "fontsize",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a `<font>` HTML element and sets the size attribute value",
-   "type": "{ (size: number): string; (size: string): string; }",
-   "rust": {
-    "module": "kernel",
-    "name": "fontsize",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.includes",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "includes",
-   "parent": "kernel::SlotName",
-   "doc": "Returns true if searchString appears as a substring of the result of converting this\nobject to a String, at one or more positions that are\ngreater than or equal to position; otherwise, returns false.",
-   "type": "(searchString: string, position?: number | undefined) => boolean",
-   "rust": {
-    "module": "kernel",
-    "name": "includes",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.indexOf",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "indexOf",
-   "parent": "kernel::SlotName",
-   "doc": "Returns the position of the first occurrence of a substring, or -1 if it is not present.",
-   "type": "(searchString: string, position?: number | undefined) => number",
-   "rust": {
-    "module": "kernel",
-    "name": "index_of",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.italics",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "italics",
-   "parent": "kernel::SlotName",
-   "doc": "Returns an `<i>` HTML element",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "italics",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.lastIndexOf",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "lastIndexOf",
-   "parent": "kernel::SlotName",
-   "doc": "Returns the last occurrence of a substring in the string, or -1 if it is not present.",
-   "type": "(searchString: string, position?: number | undefined) => number",
-   "rust": {
-    "module": "kernel",
-    "name": "last_index_of",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.length",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "length",
-   "parent": "kernel::SlotName",
-   "doc": "Returns the length of a String object.",
-   "type": "number",
-   "rust": {
-    "module": "kernel",
-    "name": "length",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.link",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "link",
-   "parent": "kernel::SlotName",
-   "doc": "Returns an `<a>` HTML element and sets the href attribute value",
-   "type": "(url: string) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "link",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.localeCompare",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "localeCompare",
-   "parent": "kernel::SlotName",
-   "doc": "Determines whether two strings are equivalent in the current locale.\nDetermines whether two strings are equivalent in the current or specified locale.",
-   "type": "{ (that: string): number; (that: string, locales?: string | string[] | undefined, options?: CollatorOptions | undefined): number; (that: string, locales?: LocalesArgument, options?: CollatorOptions | undefined): number; }",
-   "rust": {
-    "module": "kernel",
-    "name": "locale_compare",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.match",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "match",
-   "parent": "kernel::SlotName",
-   "doc": "Matches a string with a regular expression, and returns an array containing the results of that search.\nMatches a string or an object that supports being matched against, and returns an array\ncontaining the results of that search, or null if no matches are found.",
-   "type": "{ (regexp: string | RegExp): RegExpMatchArray | null; (matcher: { [Symbol.match](string: string): RegExpMatchArray | null; }): RegExpMatchArray | null; }",
-   "rust": {
-    "module": "kernel",
-    "name": "r#match",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   },
-   "renamed": "`match` is a Rust keyword, so the name keeps its spelling as a raw identifier"
-  },
-  {
-   "id": "kernel::SlotName.matchAll",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "matchAll",
-   "parent": "kernel::SlotName",
-   "doc": "Matches a string with a regular expression, and returns an iterable of matches\ncontaining the results of that search.",
-   "type": "(regexp: RegExp) => RegExpStringIterator<RegExpExecArray>",
-   "rust": {
-    "module": "kernel",
-    "name": "match_all",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.normalize",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "normalize",
-   "parent": "kernel::SlotName",
-   "doc": "Returns the String value result of normalizing the string into the normalization form\nnamed by form as specified in Unicode Standard Annex #15, Unicode Normalization Forms.",
-   "type": "{ (form: \"NFC\" | \"NFD\" | \"NFKC\" | \"NFKD\"): string; (form?: string | undefined): string; }",
-   "rust": {
-    "module": "kernel",
-    "name": "normalize",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.padEnd",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "padEnd",
-   "parent": "kernel::SlotName",
-   "doc": "Pads the current string with a given string (possibly repeated) so that the resulting string reaches a given length.\nThe padding is applied from the end (right) of the current string.",
-   "type": "(maxLength: number, fillString?: string | undefined) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "pad_end",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.padStart",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "padStart",
-   "parent": "kernel::SlotName",
-   "doc": "Pads the current string with a given string (possibly repeated) so that the resulting string reaches a given length.\nThe padding is applied from the start (left) of the current string.",
-   "type": "(maxLength: number, fillString?: string | undefined) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "pad_start",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.repeat",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "repeat",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a String value that is made from count copies appended together. If count is 0,\nthe empty string is returned.",
-   "type": "(count: number) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "repeat",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.replace",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "replace",
-   "parent": "kernel::SlotName",
-   "doc": "Replaces text in a string, using a regular expression or search string.\nPasses a string and {@linkcode replaceValue} to the `[Symbol.replace]` method on {@linkcode searchValue}. This method is expected to implement its own replacement algorithm.\nReplaces text in a string, using an object that supports replacement within a string.",
-   "type": "{ (searchValue: string | RegExp, replaceValue: string): string; (searchValue: string | RegExp, replacer: (substring: string, ...args: any[]) => string): string; (searchValue: { [Symbol.replace](string: string, replaceValue: string): string; }, replaceValue: string): string; (searchValue: { [Symbol.replace](string: string, replacer: (substring: string, ...args: any[]) => string): string; }, replacer: (substring: string, ...args: any[]) => string): string; }",
-   "rust": {
-    "module": "kernel",
-    "name": "replace",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.replaceAll",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "replaceAll",
-   "parent": "kernel::SlotName",
-   "doc": "Replace all instances of a substring in a string, using a regular expression or search string.",
-   "type": "{ (searchValue: string | RegExp, replaceValue: string): string; (searchValue: string | RegExp, replacer: (substring: string, ...args: any[]) => string): string; }",
-   "rust": {
-    "module": "kernel",
-    "name": "replace_all",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.search",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "search",
-   "parent": "kernel::SlotName",
-   "doc": "Finds the first substring match in a regular expression search.",
-   "type": "{ (regexp: string | RegExp): number; (searcher: { [Symbol.search](string: string): number; }): number; }",
-   "rust": {
-    "module": "kernel",
-    "name": "search",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.slice",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "slice",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a section of a string.",
-   "type": "(start?: number | undefined, end?: number | undefined) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "slice",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.small",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "small",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a `<small>` HTML element",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "small",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.split",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "split",
-   "parent": "kernel::SlotName",
-   "doc": "Split a string into substrings using the specified separator and return them as an array.",
-   "type": "{ (separator: string | RegExp, limit?: number | undefined): string[]; (splitter: { [Symbol.split](string: string, limit?: number | undefined): string[]; }, limit?: number | undefined): string[]; }",
-   "rust": {
-    "module": "kernel",
-    "name": "split",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.startsWith",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "startsWith",
-   "parent": "kernel::SlotName",
-   "doc": "Returns true if the sequence of elements of searchString converted to a String is the\nsame as the corresponding elements of this object (converted to a String) starting at\nposition. Otherwise returns false.",
-   "type": "(searchString: string, position?: number | undefined) => boolean",
-   "rust": {
-    "module": "kernel",
-    "name": "starts_with",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.strike",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "strike",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a `<strike>` HTML element",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "strike",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.sub",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "sub",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a `<sub>` HTML element",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "sub",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.substr",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "substr",
-   "parent": "kernel::SlotName",
-   "doc": "Gets a substring beginning at the specified location and having the specified length.",
-   "type": "(from: number, length?: number | undefined) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "substr",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.substring",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "substring",
-   "parent": "kernel::SlotName",
-   "doc": "Returns the substring at the specified location within a String object.",
-   "type": "(start: number, end?: number | undefined) => string",
-   "rust": {
-    "module": "kernel",
-    "name": "substring",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.sup",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "sup",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a `<sup>` HTML element",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "sup",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.toLocaleLowerCase",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "toLocaleLowerCase",
-   "parent": "kernel::SlotName",
-   "doc": "Converts all alphabetic characters to lowercase, taking into account the host environment's current locale.",
-   "type": "{ (locales?: string | string[] | undefined): string; (locales?: LocalesArgument): string; }",
-   "rust": {
-    "module": "kernel",
-    "name": "to_locale_lower_case",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.toLocaleString",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "toLocaleString",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a date converted to a string using the current locale.\nConverts a number to a string by using the current or specified locale.",
-   "type": "(() => string) | { (locales?: string | string[] | undefined, options?: NumberFormatOptions | undefined): string; (locales?: LocalesArgument, options?: NumberFormatOptions | undefined): string; }",
-   "rust": {
-    "module": "kernel",
-    "name": "to_locale_string",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.toLocaleUpperCase",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "toLocaleUpperCase",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a string where all alphabetic characters have been converted to uppercase, taking into account the host environment's current locale.",
-   "type": "{ (locales?: string | string[] | undefined): string; (locales?: LocalesArgument): string; }",
-   "rust": {
-    "module": "kernel",
-    "name": "to_locale_upper_case",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.toLowerCase",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "toLowerCase",
-   "parent": "kernel::SlotName",
-   "doc": "Converts all the alphabetic characters in a string to lowercase.",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "to_lower_case",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.toString",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "toString",
-   "parent": "kernel::SlotName",
-   "doc": "Returns a string representation of a string.\nReturns a string representation of an object.",
-   "type": "(() => string) | (((radix?: number | undefined) => string) & (() => string)) | ((() => string) & (() => string))",
-   "rust": {
-    "module": "kernel",
-    "name": "to_string",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.toUpperCase",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "toUpperCase",
-   "parent": "kernel::SlotName",
-   "doc": "Converts all the alphabetic characters in a string to uppercase.",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "to_upper_case",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.trim",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "trim",
-   "parent": "kernel::SlotName",
-   "doc": "Removes the leading and trailing white space and line terminator characters from a string.",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "trim",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.trimEnd",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "trimEnd",
-   "parent": "kernel::SlotName",
-   "doc": "Removes the trailing white space and line terminator characters from a string.",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "trim_end",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.trimLeft",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "trimLeft",
-   "parent": "kernel::SlotName",
-   "doc": "Removes the leading white space and line terminator characters from a string.",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "trim_left",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.trimRight",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "trimRight",
-   "parent": "kernel::SlotName",
-   "doc": "Removes the trailing white space and line terminator characters from a string.",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "trim_right",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.trimStart",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "trimStart",
-   "parent": "kernel::SlotName",
-   "doc": "Removes the leading white space and line terminator characters from a string.",
-   "type": "() => string",
-   "rust": {
-    "module": "kernel",
-    "name": "trim_start",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
-    ]
-   }
-  },
-  {
-   "id": "kernel::SlotName.valueOf",
-   "kind": "field",
-   "module": "kernel",
-   "layer": 2,
-   "name": "valueOf",
-   "parent": "kernel::SlotName",
-   "doc": "Returns the primitive value of the specified object.",
-   "type": "(() => string) | ((() => number) & (() => string)) | ((() => symbol) & (() => string))",
-   "rust": {
-    "module": "kernel",
-    "name": "value_of",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SlotName"
     ]
    }
   },
@@ -80007,7 +78967,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI uses focus handles and AccessKit node identities. No DOM id or generated aria-labelledby string is assigned or rewritten"
   },
   {
    "id": "kernel::takesButtonType",
@@ -80488,7 +79449,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI rebuilds each element and accessibility node per frame. It has no DOM attributes, class or style channels to merge, release or return to an author"
   },
   {
    "id": "label",

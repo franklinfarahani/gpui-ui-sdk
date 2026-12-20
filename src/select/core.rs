@@ -1062,11 +1062,18 @@ impl SelectApi {
             return false;
         }
         let callback = self.options().on_value_change.clone();
-        let changed = self.value.request(value, how, |value, details| {
-            if let Some(callback) = callback {
-                callback(value, details, window, cx)
-            }
-        });
+        let changed = self.value.request_for(
+            &self.context,
+            "value",
+            value,
+            how,
+            cx,
+            |value, details, cx| {
+                if let Some(callback) = callback {
+                    callback(value, details, window, cx)
+                }
+            },
+        );
         if changed {
             self.remember(&self.rows());
             self.context.notify(cx);
@@ -1156,11 +1163,18 @@ impl SelectApi {
         cx: &mut App,
     ) -> bool {
         let callback = self.options().on_query_change.clone();
-        let changed = self.query.request(query, how, |query, details| {
-            if let Some(callback) = callback {
-                callback(query, details, window, cx)
-            }
-        });
+        let changed = self.query.request_for(
+            &self.context,
+            "query",
+            query,
+            how,
+            cx,
+            |query, details, cx| {
+                if let Some(callback) = callback {
+                    callback(query, details, window, cx)
+                }
+            },
+        );
         if changed {
             if self.is_open() {
                 // The matches are known once the list lays out with the text.
@@ -1280,11 +1294,13 @@ impl SelectApi {
         cx: &mut App,
     ) -> bool {
         let callback = self.options().on_open_change.clone();
-        let changed = self.open.request(open, how, |open, details| {
-            if let Some(callback) = callback {
-                callback(open, details, window, cx)
-            }
-        });
+        let changed =
+            self.open
+                .request_for(&self.context, "open", open, how, cx, |open, details, cx| {
+                    if let Some(callback) = callback {
+                        callback(open, details, window, cx)
+                    }
+                });
         self.settle(window, cx);
         self.context.notify(cx);
         changed

@@ -16,8 +16,8 @@ use std::{
 };
 
 use super::{
-    BaseSlotProps, ChangeSource, Primitive, PrimitiveInstance, PropSchema, Scope, SlotName, Store,
-    StoreUpdate, Subscription, store::Listeners,
+    BaseSlotProps, ChangeSource, Primitive, PrimitiveInstance, PropSchema, Scope, Selects,
+    SlotName, Store, StoreUpdate, Subscription, store::Listeners,
 };
 
 /// The parts of one instance, in the order they laid out in the current frame.
@@ -198,6 +198,26 @@ impl PartHandle {
     }
 }
 
+/// Orders handles by GPUI tree traversal, with the current frame first.
+#[doc(alias = "inDocumentOrder")]
+pub fn in_document_order(parts: &mut [Rc<PartHandle>]) {
+    parts.sort_by_key(|part| (Reverse(part.frame.get()), part.order.get()));
+}
+
+/// The connected handles for a slot in traversal order. Each exposes its key and props.
+#[must_use]
+pub fn elements<P: Primitive>(
+    context: &super::PrimitiveContext<P>,
+    slot: SlotName,
+) -> Vec<Rc<PartHandle>> {
+    context
+        .parts()
+        .all(slot)
+        .into_iter()
+        .filter(|handle| handle.is_connected())
+        .collect()
+}
+
 impl Parts {
     pub(super) fn lookup(&self, slot: SlotName, key: &str) -> Option<Rc<PartHandle>> {
         self.elements
@@ -349,7 +369,7 @@ impl Parts {
             })
             .map(|(_, part)| part.clone())
             .collect();
-        parts.sort_by_key(|part| (Reverse(part.frame.get()), part.order.get()));
+        in_document_order(&mut parts);
         parts
     }
 
@@ -489,9 +509,20 @@ pub enum On<P: Primitive, Props> {
     MouseDownOut(Handler<P, Props, MouseDownEvent>),
 }
 
+/// An accessibility update evaluated against current state on every GPUI render.
+#[derive(Debug)]
+pub struct Live<P: Primitive, Props>(fn(&P::State, &PartContext<P, Props>, &mut Attrs));
+
+/// Supplies the live fields of a slot. GPUI rebuilds the accessibility node each frame.
+#[must_use]
+pub fn live<P: Primitive, Props>(
+    read: fn(&P::State, &PartContext<P, Props>, &mut Attrs),
+) -> Live<P, Props> {
+    Live(read)
+}
+
 /// One part of a component: its role, accessibility, state and events. It has
 /// no styles and no element. An adapter renders it.
-#[derive(Debug)]
 pub struct SlotDefinition<P: Primitive, Props, V> {
     pub(super) schema: PropSchema,
     pub(crate) key: fn(&Props) -> SharedString,
@@ -504,11 +535,24 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
     state: Read<P, Props, V>,
     present: Option<Read<P, Props, bool>>,
     attrs: Read<P, Props, Attrs>,
+    live: Option<Live<P, Props>>,
+    selects: Vec<Selects<P, Props>>,
     focusable: Read<P, Props, Focusable>,
     scrolls: bool,
     occludes: bool,
     on: Vec<On<P, Props>>,
     press: Option<OnPress<P, Props>>,
+}
+
+impl<P: Primitive, Props, V> std::fmt::Debug for SlotDefinition<P, Props, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlotDefinition")
+            .field("name", &self.name)
+            .field("role", &self.role)
+            .field("live", &self.live.is_some())
+            .field("selections", &self.selects.len())
+            .finish_non_exhaustive()
+    }
 }
 
 macro_rules! events {
@@ -536,6 +580,8 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
             asleep: None,
             connect: None,
             attrs: |_, _| Attrs::default(),
+            live: None,
+            selects: Vec::new(),
             focusable: |_, _| Focusable::No,
             scrolls: false,
             occludes: false,
@@ -562,6 +608,21 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
     #[must_use]
     pub fn attrs(mut self, attrs: Read<P, Props, Attrs>) -> Self {
         self.attrs = attrs;
+        self
+    }
+
+    /// Attaches a live update to the slot's accessibility attributes.
+    #[must_use]
+    pub fn live(mut self, update: Live<P, Props>) -> Self {
+        self.live = Some(update);
+        self
+    }
+
+    /// Restricts subscriptions for one state field. Other fields are heard in full.
+    #[must_use]
+    pub fn selects(mut self, selection: Selects<P, Props>) -> Self {
+        self.selects.retain(|old| old.key != selection.key);
+        self.selects.push(selection);
         self
     }
 
@@ -653,6 +714,9 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
 
     fn read_attrs(&self, state: &P::State, part: &PartContext<P, Props>) -> Attrs {
         let mut attrs = (self.attrs)(state, part);
+        if let Some(live) = &self.live {
+            (live.0)(state, part, &mut attrs);
+        }
         attrs.slot = Some(part_name::<P>(self.name, ""));
         attrs.role = self.role.or(attrs.role);
         attrs

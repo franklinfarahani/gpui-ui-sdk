@@ -111,7 +111,18 @@ type OptionsListener<P> = Rc<
 >;
 type ViewedProps = (SlotName, SharedString, Rc<dyn std::any::Any>);
 
+type Patch<P> = StatePatch<<P as Primitive>::State, <P as Primitive>::Key>;
+type Derivation<P> = Rc<
+    dyn Fn(
+        &<P as Primitive>::Options,
+        &<P as Primitive>::State,
+        &<P as Primitive>::State,
+        bool,
+    ) -> Patch<P>,
+>;
+
 struct Shared<P: Primitive> {
+    derivations: RefCell<Vec<Derivation<P>>>,
     id: SharedString,
     listeners: RefCell<Vec<OptionsListener<P>>>,
     viewed: RefCell<Vec<ViewedProps>>,
@@ -146,6 +157,70 @@ impl<P: Primitive> Clone for PrimitiveContext<P> {
 }
 
 impl<P: Primitive> PrimitiveContext<P> {
+    /// Registers a projection from arriving options, the synchronized state
+    /// so far and the original state. Projections compose in registration order.
+    #[doc(alias = "deriveFromOptions")]
+    pub fn derive_from_options(
+        &self,
+        derive: impl Fn(&P::Options, &P::State, &P::State) -> Patch<P> + 'static,
+    ) {
+        self.0
+            .derivations
+            .borrow_mut()
+            .push(Rc::new(move |options, next, held, _| {
+                derive(options, next, held)
+            }));
+    }
+
+    /// Keeps dependent fields current on local writes and in option previews.
+    /// Pass false to ignore changes confined to live fields on a local write.
+    #[doc(alias = "deriveState")]
+    pub fn derive_state(&self, live: bool, derive: impl Fn(&P::State) -> Patch<P> + 'static) {
+        let derive = Rc::new(derive);
+        let weak = Rc::downgrade(&self.0);
+        let read = derive.clone();
+        let subscription = self.store().subscribe(move |update| {
+            if (live || !update.live_only)
+                && let Some(shared) = weak.upgrade()
+            {
+                let patch = read(&shared.store.get());
+                if !patch.is_empty() {
+                    shared.store.set(patch, false);
+                }
+            }
+        });
+        self.on_destroy(move || drop(subscription));
+        let weak = Rc::downgrade(&self.0);
+        self.0
+            .derivations
+            .borrow_mut()
+            .push(Rc::new(move |_, next, _, synced| {
+                if synced && let Some(shared) = weak.upgrade() {
+                    return shared.store.view(next.clone(), || derive(next));
+                }
+                StatePatch::default()
+            }));
+    }
+
+    fn project(&self, options: &P::Options, held: &P::State) -> Patch<P> {
+        let mut patch = P::project(options, held);
+        let synced = !patch.is_empty();
+        for derive in self.0.derivations.borrow().iter() {
+            let next = patch.merge(held, &[]);
+            let state = next.as_ref().map_or(held, |(state, _)| state);
+            patch.extend(derive(options, state, held, synced));
+        }
+        patch
+    }
+
+    pub(super) fn alive(&self) -> impl Fn() -> bool + use<P> {
+        let weak = Rc::downgrade(&self.0);
+        move || {
+            weak.upgrade()
+                .is_some_and(|shared| shared.lifecycle.get() != Lifecycle::Destroyed)
+        }
+    }
+
     /// The stable id supplied at creation.
     #[must_use]
     pub fn id(&self) -> &SharedString {
@@ -316,6 +391,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
         let context = PrimitiveContext(Rc::new(Shared {
             id,
             listeners: RefCell::default(),
+            derivations: RefCell::default(),
             viewed: RefCell::default(),
             options: RefCell::new(Rc::new(options)),
             store,
@@ -351,7 +427,9 @@ impl<P: Primitive> PrimitiveInstance<P> {
         if let Some(api) = self.api.get() {
             return api;
         }
-        let api = self.api.get_or_init(|| P::setup(&self.context));
+        let api = self
+            .api
+            .get_or_init(|| super::keep::in_setup(&self.context, || P::setup(&self.context)));
         self.pending.take().snapshot()(&());
         api
     }
@@ -403,7 +481,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
     #[must_use]
     pub fn preview(&self, next: &P::Options, rendering: bool) -> Option<P::State> {
         let current = self.get();
-        let (state, keys) = P::project(next, &current).merge(&current, &[])?;
+        let (state, keys) = self.context.project(next, &current).merge(&current, &[])?;
         (state != current && (!rendering || keys.iter().any(|k| !P::LIVE.contains(k))))
             .then_some(state)
     }
@@ -418,13 +496,13 @@ impl<P: Primitive> PrimitiveInstance<P> {
         let shared = Rc::downgrade(&self.context.0);
         let last = RefCell::new(StatePatch::default());
         self.store().follow(move |state| {
-            if shared
+            let Some(shared) = shared
                 .upgrade()
-                .is_none_or(|shared| shared.lifecycle.get() == Lifecycle::Destroyed)
-            {
+                .filter(|shared| shared.lifecycle.get() != Lifecycle::Destroyed)
+            else {
                 return last.borrow().clone();
-            }
-            let projected = P::project(&current(), state);
+            };
+            let projected = PrimitiveContext(shared).project(&current(), state);
             last.replace(projected.clone());
             projected
         });
@@ -455,7 +533,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
                 self.api();
             }
             let held = self.store().held();
-            let mut synced = P::project(&options, &held).merge(&held, &[]);
+            let mut synced = self.context.project(&options, &held).merge(&held, &[]);
             let listeners = self.context.0.listeners.borrow().clone();
             let mut source = None;
             for listener in listeners {
@@ -463,7 +541,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
             }
             let landed = self.store().held();
             if landed != held {
-                synced = P::project(&options, &landed).merge(&landed, &[]);
+                synced = self.context.project(&options, &landed).merge(&landed, &[]);
             }
             with_source(source, || {
                 if let Some((state, keys)) = synced {
@@ -476,18 +554,8 @@ impl<P: Primitive> PrimitiveInstance<P> {
         }
     }
 
-    /// Keeps and releases a child with this instance. The child retains its
-    /// own lifecycle and can be destroyed independently.
-    pub fn keep_child<C: Primitive>(&self, child: Rc<PrimitiveInstance<C>>) {
-        self.context.when_kept(move || {
-            child.keep();
-            let child = child.clone();
-            Some(move || child.release())
-        });
-    }
-
     /// Starts effects after the renderer commits to holding this instance.
-    pub fn keep(&self) {
+    pub(super) fn keep(&self) {
         if self.context.0.lifecycle.get() == Lifecycle::Released {
             self.context.0.lifecycle.set(Lifecycle::Kept);
             self.context
@@ -501,7 +569,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
     }
 
     /// Stops external work while retaining state and options for a later keep.
-    pub fn release(&self) {
+    pub(super) fn release(&self) {
         self.context.release();
     }
 
@@ -515,6 +583,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
         self.context.0.effects.take();
         self.pending.take();
         self.context.0.listeners.take();
+        self.context.0.derivations.take();
         struct Restore(bool);
         impl Drop for Restore {
             fn drop(&mut self) {

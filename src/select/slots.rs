@@ -1,15 +1,15 @@
 //! A select's parts: their roles, accessibility, state and events.
 
 use super::core::{
-    AsyncOptionsStatus, SELECT_ALL, SearchField, SelectApi, SelectContentProps, SelectPresentation,
-    SelectState, how,
+    AsyncOptionsStatus, SELECT_ALL, SearchField, SelectApi, SelectContentProps, SelectKey,
+    SelectPresentation, SelectState, how,
 };
 use crate::{
     field::Around,
     foundation::list::{ListData, Row, Value, join_labels},
     kernel::{
         Attrs, ChangeReason, Controller, Focusable, PartContext, PrimitiveInstance, Scope,
-        SlotDefinition,
+        SlotDefinition, is_composing, live, selects,
     },
     platform::PopupGeometry,
     text::TextInput,
@@ -334,7 +334,7 @@ pub(super) fn join_input(part: &Part<SelectInputProps>, window: &mut Window, cx:
     let input = api.field.borrow().as_ref().map(|field| field.input.clone());
     if let Some(input) = input {
         let query = api.query();
-        if !input.read(cx).is_composing() && input.read(cx).value() != query.as_ref() {
+        if !is_composing(input.read(cx)) && input.read(cx).value() != query.as_ref() {
             input.update(cx, |input, cx| input.set_value(query.to_string(), cx));
         }
     }
@@ -426,10 +426,25 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
             selected: Some(state.value.contains(&part.props.value)),
             position_in_set: place.map(|place| place + 1),
             size_of_set: count.filter(|count| *count > 0),
-            active_descendant: api.is_virtual() && state.highlighted.as_ref() == Some(key),
+
             ..Attrs::default()
         }
     })
+    .live(live::<SelectApi, SelectItemProps>(|state, part, attrs| {
+        attrs.active_descendant = part.instance.is_virtual()
+            && state.highlighted.as_ref() == Some(part.props.value.key());
+    }))
+    .selects(selects::<SelectApi, SelectItemProps>(
+        SelectKey::Highlighted,
+        "highlighted",
+        |part| vec![part.props.value.key().clone()],
+        |state| {
+            state
+                .highlighted
+                .as_ref()
+                .map_or(serde_json::Value::Null, |key| key.as_str().into())
+        },
+    ))
     .on_mouse_move(|part, event, window, cx| {
         let key = part.props.value.key();
         part.instance.hover(key, event, window, cx)

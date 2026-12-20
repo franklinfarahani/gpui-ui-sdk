@@ -1,3 +1,6 @@
+//! Upstream `foundation/kernel/store.ts`. Write typed fields with `store.set(patch, false)`.
+//! Rust compares values through their own equality implementations and holds listeners by guard.
+
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 /// A committed store write, including the state immediately before the write.
@@ -57,6 +60,10 @@ impl<E> Default for Listeners<E> {
 }
 
 impl<E: 'static> Listeners<E> {
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
     pub(super) fn subscribe(&mut self, listener: impl Fn(&E) + 'static) -> Subscription {
         let id = self.1;
         self.1 += 1;
@@ -124,12 +131,26 @@ impl<S: Clone + 'static, K: Clone + PartialEq> StatePatch<S, K> {
     ) {
         let write: WriteField<S> = Rc::new(move |state| {
             let current = field(state);
-            if *current == value {
+            if same_value(current, &value) {
                 return false;
             }
             current.clone_from(&value);
             true
         });
+        self.insert(key, write);
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn extend(&mut self, patch: Self) {
+        for (key, write) in patch.0 {
+            self.insert(key, write);
+        }
+    }
+
+    fn insert(&mut self, key: K, write: WriteField<S>) {
         if let Some((_, old)) = self.0.iter_mut().find(|(k, _)| *k == key) {
             *old = write;
         } else {
@@ -168,6 +189,22 @@ impl<S, K> std::fmt::Debug for Following<S, K> {
     }
 }
 
+enum Fanout<S, K> {
+    Parts(super::selects::Narrowed<S, K>),
+    Custom(Box<Listener<S, K>>),
+}
+
+impl<S, K> std::fmt::Debug for Fanout<S, K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parts(parts) => parts.fmt(f),
+            Self::Custom(_) => f.write_str("Custom"),
+        }
+    }
+}
+
+type Skipping<S, K> = Vec<(Vec<K>, Listeners<StoreUpdate<S, K>>)>;
+
 #[derive(Debug)]
 struct Inner<S, K> {
     state: S,
@@ -177,8 +214,9 @@ struct Inner<S, K> {
     renders: u64,
     writes: u64,
     component: Listeners<StoreUpdate<S, K>>,
-    parts: Listeners<StoreUpdate<S, K>>,
+    parts: Skipping<S, K>,
     selections: Listeners<StoreUpdate<S, K>>,
+    fanout: Option<Rc<Fanout<S, K>>>,
 }
 
 impl<S, K> Clone for Store<S, K> {
@@ -201,8 +239,9 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             renders: 0,
             writes: 0,
             component: Listeners::default(),
-            parts: Listeners::default(),
+            parts: Vec::new(),
             selections: Listeners::default(),
+            fanout: None,
         })))
     }
 
@@ -266,20 +305,56 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
         self.0.borrow().renders
     }
 
-    /// Returns a version that advances for writes initiated by the primitive.
-    #[must_use]
-    pub fn writes(&self) -> u64 {
-        self.0.borrow().writes
+    /// Writes only changed fields. A delivered patch already reached the renderer.
+    pub fn set(&self, patch: StatePatch<S, K>, delivered: bool) {
+        if !delivered {
+            let owned = patch
+                .0
+                .iter()
+                .map(|(key, _)| key.clone())
+                .collect::<Vec<_>>();
+            self.land_followed(&owned);
+        }
+        if let Some((next, keys)) = patch.merge(&self.held(), &[]) {
+            self.apply(keys, delivered, next);
+        }
+    }
+
+    /// Replaces the final dispatcher. It runs after component and skipping listeners.
+    #[doc(alias = "setFanout")]
+    pub fn set_fanout(&self, next: impl Fn(&StoreUpdate<S, K>) + 'static) {
+        let next = Rc::new(Fanout::Custom(Box::new(next)));
+        let previous = self.0.borrow_mut().fanout.replace(next);
+        drop(previous);
+    }
+
+    pub(super) fn narrowed(&self) -> super::selects::Narrowed<S, K> {
+        let mut inner = self.0.borrow_mut();
+        if let Some(Fanout::Parts(registry)) = inner.fanout.as_deref() {
+            return registry.clone();
+        }
+        let registry = super::selects::Narrowed::default();
+        let previous = inner
+            .fanout
+            .replace(Rc::new(Fanout::Parts(registry.clone())));
+        drop(inner);
+        drop(previous);
+        registry
+    }
+
+    fn land_followed(&self, owned: &[K]) {
+        if self.0.borrow().following.read.is_some()
+            && let Some((next, keys)) = self.followed(&self.held(), owned)
+        {
+            self.apply(keys, true, next);
+        }
     }
 
     /// Applies a patch and reports whether state changed. Supply the keys changed
     /// by the patch. Pass an empty list to invalidate all parts.
     pub fn update(&self, changed: Vec<K>, delivered: bool, patch: impl FnOnce(&mut S)) -> bool {
-        if !delivered
-            && self.0.borrow().following.read.is_some()
-            && let Some((next, keys)) = self.followed(&self.held(), &changed)
-        {
-            self.apply(keys, true, next);
+        if !delivered {
+            self.land_followed(&changed);
         }
         let mut next = self.held();
         patch(&mut next);
@@ -316,10 +391,27 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             delivered,
         };
         component(&update);
-        let parts = self.0.borrow().parts.snapshot();
-        parts(&update);
+        let parts = self
+            .0
+            .borrow()
+            .parts
+            .iter()
+            .filter(|(skip, _)| {
+                update.changed.is_empty() || update.changed.iter().any(|key| !skip.contains(key))
+            })
+            .map(|(_, group)| group.snapshot())
+            .collect::<Vec<_>>();
+        for send in parts {
+            send(&update);
+        }
         let selections = self.0.borrow().selections.snapshot();
         selections(&update);
+        let fanout = self.0.borrow().fanout.clone();
+        match fanout.as_deref() {
+            Some(Fanout::Custom(send)) => send(&update),
+            Some(Fanout::Parts(parts)) if !parts.is_empty() => parts.notify(&update, &self.get()),
+            _ => {}
+        }
     }
 
     /// Subscribes to every write, including live and renderer-delivered writes.
@@ -333,9 +425,24 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
         skip: Vec<K>,
         listener: impl Fn(&StoreUpdate<S, K>) + 'static,
     ) -> Subscription {
-        self.0.borrow_mut().parts.subscribe(move |update| {
-            if update.changed.is_empty() || update.changed.iter().any(|key| !skip.contains(key)) {
-                listener(update);
+        let mut inner = self.0.borrow_mut();
+        let groups = &mut inner.parts;
+        let index = groups
+            .iter()
+            .position(|(keys, _)| *keys == skip)
+            .unwrap_or_else(|| {
+                groups.push((skip, Listeners::default()));
+                groups.len() - 1
+            });
+        let guard = groups[index].1.subscribe(listener);
+        let weak = Rc::downgrade(&self.0);
+        Subscription::new(move || {
+            drop(guard);
+            if let Some(store) = weak.upgrade() {
+                store
+                    .borrow_mut()
+                    .parts
+                    .retain(|(_, group)| !group.is_empty());
             }
         })
     }
@@ -387,4 +494,25 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             }
         })
     }
+}
+
+/// Number of local writes, excluding options already delivered by the renderer.
+#[must_use]
+pub fn writes<S, K>(store: &Store<S, K>) -> u64 {
+    store.0.borrow().writes
+}
+
+/// Whether a field would stay unchanged on assignment, including list contents.
+#[must_use]
+#[doc(alias = "sameValue")]
+pub fn same_value<T: PartialEq + ?Sized>(a: &T, b: &T) -> bool {
+    a == b
+}
+
+/// Compares a slot's projected state, including nested fields and lists.
+/// Use identity-based equality for opaque handles in the projection.
+#[must_use]
+#[doc(alias = "sameSlotState")]
+pub fn same_slot_state<T: PartialEq + ?Sized>(a: &T, b: &T) -> bool {
+    a == b
 }

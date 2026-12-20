@@ -212,6 +212,7 @@ pub struct WithFeatures<P: Primitive, G = ()> {
     /// Compile-time generic declaration.
     pub generic: PhantomData<G>,
     schema: OnceCell<PrimitiveSchema>,
+    pub(super) watchers: Rc<super::watchers::Watchers<P>>,
 }
 
 /// Collects the declarations of a primitive once for reuse across instances.
@@ -223,6 +224,7 @@ pub fn define_primitive<P: Primitive>() -> WithFeatures<P> {
         slots: Rc::new(P::slots()),
         generic: PhantomData,
         schema: OnceCell::new(),
+        watchers: Rc::default(),
     }
 }
 
@@ -235,6 +237,7 @@ impl<P: Primitive, G> WithFeatures<P, G> {
             slots: self.slots,
             generic: PhantomData,
             schema: self.schema,
+            watchers: self.watchers,
         }
     }
 
@@ -251,6 +254,8 @@ impl<P: Primitive, G> WithFeatures<P, G> {
             self.slots.clone(),
         ));
         connect_controller(&instance, P::controller);
+        self.watchers.watch_while_kept(&instance);
+        super::keep::register_child(&instance);
         instance
     }
 }

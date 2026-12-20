@@ -3,7 +3,7 @@
 use super::core::{InitialHighlight, SelectApi, SelectModal, TriggerPress, how};
 use crate::{
     foundation::list::{Step, arrow_step, typed},
-    kernel::{ChangeReason, InputEvent, Press},
+    kernel::{ChangeReason, InputEvent, Press, is_composing},
     overlays::DialogPanels,
 };
 use gpui::{
@@ -119,7 +119,7 @@ impl SelectApi {
             .field
             .borrow()
             .as_ref()
-            .is_some_and(|field| field.input.read(cx).is_composing());
+            .is_some_and(|field| is_composing(field.input.read(cx)));
         if !self.is_open() || composing {
             return;
         }

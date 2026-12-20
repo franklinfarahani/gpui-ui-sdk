@@ -47,3 +47,8 @@ test("a renamed item without its upstream name as an alias fails the check", () 
   expect(run.status).toBe(1)
   expect(run.stdout).toContain("FAIL 1 Rust items lack their upstream name as a doc alias")
 })
+
+test("SlotName exposes the alias without inherited JavaScript string methods", () => {
+  expect(rows.find((entry) => entry.id === "kernel::SlotName")?.kind).toBe("type")
+  expect(rows.filter((entry) => entry.id.startsWith("kernel::SlotName."))).toEqual([])
+})

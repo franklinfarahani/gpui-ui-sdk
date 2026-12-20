@@ -499,10 +499,12 @@ pub fn use_instance<P: Primitive>(
     let mut options = Some(options);
     let held = loop {
         let held = window.use_keyed_state(own.clone(), cx, |_, cx| {
-            let instance = crate::kernel::define_primitive::<P>()
-                .create(own.to_string(), options.take().expect("made once"));
+            let instance = crate::kernel::unwatched(|| {
+                crate::kernel::define_primitive::<P>()
+                    .create(own.to_string(), options.take().expect("made once"))
+            });
             instance.context().attach(cx.entity_id());
-            instance.keep();
+            crate::kernel::keep(&instance);
             Held {
                 instance,
                 drawn: Cell::new(0),

@@ -18,6 +18,8 @@ pub struct Controller<P: Primitive>(Rc<RefCell<Attached<P>>>);
 #[derive(Debug)]
 struct Attached<P: Primitive> {
     current: Weak<PrimitiveInstance<P>>,
+    // Only actions before the very first attachment warn, once per action.
+    before_attach: Option<Vec<&'static str>>,
     heard: Option<Subscription>,
     listeners: Listeners<()>,
 }
@@ -38,6 +40,7 @@ impl<P: Primitive> Default for Controller<P> {
     fn default() -> Self {
         Self(Rc::new(RefCell::new(Attached {
             current: Weak::new(),
+            before_attach: Some(Vec::new()),
             heard: None,
             listeners: Listeners::default(),
         })))
@@ -61,6 +64,20 @@ impl<P: Primitive> Controller<P> {
         self.0.borrow().current.upgrade()
     }
 
+    pub(crate) fn for_action(&self, name: &'static str) -> Option<Rc<PrimitiveInstance<P>>> {
+        if cfg!(debug_assertions)
+            && let Some(warned) = &mut self.0.borrow_mut().before_attach
+            && !warned.contains(&name)
+        {
+            warned.push(name);
+            super::warn(
+                format_args!("{name}() was called before its component attached and did nothing."),
+                None,
+            );
+        }
+        self.instance()
+    }
+
     /// Whether an instance receives calls now.
     #[must_use]
     pub fn is_attached(&self) -> bool {
@@ -75,6 +92,7 @@ impl<P: Primitive> Controller<P> {
         {
             return;
         }
+        self.0.borrow_mut().before_attach = None;
         let weak = Rc::downgrade(&self.0);
         let target = Rc::downgrade(instance);
         let heard = instance.store().subscribe({
