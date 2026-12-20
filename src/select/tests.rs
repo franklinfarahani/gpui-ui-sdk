@@ -660,8 +660,15 @@ async fn open_resolves_with_why_the_list_closed(cx: &mut TestAppContext) {
     let mut page = mount(cx, roles);
     let select = page.select.clone();
     let closed = page.cx.update(|window, cx| select.open(window, cx));
+    assert!(!crate::kernel::is_promise(&closed));
     page.cx.run_until_parked();
     assert!(page.shows("select-content"));
+    let from_action = page.cx.update(|window, cx| select.open(window, cx));
+    assert!(matches!(
+        crate::kernel::ActionResult::into_pending(from_action),
+        Ok(None)
+    ));
+    assert!(page.select.is_open());
     page.press("escape");
     assert_eq!(
         closed.await,

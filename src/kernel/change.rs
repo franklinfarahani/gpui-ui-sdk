@@ -419,7 +419,7 @@ pub struct TextChangeDetails<R = ChangeReason, E = InputEvent> {
 }
 
 impl<R, E> TextChangeDetails<R, E> {
-    pub(crate) fn dispatch(
+    fn dispatch(
         interaction: EventDetails<R, E>,
         composing: bool,
         callback: impl FnOnce(&mut Self),
@@ -453,7 +453,7 @@ impl<R, E> TextChangeDetails<R, E> {
 }
 
 /// Runs a cancelable non-state callback and returns whether it was vetoed.
-pub fn dispatch<T, R, E>(
+pub fn dispatch<T: ?Sized, R, E>(
     value: &T,
     interaction: EventDetails<R, E>,
     callback: impl FnOnce(&T, &mut ChangeDetails<R, E>),

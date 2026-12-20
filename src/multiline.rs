@@ -14,7 +14,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::kernel::TextChangeDetails;
+use crate::kernel::{ChangeDetails, InputEvent};
 use crate::text::{
     FormSubmission, InputHistory, TextChangeHandler, TextChangeReason, allows_text_change,
 };
@@ -339,7 +339,7 @@ impl Textarea {
     /// Installs a synchronous handler for requested value changes.
     pub fn on_value_change(
         &mut self,
-        handler: impl Fn(&str, &mut TextChangeDetails<TextChangeReason>) + 'static,
+        handler: impl Fn(&str, &mut ChangeDetails<TextChangeReason, InputEvent>) + 'static,
     ) {
         self.value_change = Some(Box::new(handler));
     }
@@ -387,7 +387,7 @@ impl Textarea {
 
     fn accepts_change(&self, value: &str, reason: TextChangeReason) -> bool {
         (value == self.committed_value()
-            || allows_text_change(self.value_change.as_ref(), value, reason))
+            || allows_text_change(self.value_change.as_ref(), value, reason, None))
             && !self.controlled
     }
 
@@ -478,6 +478,7 @@ impl Textarea {
                 self.value_change.as_ref(),
                 self.value(),
                 TextChangeReason::InputChange,
+                None,
             ) && !self.controlled)
         {
             self.record_edit(original)
@@ -604,7 +605,13 @@ impl Textarea {
         !between.contains('\n')
     }
 
-    fn keyboard(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+    fn keyboard(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
         if self.disabled() || self.composition.is_some() || window.default_prevented() {
             return;
         }
@@ -634,7 +641,7 @@ impl Textarea {
             match self.recall.step(
                 direction,
                 &self.document.text,
-                key,
+                event,
                 self.value_change.as_ref(),
             ) {
                 Ok(Some(value)) => {
@@ -1281,7 +1288,7 @@ impl Render for Textarea {
                 .cursor(CursorStyle::IBeam)
                 .on_key_down(
                     cx.listener(|input, event: &gpui::KeyDownEvent, window, cx| {
-                        input.keyboard(&event.keystroke, window, cx);
+                        input.keyboard(event, window, cx);
                     }),
                 )
                 .on_mouse_down(
@@ -1618,6 +1625,7 @@ impl crate::agent::Control for Textarea {
                         self.value_change.as_ref(),
                         &value,
                         TextChangeReason::Imperative,
+                        None,
                     )
                 {
                     return Err("Text change canceled".into());

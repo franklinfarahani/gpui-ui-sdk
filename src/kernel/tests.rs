@@ -730,6 +730,23 @@ fn settle_draft_clears_on_immediate_and_late_writes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn draft_is_cleared_before_parts_read_the_new_value(cx: &mut TestAppContext) {
+    let store = Store::new((1, Some(2)), [()]);
+    let clear = {
+        let store = store.clone();
+        move || {
+            store.update(vec![()], false, |state| state.1 = None);
+        }
+    };
+    cx.update(|cx| drop(settle_draft(&store, |state| state.0, 1, clear, cx)));
+    let _part = store.subscribe_skipping(vec![], {
+        let store = store.clone();
+        move |_| assert_eq!(store.get(), (2, None))
+    });
+    store.update(vec![()], false, |state| state.0 = 2);
+}
+
+#[gpui::test]
 fn settle_draft_clears_once_at_the_deadline_and_stop_cancels(cx: &mut TestAppContext) {
     let store = Store::new(1, [()]);
     let calls = Rc::new(std::cell::Cell::new(0));

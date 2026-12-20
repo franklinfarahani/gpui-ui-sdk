@@ -19,9 +19,7 @@
 //!
 //! Single-line text and password fields backed by the native input method.
 //! GPUI has no text field, so this crate draws them.
-use crate::kernel::{
-    Cause, ChangeDetails, ChangeReason, ChangeSource, EventDetails, TextChangeDetails, dispatch,
-};
+use crate::kernel::{Cause, ChangeDetails, ChangeReason, EventDetails, InputEvent, dispatch};
 use std::ops::Range;
 
 use gpui::{
@@ -114,13 +112,16 @@ pub enum PasswordVisibilityReason {
     Imperative,
 }
 
-pub(crate) type TextChangeHandler = Box<dyn Fn(&str, &mut TextChangeDetails<TextChangeReason>)>;
-type VisibilityHandler = Box<dyn Fn(bool, &mut ChangeDetails<PasswordVisibilityReason>)>;
+pub(crate) type TextChangeHandler =
+    Box<dyn Fn(&str, &mut ChangeDetails<TextChangeReason, InputEvent>)>;
+type VisibilityHandler =
+    Box<dyn Fn(bool, &mut ChangeDetails<PasswordVisibilityReason, InputEvent>)>;
 
 pub(crate) fn allows_text_change(
     handler: Option<&TextChangeHandler>,
     value: &str,
     reason: TextChangeReason,
+    event: Option<InputEvent>,
 ) -> bool {
     let Some(handler) = handler else { return true };
     let change = match reason {
@@ -130,17 +131,15 @@ pub(crate) fn allows_text_change(
         TextChangeReason::Reset => ChangeReason::Reset,
         TextChangeReason::Imperative => ChangeReason::Imperative,
     };
-    let input = (reason == TextChangeReason::HistoryKey).then_some(ChangeSource::Keyboard);
-    let source = change.source(input, Cause::current());
-    // These fields ask for approval only when the native composition finishes.
-    !TextChangeDetails::dispatch(
+    let source = change.source(event.as_ref().map(InputEvent::source), Cause::current());
+    !dispatch(
+        value,
         EventDetails {
             reason,
-            event: None,
+            event,
             source,
         },
-        false,
-        |details| handler(value, details),
+        |value, details| handler(value, details),
     )
 }
 
@@ -231,7 +230,7 @@ impl InputHistory {
         &mut self,
         direction: isize,
         current: &str,
-        key: &gpui::Keystroke,
+        event: &KeyDownEvent,
         change: Option<&TextChangeHandler>,
     ) -> Result<Option<String>, ()> {
         let Some(next) = self.at.checked_add_signed(direction) else {
@@ -246,8 +245,13 @@ impl InputHistory {
         if self
             .filter
             .as_ref()
-            .is_some_and(|filter| !filter(value, key))
-            || !allows_text_change(change, value, TextChangeReason::HistoryKey)
+            .is_some_and(|filter| !filter(value, &event.keystroke))
+            || !allows_text_change(
+                change,
+                value,
+                TextChangeReason::HistoryKey,
+                Some(InputEvent::Key(event.clone())),
+            )
         {
             return Err(());
         }
@@ -461,7 +465,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     /// Installs a synchronous handler for requested value changes.
     pub fn on_value_change(
         &mut self,
-        handler: impl Fn(&str, &mut TextChangeDetails<TextChangeReason>) + 'static,
+        handler: impl Fn(&str, &mut ChangeDetails<TextChangeReason, InputEvent>) + 'static,
     ) {
         self.value_change = Some(Box::new(handler));
     }
@@ -498,9 +502,13 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         self.set_value("", cx);
     }
 
-    fn press_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if allows_text_change(self.value_change.as_ref(), "", TextChangeReason::ClearPress)
-            && !self.controlled
+    fn press_clear(&mut self, event: InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if allows_text_change(
+            self.value_change.as_ref(),
+            "",
+            TextChangeReason::ClearPress,
+            Some(event),
+        ) && !self.controlled
         {
             let before = self
                 .composition
@@ -547,7 +555,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             }
             return true;
         }
-        if !allows_text_change(self.value_change.as_ref(), value, reason) {
+        if !allows_text_change(self.value_change.as_ref(), value, reason, None) {
             return false;
         }
         if !self.controlled {
@@ -689,6 +697,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             self.value_change.as_ref(),
             value,
             TextChangeReason::InputChange,
+            None,
         ) && !self.controlled
     }
 
@@ -891,7 +900,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
 
         match (stroke.key.as_str(), command && !modifiers.alt) {
             ("escape", false) if self.shows_clear_button() && !self.is_composing() => {
-                self.press_clear(window, cx);
+                self.press_clear(InputEvent::Key(event.clone()), window, cx);
             }
             ("enter", false)
                 if !modifiers.alt
@@ -909,7 +918,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                 let current = self.inline_original.as_ref().unwrap_or(&self.edit);
                 let Ok(Some(value)) =
                     self.recall
-                        .step(direction, &current.text, stroke, self.value_change.as_ref())
+                        .step(direction, &current.text, event, self.value_change.as_ref())
                 else {
                     return;
                 };
@@ -1070,7 +1079,7 @@ impl PasswordInput {
 
     /// Shows or hides the password without changing its value or selection.
     pub fn set_revealed(&mut self, revealed: bool, cx: &mut Context<Self>) {
-        self.request_visibility(revealed, PasswordVisibilityReason::Imperative, cx);
+        self.request_visibility(revealed, PasswordVisibilityReason::Imperative, None, cx);
     }
 
     /// Sets the initial visibility.
@@ -1091,14 +1100,19 @@ impl PasswordInput {
     /// Installs a synchronous handler for requested visibility changes.
     pub fn on_visibility_change(
         &mut self,
-        handler: impl Fn(bool, &mut ChangeDetails<PasswordVisibilityReason>) + 'static,
+        handler: impl Fn(bool, &mut ChangeDetails<PasswordVisibilityReason, InputEvent>) + 'static,
     ) {
         self.visibility_change = Some(Box::new(handler));
     }
 
     /// Requests toggling the password and reports whether the request was accepted.
     pub fn toggle_visibility(&mut self, cx: &mut Context<Self>) -> bool {
-        self.request_visibility(!self.revealed, PasswordVisibilityReason::Imperative, cx)
+        self.request_visibility(
+            !self.revealed,
+            PasswordVisibilityReason::Imperative,
+            None,
+            cx,
+        )
     }
 }
 
@@ -1115,6 +1129,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         &mut self,
         visible: bool,
         reason: PasswordVisibilityReason,
+        event: Option<InputEvent>,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.revealed == visible {
@@ -1128,8 +1143,8 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         };
         let details = EventDetails {
             reason,
-            event: None,
-            source: change.source(None, Cause::current()),
+            source: change.source(event.as_ref().map(InputEvent::source), Cause::current()),
+            event,
         };
         if let Some(handler) = &self.visibility_change
             && dispatch(&visible, details, |value, details| handler(*value, details))
@@ -1630,11 +1645,17 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                                 .px_2()
                                 .py_1()
                                 .child("Clear")
-                                .on_click(cx.listener(|field, _, window, cx| {
-                                    if field.shows_clear_button() {
-                                        field.press_clear(window, cx);
-                                    }
-                                })),
+                                .on_click(cx.listener(
+                                    |field, event: &gpui::ClickEvent, window, cx| {
+                                        if field.shows_clear_button() {
+                                            field.press_clear(
+                                                InputEvent::Click(event.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                )),
                         )
                     })
                     .when(PASSWORD, |row| {
@@ -1656,6 +1677,7 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                                                 field.request_visibility(
                                                     !field.revealed,
                                                     PasswordVisibilityReason::TogglePress,
+                                                    Some(InputEvent::Click(event.clone())),
                                                     cx,
                                                 );
                                                 if matches!(event, gpui::ClickEvent::Mouse(_)) {
@@ -1797,12 +1819,12 @@ impl<const PASSWORD: bool> crate::forms::FormControl for TextField<PASSWORD> {
 
     fn on_submit(&mut self, cx: &mut Context<Self>) {
         if PASSWORD && self.revealed {
-            self.request_visibility(false, PasswordVisibilityReason::FormSubmit, cx);
+            self.request_visibility(false, PasswordVisibilityReason::FormSubmit, None, cx);
         }
     }
     fn reset(&mut self, cx: &mut Context<Self>) {
         if PASSWORD {
-            self.request_visibility(false, PasswordVisibilityReason::Reset, cx);
+            self.request_visibility(false, PasswordVisibilityReason::Reset, None, cx);
         }
         let default = self.default_value.clone();
         if !self.request_value(&default, TextChangeReason::Reset, cx) || self.controlled {
@@ -1950,6 +1972,13 @@ mod tests {
             let mut field = TextInput::new("Search", window, cx).with_clear_button();
             let requests = requests.clone();
             field.on_value_change(move |value, details| {
+                if details.reason == TextChangeReason::ClearPress {
+                    assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                    assert!(matches!(
+                        details.event,
+                        Some(crate::kernel::InputEvent::Key(_))
+                    ));
+                }
                 requests
                     .borrow_mut()
                     .push((value.to_owned(), details.reason));
@@ -2023,7 +2052,12 @@ mod tests {
             assert_eq!(field.value(), "hunter2");
             assert!(field.toggle_visibility(cx));
             assert!(field.is_revealed());
-            assert!(field.request_visibility(false, PasswordVisibilityReason::TogglePress, cx));
+            assert!(field.request_visibility(
+                false,
+                PasswordVisibilityReason::TogglePress,
+                None,
+                cx
+            ));
             assert!(!field.is_revealed());
             field.clear(cx);
             assert_eq!(field.value(), "");
@@ -2039,6 +2073,29 @@ mod tests {
             *changes.borrow(),
             [(String::new(), TextChangeReason::Imperative)]
         );
+    }
+
+    #[gpui::test]
+    fn password_toggle_passes_the_activating_click(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut field = PasswordInput::new("Password", window, cx);
+            field.on_visibility_change(|_, details| {
+                assert_eq!(details.reason, PasswordVisibilityReason::TogglePress);
+                assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                assert!(matches!(
+                    details.event,
+                    Some(InputEvent::Click(gpui::ClickEvent::Keyboard(_)))
+                ));
+            });
+            field.focus.focus(window, cx);
+            field
+        });
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        assert!(view.read_with(cx, |field, _| field.is_revealed()));
     }
 
     #[gpui::test]
@@ -2060,7 +2117,12 @@ mod tests {
             });
             assert!(field.toggle_visibility(cx));
             assert!(!field.is_revealed());
-            assert!(!field.request_visibility(true, PasswordVisibilityReason::TogglePress, cx));
+            assert!(!field.request_visibility(
+                true,
+                PasswordVisibilityReason::TogglePress,
+                None,
+                cx
+            ));
             assert!(!field.is_revealed());
             field.set_controlled_visibility(Some(false), cx);
             assert!(field.toggle_visibility(cx));
@@ -2170,6 +2232,11 @@ mod tests {
                 let mut field = TextInput::new("Search", window, cx);
                 field.set_history(["one", "two"]);
                 field.on_value_change(move |value, details| {
+                    assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                    assert!(matches!(
+                        details.event,
+                        Some(crate::kernel::InputEvent::Key(_))
+                    ));
                     let mut seen = seen.borrow_mut();
                     seen.push((value.to_owned(), details.reason));
                     if seen.len() == 1 {

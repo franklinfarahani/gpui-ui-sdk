@@ -21,8 +21,8 @@ use crate::{
     form::FormApi,
     foundation::forms::{Control, ControlKind, FormData, Missing, Validity, ValidityKey},
     kernel::{
-        Attrs, Change, ChangeOptions, ChangeReason, Controller, EventDetails, InputEvent, Instance,
-        PartContext, Primitive, PrimitiveContext, Scope, Slot, TextChangeDetails, create_change,
+        Attrs, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
+        InputEvent, Instance, PartContext, Primitive, PrimitiveContext, Scope, Slot, create_change,
     },
     parts::{PartElement, PartSpec, Root, RootPart},
     text::TextInput,
@@ -38,7 +38,16 @@ use std::{
 
 /// The details an input's change handler receives: why, and the event behind
 /// it. `cancel` stops it.
-pub type InputDetails = TextChangeDetails<ChangeReason, InputEvent>;
+///
+/// ```
+/// # use gpui_ui_sdk::{input::Input, kernel::{ChangeDetails, ChangeReason, InputEvent}};
+/// let field = Input::new().on_value_change(|_, details: &mut ChangeDetails<ChangeReason, InputEvent>, _, _| {
+///     if details.reason == ChangeReason::ClearPress {
+///         details.cancel();
+///     }
+/// });
+/// ```
+pub type InputDetails = ChangeDetails<ChangeReason, InputEvent>;
 type Interaction = EventDetails<ChangeReason, InputEvent>;
 type OnChange = Rc<dyn Fn(&SharedString, &mut InputDetails, &mut Window, &mut App)>;
 
@@ -253,17 +262,11 @@ impl InputApi {
         cx: &mut App,
     ) -> bool {
         let callback = self.context.options().on_value_change.clone();
-        let composing = how.reason == ChangeReason::InputChange
-            && self
-                .text()
-                .is_some_and(|input| input.read(cx).is_composing());
-        let changed = self
-            .value
-            .request_text(value, how, composing, |value, details| {
-                if let Some(callback) = callback {
-                    callback(value, details, window, cx)
-                }
-            });
+        let changed = self.value.request(value, how, |value, details| {
+            if let Some(callback) = callback {
+                callback(value, details, window, cx)
+            }
+        });
         // The text goes back when the change was refused or the app controls it.
         self.context.notify(cx);
         changed

@@ -99,7 +99,10 @@ use crate::{
     field::Around,
     foundation::forms::announcement,
     foundation::popup::{PopupElement, Top},
-    kernel::{ChangeReason, ChangeSource, Controller, Instance, PartContext, Scope, Slot},
+    kernel::{
+        ActionResult, CanceledAction, ChangeReason, ChangeSource, Controller, Instance,
+        PartContext, Pending, PromiseLike, Scope, Slot,
+    },
     parts::{Mount, PartElement, PartSpec, Provide, use_instance},
     platform::{Align, Anchor, PositionOptions, Side},
 };
@@ -589,6 +592,35 @@ fn imperative() -> Interaction {
     how(ChangeReason::Imperative, None)
 }
 
+// Like upstream popupResult, opening a select can be awaited without
+// making the button that opened it pending until the list closes.
+struct SelectClosed(Option<futures_channel::oneshot::Receiver<Interaction>>);
+
+impl PromiseLike for SelectClosed {}
+
+impl ActionResult for SelectClosed {
+    fn into_pending(self) -> Result<Option<Pending>, CanceledAction> {
+        Ok(None)
+    }
+}
+
+impl Future for SelectClosed {
+    type Output = (ChangeReason, ChangeSource);
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let gone = (ChangeReason::Unmount, ChangeSource::Programmatic);
+        let Some(closed) = &mut self.get_mut().0 else {
+            return std::task::Poll::Ready(gone);
+        };
+        std::pin::Pin::new(closed)
+            .poll(cx)
+            .map(|result| result.map_or(gone, |how| (how.reason, how.source)))
+    }
+}
+
 impl<T: 'static, M: 'static> SelectController<T, M> {
     /// Makes a controller to pass to a select.
     #[must_use]
@@ -609,20 +641,14 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
         &self,
         window: &mut Window,
         cx: &mut App,
-    ) -> impl Future<Output = (ChangeReason, ChangeSource)> + use<T, M> {
+    ) -> impl Future<Output = (ChangeReason, ChangeSource)> + ActionResult + use<T, M> {
         let select = self.0.instance();
         let closed = select.and_then(|select| {
             let closed = select.wait();
             select.show(InitialHighlight::Selected, imperative(), window, cx);
             select.is_open().then_some(closed)
         });
-        async move {
-            let gone = (ChangeReason::Unmount, ChangeSource::Programmatic);
-            match closed {
-                Some(closed) => closed.await.map_or(gone, |how| (how.reason, how.source)),
-                None => gone,
-            }
-        }
+        SelectClosed(closed)
     }
 
     /// Closes the list. Returns false when that was canceled or it was closed.

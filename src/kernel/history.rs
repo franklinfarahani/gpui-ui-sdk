@@ -317,7 +317,7 @@ pub fn settle_draft<S, K, V>(
 where
     S: Clone + PartialEq + 'static,
     K: Clone + PartialEq + 'static,
-    V: Clone + PartialEq + 'static,
+    V: PartialEq + 'static,
 {
     if value(&store.held()) != before {
         clear();
@@ -326,8 +326,11 @@ where
 
     let wait = Rc::new(RefCell::new(None));
     let notify = Rc::downgrade(&wait);
-    let subscription = store.select(value, move |current| {
-        if *current != before
+    // As in settleDraft, subscribe before part listeners. A projection
+    // subscriber would leave the old draft visible to those listeners.
+    let observed = store.clone();
+    let subscription = store.subscribe(move |_| {
+        if value(&observed.held()) != before
             && let Some(wait) = notify.upgrade()
         {
             finish_draft(&wait, true);
