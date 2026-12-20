@@ -10,7 +10,7 @@ use std::{
 
 use super::{
     ChangeSource, Controller, Feature, PartHandle, PropSchema, SlotFactory, SlotName, StatePatch,
-    Store, Subscription, TypesOf, part::Parts, with_source,
+    Store, Subscription, TypesOf, keep::Lifecycle, part::Parts, with_source,
 };
 
 /// One component's options, state and behavior, without any elements.
@@ -80,24 +80,6 @@ pub trait Primitive: Sized + 'static {
 
 type Cleanup = Box<dyn FnOnce()>;
 
-struct Effect {
-    start: Box<dyn FnMut() -> Option<Cleanup>>,
-    stop: Option<Cleanup>,
-}
-
-impl std::fmt::Debug for Effect {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Effect").finish_non_exhaustive()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Lifecycle {
-    Released,
-    Kept,
-    Destroyed,
-}
-
 thread_local! {
     static DESTROYING: Cell<bool> = const { Cell::new(false) };
 }
@@ -130,9 +112,8 @@ struct Shared<P: Primitive> {
     store: Store<P::State, P::Key>,
     parts: Parts,
     view: Cell<Option<EntityId>>,
-    effects: RefCell<Vec<Effect>>,
     cleanups: RefCell<Vec<Cleanup>>,
-    lifecycle: Cell<Lifecycle>,
+    lifecycle: Rc<Lifecycle>,
 }
 
 impl<P: Primitive> std::fmt::Debug for Shared<P> {
@@ -140,8 +121,7 @@ impl<P: Primitive> std::fmt::Debug for Shared<P> {
         f.debug_struct("Shared")
             .field("parts", &self.parts)
             .field("view", &self.view)
-            .field("effects", &self.effects)
-            .field("lifecycle", &self.lifecycle)
+            .field("destroyed", &self.lifecycle.destroyed())
             .finish_non_exhaustive()
     }
 }
@@ -204,11 +184,10 @@ impl<P: Primitive> PrimitiveContext<P> {
 
     fn project(&self, options: &P::Options, held: &P::State) -> Patch<P> {
         let mut patch = P::project(options, held);
-        let synced = !patch.is_empty();
         for derive in self.0.derivations.borrow().iter() {
             let next = patch.merge(held, &[]);
             let state = next.as_ref().map_or(held, |(state, _)| state);
-            patch.extend(derive(options, state, held, synced));
+            patch.extend(derive(options, state, held, !patch.is_empty()));
         }
         patch
     }
@@ -217,7 +196,7 @@ impl<P: Primitive> PrimitiveContext<P> {
         let weak = Rc::downgrade(&self.0);
         move || {
             weak.upgrade()
-                .is_some_and(|shared| shared.lifecycle.get() != Lifecycle::Destroyed)
+                .is_some_and(|shared| !shared.lifecycle.destroyed())
         }
     }
 
@@ -317,43 +296,16 @@ impl<P: Primitive> PrimitiveContext<P> {
     /// Starts external work whenever the renderer keeps this instance.
     /// The returned cleanup runs on release or destruction.
     pub fn when_kept<C: FnOnce() + 'static>(&self, mut start: impl FnMut() -> Option<C> + 'static) {
-        let mut start =
-            move || -> Option<Cleanup> { start().map(|cleanup| Box::new(cleanup) as Cleanup) };
-        let stop = match self.0.lifecycle.get() {
-            Lifecycle::Destroyed => return,
-            Lifecycle::Kept => start(),
-            Lifecycle::Released => None,
-        };
-        self.0.effects.borrow_mut().push(Effect {
-            start: Box::new(start),
-            stop,
-        });
+        self.0.lifecycle.add(Box::new(move || {
+            start().map(|cleanup| Box::new(cleanup) as Cleanup)
+        }));
     }
 
     /// Registers a cleanup owned by the instance.
     #[doc(alias = "onDestroy")]
     pub fn on_destroy(&self, cleanup: impl FnOnce() + 'static) {
-        if self.0.lifecycle.get() != Lifecycle::Destroyed {
+        if !self.0.lifecycle.destroyed() {
             self.0.cleanups.borrow_mut().push(Box::new(cleanup));
-        }
-    }
-
-    // Effects can register more work, so none run while the list is borrowed.
-    fn each_effect(&self, mut run: impl FnMut(&mut Effect)) {
-        let mut effects = self.0.effects.take();
-        effects.iter_mut().for_each(&mut run);
-        let added = self.0.effects.replace(effects);
-        self.0.effects.borrow_mut().extend(added);
-    }
-
-    fn release(&self) {
-        if self.0.lifecycle.get() == Lifecycle::Kept {
-            self.0.lifecycle.set(Lifecycle::Released);
-            self.each_effect(|effect| {
-                if let Some(stop) = effect.stop.take() {
-                    stop();
-                }
-            });
         }
     }
 }
@@ -382,7 +334,12 @@ impl<P: Primitive> std::fmt::Debug for PrimitiveInstance<P> {
 }
 
 impl<P: Primitive> PrimitiveInstance<P> {
-    pub(super) fn make(id: SharedString, options: P::Options, slots: Rc<SlotFactory<P>>) -> Self {
+    pub(super) fn make(
+        id: SharedString,
+        options: P::Options,
+        slots: Rc<SlotFactory<P>>,
+        lifecycle: Rc<Lifecycle>,
+    ) -> Self {
         let base = P::state(&options);
         let initial = P::project(&options, &base)
             .merge(&base, &[])
@@ -397,9 +354,8 @@ impl<P: Primitive> PrimitiveInstance<P> {
             store,
             parts: Parts::default(),
             view: Cell::new(None),
-            effects: RefCell::default(),
             cleanups: RefCell::default(),
-            lifecycle: Cell::new(Lifecycle::Released),
+            lifecycle,
         }));
         let instance = Self {
             name: P::NAME,
@@ -427,9 +383,9 @@ impl<P: Primitive> PrimitiveInstance<P> {
         if let Some(api) = self.api.get() {
             return api;
         }
-        let api = self
-            .api
-            .get_or_init(|| super::keep::in_setup(&self.context, || P::setup(&self.context)));
+        let api = self.api.get_or_init(|| {
+            super::keep::in_scope(&self.context.0.lifecycle, || P::setup(&self.context))
+        });
         self.pending.take().snapshot()(&());
         api
     }
@@ -482,8 +438,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
     pub fn preview(&self, next: &P::Options, rendering: bool) -> Option<P::State> {
         let current = self.get();
         let (state, keys) = self.context.project(next, &current).merge(&current, &[])?;
-        (state != current && (!rendering || keys.iter().any(|k| !P::LIVE.contains(k))))
-            .then_some(state)
+        (!rendering || keys.iter().any(|k| !P::LIVE.contains(k))).then_some(state)
     }
 
     /// Scopes a read to a preview, leaving writes based on held state.
@@ -498,7 +453,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
         self.store().follow(move |state| {
             let Some(shared) = shared
                 .upgrade()
-                .filter(|shared| shared.lifecycle.get() != Lifecycle::Destroyed)
+                .filter(|shared| !shared.lifecycle.destroyed())
             else {
                 return last.borrow().clone();
             };
@@ -526,12 +481,13 @@ impl<P: Primitive> PrimitiveInstance<P> {
     /// Applies new options and synchronizes controlled state.
     #[doc(alias = "setOptions")]
     pub fn set_options(&self, options: P::Options) {
-        if self.context.0.lifecycle.get() != Lifecycle::Destroyed {
+        if !self.is_destroyed() {
             let options = Rc::new(options);
             let previous = self.context.0.options.replace(options.clone());
             if !P::asleep(&options) {
                 self.api();
             }
+            let revision = self.store().revision();
             let held = self.store().held();
             let mut synced = self.context.project(&options, &held).merge(&held, &[]);
             let listeners = self.context.0.listeners.borrow().clone();
@@ -539,13 +495,13 @@ impl<P: Primitive> PrimitiveInstance<P> {
             for listener in listeners {
                 source = listener(&options, synced.as_ref().map(|(s, _)| s)).or(source);
             }
-            let landed = self.store().held();
-            if landed != held {
+            if self.store().revision() != revision {
+                let landed = self.store().held();
                 synced = self.context.project(&options, &landed).merge(&landed, &[]);
             }
             with_source(source, || {
                 if let Some((state, keys)) = synced {
-                    self.store().update(keys, true, |current| *current = state);
+                    self.store().commit(keys, true, state);
                 }
                 if let Some(api) = self.awake() {
                     api.sync(&previous, &self.context);
@@ -556,31 +512,25 @@ impl<P: Primitive> PrimitiveInstance<P> {
 
     /// Starts effects after the renderer commits to holding this instance.
     pub(super) fn keep(&self) {
-        if self.context.0.lifecycle.get() == Lifecycle::Released {
-            self.context.0.lifecycle.set(Lifecycle::Kept);
-            self.context
-                .each_effect(|effect| effect.stop = (effect.start)());
-        }
+        self.context.0.lifecycle.keep();
     }
 
     /// Whether the instance was destroyed, because its root left the tree.
     pub fn is_destroyed(&self) -> bool {
-        self.context.0.lifecycle.get() == Lifecycle::Destroyed
+        self.context.0.lifecycle.destroyed()
     }
 
     /// Stops external work while retaining state and options for a later keep.
     pub(super) fn release(&self) {
-        self.context.release();
+        self.context.0.lifecycle.release();
     }
 
     /// Releases effects and runs instance cleanups once.
     pub fn destroy(&self) {
-        if self.context.0.lifecycle.get() == Lifecycle::Destroyed {
+        if self.context.0.lifecycle.destroyed() {
             return;
         }
-        self.release();
-        self.context.0.lifecycle.set(Lifecycle::Destroyed);
-        self.context.0.effects.take();
+        self.context.0.lifecycle.destroy();
         self.pending.take();
         self.context.0.listeners.take();
         self.context.0.derivations.take();

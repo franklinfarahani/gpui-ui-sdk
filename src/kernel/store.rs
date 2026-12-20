@@ -1,5 +1,5 @@
 //! Upstream `foundation/kernel/store.ts`. Write typed fields with `store.set(patch, false)`.
-//! Rust compares values through their own equality implementations and holds listeners by guard.
+//! Numeric fields follow Object.is. Other Rust values supply their own equality.
 
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
@@ -213,6 +213,7 @@ struct Inner<S, K> {
     live: Vec<K>,
     renders: u64,
     writes: u64,
+    revision: u64,
     component: Listeners<StoreUpdate<S, K>>,
     parts: Skipping<S, K>,
     selections: Listeners<StoreUpdate<S, K>>,
@@ -238,6 +239,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             live: live.into_iter().collect(),
             renders: 0,
             writes: 0,
+            revision: 0,
             component: Listeners::default(),
             parts: Vec::new(),
             selections: Listeners::default(),
@@ -316,7 +318,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             self.land_followed(&owned);
         }
         if let Some((next, keys)) = patch.merge(&self.held(), &[]) {
-            self.apply(keys, delivered, next);
+            self.commit(keys, delivered, next);
         }
     }
 
@@ -346,7 +348,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
         if self.0.borrow().following.read.is_some()
             && let Some((next, keys)) = self.followed(&self.held(), owned)
         {
-            self.apply(keys, true, next);
+            self.commit(keys, true, next);
         }
     }
 
@@ -358,18 +360,27 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
         }
         let mut next = self.held();
         patch(&mut next);
-        self.apply(changed, delivered, next)
-    }
-
-    fn apply(&self, changed: Vec<K>, delivered: bool, next: S) -> bool {
-        let mut inner = self.0.borrow_mut();
-        if next == inner.state {
+        if same_value(&next, &self.0.borrow().state) {
             return false;
         }
+        self.commit(changed, delivered, next);
+        true
+    }
+
+    // Includes delivered and live writes so options listeners can invalidate
+    // a projection even when the state uses a coarser equality than its fields.
+    pub(super) fn revision(&self) -> u64 {
+        self.0.borrow().revision
+    }
+
+    // A merged patch already compared each field. Whole-state PartialEq can
+    // erase a signed-zero change or report a spurious change for a NaN.
+    pub(super) fn commit(&self, changed: Vec<K>, delivered: bool, next: S) {
+        let mut inner = self.0.borrow_mut();
+        inner.revision += 1;
         let previous = std::mem::replace(&mut inner.state, next);
         drop(inner);
         self.notify(previous, changed, delivered);
-        true
     }
 
     /// Invalidates all parts without changing state.
@@ -458,7 +469,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
 
     /// Watches a projection of the supplied keys. Compares each relevant write's
     /// previous state with the state after component listeners have run.
-    pub fn select_keys<V: PartialEq>(
+    pub fn select_keys<V: PartialEq + 'static>(
         &self,
         keys: Vec<K>,
         read: impl Fn(&S) -> V + 'static,
@@ -471,7 +482,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             }
             let Some(inner) = weak.upgrade() else { return };
             let current = read(&inner.borrow().state);
-            if read(&update.previous) != current {
+            if !same_value(&read(&update.previous), &current) {
                 listener(&current, update);
             }
         })
@@ -488,7 +499,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
         self.0.borrow_mut().selections.subscribe(move |update| {
             let Some(inner) = weak.upgrade() else { return };
             let current = read(&inner.borrow().state);
-            if *previous.borrow() != current {
+            if !same_value(&*previous.borrow(), &current) {
                 previous.replace(current.clone());
                 listener(&current, update);
             }
@@ -503,16 +514,35 @@ pub fn writes<S, K>(store: &Store<S, K>) -> u64 {
 }
 
 /// Whether a field would stay unchanged on assignment, including list contents.
+/// For floats and their vectors and slices, NaNs match and signed zeros differ.
+/// Other types, including user-defined records, supply their own `PartialEq`.
 #[must_use]
 #[doc(alias = "sameValue")]
-pub fn same_value<T: PartialEq + ?Sized>(a: &T, b: &T) -> bool {
-    a == b
+pub fn same_value<T: PartialEq + ?Sized + 'static>(a: &T, b: &T) -> bool {
+    // Downcast the comparator so callers can still pass unsized fields such as str.
+    fn comparator<T: ?Sized + 'static, U: ?Sized + 'static>(
+        compare: fn(&U, &U) -> bool,
+    ) -> Option<fn(&T, &T) -> bool> {
+        (&compare as &dyn std::any::Any).downcast_ref().copied()
+    }
+
+    fn list<T: PartialEq + 'static>(a: &[T], b: &[T]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_value(a, b))
+    }
+
+    let compare = comparator(|x: &f32, y| x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan())
+        .or_else(|| comparator(|x: &f64, y| x.to_bits() == y.to_bits() || x.is_nan() && y.is_nan()))
+        .or_else(|| comparator(list::<f32>))
+        .or_else(|| comparator(list::<f64>))
+        .or_else(|| comparator(|x: &Vec<f32>, y| list(x, y)))
+        .or_else(|| comparator(|x: &Vec<f64>, y| list(x, y)));
+    compare.map_or_else(|| a == b, |eq| eq(a, b))
 }
 
 /// Compares a slot's projected state, including nested fields and lists.
 /// Use identity-based equality for opaque handles in the projection.
 #[must_use]
 #[doc(alias = "sameSlotState")]
-pub fn same_slot_state<T: PartialEq + ?Sized>(a: &T, b: &T) -> bool {
-    a == b
+pub fn same_slot_state<T: PartialEq + ?Sized + 'static>(a: &T, b: &T) -> bool {
+    same_value(a, b)
 }

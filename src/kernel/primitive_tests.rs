@@ -770,3 +770,181 @@ fn custom_readers_can_name_one_item_or_wake_the_group(cx: &mut TestAppContext) {
         assert_eq!(log.take(), [1, 2, 3]);
     });
 }
+
+#[test]
+fn a_derived_nan_settles_after_one_write() {
+    struct Float;
+    impl Primitive for Float {
+        const NAME: &'static str = "float";
+        type Options = ();
+        type State = f64;
+        type Key = ();
+        fn state(_: &()) -> f64 {
+            0.0
+        }
+        fn setup(_: &PrimitiveContext<Self>) -> Self {
+            Self
+        }
+    }
+    let instance = define_primitive::<Float>().create("float", ());
+    let calls = Rc::new(Cell::new(0));
+    instance.context().derive_state(true, {
+        let calls = calls.clone();
+        move |_| {
+            calls.set(calls.get() + 1);
+            let mut patch = StatePatch::default();
+            // Bound recursion even if a repeated NaN starts notifying again.
+            if calls.get() <= 5 {
+                patch.set((), |value| value, f64::NAN);
+            }
+            patch
+        }
+    });
+    instance.store().touch();
+    assert!(instance.get().is_nan());
+    assert_eq!(calls.get(), 2);
+    assert_eq!(writes(instance.store()), 2);
+}
+
+#[test]
+fn typed_patches_preserve_signed_zero_and_skip_repeated_nan() {
+    let store = Store::new((0.0f32, f64::NAN), []);
+    let mut patch = StatePatch::default();
+    patch.set(0, |s: &mut (f32, f64)| &mut s.0, -0.0);
+    patch.set(1, |s| &mut s.1, -f64::NAN);
+    let _guard = store.subscribe(|update| assert_eq!(update.changed, [0]));
+    store.set(patch.clone(), false);
+    store.set(patch, false);
+    assert!(store.get().0.is_sign_negative());
+    assert_eq!(writes(&store), 1);
+    assert!(same_slot_state(&f32::NAN, &-f32::NAN));
+    assert!(!same_value(&0.0f64, &-0.0));
+    assert!(same_value(&vec![f64::NAN], &vec![-f64::NAN]));
+    assert!(!same_value(&[0.0f32][..], &[-0.0][..]));
+}
+
+#[test]
+fn signed_zero_survives_preview_and_listener_writes_during_delivery() {
+    struct Coordinates;
+    impl Primitive for Coordinates {
+        const NAME: &'static str = "coordinates";
+        type Options = f32;
+        type State = (f32, f32);
+        type Key = u8;
+        fn state(_: &f32) -> Self::State {
+            (0.0, 0.0)
+        }
+        fn project(x: &f32, _: &Self::State) -> StatePatch<Self::State, u8> {
+            let mut patch = StatePatch::default();
+            patch.set(0, |s: &mut Self::State| &mut s.0, *x);
+            patch
+        }
+        fn setup(_: &PrimitiveContext<Self>) -> Self {
+            Self
+        }
+    }
+    let instance = define_primitive::<Coordinates>().create("origin", 0.0);
+    assert!(instance.preview(&-0.0, true).unwrap().0.is_sign_negative());
+    let store = instance.store().clone();
+    instance.context().on_options(move |_, _| {
+        let mut patch = StatePatch::default();
+        patch.set(1, |s: &mut (f32, f32)| &mut s.1, -0.0);
+        store.set(patch, false);
+        None
+    });
+    instance.set_options(-0.0);
+    let (x, y) = instance.get();
+    assert!(x.is_sign_negative() && y.is_sign_negative());
+    assert!(instance.preview(&-0.0, false).is_none());
+}
+
+#[test]
+fn option_derivation_can_supply_the_first_synchronized_field() {
+    let instance = define_primitive::<List>().create("derived", Options::default());
+    instance.context().derive_from_options(|_, _, _| {
+        let mut patch = StatePatch::default();
+        patch.set(0, |s: &mut (u32, u32)| &mut s.0, 3);
+        patch
+    });
+    instance.context().derive_state(true, |state| {
+        let mut patch = StatePatch::default();
+        patch.set(1, |s: &mut (u32, u32)| &mut s.1, state.0 * 2);
+        patch
+    });
+    assert_eq!(instance.preview(&Options::default(), false), Some((3, 6)));
+    instance.set_options(Options::default());
+    assert_eq!(instance.get(), (3, 6));
+}
+
+#[test]
+fn children_created_in_initial_state_follow_the_parent() {
+    struct Parent;
+    impl Primitive for Parent {
+        const NAME: &'static str = "parent";
+        type Options = RefCell<Option<Rc<PrimitiveInstance<List>>>>;
+        type State = ();
+        type Key = ();
+        fn state(child: &Self::Options) {
+            child.replace(Some(
+                define_primitive::<List>().create("child", Options::default()),
+            ));
+        }
+        fn setup(_: &PrimitiveContext<Self>) -> Self {
+            Self
+        }
+    }
+    for deferred in [true, false] {
+        let create = || define_primitive::<Parent>().create("parent", RefCell::default());
+        let parent = if deferred {
+            unwatched(create)
+        } else {
+            create()
+        };
+        let child = parent.options().take().unwrap();
+        let active = Rc::new(Cell::new(false));
+        child.context().when_kept({
+            let active = active.clone();
+            move || {
+                active.set(true);
+                let active = active.clone();
+                Some(move || active.set(false))
+            }
+        });
+        assert_eq!(active.get(), !deferred);
+        keep(&parent);
+        assert!(active.get());
+        release(&parent);
+        assert!(!active.get());
+        keep(&parent);
+        parent.destroy();
+        assert!(!active.get());
+    }
+}
+
+#[test]
+fn a_watcher_can_release_or_destroy_during_keep() {
+    for destroy in [false, true] {
+        let factory = define_primitive::<List>();
+        let stops = Rc::new(Cell::new(0));
+        let _observer = factory.watch({
+            let stops = stops.clone();
+            move |instance| {
+                if destroy {
+                    instance.destroy();
+                } else {
+                    release(instance);
+                }
+                let stops = stops.clone();
+                Subscription::new(move || stops.set(stops.get() + 1))
+            }
+        });
+        let instance = unwatched(|| factory.create("watched", Options::default()));
+        instance
+            .context()
+            .when_kept(|| -> Option<fn()> { panic!("started after cancellation") });
+        keep(&instance);
+        assert_eq!(stops.get(), 1);
+        instance.destroy();
+        assert_eq!(stops.get(), 1);
+    }
+}

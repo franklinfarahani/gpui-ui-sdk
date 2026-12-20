@@ -500,7 +500,7 @@ pub fn use_instance<P: Primitive>(
     let held = loop {
         let held = window.use_keyed_state(own.clone(), cx, |_, cx| {
             let instance = crate::kernel::unwatched(|| {
-                crate::kernel::define_primitive::<P>()
+                cx.default_global::<crate::kernel::WithFeatures<P>>()
                     .create(own.to_string(), options.take().expect("made once"))
             });
             instance.context().attach(cx.entity_id());

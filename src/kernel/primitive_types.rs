@@ -228,6 +228,14 @@ pub fn define_primitive<P: Primitive>() -> WithFeatures<P> {
     }
 }
 
+impl<P: Primitive> gpui::Global for WithFeatures<P> {}
+
+impl<P: Primitive> Default for WithFeatures<P> {
+    fn default() -> Self {
+        define_primitive::<P>()
+    }
+}
+
 impl<P: Primitive, G> WithFeatures<P, G> {
     /// Associates the factory with a generic declaration.
     #[must_use]
@@ -248,15 +256,17 @@ impl<P: Primitive, G> WithFeatures<P, G> {
         id: impl Into<SharedString>,
         options: P::Options,
     ) -> Rc<PrimitiveInstance<P>> {
-        let instance = Rc::new(PrimitiveInstance::make(
-            id.into(),
-            options,
-            self.slots.clone(),
-        ));
-        connect_controller(&instance, P::controller);
-        self.watchers.watch_while_kept(&instance);
-        super::keep::register_child(&instance);
-        instance
+        super::keep::with_lifecycle(|lifecycle| {
+            let instance = Rc::new(PrimitiveInstance::make(
+                id.into(),
+                options,
+                self.slots.clone(),
+                lifecycle,
+            ));
+            connect_controller(&instance, P::controller);
+            self.watchers.watch_while_kept(&instance);
+            instance
+        })
     }
 }
 

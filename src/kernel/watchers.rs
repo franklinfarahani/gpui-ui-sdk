@@ -48,6 +48,8 @@ impl<P: Primitive> Watchers<P> {
 
 impl<P: Primitive, G> WithFeatures<P, G> {
     /// Observes kept instances of this definition, including those already mounted.
+    /// To observe roots mounted by GPUI, call
+    /// `cx.default_global::<WithFeatures<P>>().watch(add)` on the app.
     /// Return a guard for the instance's listeners. Release drops that guard,
     /// and keeping the instance again starts a new observation.
     pub fn watch(

@@ -378,3 +378,34 @@ fn feature_replaces_a_mounted_slots_state_binding_and_pointer_handler(cx: &mut T
     );
     assert_eq!(instance.get(), 12);
 }
+
+#[gpui::test]
+fn app_watchers_see_mounted_roots_and_unmounts(cx: &mut TestAppContext) {
+    struct Host(bool);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().when(self.0, |el| el.child(root("watched")))
+        }
+    }
+    let (host, cx) = cx.add_window_view(|_, _| Host(true));
+    let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let _observer = cx.update(|_, cx| {
+        let log = log.clone();
+        cx.default_global::<crate::kernel::WithFeatures<Counter>>()
+            .watch(move |instance| {
+                assert_eq!(*instance.options(), "watched");
+                log.borrow_mut().push("mount");
+                let log = log.clone();
+                crate::kernel::Subscription::new(move || log.borrow_mut().push("unmount"))
+            })
+    });
+    assert_eq!(*log.borrow(), ["mount"]);
+    for show in [true, false, true] {
+        host.update(cx, |host, cx| {
+            host.0 = show;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(*log.borrow(), ["mount", "unmount", "mount"]);
+}
