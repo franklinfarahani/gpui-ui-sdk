@@ -52,3 +52,9 @@ test("SlotName exposes the alias without inherited JavaScript string methods", (
   expect(rows.find((entry) => entry.id === "kernel::SlotName")?.kind).toBe("type")
   expect(rows.filter((entry) => entry.id.startsWith("kernel::SlotName."))).toEqual([])
 })
+
+test("the radio item and group keep their own slot state", () => {
+  expect(rows.find((row) => row.id === "radio::RadioState.checked")?.rust.owners).toEqual(["RadioState"])
+  expect(rows.find((row) => row.id === "radio::RadioGroupState.value")?.rust.owners).toEqual(["RadioGroupState"])
+  expect(rows.some((row) => row.id === "radio::RadioGroupState.checked")).toBe(false)
+})

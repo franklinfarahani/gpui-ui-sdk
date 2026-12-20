@@ -143,6 +143,12 @@ pub trait PartSpec: Sized + 'static {
     /// The part as the component's core defines it.
     fn slot() -> SlotDefinition<Self::Primitive, Self::Props, Self::State>;
 
+    /// Fallback for parts that also work outside an enclosing root.
+    #[must_use]
+    fn standalone() -> Option<<Self::Primitive as Primitive>::Options> {
+        None
+    }
+
     /// Tells parts of the same slot apart, such as an item's value.
     #[must_use]
     fn key(_: &Self::Props, _around: &Scope) -> SharedString {
@@ -332,25 +338,32 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
         let mut scope = Scope::current();
         let declared = S::slot();
         let slot = declared.name();
-        let instance = match scope.find::<PrimitiveInstance<S::Primitive>>() {
-            Some(instance) => instance,
-            None => {
-                let name = <S::Primitive as Primitive>::NAME;
-                let controller = S::controller(&self.props).unwrap_or_else(|| {
-                    panic!("the `{slot}` part of `{name}` needs its root around it")
-                });
-                // Like upstream's unconnected fallback: the bare element until
-                // the root draws, which is later in this frame at the latest.
-                let Some(instance) = controller.instance() else {
-                    window.request_animation_frame();
-                    return self
-                        .host
-                        .id(ElementId::Name(slot.into()))
-                        .into_any_element();
-                };
-                scope = scope.with(instance.clone());
-                instance
-            }
+        let instance = if let Some(instance) = scope.find::<PrimitiveInstance<S::Primitive>>() {
+            instance
+        } else if let Some(options) = S::standalone() {
+            let id = self
+                .id
+                .clone()
+                .unwrap_or_else(|| ElementId::CodeLocation(*std::panic::Location::caller()));
+            let (instance, _) = use_instance::<S::Primitive>(id, options, window, cx);
+            scope = scope.with(instance.clone());
+            instance
+        } else {
+            let name = <S::Primitive as Primitive>::NAME;
+            let controller = S::controller(&self.props).unwrap_or_else(|| {
+                panic!("the `{slot}` part of `{name}` needs its root around it")
+            });
+            // Like upstream's unconnected fallback: the bare element until
+            // the root draws, which is later in this frame at the latest.
+            let Some(instance) = controller.instance() else {
+                window.request_animation_frame();
+                return self
+                    .host
+                    .id(ElementId::Name(slot.into()))
+                    .into_any_element();
+            };
+            scope = scope.with(instance.clone());
+            instance
         };
         let definition = instance.resolve_slot::<S::Props, S::State>(slot);
         let mut key = (definition.as_deref().unwrap_or(&declared).key)(&self.props);
@@ -410,7 +423,11 @@ impl<S: PartSpec> Mount<S> {
             return Empty.into_any_element();
         };
         let lease = context.handle.lease();
-        lease.bind(resolved.clone(), || slot.start_binding(&context));
+        lease.bind(resolved.clone(), || {
+            let binding = slot.start_binding(&context);
+            let native = slot.native_bind.map(|bind| bind(&context, window, cx));
+            crate::kernel::Subscription::new(move || drop((binding, native)))
+        });
         for restyle in std::mem::take(&mut element.restyle) {
             element = restyle(element, part.state());
         }
@@ -658,7 +675,14 @@ impl<S: RootPart> RenderOnce for Root<S> {
         let scope = Scope::current();
         S::prepare(&mut self.options, &scope);
         let (instance, id) = use_instance::<S::Primitive>(self.id, self.options, window, cx);
-        S::rendered(&instance, &scope, window, cx);
+        // A sibling label can refer to the root by its explicit GPUI name.
+        // Keep the id local to this hook so descendants never inherit it.
+        S::rendered(
+            &instance,
+            &scope.clone().with(Rc::new(id.clone())),
+            window,
+            cx,
+        );
         let part = self.part.id(id).children(S::extra(&instance));
         scope.with(instance).wrap(part)
     }

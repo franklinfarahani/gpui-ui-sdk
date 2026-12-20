@@ -137,15 +137,22 @@ export function buildRows(surface: Surface, layers: Map<string, number>, overrid
   }
 
   const primitives = surface.items.filter((item) => item.kind === "primitive")
+  // A group and its item can share a derived root name. Use the explicit
+  // part name for exported slot types too, so item fields stay on the item.
+  const slotType = (primitive: Item, slot: string, suffix: "Props" | "State") => {
+    const id = `${primitive.module}::${primitive.name}.${slot}`
+    const rename = overrides.renames.find((rule) => rule.match.id === id)
+    if (rename && exportsByName.has(`${primitive.module}::${rename.to}${suffix}`)) return rename.to + suffix
+    return partName(pascal(primitive.name), slot) + suffix
+  }
   // Exports a primitive's own members stand in for, such as `CheckboxApi`.
   const owned = new Set<string>()
   for (const primitive of primitives) {
     const X = pascal(primitive.name)
     for (const suffix of ["Options", "Api", "Controller"]) owned.add(`${primitive.module}::${X}${suffix}`)
     for (const slot of primitive.primitive!.slots) {
-      const part = partName(X, slot.name)
-      owned.add(`${primitive.module}::${part}Props`)
-      owned.add(`${primitive.module}::${part}State`)
+      owned.add(`${primitive.module}::${slotType(primitive, slot.name, "Props")}`)
+      owned.add(`${primitive.module}::${slotType(primitive, slot.name, "State")}`)
     }
   }
 
@@ -190,9 +197,11 @@ export function buildRows(surface: Surface, layers: Map<string, number>, overrid
       partRow.rust.name = part
       partRow.doc = `The \`${slot.name}\` slot of \`${primitive.name}\`.`
       const props = slot.props.filter((prop) => prop.name !== "id")
-      if (props.length) memberRows(typeRow(`${part}Props`, `The props of ${part}.`), props, "prop", [`${part}Props`, part])
+      const propsType = slotType(primitive, slot.name, "Props")
+      const stateType = slotType(primitive, slot.name, "State")
+      if (props.length) memberRows(typeRow(propsType, `The props of ${part}.`), props, "prop", [propsType, propsType.slice(0, -"Props".length)])
       if (slot.state.length) {
-        memberRows(typeRow(`${part}State`, `The state ${part} hands render functions.`), slot.state, "slot-state", [`${part}State`])
+        memberRows(typeRow(stateType, `The state ${part} hands render functions.`), slot.state, "slot-state", [stateType])
       }
     }
   }

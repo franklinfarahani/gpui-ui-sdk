@@ -1543,6 +1543,10 @@ fn row_slot(key: &str) -> &'static str {
 pub(super) const SELECT_ALL: &str = "\u{e000}";
 
 impl Control for PrimitiveInstance<SelectApi> {
+    fn part(&self) -> Option<std::rc::Rc<crate::kernel::PartHandle>> {
+        self.context().parts().all("trigger").into_iter().next()
+    }
+
     fn disabled(&self) -> bool {
         self.is_disabled()
     }

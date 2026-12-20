@@ -1,0 +1,767 @@
+#![doc(alias = "password-input")]
+//! Upstream `components/password-input/password-input.ts`.
+//! Compose `PasswordInput::new().child(PasswordInputControl::new())` with a toggle.
+//! The native editor retains selection and IME state across visibility changes.
+//! Window visibility replaces page hide. GPUI has no browser autofill service.
+use crate::{
+    field::{Around, FieldProps},
+    form::FormApi,
+    foundation::forms::{Control, FormData, Missing, Validity},
+    kernel::{
+        Attrs, Cause, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
+        Focusable, InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance,
+        PropKind, PropSchema, Scope, SlotDefinition, SlotFactory, create_change, create_controller,
+    },
+    parts::{PartElement, PartSpec, Root, RootPart},
+    text::PasswordEditor,
+};
+use gpui::{
+    AnyElement, App, AppContext, Entity, IntoElement, SharedString, Subscription, Window,
+    accesskit::{Role, Toggled},
+};
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+};
+
+/// What initiated a password visibility change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordInputVisibleChangeReason {
+    /// The user activated the visibility toggle.
+    #[doc(alias = "toggle-press")]
+    TogglePress,
+    /// A form requested masking before submission.
+    #[doc(alias = "form-submit")]
+    FormSubmit,
+    /// A form requested masking while resetting.
+    #[doc(alias = "reset")]
+    Reset,
+    /// The native window was hidden.
+    #[doc(alias = "page-hide")]
+    PageHide,
+    /// Visibility was set programmatically.
+    #[doc(alias = "imperative")]
+    Imperative,
+}
+
+type VisibleReason = PasswordInputVisibleChangeReason;
+type Listener<T, R> = Rc<dyn Fn(&T, &mut ChangeDetails<R, InputEvent>, &mut Window, &mut App)>;
+
+/// Options for the password field and its reveal button.
+#[derive(Default, Clone)]
+pub struct PasswordInputOptions {
+    /// Controlled text.
+    pub value: Option<SharedString>,
+    /// Initial text.
+    #[doc(alias = "defaultValue")]
+    pub default_value: Option<SharedString>,
+    /// Receives and may cancel text changes.
+    #[doc(alias = "onValueChange")]
+    pub on_value_change: Option<Listener<SharedString, ChangeReason>>,
+    /// Controlled visibility.
+    pub visible: Option<bool>,
+    /// Initial visibility.
+    #[doc(alias = "defaultVisible")]
+    pub default_visible: bool,
+    /// Receives and may cancel visibility changes.
+    #[doc(alias = "onVisibleChange")]
+    pub on_visible_change: Option<Listener<bool, VisibleReason>>,
+    /// Password manager hint.
+    #[doc(alias = "autoComplete")]
+    pub auto_complete: Option<SharedString>,
+    /// Field name.
+    pub name: Option<SharedString>,
+    /// Named form.
+    pub form: Option<SharedString>,
+    /// Blocks empty submissions.
+    pub required: bool,
+    /// Prevents edits and toggles.
+    pub disabled: bool,
+    /// Prevents edits but allows toggles.
+    #[doc(alias = "readOnly")]
+    pub read_only: bool,
+    /// External handle.
+    pub controller: Option<PasswordInputController>,
+    /// Enables diagnostics.
+    pub debug: bool,
+}
+
+macro_rules! redacted {
+    ($($name:ident),*)=>{$(
+        impl std::fmt::Debug for $name {
+            fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+    )*}
+}
+redacted!(PasswordInputOptions, PasswordInputStore, PasswordInputApi);
+/// State shared by all password parts. The secret is never part of render state.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PasswordInputState {
+    /// Text is shown.
+    pub visible: bool,
+    /// The focused field reports Caps Lock.
+    #[doc(alias = "capsLock")]
+    pub caps_lock: bool,
+    /// The password is nonempty.
+    pub filled: bool,
+    /// The field or a parent disables interaction.
+    pub disabled: bool,
+    /// The field allows reading only.
+    #[doc(alias = "readOnly")]
+    pub read_only: bool,
+    /// The form requires a value.
+    pub required: bool,
+}
+/// State of the native editor.
+pub type PasswordInputControlState = PasswordInputState;
+/// State of the visibility button.
+pub type PasswordInputToggleState = PasswordInputState;
+
+/// Internal state of the password primitive.
+#[derive(Clone, PartialEq)]
+pub struct PasswordInputStore {
+    value: SharedString,
+    initial: SharedString,
+    visible: bool,
+    caps_lock: bool,
+}
+/// The primitive's value and visibility operations.
+pub struct PasswordInputApi {
+    context: PrimitiveContext<Self>,
+    value: Change<PasswordInputStore, &'static str, SharedString>,
+    visible: Change<PasswordInputStore, &'static str, bool>,
+    field: RefCell<FieldProps>,
+    editor: RefCell<Option<Entity<PasswordEditor>>>,
+    listeners: RefCell<Vec<Subscription>>,
+    form: RefCell<Weak<PrimitiveInstance<FormApi>>>,
+}
+/// Definition of the password primitive.
+pub type PasswordInputPrimitive = PasswordInputApi;
+type Part = PartContext<PasswordInputApi, ()>;
+type Slot = SlotDefinition<PasswordInputApi, (), PasswordInputState>;
+impl Primitive for PasswordInputApi {
+    const NAME: &'static str = "password-input";
+    const LIVE: &'static [&'static str] = &["value"];
+    type State = PasswordInputStore;
+    type Options = PasswordInputOptions;
+    type Key = &'static str;
+    fn options() -> PropSchema {
+        Self::options()
+    }
+    fn slots() -> SlotFactory<Self> {
+        Self::slots()
+    }
+    fn controller(o: &Self::Options) -> Option<Controller<Self>> {
+        o.controller.as_ref().map(|c| c.0.clone())
+    }
+    fn state(o: &Self::Options) -> Self::State {
+        let value = o
+            .value
+            .clone()
+            .or_else(|| o.default_value.clone())
+            .unwrap_or_default();
+        PasswordInputStore {
+            initial: value.clone(),
+            value,
+            visible: o.visible.unwrap_or(o.default_visible),
+            caps_lock: false,
+        }
+    }
+    fn setup(c: &PrimitiveContext<Self>) -> Self {
+        let value = create_change(c.store().clone(), "value", |s| &s.value, |s, v| s.value = v);
+        let visible = create_change(
+            c.store().clone(),
+            "visible",
+            |s| &s.visible,
+            |s, v| s.visible = v,
+        );
+        value.sync(c.options().value.clone());
+        visible.sync(c.options().visible);
+        Self {
+            context: c.clone(),
+            value,
+            visible,
+            field: Default::default(),
+            editor: Default::default(),
+            listeners: Default::default(),
+            form: Default::default(),
+        }
+    }
+    fn sync(&self, _: &Self::Options, c: &PrimitiveContext<Self>) {
+        self.value.sync(c.options().value.clone());
+        self.visible.sync(c.options().visible);
+    }
+}
+impl PasswordInputApi {
+    /// Option schema.
+    #[must_use]
+    pub fn options() -> PropSchema {
+        use PropKind::*;
+        PropSchema::default()
+            .with("value", String)
+            .with("defaultValue", String)
+            .with("onValueChange", Callback)
+            .with("visible", Boolean)
+            .with("defaultVisible", Boolean)
+            .with("onVisibleChange", Callback)
+            .with("autoComplete", String)
+            .with("name", String)
+            .with("form", String)
+            .with("required", Boolean)
+            .with("disabled", Boolean)
+            .with("readOnly", Boolean)
+            .with("controller", Value)
+    }
+    /// Root, control and toggle.
+    #[must_use]
+    pub fn slots() -> SlotFactory<Self> {
+        SlotFactory::default()
+            .slot(Self::slot())
+            .slot(ControlPart::slot())
+            .slot(TogglePart::slot())
+    }
+    fn public(s: &PasswordInputStore, p: &Part) -> PasswordInputState {
+        let o = p.instance.options();
+        PasswordInputState {
+            visible: s.visible,
+            filled: !s.value.is_empty(),
+            caps_lock: s.caps_lock,
+            disabled: p.instance.disabled(),
+            read_only: o.read_only,
+            required: o.required,
+        }
+    }
+    /// Current password.
+    #[must_use]
+    #[doc(alias = "getValue")]
+    pub fn get_value(&self) -> SharedString {
+        self.value.get()
+    }
+    /// Whether the secret is visible.
+    #[must_use]
+    #[doc(alias = "isVisible")]
+    pub fn is_visible(&self) -> bool {
+        self.visible.get()
+    }
+    /// Proposes a new value.
+    #[doc(alias = "setValue")]
+    pub fn set_value(
+        &self,
+        value: impl Into<SharedString>,
+        options: ChangeOptions,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let callback = self.context.options().on_value_change.clone();
+        let changed = self.value.request(
+            value.into(),
+            options.resolve(ChangeReason::Imperative),
+            |v, d| {
+                if let Some(f) = callback {
+                    f(v, d, w, cx)
+                }
+            },
+        );
+        self.context.notify(cx);
+        changed
+    }
+    /// Clears the password.
+    pub fn clear(&self, w: &mut Window, cx: &mut App) -> bool {
+        self.set_value("", Default::default(), w, cx)
+    }
+    /// Proposes showing or hiding the password.
+    #[doc(alias = "setVisible")]
+    pub fn set_visible(
+        &self,
+        next: bool,
+        options: ChangeOptions<VisibleReason>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let reason = options.reason.unwrap_or(VisibleReason::Imperative);
+        let change = match reason {
+            VisibleReason::TogglePress => ChangeReason::TogglePress,
+            VisibleReason::FormSubmit => ChangeReason::FormSubmit,
+            VisibleReason::Reset => ChangeReason::Reset,
+            VisibleReason::PageHide => ChangeReason::PageHide,
+            VisibleReason::Imperative => ChangeReason::Imperative,
+        };
+        let source = change.source(
+            options.event.as_ref().map(InputEvent::source),
+            Cause::current(),
+        );
+        let callback = self.context.options().on_visible_change.clone();
+        let changed = self.visible.request(
+            next,
+            EventDetails {
+                reason,
+                source,
+                event: options.event,
+            },
+            |v, d| {
+                if let Some(f) = callback {
+                    f(v, d, w, cx)
+                }
+            },
+        );
+        self.context.notify(cx);
+        changed
+    }
+    /// Inverts the current visibility.
+    #[doc(alias = "toggleVisible")]
+    pub fn toggle_visible(
+        &self,
+        options: ChangeOptions<VisibleReason>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.set_visible(!self.is_visible(), options, w, cx)
+    }
+    /// Focuses the editor.
+    pub fn focus(&self, w: &mut Window, cx: &mut App) {
+        if let Some(editor) = self.editor.borrow().as_ref() {
+            editor.read(cx).focus().clone().focus(w, cx);
+        }
+    }
+    fn hide(&self, reason: VisibleReason, w: &mut Window, cx: &mut App) {
+        if !self.is_visible() {
+            return;
+        }
+        if let Some(editor) = self.editor.borrow().as_ref() {
+            editor.update(cx, |e, c| e.set_controlled_visibility(Some(false), c));
+        }
+        self.set_visible(
+            false,
+            ChangeOptions {
+                reason: Some(reason),
+                event: None,
+            },
+            w,
+            cx,
+        );
+    }
+}
+impl Control for PrimitiveInstance<PasswordInputApi> {
+    fn part(&self) -> Option<Rc<crate::kernel::PartHandle>> {
+        self.context().parts().get("control", "")
+    }
+    fn disabled(&self) -> bool {
+        self.options().disabled || self.field.borrow().disabled
+    }
+    fn required(&self) -> bool {
+        self.options().required
+    }
+    fn validates(&self) -> bool {
+        !self.disabled() && !self.options().read_only
+    }
+    fn validity(&self) -> Validity {
+        if self.required() && self.get_value().is_empty() {
+            Validity::missing(Missing::Text)
+        } else {
+            Default::default()
+        }
+    }
+    fn focus(&self, w: &mut Window, cx: &mut App) {
+        self.api().focus(w, cx)
+    }
+    fn is_focused(&self, w: &Window, cx: &App) -> bool {
+        self.editor
+            .borrow()
+            .as_ref()
+            .is_some_and(|e| e.read(cx).focus().is_focused(w))
+    }
+    fn before_submit(&self, w: &mut Window, cx: &mut App) {
+        self.hide(VisibleReason::FormSubmit, w, cx);
+    }
+    fn entries(&self, data: &mut FormData) {
+        if let Some(name) = self
+            .options()
+            .name
+            .clone()
+            .or_else(|| self.field.borrow().name.clone())
+        {
+            data.append(name, self.get_value());
+        }
+    }
+    fn reset(&self, w: &mut Window, cx: &mut App) {
+        self.hide(VisibleReason::Reset, w, cx);
+        let options = self.options();
+        if options.value.is_some() && options.default_value.is_none() {
+            return;
+        }
+        let initial = options
+            .default_value
+            .clone()
+            .unwrap_or_else(|| self.get().initial);
+        self.set_value(
+            initial,
+            ChangeOptions {
+                reason: Some(ChangeReason::Reset),
+                event: None,
+            },
+            w,
+            cx,
+        );
+    }
+}
+
+impl PartSpec for PasswordInputApi {
+    type Primitive = Self;
+    type Props = ();
+    type State = PasswordInputState;
+    fn slot() -> Slot {
+        Slot::new("root", Self::public).press(|p, press, w, cx| {
+            let inside = press
+                .event
+                .and_then(|e| e.mouse_position())
+                .is_some_and(|at| {
+                    ["control", "toggle"].iter().any(|slot| {
+                        p.instance
+                            .context()
+                            .parts()
+                            .get(slot, "")
+                            .and_then(|h| h.bounds())
+                            .is_some_and(|b| b.contains(&at))
+                    })
+                });
+            if !inside && !p.instance.disabled() {
+                p.instance.focus(w, cx);
+            }
+        })
+    }
+}
+impl RootPart for PasswordInputApi {
+    fn rendered(api: &Rc<PrimitiveInstance<Self>>, scope: &Scope, w: &mut Window, cx: &mut App) {
+        let o = api.options();
+        let around = Around::find(scope, o.form.as_ref(), None);
+        api.field.replace(around.props());
+        api.form
+            .replace(around.form().as_ref().map_or_else(Weak::new, Rc::downgrade));
+        around.join(api.clone());
+        if api.editor.borrow().is_none() {
+            let editor = cx.new(|cx| PasswordEditor::new("", w, cx).bare());
+            let weak = Rc::downgrade(api);
+            api.listeners
+                .borrow_mut()
+                .push(w.observe(&editor, cx, move |editor, w, cx| {
+                    if let Some(api) = weak.upgrade()
+                        && !editor.read(cx).is_composing()
+                    {
+                        let value = SharedString::from(editor.read(cx).value().to_owned());
+                        if value != api.get_value() {
+                            api.set_value(
+                                value,
+                                ChangeOptions {
+                                    reason: Some(ChangeReason::InputChange),
+                                    event: None,
+                                },
+                                w,
+                                cx,
+                            );
+                        }
+                    }
+                }));
+            let weak = Rc::downgrade(api);
+            api.listeners
+                .borrow_mut()
+                .push(w.observe_window_visibility(move |vis, w, cx| {
+                    if !vis.is_visible()
+                        && let Some(api) = weak.upgrade()
+                    {
+                        api.hide(VisibleReason::PageHide, w, cx);
+                    }
+                }));
+            api.editor.replace(Some(editor));
+        }
+        let caps_lock = api.is_focused(w, cx) && w.capslock().on;
+        api.context()
+            .store()
+            .update(vec!["capsLock"], false, |s| s.caps_lock = caps_lock);
+        if let Some(editor) = api.editor.borrow().as_ref() {
+            editor.update(cx, |e, c| {
+                if !e.is_composing() && e.value() != api.get_value().as_ref() {
+                    e.set_controlled_value(Some(&api.get_value()), c);
+                    e.set_controlled_value(None, c);
+                }
+                e.set_controlled_visibility(Some(api.is_visible()), c);
+                e.set_disabled(api.disabled(), c);
+                e.set_read_only(o.read_only, c);
+                e.set_label(api.field.borrow().label.clone().unwrap_or_default(), c);
+                e.set_described(api.field.borrow().description.clone(), c);
+            });
+        }
+    }
+}
+/// Native password editor slot.
+#[derive(Debug)]
+pub struct ControlPart;
+impl PartSpec for ControlPart {
+    type Primitive = PasswordInputApi;
+    type Props = ();
+    type State = PasswordInputState;
+    fn slot() -> Slot {
+        Slot::new("control", PasswordInputApi::public).on_key_down(|p, event, w, cx| {
+            if event.keystroke.key == "enter"
+                && !event.keystroke.modifiers.modified()
+                && !event.is_held
+                && !w.default_prevented()
+                && let Some(form) = p.instance.form.borrow().upgrade()
+            {
+                w.prevent_default();
+                form.submit_implicitly(w, cx);
+            }
+        })
+    }
+    fn children(p: &Part, _: &PasswordInputState) -> Option<AnyElement> {
+        p.instance
+            .editor
+            .borrow()
+            .clone()
+            .map(IntoElement::into_any_element)
+    }
+}
+/// Visibility button slot.
+#[derive(Debug)]
+pub struct TogglePart;
+impl PartSpec for TogglePart {
+    type Primitive = PasswordInputApi;
+    type Props = ();
+    type State = PasswordInputState;
+    fn slot() -> Slot {
+        Slot::new("toggle", PasswordInputApi::public)
+            .role(Role::Button)
+            .focusable(|_, p| {
+                if p.instance.disabled() {
+                    Focusable::No
+                } else {
+                    Focusable::Tab
+                }
+            })
+            .attrs(|s, part| Attrs {
+                disabled: part.instance.disabled(),
+                toggled: Some(if s.visible {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                }),
+                ..Default::default()
+            })
+            .on_mouse_down(|_, _, w, _| w.prevent_default())
+            .press(|p, press, w, cx| {
+                if p.instance.disabled() {
+                    return;
+                }
+                let pointer = press.event.and_then(|e| e.mouse_position()).is_some();
+                p.instance.toggle_visible(
+                    ChangeOptions {
+                        reason: Some(VisibleReason::TogglePress),
+                        event: press.event.cloned().map(InputEvent::Click),
+                    },
+                    w,
+                    cx,
+                );
+                if pointer {
+                    p.instance.focus(w, cx);
+                }
+            })
+    }
+}
+/// Password root.
+pub type PasswordInput = Root<PasswordInputApi>;
+/// Input that holds the secret.
+pub type PasswordInputControl = PartElement<ControlPart>;
+/// Button that changes visibility without moving the caret.
+pub type PasswordInputToggle = PartElement<TogglePart>;
+impl PasswordInput {
+    /// Names this control for form submission.
+    #[must_use]
+    pub fn name(self, value: impl Into<SharedString>) -> Self {
+        self.set(|o| o.name = Some(value.into()))
+    }
+    /// Associates this control with a form by id.
+    #[must_use]
+    pub fn form(self, value: impl Into<SharedString>) -> Self {
+        self.set(|o| o.form = Some(value.into()))
+    }
+    /// Sets a controlled password.
+    #[must_use]
+    pub fn value(self, value: impl Into<SharedString>) -> Self {
+        self.set(|o| o.value = Some(value.into()))
+    }
+    /// Sets the initial password.
+    #[must_use]
+    #[doc(alias = "defaultValue")]
+    pub fn default_value(self, value: impl Into<SharedString>) -> Self {
+        self.set(|o| o.default_value = Some(value.into()))
+    }
+    /// Supplies an autofill hint to the host.
+    #[must_use]
+    #[doc(alias = "autoComplete")]
+    pub fn auto_complete(self, value: impl Into<SharedString>) -> Self {
+        self.set(|o| o.auto_complete = Some(value.into()))
+    }
+    /// Enables diagnostics.
+    #[must_use]
+    pub fn debug(self, value: bool) -> Self {
+        self.set(|o| o.debug = value)
+    }
+    /// Disables the control.
+    #[must_use]
+    pub fn disabled(self, value: bool) -> Self {
+        self.set(|o| o.disabled = value)
+    }
+    /// Requires a value for submission.
+    #[must_use]
+    pub fn required(self, value: bool) -> Self {
+        self.set(|o| o.required = value)
+    }
+    /// Prevents edits while preserving focus and selection.
+    #[must_use]
+    #[doc(alias = "readOnly")]
+    pub fn read_only(self, value: bool) -> Self {
+        self.set(|o| o.read_only = value)
+    }
+    /// Sets controlled password visibility.
+    #[must_use]
+    pub fn visible(self, value: bool) -> Self {
+        self.set(|o| o.visible = Some(value))
+    }
+    /// Sets initial password visibility.
+    #[must_use]
+    #[doc(alias = "defaultVisible")]
+    pub fn default_visible(self, value: bool) -> Self {
+        self.set(|o| o.default_visible = value)
+    }
+    /// Observes or cancels a proposed change.
+    #[must_use]
+    #[doc(alias = "onValueChange")]
+    pub fn on_value_change(
+        self,
+        listener: impl Fn(
+            &SharedString,
+            &mut ChangeDetails<ChangeReason, InputEvent>,
+            &mut Window,
+            &mut App,
+        ) + 'static,
+    ) -> Self {
+        self.set(|o| o.on_value_change = Some(Rc::new(listener)))
+    }
+    /// Observes or cancels a proposed change.
+    #[must_use]
+    #[doc(alias = "onVisibleChange")]
+    pub fn on_visible_change(
+        self,
+        listener: impl Fn(
+            &bool,
+            &mut ChangeDetails<PasswordInputVisibleChangeReason, InputEvent>,
+            &mut Window,
+            &mut App,
+        ) + 'static,
+    ) -> Self {
+        self.set(|o| o.on_visible_change = Some(Rc::new(listener)))
+    }
+    /// Starts with a masked, empty field.
+    #[track_caller]
+    #[must_use]
+    #[expect(clippy::new_without_default, reason = "the caller identifies the root")]
+    pub fn new() -> Self {
+        Self::make(Default::default())
+    }
+    /// Applies the primitive's options.
+    #[must_use]
+    pub fn with_options(self, o: PasswordInputOptions) -> Self {
+        self.set(|current| *current = o)
+    }
+    /// Connects an external handle.
+    #[must_use]
+    pub fn controller(self, c: &PasswordInputController) -> Self {
+        self.set(|o| o.controller = Some(c.clone()))
+    }
+}
+impl PasswordInputControl {
+    /// Renders the native field.
+    #[must_use]
+    #[expect(clippy::new_without_default, reason = "a part needs its root")]
+    pub fn new() -> Self {
+        Self::with_props(())
+    }
+}
+impl PasswordInputToggle {
+    /// Renders the visibility toggle.
+    #[must_use]
+    #[expect(clippy::new_without_default, reason = "a part needs its root")]
+    pub fn new() -> Self {
+        Self::with_props(())
+    }
+}
+/// Handle for reading and changing a mounted password field.
+#[derive(Debug, Clone, Default)]
+pub struct PasswordInputController(Controller<PasswordInputApi>);
+/// Creates an external password handle.
+#[must_use]
+#[doc(alias = "createPasswordInputController")]
+pub fn create_password_input_controller() -> PasswordInputController {
+    PasswordInputController(create_controller())
+}
+impl PasswordInputController {
+    /// Current value, empty before attachment.
+    #[must_use]
+    #[doc(alias = "getValue")]
+    pub fn get_value(&self) -> SharedString {
+        self.0.instance().map(|a| a.get_value()).unwrap_or_default()
+    }
+    /// Whether the secret is shown.
+    #[must_use]
+    #[doc(alias = "isVisible")]
+    pub fn is_visible(&self) -> bool {
+        self.0.instance().is_some_and(|a| a.is_visible())
+    }
+    /// Sets the password.
+    #[doc(alias = "setValue")]
+    pub fn set_value(
+        &self,
+        v: impl Into<SharedString>,
+        o: ChangeOptions,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.0.instance().is_some_and(|a| a.set_value(v, o, w, cx))
+    }
+    /// Clears the password.
+    pub fn clear(&self, w: &mut Window, cx: &mut App) -> bool {
+        self.0.instance().is_some_and(|a| a.clear(w, cx))
+    }
+    /// Sets the visibility.
+    #[doc(alias = "setVisible")]
+    pub fn set_visible(
+        &self,
+        v: bool,
+        o: ChangeOptions<VisibleReason>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.0
+            .instance()
+            .is_some_and(|a| a.set_visible(v, o, w, cx))
+    }
+    /// Toggles the visibility.
+    #[doc(alias = "toggleVisible")]
+    pub fn toggle_visible(
+        &self,
+        o: ChangeOptions<VisibleReason>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.0
+            .instance()
+            .is_some_and(|a| a.toggle_visible(o, w, cx))
+    }
+    /// Moves focus into the control.
+    pub fn focus(&self, w: &mut Window, cx: &mut App) {
+        if let Some(a) = self.0.instance() {
+            a.focus(w, cx);
+        }
+    }
+}

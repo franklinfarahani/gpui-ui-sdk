@@ -108,7 +108,7 @@ impl Agent {
     /// Only on a broken internal invariant: registering always adds an entry.
     pub fn track_password(
         &mut self,
-        view: &Entity<crate::text::PasswordInput>,
+        view: &Entity<crate::text::PasswordEditor>,
         label: &str,
         cx: &mut Context<Self>,
     ) -> String {
@@ -173,7 +173,7 @@ mod tests {
     use crate::{
         agent::{Access, Source, Step},
         basic::Collapsible,
-        checks::{CheckState, Checkbox},
+        checks::{AgentCheckbox, CheckState},
     };
     use gpui::{AppContext, Context, TestAppContext, VisualContext, div};
     use serde_json::json;
@@ -189,8 +189,8 @@ mod tests {
         }
     }
 
-    fn checkbox(cx: &mut Context<Checkbox>) -> Checkbox {
-        Checkbox::new("Send a weekly digest", Default::default(), cx)
+    fn checkbox(cx: &mut Context<AgentCheckbox>) -> AgentCheckbox {
+        AgentCheckbox::new("Send a weekly digest", Default::default(), cx)
     }
 
     #[gpui::test]
@@ -198,7 +198,7 @@ mod tests {
         use crate::checks::ToggleOptions;
         let changes = Events::default();
         let (control, cx) = cx.add_window_view(|_, cx| {
-            Checkbox::new(
+            AgentCheckbox::new(
                 "Digest",
                 ToggleOptions {
                     checked: Some(CheckState::Unchecked),
@@ -298,7 +298,7 @@ mod tests {
     fn password_notifications_are_redacted_and_never_enter_history(cx: &mut TestAppContext) {
         let changes = Events::default();
         let (field, cx) = cx
-            .add_window_view(|window, cx| crate::text::PasswordInput::new("Passcode", window, cx));
+            .add_window_view(|window, cx| crate::text::PasswordEditor::new("Passcode", window, cx));
         let (agent, _sub) = cx.update(|_, cx| {
             let agent = cx.new(|_| Agent::new(10));
             agent.update(cx, |agent, cx| agent.track_password(&field, "Password", cx));

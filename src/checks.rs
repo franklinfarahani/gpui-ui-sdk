@@ -1,6 +1,7 @@
 //! Stateful checkbox, switch, and progress views.
 
 pub use crate::controls::CheckState;
+use crate::gauge::{GaugeOptions, finite, format_gauge_value, gauge_settings, percent_between};
 use crate::number::{NumberFormatOptions, NumberStyle};
 use gpui::{
     App, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, KeyboardButton, Render,
@@ -8,10 +9,10 @@ use gpui::{
 };
 
 /// A three-state checkbox. Pressing a mixed checkbox checks it.
-pub type Checkbox = Toggle<CheckState>;
+pub type AgentCheckbox = Toggle<CheckState>;
 
 /// A binary on/off switch.
-pub type Switch = Toggle<bool>;
+pub type AgentSwitch = Toggle<bool>;
 
 /// Why a checkbox or switch requested a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,7 +62,7 @@ pub struct ToggleOptions<T> {
 
 type ChangeFilter<T> = Box<dyn FnMut(CheckedChange<T>) -> bool>;
 
-/// Shared state and controller API for a [Checkbox] or [Switch].
+/// Shared state and controller API for an [`AgentCheckbox`] or [`AgentSwitch`].
 pub struct Toggle<T> {
     label: SharedString,
     focus: FocusHandle,
@@ -252,22 +253,13 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
         next: fn(T) -> T,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let palette = crate::theme::Palette::get(cx);
         let disabled = self.disabled();
         div()
             .id(id)
             .role(role)
             .aria_label(self.label.clone())
             .aria_toggled(state)
-            .flex()
-            .items_center()
-            .gap_2()
-            .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .focus_visible(|d| d.border_color(rgb(palette.accent)))
-            .when(disabled, |d| d.opacity(0.5).aria_description("Disabled"))
+            .when(disabled, |d| d.aria_description("Disabled"))
             .when(!disabled, |d| d.track_focus(&self.focus).tab_stop(true))
             .when(!disabled && self.options.read_only, |d| {
                 d.aria_description("Read only")
@@ -317,14 +309,14 @@ impl<T: 'static> Focusable for Toggle<T> {
     }
 }
 
-impl Checkbox {
+impl AgentCheckbox {
     /// Requests a toggle. A mixed state requests checked.
     pub fn toggle(&mut self, cx: &mut Context<Self>) -> bool {
         self.set_checked(self.checked().toggled(), cx)
     }
 }
 
-impl Switch {
+impl AgentSwitch {
     /// Requests a toggle.
     pub fn toggle(&mut self, cx: &mut Context<Self>) -> bool {
         self.set_checked(!self.checked(), cx)
@@ -495,69 +487,28 @@ impl<T: AgentChecked + 'static> crate::agent::Control for Toggle<T> {
     }
 }
 
-impl Render for Checkbox {
+impl Render for AgentCheckbox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
-        let checked = self.checked();
-        let (toggled, symbol) = match checked {
-            CheckState::Checked => (Toggled::True, "✓"),
-            CheckState::Unchecked => (Toggled::False, ""),
-            CheckState::Mixed => (Toggled::Mixed, "−"),
+        let toggled = match self.checked() {
+            CheckState::Checked => Toggled::True,
+            CheckState::Unchecked => Toggled::False,
+            CheckState::Mixed => Toggled::Mixed,
         };
         self.root("checkbox", Role::CheckBox, toggled, CheckState::toggled, cx)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(17.))
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(palette.accent))
-                    .text_color(rgb(palette.on_accent))
-                    .when(checked != CheckState::Unchecked, |d| {
-                        d.bg(rgb(palette.accent))
-                    })
-                    .child(symbol),
-            )
             .child(self.label.clone())
     }
 }
 
-impl Render for Switch {
+impl Render for AgentSwitch {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
-        let checked = self.checked();
         self.root(
             "switch",
             Role::Switch,
-            checked.into(),
+            self.checked().into(),
             |checked| !checked,
             cx,
         )
-        .justify_between()
         .child(self.label.clone())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .w(px(36.))
-                .h(px(21.))
-                .p(px(3.))
-                .rounded_full()
-                .bg(rgb(if checked {
-                    palette.accent
-                } else {
-                    palette.muted
-                }))
-                .when(checked, |d| d.justify_end())
-                .child(
-                    div()
-                        .size(px(15.))
-                        .rounded_full()
-                        .bg(rgb(palette.on_accent)),
-                ),
-        )
     }
 }
 
@@ -638,7 +589,7 @@ impl Progress {
     pub fn new(label: impl Into<SharedString>, value: Option<f64>) -> Self {
         Self {
             label: label.into(),
-            value: value.map(|n| finite_or(n, 0.)),
+            value: value.map(|n| finite(Some(n), 0.)),
             min: 0.,
             max: 100.,
             format: ProgressFormatter::Number(NumberFormatOptions {
@@ -652,8 +603,13 @@ impl Progress {
     /// Configures the range. Nonfinite bounds default to 0 and 100, and max cannot fall below min.
     #[must_use]
     pub fn with_range(mut self, min: f64, max: f64) -> Self {
-        self.min = finite_or(min, 0.);
-        self.max = finite_or(max, 100.).max(self.min);
+        let settings = gauge_settings(GaugeOptions {
+            min: Some(min),
+            max: Some(max),
+            ..Default::default()
+        });
+        self.min = settings.min;
+        self.max = settings.max;
         self
     }
 
@@ -684,7 +640,7 @@ impl Progress {
 
     /// Updates the task's reading without snapping to a step.
     pub fn set_value(&mut self, value: Option<f64>, cx: &mut Context<Self>) {
-        let value = value.map(|n| finite_or(n, 0.));
+        let value = value.map(|n| finite(Some(n), 0.));
         if self.value != value {
             self.value = value;
             cx.notify();
@@ -693,8 +649,13 @@ impl Progress {
 
     /// Updates both bounds and recomputes the reading's position.
     pub fn set_range(&mut self, min: f64, max: f64, cx: &mut Context<Self>) {
-        self.min = finite_or(min, 0.);
-        self.max = finite_or(max, 100.).max(self.min);
+        let settings = gauge_settings(GaugeOptions {
+            min: Some(min),
+            max: Some(max),
+            ..Default::default()
+        });
+        self.min = settings.min;
+        self.max = settings.max;
         cx.notify();
     }
 
@@ -708,14 +669,10 @@ impl Progress {
     #[must_use]
     pub fn state(&self) -> ProgressState {
         let percent = self.value.map(|value| {
-            if value >= self.max {
-                100.
-            } else if value <= self.min {
-                0.
-            } else if (self.max - self.min).is_finite() {
-                (value - self.min) / (self.max - self.min) * 100.
+            if (self.max - self.min).is_finite() {
+                percent_between(value, self.min, self.max)
             } else {
-                (value / 2. - self.min / 2.) / (self.max / 2. - self.min / 2.) * 100.
+                percent_between(value / 2., self.min / 2., self.max / 2.)
             }
         });
         let status = match self.value {
@@ -740,19 +697,22 @@ impl Progress {
         match &self.format {
             ProgressFormatter::Custom(format) => format(value),
             ProgressFormatter::Number(format) => {
-                let reading = if format.style == NumberStyle::Percent {
-                    state.percent.map(|percent| percent / 100.)
-                } else {
-                    Some(value)
-                };
-                format.format(reading).into()
+                if format.style == NumberStyle::Percent && !(self.max - self.min).is_finite() {
+                    return format
+                        .format(state.percent.map(|percent| percent / 100.))
+                        .into();
+                }
+                let settings = gauge_settings(GaugeOptions {
+                    min: Some(self.min),
+                    max: Some(self.max),
+                    format: Some(crate::number::NumberFormat::Options(format)),
+                    locale: Some(&format.locale),
+                    ..Default::default()
+                });
+                format_gauge_value(Some(value), &settings).into()
             }
         }
     }
-}
-
-fn finite_or(number: f64, fallback: f64) -> f64 {
-    if number.is_finite() { number } else { fallback }
 }
 
 impl crate::agent::Control for Progress {
@@ -859,7 +819,7 @@ mod tests {
     #[gpui::test]
     fn checkbox_space_checks_mixed_and_enter_does_not_toggle(cx: &mut TestAppContext) {
         let (checkbox, cx) = cx.add_window_view(|_, cx| {
-            Checkbox::new(
+            AgentCheckbox::new(
                 "Select",
                 ToggleOptions {
                     default_checked: Some(CheckState::Mixed),
@@ -904,10 +864,12 @@ mod tests {
             ..Default::default()
         };
         let (switch, cx) = cx.add_window_view(|_, cx| {
-            Switch::new("Notifications", options.clone(), cx).on_checked_change(move |change| {
-                observed.borrow_mut().push(change);
-                change.checked
-            })
+            AgentSwitch::new("Notifications", options.clone(), cx).on_checked_change(
+                move |change| {
+                    observed.borrow_mut().push(change);
+                    change.checked
+                },
+            )
         });
         switch.update(cx, |view, cx| {
             assert!(view.toggle(cx));
@@ -942,7 +904,8 @@ mod tests {
             read_only: true,
             ..Default::default()
         };
-        let (switch, cx) = cx.add_window_view(|_, cx| Switch::new("Notifications", options, cx));
+        let (switch, cx) =
+            cx.add_window_view(|_, cx| AgentSwitch::new("Notifications", options, cx));
         switch.update(cx, |view, cx| {
             assert!(!view.set_checked(true, cx));
             assert!(view.restore(true, cx));
@@ -957,7 +920,7 @@ mod tests {
     fn switch_veto_and_form_reset_report_distinct_reasons(cx: &mut TestAppContext) {
         let changes = Rc::new(RefCell::new(Vec::new()));
         let (switch, cx) = cx.add_window_view(|_, cx| {
-            Switch::new(
+            AgentSwitch::new(
                 "Notifications",
                 ToggleOptions {
                     default_checked: Some(true),
@@ -1053,7 +1016,7 @@ mod tests {
     fn checkbox_pointer_and_space_emit_only_accepted_changes(cx: &mut TestAppContext) {
         let events = Rc::new(RefCell::new(Vec::new()));
         let (checkbox, cx) = cx.add_window_view(|_, cx| {
-            Checkbox::new("Accept", ToggleOptions::default(), cx)
+            AgentCheckbox::new("Accept", ToggleOptions::default(), cx)
                 .on_checked_change(|change| change.checked != CheckState::Unchecked)
         });
         cx.update(|_, app| {
@@ -1088,7 +1051,7 @@ mod tests {
         let requests = Rc::new(RefCell::new(Vec::new()));
         let (checkbox, cx) = cx.add_window_view(|_, cx| {
             let requests = requests.clone();
-            Checkbox::new(
+            AgentCheckbox::new(
                 "Terms",
                 ToggleOptions {
                     checked: Some(CheckState::Unchecked),
@@ -1147,7 +1110,7 @@ mod tests {
         let events = Rc::new(RefCell::new(Vec::new()));
         let checkbox = cx.new(|cx| {
             let events = events.clone();
-            Checkbox::new(
+            AgentCheckbox::new(
                 "Terms",
                 ToggleOptions {
                     default_checked: Some(CheckState::Mixed),
@@ -1182,7 +1145,7 @@ mod tests {
             default_checked: Some(CheckState::Unchecked),
             ..Default::default()
         };
-        let checkbox = cx.new(|cx| Checkbox::new("Terms", options.clone(), cx));
+        let checkbox = cx.new(|cx| AgentCheckbox::new("Terms", options.clone(), cx));
         checkbox.update(cx, |view, cx| {
             view.set_options(options, cx);
             view.set_options(ToggleOptions::default(), cx);
@@ -1194,7 +1157,7 @@ mod tests {
     #[gpui::test]
     fn disabled_and_read_only_checkbox_reject_activation(cx: &mut TestAppContext) {
         let (checkbox, cx) = cx.add_window_view(|_, cx| {
-            Checkbox::new(
+            AgentCheckbox::new(
                 "Accept",
                 ToggleOptions {
                     read_only: true,
@@ -1229,7 +1192,7 @@ mod tests {
     #[gpui::test]
     fn switch_reports_toggled_accessibility_state_after_space(cx: &mut TestAppContext) {
         let (switch, cx) =
-            cx.add_window_view(|_, cx| Switch::new("Wi-Fi", ToggleOptions::default(), cx));
+            cx.add_window_view(|_, cx| AgentSwitch::new("Wi-Fi", ToggleOptions::default(), cx));
         cx.simulate_accessibility_activation();
         let tree = cx
             .update(|window, _| window.debug_a11y_tree_json())
@@ -1254,7 +1217,7 @@ mod tests {
     #[gpui::test]
     fn read_only_switch_keeps_focus_and_state(cx: &mut TestAppContext) {
         let (switch, cx) = cx.add_window_view(|_, cx| {
-            Switch::new(
+            AgentSwitch::new(
                 "Wi-Fi",
                 ToggleOptions {
                     read_only: true,
@@ -1390,7 +1353,7 @@ mod tests {
         };
 
         let (checkbox, cx) = cx.add_window_view(|_, cx| {
-            Checkbox::new(
+            AgentCheckbox::new(
                 "Accept",
                 ToggleOptions {
                     required: true,

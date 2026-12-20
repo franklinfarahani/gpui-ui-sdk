@@ -502,7 +502,7 @@ mod tests {
 
     #[gpui::test]
     fn adapter_reads_the_focused_textarea_caret(cx: &mut TestAppContext) {
-        use crate::multiline::{Textarea, TextareaOptions};
+        use crate::input::editor::{Textarea, TextareaOptions};
         let (field, cx) = cx.add_window_view(|_, cx| {
             Textarea::new(
                 TextareaOptions {

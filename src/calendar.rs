@@ -1,18 +1,10 @@
-//! Upstream: `calendar` in `@ui-sdk/core`, `packages/core/src/components/calendar/calendar.ts`.
-//!
-//! Not ported yet. This module works on `time::Date`, where upstream's value
-//! is an ISO date string, a list of them, or a `[start, end]` range.
-//! `CalendarOptions` sits at the crate root for now.
-//!
-//! ```
-//! # use gpui_ui_sdk::calendar::*;
-//! # let may = time::Date::from_calendar_date(2024, time::Month::May, 1).unwrap();
-//! let weeks = grid_weeks(may, GridOptions::default());
-//! ```
-//!
-//! Calendar navigation, month grids, and selection for a GPUI date picker.
-//! This module holds the logic, on `time::Date`. The view is
-//! [`Calendar`](crate::Calendar).
+//! Upstream `components/calendar/calendar.ts`, `calendar-api.ts` and `calendar-model.ts`.
+//! Compose `Calendar::new().months(2)` with a heading, navigation and month grids.
+//! Native grid parts take their month offset explicitly. Calendar selectors
+//! expose choices to GPUI content and forward an explicit selection action.
+
+mod primitive;
+pub use primitive::*;
 
 use time::{Date, Duration, Month, Weekday};
 

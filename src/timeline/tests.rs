@@ -1,8 +1,107 @@
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::{Bounds, Keystroke, Modifiers, TestAppContext, point, size};
+use gpui::{
+    Bounds, Context, InteractiveElement, IntoElement, Keystroke, Modifiers, MouseButton,
+    ParentElement, Render, Styled, TestAppContext, div, point, px, size,
+};
 
 use super::*;
+
+struct TimelineFixture {
+    controller: TimelineController,
+    options: TimelineOptions,
+    second: bool,
+    current: bool,
+    described: bool,
+    third: bool,
+    nested: Option<gpui::FocusHandle>,
+}
+
+impl TimelineFixture {
+    fn new(controller: TimelineController) -> Self {
+        Self {
+            controller,
+            options: TimelineOptions::default(),
+            second: false,
+            current: false,
+            described: false,
+            third: false,
+            nested: None,
+        }
+    }
+}
+
+impl Render for TimelineFixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut first =
+            TimelineItem::new()
+                .value("a")
+                .size(px(50.))
+                .child(TimelineTitle::new().child(if self.described {
+                    "Build finished"
+                } else {
+                    "First"
+                }));
+        if self.described {
+            first = first
+                .child(TimelineTime::new().child("12:40"))
+                .child(TimelineDescription::new().child("All steps passed"));
+        }
+        if let Some(focus) = &self.nested {
+            first = first.child(
+                div()
+                    .id("child")
+                    .size(px(50.))
+                    .track_focus(focus)
+                    .on_key_down(|event, window, _| {
+                        if event.keystroke.key == "pagedown" {
+                            window.prevent_default();
+                        }
+                    }),
+            );
+        }
+        let mut timeline = Timeline::new()
+            .feed(self.options.feed)
+            .busy(self.options.busy)
+            .controller(self.controller.clone())
+            .aria_label("Timeline")
+            .child(first);
+        if self.second {
+            let mut item = TimelineItem::new()
+                .value("b")
+                .child(TimelineTitle::new().child(if self.current {
+                    "In progress"
+                } else {
+                    "Second"
+                }));
+            if self.current {
+                item = item.status(TimelineStatus::Current);
+            }
+            timeline = timeline.child(item);
+        }
+        if self.third {
+            timeline = timeline.child(
+                TimelineItem::new()
+                    .value("c")
+                    .child(TimelineTitle::new().child("Last")),
+            );
+        }
+        timeline
+    }
+}
+
+fn timeline_item_handle(controller: &TimelineController, key: &str) -> gpui::FocusHandle {
+    controller
+        .0
+        .instance()
+        .unwrap()
+        .context()
+        .parts()
+        .get("item", key)
+        .unwrap()
+        .focus()
+        .clone()
+}
 
 fn span(id: &str, track: &str, start: f64, end: f64) -> Span {
     Span {
@@ -238,28 +337,22 @@ fn pending_drop_is_the_base_for_the_next_drag() {
 
 #[gpui::test]
 fn feed_uses_current_stop_and_exposes_positions(cx: &mut TestAppContext) {
-    let (timeline, cx) = cx.add_window_view(|_, cx| {
-        let mut current = TimelineItem::new("b", "In progress");
-        current.status = Some(TimelineStatus::Current);
-        Timeline::new(
-            vec![
-                TimelineItem::new("a", "First"),
-                current,
-                TimelineItem::new("c", "Last"),
-            ],
-            TimelineOptions {
-                feed: true,
-                busy: true,
-                ..TimelineOptions::default()
-            },
-            cx,
-        )
+    let controller = create_timeline_controller();
+    let (_, cx) = cx.add_window_view(|_, _| {
+        let mut view = TimelineFixture::new(controller.clone());
+        view.options.feed = true;
+        view.options.busy = true;
+        view.second = true;
+        view.third = true;
+        view.current = true;
+        view
     });
     cx.simulate_accessibility_activation();
-    cx.update(|window, cx| timeline.read(cx).focus_handle(cx).focus(window, cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| controller.focus(None, window, cx));
     cx.simulate_keystrokes("pagedown pagedown");
     cx.update(|window, cx| {
-        assert_eq!(timeline.read(cx).stop.as_deref(), Some("c"));
+        assert!(timeline_item_handle(&controller, "c").is_focused(window));
         let tree = window.debug_a11y_tree_json().unwrap();
         let snapshot: serde_json::Value = serde_json::from_str(&tree).unwrap();
         assert_eq!(snapshot["frame"]["tab_stop_count"], 1, "{tree}");
@@ -273,14 +366,10 @@ fn feed_uses_current_stop_and_exposes_positions(cx: &mut TestAppContext) {
             assert_eq!(article["aria"]["position_in_set"], index + 1);
             assert_eq!(article["aria"]["size_of_set"], 3);
         }
+        assert!(window.focused(cx).is_some());
     });
     cx.simulate_keystrokes("down");
-    assert_eq!(
-        timeline
-            .read_with(cx, |timeline, _| timeline.stop.clone())
-            .as_deref(),
-        Some("a")
-    );
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, "a").is_focused(window)));
 }
 
 #[gpui::test]
@@ -454,26 +543,29 @@ fn span_style_normalizes_duration_and_lane() {
 
 #[gpui::test]
 fn timeline_updates_preferred_stop_until_an_item_gets_focus(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        Timeline::new(
-            vec![TimelineItem::new("a", "First")],
-            TimelineOptions::default(),
-            cx,
-        )
+    let controller = create_timeline_controller();
+    let (view, cx) = cx.add_window_view(|_, _| TimelineFixture::new(controller.clone()));
+    cx.run_until_parked();
+    assert_eq!(
+        controller.0.instance().unwrap().get().stop.as_deref(),
+        Some("a")
+    );
+    view.update(cx, |view, cx| {
+        view.second = true;
+        view.current = true;
+        cx.notify();
     });
-    cx.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            assert_eq!(view.stop.as_deref(), Some("a"));
-            let first = TimelineItem::new("a", "First");
-            let mut current = TimelineItem::new("b", "Second");
-            current.status = Some(TimelineStatus::Current);
-            view.set_items(vec![first.clone(), current.clone()], cx);
-            assert_eq!(view.stop.as_deref(), Some("b"));
-            assert!(view.focus(Some("a"), window, cx));
-            view.set_items(vec![first, current], cx);
-            assert_eq!(view.stop.as_deref(), Some("a"));
-        });
-    });
+    cx.run_until_parked();
+    assert_eq!(
+        controller.0.instance().unwrap().get().stop.as_deref(),
+        Some("b")
+    );
+    cx.update(|window, cx| controller.focus(Some("a".into()), window, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        controller.0.instance().unwrap().get().stop.as_deref(),
+        Some("a")
+    );
 }
 
 #[test]
@@ -505,13 +597,13 @@ fn expiring_a_pending_drop_preserves_the_active_drag() {
 
 #[gpui::test]
 fn timeline_item_exposes_its_title_time_and_description(cx: &mut TestAppContext) {
-    let (_, cx) = cx.add_window_view(|_, cx| {
-        let mut item = TimelineItem::new("a", "Build finished");
-        item.time = Some("12:40".into());
-        item.description = Some("All steps passed".into());
-        Timeline::new(vec![item], TimelineOptions::default(), cx)
+    let (_, cx) = cx.add_window_view(|_, _| {
+        let mut view = TimelineFixture::new(create_timeline_controller());
+        view.described = true;
+        view
     });
     cx.simulate_accessibility_activation();
+    cx.run_until_parked();
     cx.update(|window, _| {
         let tree = window.debug_a11y_tree_json().unwrap();
         let snapshot: serde_json::Value = serde_json::from_str(&tree).unwrap();
@@ -526,29 +618,43 @@ fn timeline_item_exposes_its_title_time_and_description(cx: &mut TestAppContext)
     });
 }
 
-#[test]
-fn timeline_feed_busy_follows_options() {
-    let mut options = TimelineOptions {
-        feed: true,
-        ..TimelineOptions::default()
-    };
-    let mut node = gpui::accesskit::Node::new(gpui::accesskit::Role::Feed);
+#[gpui::test]
+fn timeline_feed_busy_follows_options(cx: &mut TestAppContext) {
+    let controller = create_timeline_controller();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = TimelineFixture::new(controller.clone());
+        view.options.feed = true;
+        view
+    });
     for busy in [false, true, false] {
-        options.busy = busy;
-        options.apply_busy(&mut node);
-        assert_eq!(node.is_busy(), busy);
+        view.update(cx, |view, cx| {
+            view.options.busy = busy;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(controller.0.instance().unwrap().get().root.busy, busy);
     }
 }
 
-#[test]
-fn timeline_list_ignores_busy() {
-    let options = TimelineOptions {
-        busy: true,
-        ..TimelineOptions::default()
-    };
-    let mut node = gpui::accesskit::Node::new(gpui::accesskit::Role::List);
-    options.apply_busy(&mut node);
-    assert!(!node.is_busy());
+#[gpui::test]
+fn timeline_list_ignores_busy(cx: &mut TestAppContext) {
+    let controller = create_timeline_controller();
+    let (_, cx) = cx.add_window_view(|_, _| {
+        let mut view = TimelineFixture::new(controller.clone());
+        view.options.busy = true;
+        view
+    });
+    cx.simulate_accessibility_activation();
+    cx.update(|window, _| {
+        let tree = window.debug_a11y_tree_json().unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = snapshot["nodes"].as_object().unwrap();
+        assert!(
+            nodes
+                .values()
+                .any(|node| node["aria"]["role"] == "List" && node["aria"]["busy"] != true)
+        );
+    });
 }
 
 #[gpui::test]
@@ -703,102 +809,65 @@ fn native_touch_span_takeover_is_silent_and_resize_commits(cx: &mut TestAppConte
 
 #[gpui::test]
 fn feed_page_navigation_respects_a_child_that_prevents_default(cx: &mut TestAppContext) {
+    let controller = create_timeline_controller();
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let child = cx.focus_handle();
-        Timeline::new(
-            vec![
-                TimelineItem::new("a", "First"),
-                TimelineItem::new("b", "Second"),
-            ],
-            TimelineOptions {
-                feed: true,
-                ..TimelineOptions::default()
-            },
-            cx,
-        )
-        .with_renderer(Rc::new(move |item, _, _, _| {
-            div()
-                .when(item.value.as_ref() == "a", |body| {
-                    body.track_focus(&child).on_mouse_down(MouseButton::Left, {
-                        let child = child.clone();
-                        move |_, window, cx| {
-                            child.focus(window, cx);
-                            cx.stop_propagation();
-                        }
-                    })
-                })
-                .on_key_down(|event, window, _| {
-                    if event.keystroke.key == "pagedown" {
-                        window.prevent_default();
-                    }
-                })
-                .size(px(50.))
-                .into_any_element()
-        }))
+        let mut view = TimelineFixture::new(controller.clone());
+        view.second = true;
+        view.options.feed = true;
+        view.nested = Some(cx.focus_handle());
+        view
     });
-    cx.simulate_mouse_down(
-        point(px(10.), px(10.)),
-        MouseButton::Left,
-        Modifiers::default(),
-    );
+    cx.run_until_parked();
     cx.update(|window, cx| {
-        let row = view.read(cx).focus_handle(cx);
+        let nested = view.read(cx).nested.clone().unwrap();
+        nested.focus(window, cx);
+        let row = timeline_item_handle(&controller, "a");
         assert!(row.contains_focused(window, cx));
         assert!(!row.is_focused(window));
     });
     cx.simulate_keystrokes("pagedown");
-    assert_eq!(
-        view.read_with(cx, |view, _| view.stop.clone()).as_deref(),
-        Some("a")
-    );
-    cx.update(|window, cx| view.update(cx, |view, cx| view.focus(Some("b"), window, cx)));
+    cx.update(|window, cx| {
+        assert!(timeline_item_handle(&controller, "a").contains_focused(window, cx));
+        controller.focus(Some("b".into()), window, cx);
+    });
     cx.simulate_keystrokes("pageup");
-    assert_eq!(
-        view.read_with(cx, |view, _| view.stop.clone()).as_deref(),
-        Some("a")
-    );
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, "a").is_focused(window)));
 }
 
 #[gpui::test]
 #[cfg(debug_assertions)]
 fn timeline_default_list_is_vertical_with_a_single_initial_tab_stop(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        Timeline::new(
-            vec![
-                TimelineItem::new("a", "First"),
-                TimelineItem::new("b", "Second"),
-            ],
-            TimelineOptions::default(),
-            cx,
-        )
+    let controller = create_timeline_controller();
+    let (_, cx) = cx.add_window_view(|_, _| {
+        let mut view = TimelineFixture::new(controller.clone());
+        view.second = true;
+        view
     });
     cx.simulate_accessibility_activation();
-    cx.update(|window, cx| {
-        assert_eq!(view.read(cx).stop.as_deref(), Some("a"));
+    cx.run_until_parked();
+    assert_eq!(
+        controller.0.instance().unwrap().get().stop.as_deref(),
+        Some("a")
+    );
+    cx.update(|window, _| {
         let tree = window.debug_a11y_tree_json().unwrap();
         let snapshot: serde_json::Value = serde_json::from_str(&tree).unwrap();
         assert_eq!(snapshot["frame"]["tab_stop_count"], 1, "{tree}");
         let nodes = snapshot["nodes"].as_object().unwrap();
         assert!(
-            nodes.values().any(|node| {
-                node["aria"]["role"] == "List" && node["aria"]["orientation"] == "Vertical"
-            }),
+            nodes
+                .values()
+                .any(|node| node["aria"]["role"] == "List"
+                    && node["aria"]["orientation"] == "Vertical"),
             "{tree}"
         );
         for label in ["First", "Second"] {
-            let item = nodes
-                .values()
-                .find(|node| node["aria"]["role"] == "ListItem" && node["aria"]["label"] == label)
-                .unwrap_or_else(|| panic!("{tree}"));
-            if let Some(children) = item["children"].as_array() {
-                assert!(
-                    children.iter().all(|id| {
-                        let child = &nodes[id.as_str().unwrap()];
-                        child["aria"]["role"] == "Label" && child["aria"]["label"] == label
-                    }),
-                    "{tree}"
-                );
-            }
+            assert!(
+                nodes.values().any(
+                    |node| node["aria"]["role"] == "ListItem" && node["aria"]["label"] == label
+                ),
+                "{tree}"
+            );
         }
     });
 }
@@ -832,15 +901,32 @@ fn pending_drop_is_the_base_for_keyboard_edits_without_an_active_action() {
     assert_eq!(editor.value(), [original]);
 }
 
-#[test]
-fn timeline_current_status_sets_the_accessibility_step() {
-    let mut current = Node::new(Role::ListItem);
-    TimelineStatus::Current.apply(&mut current);
-    assert_eq!(current.aria_current(), Some(AriaCurrent::Step));
-
-    let mut complete = Node::new(Role::ListItem);
-    TimelineStatus::Complete.apply(&mut complete);
-    assert_eq!(complete.aria_current(), None);
+#[gpui::test]
+fn timeline_current_status_sets_the_accessibility_step(cx: &mut TestAppContext) {
+    let controller = create_timeline_controller();
+    let (_, cx) = cx.add_window_view(|_, _| {
+        let mut view = TimelineFixture::new(controller.clone());
+        view.second = true;
+        view.current = true;
+        view
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let instance = controller.0.instance().unwrap();
+    let slot = TimelineItemPart::slot();
+    for (key, current) in [("a", None), ("b", Some(AriaCurrent::Step))] {
+        let handle = instance.context().parts().get("item", key).unwrap();
+        let props = handle.props().unwrap();
+        let part = slot
+            .part(&PartContext {
+                instance: instance.clone(),
+                props,
+                handle,
+                around: Scope::default(),
+            })
+            .unwrap();
+        assert_eq!(part.attrs().current, current);
+    }
 }
 
 #[gpui::test]

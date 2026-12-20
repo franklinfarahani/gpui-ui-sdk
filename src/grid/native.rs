@@ -1,8 +1,19 @@
-use super::*;
+use crate::focus::GridCell;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid")))]
 use crate::focus::{
-    FocusRecovery, create_focus_recovery, focus_lost, focus_spatial_move, keep_focus,
+    FocusRecovery, SpatialRect, create_focus_recovery, focus_lost, focus_spatial_move, keep_focus,
 };
+use crate::navigation::{GridNavigation, Item};
+#[cfg(all(test, debug_assertions, any(not(sdk_focus), sdk_focus = "grid")))]
+use crate::selection::cells_to_text;
+use crate::selection::{
+    CellRange, CellRangeAttrs, CellRangeEdge, CellRangeOptions, CellRangeReason,
+    CellRangeSelection, cell_range_moved, create_cell_range, read_cells_from_clipboard,
+};
+#[cfg(all(test, debug_assertions, any(not(sdk_focus), sdk_focus = "grid")))]
+use gpui::ClipboardItem;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid")))]
+use gpui::Keystroke;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -71,7 +82,7 @@ impl CellRangeGrid {
         } else {
             items.len().div_ceil(grid.columns)
         };
-        let mut selection = create_cell_range(grid, rows);
+        let mut selection = create_cell_range(CellRangeOptions::new(grid, rows));
         let tab_stop = grid.tab_stop(&items, None);
         if let Some(index) = tab_stop {
             selection.set_active(Some(GridCell::new(
@@ -459,7 +470,11 @@ impl CellRangeGrid {
         ));
     }
 
-    fn key(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if window.default_prevented() {
+            return;
+        }
+        let key = &event.keystroke;
         self.pending_focus = None;
         let control = key.modifiers.control || key.modifiers.platform;
         if control && !key.modifiers.alt && !key.modifiers.shift {
@@ -486,7 +501,7 @@ impl CellRangeGrid {
             }
         }
         let before = self.selection_state();
-        let result = self.selection.keydown(key, &self.items);
+        let result = self.selection.keydown(event, &self.items);
         if !result.handled {
             return;
         }
@@ -568,7 +583,7 @@ impl Render for CellRangeGrid {
             .overflow_scroll()
             .track_scroll(&self.scroll)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                this.key(&event.keystroke, window, cx)
+                this.key(event, window, cx)
             }))
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 this.cancel_pending_focus(window, cx);
@@ -661,14 +676,15 @@ impl Render for CellRangeGrid {
                                                   event: &gpui::MouseDownEvent,
                                                   window,
                                                   cx| {
+                                                if window.default_prevented() {
+                                                    return;
+                                                }
                                                 let before = this.selection_state();
-                                                this.selection
-                                                    .pointer_down(cell, event.modifiers.shift);
+                                                this.selection.pointerdown(event, cell);
                                                 if !event.modifiers.shift || before.0.is_none() {
                                                     this.focus_active(before.0, window, cx);
                                                 }
-                                                this.dragging =
-                                                    this.selection.drag_anchor.is_some();
+                                                this.dragging = this.selection.dragging();
                                                 this.schedule_scroll(window, cx);
                                                 if before != this.selection_state() {
                                                     this.changed(before, cx);
@@ -1131,6 +1147,16 @@ mod tests {
                 }
             })
         });
+        let details = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let details = details.clone();
+            grid.update(cx, |grid, _| {
+                grid.selection.on_change(move |_, change| {
+                    details.borrow_mut().push(change);
+                    true
+                });
+            });
+        });
         let anchor = GridCell::new(0, 0);
         cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
         assert!(history.borrow().is_empty());
@@ -1165,6 +1191,15 @@ mod tests {
             assert!(grid.handles[0].is_focused(window));
             assert_eq!(history.borrow().last(), Some(&(Some(anchor), expected)));
         });
+        let details = details.borrow();
+        assert_eq!(details.len(), 2);
+        assert_eq!(details[0].reason, CellRangeReason::Drag);
+        assert_eq!(details[1].reason, CellRangeReason::ItemPress);
+        for (detail, position) in details.iter().zip([start, extend]) {
+            assert!(
+                matches!(&detail.event, Some(crate::kernel::InputEvent::MouseDown(event)) if event.position == position)
+            );
+        }
     }
 
     fn assert_control_corners(
@@ -1400,10 +1435,15 @@ mod tests {
     #[gpui::test]
     fn native_grid_announces_an_accepted_select_all(cx: &mut TestAppContext) {
         use gpui::VisualContext;
+        let details = Rc::new(RefCell::new(None));
+        let record = details.clone();
         let (grid, cx) = cx.add_window_view(|_, cx| {
             let mut grid =
                 CellRangeGrid::new(GridNavigation::new(4), vec![Item::new("cell"); 20], cx);
-            grid.selection.on_change(|_, _| true);
+            grid.selection.on_change(move |_, change| {
+                *record.borrow_mut() = Some(change);
+                true
+            });
             grid
         });
         let heard = Rc::new(RefCell::new(Vec::new()));
@@ -1418,6 +1458,12 @@ mod tests {
         cx.focus(&grid);
         cx.simulate_keystrokes("ctrl-a");
         assert_eq!(*heard.borrow(), ["5 rows by 4 columns selected"]);
+        let details = details.borrow();
+        let details = details.as_ref().unwrap();
+        assert_eq!(details.reason, CellRangeReason::ListNavigation);
+        assert!(
+            matches!(&details.event, Some(crate::kernel::InputEvent::Key(event)) if event.keystroke.key == "a")
+        );
     }
 
     #[gpui::test]

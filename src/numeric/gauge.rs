@@ -10,7 +10,8 @@ use crate::{
     agent::{Control, State},
     controls::Rating as RatingValue,
     forms::{FormControl, FormValue, Violation},
-    number::StepRange,
+    gauge::{GaugeLabelDetails, GaugeOptions, fraction_between, gauge_aria, gauge_settings},
+    number::{NumberFormat, StepRange},
 };
 
 type MeterLabel = Box<dyn Fn(f64, f64, &str) -> String>;
@@ -75,7 +76,8 @@ impl Meter {
     /// Returns the position as a fraction of the configured range.
     #[must_use]
     pub fn fraction(&self) -> f64 {
-        self.range.gauge_fraction(Some(self.value)).unwrap_or(0.0)
+        let (min, max) = self.range.bounds();
+        fraction_between(self.value, min, max)
     }
 
     /// Updates the measurement and refreshes its label and indicator.
@@ -88,17 +90,23 @@ impl Meter {
     /// Returns the current formatted or custom measurement label.
     #[must_use]
     pub fn value_text(&self) -> String {
-        let fraction = self.fraction();
-        let number = if self.format.style == NumberStyle::Percent {
-            fraction
-        } else {
-            self.value
+        let (min, max) = self.range.bounds();
+        let label = |_: Option<f64>, details: GaugeLabelDetails| {
+            self.value_label.as_ref().map_or_else(
+                || details.formatted.clone(),
+                |label| label(self.value, self.fraction() * 100.0, &details.formatted),
+            )
         };
-        let text = self.format.format(Some(number));
-        self.value_label.as_ref().map_or_else(
-            || text.clone(),
-            |label| label(self.value, fraction * 100.0, &text),
-        )
+        let settings = gauge_settings(GaugeOptions {
+            min: Some(min),
+            max: Some(max),
+            format: Some(NumberFormat::Options(&self.format)),
+            locale: Some(&self.format.locale),
+            get_value_label: self.value_label.as_ref().map(|_| &label as _),
+        });
+        gauge_aria(Some(self.value), &settings)
+            .text
+            .unwrap_or_default()
     }
 }
 

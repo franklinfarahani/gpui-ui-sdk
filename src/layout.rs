@@ -2622,11 +2622,11 @@ mod tests {
 
     #[gpui::test]
     fn native_canvas_leaves_space_to_focused_button(cx: &mut gpui::TestAppContext) {
-        use crate::basic::{Button, Pressed};
+        use crate::button::{AgentButton, Pressed};
         use gpui::{AppContext, Focusable, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke};
         use std::{cell::Cell, rc::Rc};
 
-        let button = cx.new(|cx| Button::new("Activate", cx));
+        let button = cx.new(|cx| AgentButton::new("Activate", cx));
         let presses = Rc::new(Cell::new(0));
         let content = button.clone();
         let (view, cx) = cx.add_window_view(|window, cx| {

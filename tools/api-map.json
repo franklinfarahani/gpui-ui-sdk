@@ -14266,7 +14266,8 @@
      "type"
     ]
    },
-   "derived": "checkbox"
+   "derived": "checkbox",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "checkbox::checkbox.root",
@@ -14555,7 +14556,8 @@
      "type"
     ]
    },
-   "derived": "checkboxGroup"
+   "derived": "checkboxGroup",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "checkbox::CheckboxGroupApi",
@@ -15075,7 +15077,8 @@
      "trait",
      "union"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "checkbox::CheckboxGroupGeneric.defaults",
@@ -15097,7 +15100,8 @@
     "owners": [
      "CheckboxGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "checkbox::CheckboxGroupGeneric.options",
@@ -15118,7 +15122,8 @@
     "owners": [
      "CheckboxGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "checkbox::CheckboxGroupGeneric.props",
@@ -15140,7 +15145,8 @@
     "owners": [
      "CheckboxGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "checkbox::CheckboxGroupGeneric.state",
@@ -15162,7 +15168,8 @@
     "owners": [
      "CheckboxGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "checkbox::CheckboxGroupGeneric.T",
@@ -15183,7 +15190,8 @@
     "owners": [
      "CheckboxGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "checkbox::CheckboxGroupGeneric.U",
@@ -15204,7 +15212,8 @@
     "owners": [
      "CheckboxGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "checkbox::CheckboxGroupOptions",
@@ -15523,7 +15532,8 @@
     "owners": [
      "CheckboxGroupPrimitive"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "checkbox::CheckboxGroupPrimitive.options",
@@ -60308,13 +60318,14 @@
    "doc": "The `input` slot of `fileInput`.",
    "rust": {
     "module": "file_input",
-    "name": "FileInput",
+    "name": "FileInputControl",
     "kinds": [
      "struct",
      "type"
     ]
    },
-   "derived": "fileInput"
+   "derived": "fileInput",
+   "renamed": "FileInput names the root, so its native input needs a distinct Rust type"
   },
   {
    "id": "file-input::fileInput.item",
@@ -100727,7 +100738,8 @@
     "owners": [
      "OTPInputApi"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The renderer's internal binding to the native editor or form control stays private in Rust. The public controller and parts own these operations."
   },
   {
    "id": "otp-input::OtpInputApi.setValue",
@@ -116412,7 +116424,8 @@
      "type"
     ]
    },
-   "derived": "radioGroup"
+   "derived": "radioGroup",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "radio::radioGroup.root",
@@ -116423,13 +116436,14 @@
    "doc": "The `root` slot of `radioGroup`.",
    "rust": {
     "module": "radio",
-    "name": "RadioGroup",
+    "name": "Radio",
     "kinds": [
      "struct",
      "type"
     ]
    },
-   "derived": "radioGroup"
+   "derived": "radioGroup",
+   "renamed": "RadioGroup names the group, so its individual radio needs a distinct Rust type"
   },
   {
    "id": "radio::RadioGroupApi",
@@ -116729,7 +116743,8 @@
      "trait",
      "union"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "radio::RadioGroupGeneric.defaults",
@@ -116751,7 +116766,8 @@
     "owners": [
      "RadioGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "radio::RadioGroupGeneric.options",
@@ -116772,7 +116788,8 @@
     "owners": [
      "RadioGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "radio::RadioGroupGeneric.props",
@@ -116794,7 +116811,8 @@
     "owners": [
      "RadioGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "radio::RadioGroupGeneric.state",
@@ -116816,7 +116834,8 @@
     "owners": [
      "RadioGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "radio::RadioGroupGeneric.T",
@@ -116837,7 +116856,8 @@
     "owners": [
      "RadioGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "radio::RadioGroupGeneric.U",
@@ -116858,7 +116878,8 @@
     "owners": [
      "RadioGroupGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "radio::RadioGroupIndicatorProps",
@@ -117048,7 +117069,8 @@
      "union"
     ]
    },
-   "derived": "radioGroup"
+   "derived": "radioGroup",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "radio::RadioGroupInputProps.disabled",
@@ -117071,7 +117093,8 @@
      "RadioGroupInputProps",
      "RadioGroupInput"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "radio::RadioGroupInputProps.value",
@@ -117093,7 +117116,8 @@
      "RadioGroupInputProps",
      "RadioGroupInput"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "radio::RadioGroupOptions",
@@ -117414,7 +117438,8 @@
     "owners": [
      "RadioGroupPrimitive"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "radio::RadioGroupPrimitive.options",
@@ -117459,71 +117484,6 @@
    }
   },
   {
-   "id": "radio::RadioGroupProps",
-   "kind": "type",
-   "module": "radio",
-   "layer": 4,
-   "name": "RadioGroupProps",
-   "doc": "The props of RadioGroup.",
-   "rust": {
-    "module": "radio",
-    "name": "RadioGroupProps",
-    "kinds": [
-     "struct",
-     "type",
-     "enum",
-     "trait",
-     "union"
-    ]
-   },
-   "derived": "radioGroup"
-  },
-  {
-   "id": "radio::RadioGroupProps.disabled",
-   "kind": "prop",
-   "module": "radio",
-   "layer": 4,
-   "name": "disabled",
-   "parent": "radio::RadioGroupProps",
-   "doc": "Skips the item, like a disabled native radio: arrow keys pass it and it can't be focused or checked.",
-   "type": "boolean | undefined",
-   "optional": true,
-   "rust": {
-    "module": "radio",
-    "name": "disabled",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "RadioGroupProps",
-     "RadioGroup"
-    ]
-   }
-  },
-  {
-   "id": "radio::RadioGroupProps.value",
-   "kind": "prop",
-   "module": "radio",
-   "layer": 4,
-   "name": "value",
-   "parent": "radio::RadioGroupProps",
-   "doc": "What the group's value becomes when this item is checked.",
-   "type": "string",
-   "rust": {
-    "module": "radio",
-    "name": "value",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "RadioGroupProps",
-     "RadioGroup"
-    ]
-   }
-  },
-  {
    "id": "radio::RadioGroupState",
    "kind": "object",
    "module": "radio",
@@ -117539,27 +117499,6 @@
      "enum",
      "trait",
      "union"
-    ]
-   }
-  },
-  {
-   "id": "radio::RadioGroupState.checked",
-   "kind": "slot-state",
-   "module": "radio",
-   "layer": 4,
-   "name": "checked",
-   "parent": "radio::RadioGroupState",
-   "doc": "Whether this item is checked.",
-   "type": "boolean",
-   "rust": {
-    "module": "radio",
-    "name": "checked",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "RadioGroupState"
     ]
    }
   },
@@ -117928,7 +117867,7 @@
   },
   {
    "id": "radio::RadioProps.disabled",
-   "kind": "field",
+   "kind": "prop",
    "module": "radio",
    "layer": 4,
    "name": "disabled",
@@ -117944,13 +117883,14 @@
      "method"
     ],
     "owners": [
-     "RadioProps"
+     "RadioProps",
+     "Radio"
     ]
    }
   },
   {
    "id": "radio::RadioProps.value",
-   "kind": "field",
+   "kind": "prop",
    "module": "radio",
    "layer": 4,
    "name": "value",
@@ -117965,7 +117905,8 @@
      "method"
     ],
     "owners": [
-     "RadioProps"
+     "RadioProps",
+     "Radio"
     ]
    }
   },
@@ -117990,7 +117931,7 @@
   },
   {
    "id": "radio::RadioState.checked",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "radio",
    "layer": 4,
    "name": "checked",
@@ -118011,7 +117952,7 @@
   },
   {
    "id": "radio::RadioState.disabled",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "radio",
    "layer": 4,
    "name": "disabled",
@@ -118032,7 +117973,7 @@
   },
   {
    "id": "radio::RadioState.readOnly",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "radio",
    "layer": 4,
    "name": "readOnly",
@@ -118053,7 +117994,7 @@
   },
   {
    "id": "radio::RadioState.required",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "radio",
    "layer": 4,
    "name": "required",
@@ -135117,7 +135058,8 @@
     "owners": [
      "SwitchApi"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The renderer's internal binding to the native editor or form control stays private in Rust. The public controller and parts own these operations."
   },
   {
    "id": "switch::SwitchApi.setChecked",
@@ -135655,7 +135597,8 @@
      "type"
     ]
    },
-   "derived": "switchPrimitive"
+   "derived": "switchPrimitive",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "switch::SwitchPrimitive.options",
@@ -135687,13 +135630,14 @@
    "doc": "The `root` slot of `switchPrimitive`.",
    "rust": {
     "module": "switch",
-    "name": "SwitchPrimitive",
+    "name": "Switch",
     "kinds": [
      "struct",
      "type"
     ]
    },
-   "derived": "switchPrimitive"
+   "derived": "switchPrimitive",
+   "renamed": "SwitchPrimitive names the core definition and Switch names its root part"
   },
   {
    "id": "switch::SwitchPrimitive.slots",
@@ -136233,110 +136177,6 @@
    }
   },
   {
-   "id": "switch::SwitchPrimitiveState",
-   "kind": "type",
-   "module": "switch",
-   "layer": 4,
-   "name": "SwitchPrimitiveState",
-   "doc": "The state SwitchPrimitive hands render functions.",
-   "rust": {
-    "module": "switch",
-    "name": "SwitchPrimitiveState",
-    "kinds": [
-     "struct",
-     "type",
-     "enum",
-     "trait",
-     "union"
-    ]
-   },
-   "derived": "switchPrimitive"
-  },
-  {
-   "id": "switch::SwitchPrimitiveState.checked",
-   "kind": "slot-state",
-   "module": "switch",
-   "layer": 4,
-   "name": "checked",
-   "parent": "switch::SwitchPrimitiveState",
-   "doc": "",
-   "type": "boolean",
-   "rust": {
-    "module": "switch",
-    "name": "checked",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SwitchPrimitiveState"
-    ]
-   }
-  },
-  {
-   "id": "switch::SwitchPrimitiveState.disabled",
-   "kind": "slot-state",
-   "module": "switch",
-   "layer": 4,
-   "name": "disabled",
-   "parent": "switch::SwitchPrimitiveState",
-   "doc": "",
-   "type": "boolean",
-   "rust": {
-    "module": "switch",
-    "name": "disabled",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SwitchPrimitiveState"
-    ]
-   }
-  },
-  {
-   "id": "switch::SwitchPrimitiveState.readOnly",
-   "kind": "slot-state",
-   "module": "switch",
-   "layer": 4,
-   "name": "readOnly",
-   "parent": "switch::SwitchPrimitiveState",
-   "doc": "",
-   "type": "boolean",
-   "rust": {
-    "module": "switch",
-    "name": "read_only",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SwitchPrimitiveState"
-    ]
-   }
-  },
-  {
-   "id": "switch::SwitchPrimitiveState.required",
-   "kind": "slot-state",
-   "module": "switch",
-   "layer": 4,
-   "name": "required",
-   "parent": "switch::SwitchPrimitiveState",
-   "doc": "",
-   "type": "boolean",
-   "rust": {
-    "module": "switch",
-    "name": "required",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "SwitchPrimitiveState"
-    ]
-   }
-  },
-  {
    "id": "switch::SwitchPrimitiveThumbState",
    "kind": "type",
    "module": "switch",
@@ -136461,12 +136301,12 @@
   },
   {
    "id": "switch::SwitchState.checked",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "switch",
    "layer": 4,
    "name": "checked",
    "parent": "switch::SwitchState",
-   "doc": "Whether it's checked. False while indeterminate.",
+   "doc": "",
    "type": "boolean",
    "rust": {
     "module": "switch",
@@ -136482,12 +136322,12 @@
   },
   {
    "id": "switch::SwitchState.disabled",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "switch",
    "layer": 4,
    "name": "disabled",
    "parent": "switch::SwitchState",
-   "doc": "Whether it's disabled, by itself or by a `<fieldset>`.",
+   "doc": "",
    "type": "boolean",
    "rust": {
     "module": "switch",
@@ -136503,12 +136343,12 @@
   },
   {
    "id": "switch::SwitchState.readOnly",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "switch",
    "layer": 4,
    "name": "readOnly",
    "parent": "switch::SwitchState",
-   "doc": "Whether it's read-only: it stays focusable and submitted, but presses don't change it.",
+   "doc": "",
    "type": "boolean",
    "rust": {
     "module": "switch",
@@ -136524,12 +136364,12 @@
   },
   {
    "id": "switch::SwitchState.required",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "switch",
    "layer": 4,
    "name": "required",
    "parent": "switch::SwitchState",
-   "doc": "Whether a form won't submit until it's checked. Indeterminate doesn't count.",
+   "doc": "",
    "type": "boolean",
    "rust": {
     "module": "switch",

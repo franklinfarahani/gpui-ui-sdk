@@ -1,7 +1,7 @@
 //! Editing models for OTP and token inputs. Text offsets count Unicode scalar values.
 
 use crate::text::Token;
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 use unicode_normalization::UnicodeNormalization;
 
 /// A horizontal navigation command for the OTP slots.
@@ -18,7 +18,7 @@ pub enum SlotKey {
 }
 
 /// Characters an OTP accepts when typed or pasted.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub enum OtpPattern {
     /// ASCII digits.
     Digits,
@@ -27,13 +27,24 @@ pub enum OtpPattern {
     /// ASCII letters and digits.
     Alphanumeric,
     /// A per-character predicate.
-    Custom(fn(char) -> bool),
+    Custom(Rc<dyn Fn(char) -> bool>),
+}
+
+impl std::fmt::Debug for OtpPattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Digits => "Digits",
+            Self::Letters => "Letters",
+            Self::Alphanumeric => "Alphanumeric",
+            Self::Custom(_) => "Custom(..)",
+        })
+    }
 }
 
 impl OtpPattern {
     /// Tests whether every character is accepted.
     #[must_use]
-    pub fn accepts(self, text: &str) -> bool {
+    pub fn accepts(&self, text: &str) -> bool {
         text.chars().all(|ch| match self {
             Self::Digits => ch.is_ascii_digit(),
             Self::Letters => ch.is_ascii_alphabetic(),
@@ -44,7 +55,7 @@ impl OtpPattern {
 
     /// Removes separators and normalizes full-width ASCII and script digits on paste.
     /// Returns None for empty paste or when any remaining character is invalid.
-    pub fn pasted_code(self, text: &str) -> Option<String> {
+    pub fn pasted_code(&self, text: &str) -> Option<String> {
         let code: String = text
             .nfkc()
             .filter(|ch| {
@@ -116,6 +127,10 @@ impl OtpInput {
             selection: 0..0,
             focused: false,
         }
+    }
+
+    pub(crate) fn set_pattern(&mut self, pattern: OtpPattern) {
+        self.pattern = pattern;
     }
 
     /// Returns the current code.
@@ -553,7 +568,7 @@ mod tests {
         assert!(OtpPattern::Alphanumeric.accepts("a1B2"));
         assert!(!OtpPattern::Alphanumeric.accepts("a-1"));
 
-        let hex = OtpPattern::Custom(|ch| ch.is_ascii_hexdigit());
+        let hex = OtpPattern::Custom(Rc::new(|ch| ch.is_ascii_hexdigit()));
         assert!(hex.accepts("BEEF"));
         assert!(hex.accepts("BEEF"));
         assert!(!hex.accepts("BEEG"));

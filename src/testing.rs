@@ -946,11 +946,11 @@ mod tests {
 
     #[gpui::test]
     fn checks_switch_read_only_against_native_keyboard_events(cx: &mut TestAppContext) {
-        use crate::checks::{CheckedChange, Switch, ToggleOptions};
+        use crate::checks::{AgentSwitch, CheckedChange, ToggleOptions};
 
         for read_only in [true, false] {
             let mut view = mount(cx, |_, cx| {
-                Switch::new(
+                AgentSwitch::new(
                     "Wi-Fi",
                     ToggleOptions {
                         default_checked: Some(true),
@@ -994,9 +994,9 @@ mod tests {
 
     #[gpui::test]
     fn mixed_native_checkbox_space_checks_then_clears(cx: &mut TestAppContext) {
-        use crate::checks::{CheckState, Checkbox, ToggleOptions};
+        use crate::checks::{AgentCheckbox, CheckState, ToggleOptions};
         let mut view = mount(cx, |_, cx| {
-            Checkbox::new(
+            AgentCheckbox::new(
                 "Accept",
                 ToggleOptions {
                     default_checked: Some(CheckState::Mixed),
@@ -1425,19 +1425,23 @@ mod tests {
 
     #[gpui::test]
     fn checks_native_toolbar_roving_focus_and_direction(cx: &mut TestAppContext) {
-        use crate::{
-            basic::{GroupItem, Toolbar},
-            navigation::RovingNavigation,
-        };
+        use crate::toolbar::{Toolbar, ToolbarButton};
 
-        let labels = ["Bold", "Italic", "Underline"];
-        let mut view = mount(cx, |_, cx| {
-            Toolbar::new(
-                "Format",
-                labels.map(|name| GroupItem::new(name, name)).into(),
-                cx,
-            )
-        });
+        const LABELS: [&str; 3] = ["Bold", "Italic", "Underline"];
+
+        struct FormatToolbar(bool);
+        impl Render for FormatToolbar {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Toolbar::new().aria_label("Format").rtl(self.0).children(
+                    LABELS
+                        .into_iter()
+                        .map(|name| ToolbarButton::new().key(name).child(name)),
+                )
+            }
+        }
+
+        let labels = LABELS;
+        let mut view = mount(cx, |_, _| FormatToolbar(false));
         view.keys("tab");
         let first = view.read(|_, window, app| window.focused(app).unwrap());
         view.keys("right");
@@ -1471,30 +1475,19 @@ mod tests {
         .unwrap();
         drop(view);
 
-        let generation = std::cell::Cell::new(0);
         let entry = std::cell::RefCell::new(None);
+        let new_mount = std::cell::Cell::new(false);
         check_direction(
             cx,
-            |direction, _, cx| {
-                generation.set(generation.get() + 1);
-                let mut toolbar = Toolbar::new(
-                    "Format",
-                    labels.map(|name| GroupItem::new(name, name)).into(),
-                    cx,
-                );
-                toolbar.set_navigation(
-                    RovingNavigation {
-                        rtl: direction == Direction::Rtl,
-                        orientation: crate::navigation::Orientation::Horizontal,
-                        ..RovingNavigation::default()
-                    },
-                    cx,
-                );
-                entry.replace(Some(toolbar.focus_handle(cx)));
-                toolbar
+            |direction, _, _| {
+                new_mount.set(true);
+                FormatToolbar(direction == Direction::Rtl)
             },
             |_, window, app| {
                 let focused = window.focused(app);
+                if new_mount.replace(false) {
+                    entry.replace(focused.clone());
+                }
                 DirectionOutcome {
                     focus: focused.as_ref().map(|handle| {
                         if Some(handle) == entry.borrow().as_ref() {
@@ -1504,7 +1497,7 @@ mod tests {
                         }
                         .into()
                     }),
-                    state: json!({ "tabStop": format!("mount-{}-format", generation.get()) }),
+                    state: json!({}),
                 }
             },
         )

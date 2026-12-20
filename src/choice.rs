@@ -485,7 +485,6 @@ impl ChoiceGroup {
 
 impl Render for ChoiceGroup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::get(cx);
         if self.blur.is_none() {
             self.blur = Some(cx.on_focus_out(&self.focus, window, |this, _, _, cx| {
                 this.current = this.tab_stop();
@@ -494,6 +493,7 @@ impl Render for ChoiceGroup {
         }
         let tabs = self.style == ChoiceStyle::Tabs;
         let radio = self.style == ChoiceStyle::Radio;
+        let palette = (!radio).then(|| Palette::get(cx));
         let vertical = self.navigation.orientation == Orientation::Vertical
             || (radio && self.navigation.orientation == Orientation::Both);
         let stop = self
@@ -525,13 +525,15 @@ impl Render for ChoiceGroup {
             .flex()
             .when(vertical, |d| d.flex_col())
             .when(!vertical && self.navigation.rtl, |d| d.flex_row_reverse())
-            .p(px(3.))
-            .gap(px(3.))
-            .bg(rgb(palette.track))
-            .rounded_lg()
-            .border_1()
-            .border_color(gpui::transparent_black())
-            .focus_visible(|s| s.border_color(rgb(palette.accent)))
+            .when_some(palette, |d, palette| {
+                d.p(px(3.))
+                    .gap(px(3.))
+                    .bg(rgb(palette.track))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(rgb(palette.accent)))
+            })
             .children(self.items.iter().enumerate().map(|(i, item)| {
                 let active = self.selected == Some(i);
                 let disabled = self.is_disabled() || item.disabled;
@@ -543,8 +545,9 @@ impl Render for ChoiceGroup {
                             .clone()
                             .tab_index(0)
                             .tab_stop(stop == Some(i));
-                        d.track_focus(&focus)
-                            .focus_visible(|s| s.border_1().border_color(rgb(palette.accent)))
+                        d.track_focus(&focus).when_some(palette, |d, palette| {
+                            d.focus_visible(|s| s.border_1().border_color(rgb(palette.accent)))
+                        })
                     })
                     .map(|d| {
                         if tabs {
@@ -553,23 +556,23 @@ impl Render for ChoiceGroup {
                             d.role(Role::RadioButton).aria_toggled(active.into())
                         }
                     })
-                    .when(!vertical, |d| d.flex_1())
-                    .flex()
-                    .items_center()
-                    .when(!radio, |d| d.justify_center())
-                    .when(radio, |d| {
-                        d.px_2().gap_2().child(if active { "◉" } else { "○" })
+                    .when_some(palette, |d, palette| {
+                        d.when(!vertical, |d| d.flex_1())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(30.))
+                            .text_sm()
+                            .text_color(rgb(palette.muted))
+                            .rounded_md()
+                            .when(active, |d| {
+                                d.bg(rgb(palette.surface))
+                                    .text_color(rgb(palette.accent))
+                                    .shadow_sm()
+                            })
+                            .when(disabled, |d| d.opacity(0.5))
                     })
-                    .h(px(30.))
-                    .text_sm()
-                    .text_color(rgb(palette.muted))
-                    .rounded_md()
-                    .when(active, |d| {
-                        d.bg(rgb(palette.surface))
-                            .text_color(rgb(palette.accent))
-                            .shadow_sm()
-                    })
-                    .when(disabled, |d| d.opacity(0.5).aria_description("Unavailable"))
+                    .when(disabled, |d| d.aria_description("Unavailable"))
                     .when(!disabled, |d| {
                         d.cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {

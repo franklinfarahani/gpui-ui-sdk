@@ -146,9 +146,9 @@ test("inventory results point to the matching Rust entry", async ({ page }) => {
     .getByRole("button", { name: /^Search/ })
     .click();
   await page.getByPlaceholder("Search", { exact: true }).fill("createLasso");
-  await page.getByRole("option").filter({ hasText: "manipulation::create_lasso" }).click();
+  await page.getByRole("option").filter({ hasText: "selection::create_lasso" }).click();
   await expect(page).toHaveURL(/inventory\/?#create-lasso$/);
-  await expect(page.locator("#create-lasso")).toContainText("manipulation::create_lasso");
+  await expect(page.locator("#create-lasso")).toContainText("selection::create_lasso");
   await expect(page.locator("tbody tr")).toHaveCount(109);
 });
 

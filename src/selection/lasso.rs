@@ -1,13 +1,42 @@
-use super::*;
-use std::collections::HashSet;
+//! Rectangle selection from `foundation/selection/lasso.ts`.
+
+use crate::kernel::{Primitive, PrimitiveContext, SlotName, elements};
+use crate::layout::Point;
+use crate::manipulation::{
+    Announce, AnnouncementPriority, Change, ChangeHandler, Gesture, Input, KeyFilter, PartBounds,
+    Pointer, Rect, can_start_or_recover_lost_release, say,
+};
+use gpui::Keystroke;
+use std::{collections::HashSet, rc::Rc};
 
 /// Rectangle drawn relative to the surface and the selection it would commit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LassoDraft {
-    /// Surface-relative rectangle.
-    pub rect: Rect,
+    /// Surface-relative left edge.
+    pub left: f64,
+    /// Surface-relative top edge.
+    pub top: f64,
+    /// Surface-relative right edge.
+    pub right: f64,
+    /// Surface-relative bottom edge.
+    pub bottom: f64,
     /// Selected keys in selection and part traversal order.
     pub keys: Vec<String>,
+}
+
+/// Reads and writes the rectangle state field for a primitive.
+#[derive(Clone)]
+pub struct LassoDraftKey {
+    /// Reads the current draft.
+    pub get: Rc<dyn Fn() -> Option<LassoDraft>>,
+    /// Writes the live draft or clears it on gesture end.
+    pub set: Rc<dyn Fn(Option<LassoDraft>)>,
+}
+
+impl std::fmt::Debug for LassoDraftKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LassoDraftKey").finish_non_exhaustive()
+    }
 }
 
 /// Reason reported with a lasso selection.
@@ -20,6 +49,12 @@ pub enum LassoReason {
 /// Lasso selection policy and output callbacks.
 #[derive(Default)]
 pub struct LassoOptions {
+    /// The slot whose connected parts are selected. Omit to supply external measurements.
+    pub slot: Option<SlotName>,
+    /// Optional access to the primitive's typed live draft field.
+    pub draft: Option<LassoDraftKey>,
+    /// Reads the current selection when Shift starts a new rectangle.
+    pub selected: Option<Box<dyn Fn() -> Vec<String>>>,
     /// Receives the new selection and returns whether it was accepted.
     pub set: Option<ChangeHandler<Vec<String>, LassoReason>>,
     /// Determines which parts can be selected. Defaults to all.
@@ -55,6 +90,7 @@ pub struct Lasso {
 
 /// Creates a rectangle selection model with the given current selection.
 #[must_use]
+#[doc(alias = "createLasso")]
 pub fn create_lasso(selection: Vec<String>, options: LassoOptions) -> Lasso {
     Lasso {
         options,
@@ -82,22 +118,59 @@ impl Lasso {
 
     /// The rectangle and proposed selection, once the drag passes the threshold.
     #[must_use]
-    pub fn draft(&self) -> Option<&LassoDraft> {
-        self.draft.as_ref()
+    pub fn draft(&self) -> Option<LassoDraft> {
+        self.options
+            .draft
+            .as_ref()
+            .map_or_else(|| self.draft.clone(), |key| (key.get)())
+    }
+
+    fn set_draft(&mut self, draft: Option<LassoDraft>) {
+        if let Some(key) = &self.options.draft {
+            (key.set)(draft);
+        } else {
+            self.draft = draft;
+        }
     }
 
     /// Whether a key is included in the proposed selection.
     #[must_use]
     pub fn touches(&self, key: &str) -> bool {
-        self.draft
-            .as_ref()
+        self.draft()
             .is_some_and(|draft| draft.keys.iter().any(|item| item == key))
     }
 
     /// Visible rectangle geometry for the lasso part.
     #[must_use]
     pub fn style(&self) -> Option<Rect> {
-        self.draft.as_ref().map(|draft| draft.rect)
+        self.draft().map(|draft| Rect {
+            left: draft.left,
+            top: draft.top,
+            right: draft.right,
+            bottom: draft.bottom,
+        })
+    }
+
+    /// Starts a gesture using the connected parts of the configured slot.
+    pub fn pointerdown<P: Primitive>(
+        &mut self,
+        context: &PrimitiveContext<P>,
+        event: Pointer,
+        surface: Rect,
+    ) -> bool {
+        let Some(slot) = self.options.slot else {
+            return false;
+        };
+        let items = elements(context, slot)
+            .into_iter()
+            .filter_map(|part| {
+                Some(PartBounds {
+                    key: part.key().to_string(),
+                    rect: part.bounds()?.into(),
+                })
+            })
+            .collect::<Vec<_>>();
+        self.pointer_down(event, surface, &items)
     }
 
     /// Starts tracking a press on empty space and snapshots eligible item bounds.
@@ -109,6 +182,7 @@ impl Lasso {
         ) {
             return false;
         }
+
         let items = items
             .iter()
             .filter(|item| {
@@ -119,7 +193,7 @@ impl Lasso {
             })
             .cloned()
             .collect();
-        self.draft = None;
+        self.set_draft(None);
         self.gesture = Some(LassoGesture {
             input: Gesture::new(event, false),
             origin: Point {
@@ -127,7 +201,10 @@ impl Lasso {
                 y: surface.top,
             },
             base: if event.modifiers.shift {
-                self.selection.clone()
+                self.options
+                    .selected
+                    .as_ref()
+                    .map_or_else(|| self.selection.clone(), |selected| selected())
             } else {
                 Vec::new()
             },
@@ -166,15 +243,14 @@ impl Lasso {
             .filter(|key| seen.insert(key.as_str()))
             .cloned()
             .collect();
-        self.draft = Some(LassoDraft {
-            rect: Rect {
-                left: rect.left - gesture.origin.x,
-                right: rect.right - gesture.origin.x,
-                top: rect.top - gesture.origin.y,
-                bottom: rect.bottom - gesture.origin.y,
-            },
+        let origin = gesture.origin;
+        self.set_draft(Some(LassoDraft {
+            left: rect.left - origin.x,
+            right: rect.right - origin.x,
+            top: rect.top - origin.y,
+            bottom: rect.bottom - origin.y,
             keys,
-        });
+        }));
     }
 
     /// Ends the gesture and commits the last draft, if it was accepted.
@@ -187,7 +263,9 @@ impl Lasso {
             return false;
         }
         self.gesture = None;
-        let Some(draft) = self.draft.take() else {
+        let draft = self.draft();
+        self.set_draft(None);
+        let Some(draft) = draft else {
             return false;
         };
         let details = Change::new(LassoReason::Lasso, Some(Input::Pointer(event)));
@@ -223,12 +301,12 @@ impl Lasso {
     /// Cancels an active or pending drag without selecting anything.
     pub fn cancel(&mut self) {
         self.gesture = None;
-        self.draft = None;
+        self.set_draft(None);
     }
 
     /// Handles Escape once the selection rectangle has started.
     pub fn key_down(&mut self, key: &Keystroke) -> bool {
-        if key.key != "escape" || self.draft.is_none() {
+        if key.key != "escape" || self.gesture.is_none() {
             return false;
         }
         self.cancel();

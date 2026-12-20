@@ -2,14 +2,14 @@ use super::*;
 use gpui::{Context, Entity, IntoElement, Render, VisualTestContext, Window, div, prelude::*};
 use gpui_ui_sdk::{
     agent::Change,
-    checks::Switch,
+    checks::AgentSwitch,
     numeric::{NumberInput, NumberInputChanged},
 };
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 struct Form {
     amount: Entity<NumberInput>,
-    secondary_switch: Entity<Switch>,
+    secondary_switch: Entity<AgentSwitch>,
 }
 
 impl Render for Form {
@@ -45,7 +45,7 @@ impl Fixture {
         let clock = app.executor();
         let (form, cx) = app.add_window_view(|window, cx| Form {
             amount: cx.new(|cx| amount(window, cx)),
-            secondary_switch: cx.new(|cx| Switch::new("Secondary", Default::default(), cx)),
+            secondary_switch: cx.new(|cx| AgentSwitch::new("Secondary", Default::default(), cx)),
         });
         cx.simulate_accessibility_activation();
         let agent = cx.new(|_| Agent::new(8));

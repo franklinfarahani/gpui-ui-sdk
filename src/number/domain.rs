@@ -294,17 +294,6 @@ impl StepRange {
             .or(previous)
     }
 
-    /// Returns the gauge's unstepped fraction. An absent value is indeterminate.
-    /// A degenerate range is full when the value reaches its bound.
-    #[must_use]
-    pub(crate) fn gauge_fraction(self, value: Option<f64>) -> Option<f64> {
-        let value = value?;
-        if self.max == self.min {
-            return Some(if value >= self.max { 1.0 } else { 0.0 });
-        }
-        Some((self.clamp(value) - self.min) / (self.max - self.min))
-    }
-
     fn clamp(self, value: f64) -> f64 {
         value.max(self.min).min(self.max)
     }
@@ -446,16 +435,11 @@ mod tests {
     }
 
     #[test]
-    fn field_commit_and_gauge_fraction() {
+    fn field_commit_snaps_input() {
         let number = StepRange::new(10.0, 30.0, 4.0).unwrap();
         assert_eq!(number.commit_text(" 1.5e1 ", None), Some(14.0));
         assert_eq!(number.commit_text("99", None), Some(30.0));
         assert_eq!(number.commit_text("-", Some(14.0)), Some(14.0));
         assert_eq!(number.commit_text(" ", Some(14.0)), None);
-        assert_eq!(number.gauge_fraction(Some(15.0)), Some(0.25));
-        assert_eq!(number.gauge_fraction(Some(89.0)), Some(1.0));
-        assert_eq!(number.gauge_fraction(None), None);
-        let fixed = StepRange::new(3.0, 3.0, 0.0).unwrap();
-        assert_eq!(fixed.gauge_fraction(Some(3.0)), Some(1.0));
     }
 }

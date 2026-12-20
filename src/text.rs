@@ -53,7 +53,7 @@ pub type TextInput = TextField<false>;
 pub type Input = TextInput;
 
 /// A single-line field with a password visibility toggle.
-pub type PasswordInput = TextField<true>;
+pub type PasswordEditor = TextField<true>;
 
 /// Emitted when the field's value changes, including during composition.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,18 +114,7 @@ impl FormSubmission {
     }
 }
 
-/// What initiated a password visibility change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PasswordVisibilityReason {
-    /// The user activated the visibility toggle.
-    TogglePress,
-    /// A form requested masking before submission.
-    FormSubmit,
-    /// A form requested masking while resetting.
-    Reset,
-    /// Visibility was set programmatically.
-    Imperative,
-}
+use crate::password_input::PasswordInputVisibleChangeReason as PasswordVisibilityReason;
 
 pub(crate) type TextChangeHandler =
     Box<dyn Fn(&str, &mut ChangeDetails<TextChangeReason, InputEvent>)>;
@@ -184,7 +173,7 @@ struct Composition {
 
 type Validator = Box<dyn Fn(&str) -> Result<(), SharedString>>;
 
-/// The shared editor behind [Input] and [`PasswordInput`].
+/// The shared editor behind [Input] and [`PasswordEditor`].
 pub struct TextField<const PASSWORD: bool> {
     focus: FocusHandle,
     label: SharedString,
@@ -223,7 +212,7 @@ impl<const PASSWORD: bool> std::fmt::Debug for TextField<PASSWORD> {
         if PASSWORD {
             // Everything that holds or derives from the typed text stays out.
             return f
-                .debug_struct("PasswordInput")
+                .debug_struct("PasswordEditor")
                 .field("focus", &self.focus)
                 .field("label", &self.label)
                 .field("placeholder", &self.placeholder)
@@ -353,6 +342,13 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
 
     pub(crate) fn focus(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    pub(crate) fn set_tab_stop(&mut self, tab_stop: bool, cx: &mut Context<Self>) {
+        if self.focus.tab_stop != tab_stop {
+            self.focus = self.focus.clone().tab_stop(tab_stop);
+            cx.notify();
+        }
     }
 
     /// Whether the native input method is editing marked text.
@@ -536,6 +532,9 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
 
     /// Prevents focus and editing while disabled.
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled == disabled {
+            return;
+        }
         self.disabled = disabled;
         self.dragging = false;
         self.finish_composition(cx);
@@ -545,6 +544,9 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
 
     /// Prevents editing while allowing selection.
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only == read_only {
+            return;
+        }
         self.read_only = read_only;
         self.finish_composition(cx);
         cx.notify();
@@ -1000,7 +1002,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     }
 }
 
-impl PasswordInput {
+impl PasswordEditor {
     /// Reports whether the password is currently visible.
     #[must_use]
     pub fn is_revealed(&self) -> bool {
@@ -1070,6 +1072,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             PasswordVisibilityReason::FormSubmit => ChangeReason::FormSubmit,
             PasswordVisibilityReason::Reset => ChangeReason::Reset,
             PasswordVisibilityReason::Imperative => ChangeReason::Imperative,
+            PasswordVisibilityReason::PageHide => ChangeReason::PageHide,
         };
         let details = EventDetails {
             reason,
@@ -1338,7 +1341,6 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         window: &mut Window,
         cx: &mut App,
     ) -> Option<Geometry> {
-        let palette = crate::theme::Palette::get(cx);
         let input = self.0.read(cx);
         let style = window.text_style();
         let boundaries_including_end: Vec<_> = input
@@ -1361,7 +1363,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
             color: if empty && input.bare {
                 style.color.opacity(0.5)
             } else if empty {
-                rgb(palette.muted).into()
+                rgb(crate::theme::Palette::get(cx).muted).into()
             } else {
                 style.color
             },
@@ -1441,13 +1443,12 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let palette = crate::theme::Palette::get(cx);
         let geometry = state.take().expect("text was shaped during prepaint");
         let input = self.0.read(cx);
         let accent = if input.bare {
             geometry.ink
         } else {
-            rgb(palette.accent).into()
+            rgb(crate::theme::Palette::get(cx).accent).into()
         };
         let focus = input.focus.clone();
         if !input.disabled() {
@@ -1498,7 +1499,6 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
 
 impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
         let focused = !self.disabled() && self.focus.is_focused(window);
         let mut editor = div()
             .id("text-editor")
@@ -1537,6 +1537,7 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
             return editor.w_full().into_any_element();
         }
 
+        let palette = crate::theme::Palette::get(cx);
         let toggle = if self.revealed {
             "Hide password"
         } else {
@@ -1783,11 +1784,11 @@ mod tests {
     #[gpui::test]
     fn password_debug_output_leaves_out_the_value(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
-            PasswordInput::new("Password", window, cx).with_default_value("hunter2")
+            PasswordEditor::new("Password", window, cx).with_default_value("hunter2")
         });
         view.update(cx, |input, _| {
             let printed = format!("{input:?}");
-            assert!(printed.starts_with("PasswordInput"), "{printed}");
+            assert!(printed.starts_with("PasswordEditor"), "{printed}");
             assert!(!printed.contains("hunter2"), "{printed}");
         });
     }
@@ -1943,7 +1944,7 @@ mod tests {
     #[gpui::test]
     fn disabled_password_hides_on_submission(cx: &mut TestAppContext) {
         let (view, cx) =
-            cx.add_window_view(|window, cx| PasswordInput::new("Password", window, cx));
+            cx.add_window_view(|window, cx| PasswordEditor::new("Password", window, cx));
         cx.update(|window, cx| {
             let field =
                 cx.new(|cx| crate::forms::Field::new("password", "Password", view.clone(), cx));
@@ -1966,7 +1967,7 @@ mod tests {
         let changes = Rc::new(RefCell::new(Vec::new()));
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut field =
-                PasswordInput::new("Password", window, cx).with_default_value("hunter2");
+                PasswordEditor::new("Password", window, cx).with_default_value("hunter2");
             let visibility = visibility.clone();
             field.on_visibility_change(move |visible, details| {
                 visibility.borrow_mut().push((visible, details.reason));
@@ -2009,7 +2010,7 @@ mod tests {
     #[gpui::test]
     fn password_toggle_passes_the_activating_click(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut field = PasswordInput::new("Password", window, cx);
+            let mut field = PasswordEditor::new("Password", window, cx);
             field.on_visibility_change(|_, details| {
                 assert_eq!(details.reason, PasswordVisibilityReason::TogglePress);
                 assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
@@ -2035,7 +2036,7 @@ mod tests {
 
         let requests = Rc::new(RefCell::new(Vec::new()));
         let (view, cx) = cx.add_window_view(|window, cx| {
-            PasswordInput::new("Password", window, cx).with_default_visible(true)
+            PasswordEditor::new("Password", window, cx).with_default_visible(true)
         });
         view.update(cx, |field, cx| {
             assert!(field.is_revealed());
@@ -2336,7 +2337,7 @@ mod tests {
     #[gpui::test]
     fn password_masks_and_selects_graphemes_and_reports_validation(cx: &mut TestAppContext) {
         let (view, cx) =
-            cx.add_window_view(|window, cx| PasswordInput::new("Password", window, cx));
+            cx.add_window_view(|window, cx| PasswordEditor::new("Password", window, cx));
         cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
         view.update(cx, |input, cx| {
             input.set_value("a👩‍👩‍👧‍👦z", cx);

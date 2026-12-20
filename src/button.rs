@@ -4,7 +4,7 @@
 //! # use gpui::prelude::*;
 //! # use gpui_ui_sdk::button::*;
 //! # fn save() -> impl IntoElement {
-//! Button::new().kind(ButtonType::Submit).child("Save")
+//! Button::new().r#type(ButtonType::Submit).child("Save")
 //! # }
 //! ```
 //!
@@ -12,6 +12,10 @@
 //! button pending until the task finishes, and presses do nothing meanwhile.
 //! In a [`Form`](crate::form::Form), a submit button submits it and a reset
 //! button resets it.
+
+mod agent_button;
+pub(crate) use agent_button::DefaultActivation;
+pub use agent_button::{AgentButton, ButtonActionEvent, Pressed};
 
 use crate::{
     field::Around,
@@ -55,9 +59,11 @@ type Action = Rc<
 /// The button's options.
 #[derive(Clone, Default)]
 pub struct ButtonOptions {
+    /// Enable diagnostics.
+    pub debug: bool,
     disabled: bool,
     focusable_when_disabled: bool,
-    kind: ButtonType,
+    r#type: ButtonType,
     pending_announcement: Option<SharedString>,
     form: Option<SharedString>,
     action: Option<Action>,
@@ -69,7 +75,7 @@ impl std::fmt::Debug for ButtonOptions {
         f.debug_struct("ButtonOptions")
             .field("disabled", &self.disabled)
             .field("focusable_when_disabled", &self.focusable_when_disabled)
-            .field("kind", &self.kind)
+            .field("type", &self.r#type)
             .field("pending_announcement", &self.pending_announcement)
             .field("form", &self.form)
             .field("set_disabled", &self.set_disabled)
@@ -112,9 +118,30 @@ pub struct ButtonApi {
     waits: RefCell<Vec<Task<()>>>,
 }
 
-impl Primitive for ButtonApi {
-    fn slots() -> crate::kernel::SlotFactory<Self> {
+/// Core definition of Button.
+pub type ButtonPrimitive = ButtonApi;
+impl ButtonApi {
+    /// Declared option types.
+    #[must_use]
+    pub fn options() -> crate::kernel::PropSchema {
+        crate::kernel::PropSchema::default()
+            .with("disabled", crate::kernel::PropKind::Boolean)
+            .with("focusableWhenDisabled", crate::kernel::PropKind::Boolean)
+            .with("type", crate::kernel::PropKind::String)
+            .with("pendingAnnouncement", crate::kernel::PropKind::String)
+    }
+    /// Slot definitions for this primitive.
+    #[must_use]
+    pub fn slots() -> crate::kernel::SlotFactory<Self> {
         crate::kernel::SlotFactory::default().slot(ButtonPart::slot())
+    }
+}
+impl Primitive for ButtonApi {
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        Self::slots()
     }
 
     const NAME: &'static str = "button";
@@ -152,7 +179,27 @@ impl ButtonApi {
     }
 
     fn write(&self, change: impl FnOnce(&mut ButtonStore), cx: &mut App) {
+        let before = self.context.store().get();
         if self.context.store().update(vec![()], false, change) {
+            let after = self.context.store().get();
+            let id = self.context.id();
+            if self.context.options().debug {
+                if before.pending != after.pending {
+                    eprintln!("[ui-sdk] button#{id} pending: {} (action)", after.pending);
+                }
+                if before.error != after.error {
+                    eprintln!("[ui-sdk] button#{id} error: {:?} (action)", after.error);
+                }
+            }
+            // Action failures are data even in strict mode. Kernel warnings
+            // would panic there, preventing the next press from recovering.
+            if cfg!(debug_assertions)
+                && before.error != after.error
+                && let Some(error) = after.error
+                && std::env::var("__UI_SDK_DEV__").as_deref() != Ok("false")
+            {
+                eprintln!("[ui-sdk] button#{id} action failed: {error}");
+            }
             self.context.notify(cx);
         }
     }
@@ -173,7 +220,7 @@ impl ButtonApi {
             }
         }
         let form = self.form.borrow().upgrade();
-        match (options.kind, form) {
+        match (options.r#type, form) {
             (ButtonType::Submit, Some(form)) => form.request_submit(window, cx),
             (ButtonType::Reset, Some(form)) => form.reset(window, cx),
             _ => {}
@@ -216,8 +263,12 @@ impl ButtonApi {
 }
 
 impl Control for PrimitiveInstance<ButtonApi> {
+    fn part(&self) -> Option<std::rc::Rc<crate::kernel::PartHandle>> {
+        self.context().parts().all("root").into_iter().next()
+    }
+
     fn kind(&self) -> ControlKind {
-        match self.context.options().kind {
+        match self.context.options().r#type {
             ButtonType::Submit => ControlKind::Submit,
             ButtonType::Reset => ControlKind::Reset,
             ButtonType::Button => ControlKind::Button,
@@ -279,15 +330,9 @@ impl PartSpec for ButtonPart {
                     Focusable::Tab
                 }
             })
-            // GPUI has no `aria-disabled` or `aria-busy`.
             .attrs(|store, part| Attrs {
-                description: if part.instance.is_disabled() {
-                    Some("Unavailable".into())
-                } else if store.pending {
-                    Some("Busy".into())
-                } else {
-                    None
-                },
+                disabled: part.instance.is_disabled() || store.pending,
+                busy: store.pending,
                 ..Attrs::default()
             })
             // A native button presses on Enter as it goes down, and on Space
@@ -347,6 +392,12 @@ impl RootPart for ButtonPart {
 pub type Button = Root<ButtonPart>;
 
 impl Button {
+    /// Enables primitive diagnostics.
+    #[must_use]
+    pub fn debug(self, debug: bool) -> Self {
+        self.set(|o| o.debug = debug)
+    }
+
     /// Makes a button.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
@@ -372,8 +423,8 @@ impl Button {
 
     /// What it does in a form: submit it, reset it, or nothing.
     #[must_use]
-    pub fn kind(self, kind: ButtonType) -> Self {
-        self.set(|options| options.kind = kind)
+    pub fn r#type(self, kind: ButtonType) -> Self {
+        self.set(|options| options.r#type = kind)
     }
 
     /// The [`Form`](crate::form::Form) it submits or resets, by its id, when it

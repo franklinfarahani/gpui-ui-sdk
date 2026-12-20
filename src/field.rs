@@ -24,7 +24,10 @@
 use crate::{
     form::{FormApi, form_of},
     foundation::forms::{Control, Members, Owner, Validity},
-    kernel::{PartContext, Primitive, PrimitiveContext, PrimitiveInstance, Scope, SlotDefinition},
+    kernel::{
+        Attrs, PartContext, PartHandle, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
+        SlotDefinition,
+    },
     label::{LabelApi, html_id, labels_of},
     parts::{PartElement, PartSpec, Provide, use_instance},
 };
@@ -45,6 +48,8 @@ pub use crate::foundation::forms::ValidityKey;
 /// The field's options.
 #[derive(Debug, Clone, Default)]
 pub struct FieldOptions {
+    /// Enable diagnostics.
+    pub debug: bool,
     name: Option<SharedString>,
     disabled: bool,
     invalid: Option<bool>,
@@ -79,8 +84,18 @@ pub struct FieldState {
 /// What a [`FieldError`] shows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldErrorState {
-    /// The field's state.
-    pub field: FieldState,
+    /// Whether the field is disabled, by itself or by a [`FieldSet`].
+    pub disabled: bool,
+    /// Whether its control is required.
+    pub required: bool,
+    /// Whether focus is inside its control.
+    pub focused: bool,
+    /// Whether the field shows as invalid: `invalid` when the app passes it,
+    /// else the control's validation once a submit showed it.
+    pub invalid: bool,
+    /// Whether the control's validation passes, once shown. Always false while
+    /// the app passes `invalid`.
+    pub valid: bool,
     /// The control's message for the current problem. Children the app passes
     /// show instead.
     pub message: SharedString,
@@ -122,6 +137,7 @@ pub struct FieldApi {
     context: PrimitiveContext<Self>,
     controls: Members<dyn Control>,
     outer: RefCell<Weak<PrimitiveInstance<FieldApi>>>,
+    registered: Rc<RefCell<Vec<(FieldSetList, SharedString)>>>,
     texts: RefCell<HashMap<(&'static str, SharedString), SharedString>>,
 }
 
@@ -135,13 +151,42 @@ impl std::fmt::Debug for FieldApi {
     }
 }
 
-impl Primitive for FieldApi {
-    fn slots() -> crate::kernel::SlotFactory<Self> {
+/// Core definition of Field.
+pub type FieldPrimitive = FieldApi;
+impl FieldApi {
+    /// Declared option types.
+    #[must_use]
+    pub fn options() -> crate::kernel::PropSchema {
+        crate::kernel::PropSchema::default()
+            .with("disabled", crate::kernel::PropKind::Boolean)
+            .with("invalid", crate::kernel::PropKind::Boolean)
+            .with("name", crate::kernel::PropKind::String)
+    }
+    /// Slot definitions for this primitive.
+    #[must_use]
+    pub fn slots() -> crate::kernel::SlotFactory<Self> {
         crate::kernel::SlotFactory::default()
+            .slot(SlotDefinition::new("root", |_, part: &Part<()>| {
+                part.instance.field_state()
+            }))
+            .slot(ControlPart::slot())
             .slot(LabelPart::slot())
             .slot(DescriptionPart::slot())
             .slot(ErrorPart::slot())
             .slot(LegendPart::slot())
+            .slot(SlotDefinition::new("set", |_, part: &Part<()>| {
+                FieldSetState {
+                    disabled: part.instance.disabled(),
+                }
+            }))
+    }
+}
+impl Primitive for FieldApi {
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        Self::slots()
     }
 
     const NAME: &'static str = "field";
@@ -158,6 +203,7 @@ impl Primitive for FieldApi {
             context: context.clone(),
             controls: Members::default(),
             outer: RefCell::default(),
+            registered: Rc::default(),
             texts: RefCell::default(),
         }
     }
@@ -173,6 +219,21 @@ impl Primitive for FieldApi {
 }
 
 impl FieldApi {
+    /// The identifier shared by the field and its parts.
+    #[must_use]
+    pub fn id(&self) -> &SharedString {
+        self.context.id()
+    }
+    /// The explicitly mounted control or the first registered input.
+    #[must_use]
+    pub fn control(&self) -> Option<Rc<PartHandle>> {
+        self.context
+            .parts()
+            .all("control")
+            .into_iter()
+            .next()
+            .or_else(|| self.own_controls().first().and_then(|c| c.part()))
+    }
     fn own_controls(&self) -> Vec<Rc<dyn Control>> {
         self.controls.live()
     }
@@ -189,7 +250,9 @@ impl FieldApi {
 
     // Whether errors show: what the app passes, or the control's once a submit
     // found it invalid.
-    fn shown(&self) -> bool {
+    /// Whether validation has been revealed.
+    #[must_use]
+    pub fn shown(&self) -> bool {
         let store = self.context.store().get();
         self.context.options().invalid.unwrap_or(store.revealed)
     }
@@ -206,17 +269,21 @@ impl FieldApi {
 
     /// What the field's label says.
     pub fn label(&self) -> Option<SharedString> {
+        if self.context.options().set {
+            let names = self.part_text("legend", Some(FieldSetList::Legends));
+            return (!names.is_empty()).then(|| names.join(" ").into());
+        }
         self.context.store().get().label
     }
 
     /// Whether the field disables its control, by itself or by a [`FieldSet`].
-    pub fn is_disabled(&self) -> bool {
+    pub fn disabled(&self) -> bool {
         let outer = self.outer.borrow().upgrade();
-        self.context.options().disabled || outer.is_some_and(|outer| outer.is_disabled())
+        self.context.options().disabled || outer.is_some_and(|outer| outer.disabled())
     }
 
     /// Whether the field shows its control's value as invalid.
-    pub fn is_invalid(&self) -> bool {
+    pub fn invalid(&self) -> bool {
         self.shown() && self.bad()
     }
 
@@ -225,7 +292,7 @@ impl FieldApi {
         let store = self.context.store().get();
         let (shown, bad) = (self.shown(), self.bad());
         FieldState {
-            disabled: self.is_disabled(),
+            disabled: self.disabled(),
             required: self.own_controls().iter().any(|control| control.required()),
             focused: store.focused,
             invalid: shown && bad,
@@ -237,7 +304,7 @@ impl FieldApi {
         if let FieldErrorMatch::Always(show) = matches {
             return show;
         }
-        if self.is_disabled() || !self.shown() || !self.bad() {
+        if self.disabled() || !self.shown() || !self.bad() {
             return false;
         }
         match matches {
@@ -248,30 +315,81 @@ impl FieldApi {
         }
     }
 
+    // GPUI exposes accessible strings directly. Resolve registered part
+    // keys against mounted text, preserving declaration order by default.
+    fn part_text(&self, slot: &'static str, list: Option<FieldSetList>) -> Vec<SharedString> {
+        let texts = self.texts.borrow();
+        let entries = self.registered.borrow();
+        let mut parts = self.context.parts().all(slot);
+        if let Some(list) = list {
+            parts.sort_by_key(|part| {
+                entries
+                    .iter()
+                    .position(|(kind, id)| *kind == list && id == part.key())
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        parts
+            .into_iter()
+            .filter_map(|part| {
+                texts
+                    .get(&(slot, part.key().clone()))
+                    .filter(|text| !text.is_empty())
+                    .cloned()
+            })
+            .collect()
+    }
+
     /// What describes the control: the descriptions, then the errors that show.
     pub(crate) fn description(&self) -> Option<SharedString> {
-        let texts = self.texts.borrow();
-        let parts = self.context.parts();
-        let mut said: Vec<SharedString> = Vec::new();
-        for slot in ["description", "error"] {
-            for part in parts.all(slot) {
-                if let Some(text) = texts.get(&(slot, part.key().clone()))
-                    && !text.is_empty()
-                {
-                    said.push(text.clone());
-                }
-            }
-        }
+        let mut said = self.part_text("description", Some(FieldSetList::Descriptions));
+        said.extend(self.part_text("error", None));
         (!said.is_empty()).then(|| said.join(". ").into())
     }
 
     /// What a press on the label does: activates the control.
-    pub(crate) fn activate(&self, window: &mut Window, cx: &mut App) {
+    pub fn activate(&self, window: &mut Window, cx: &mut App) {
         if let Some(control) = self.own_controls().first()
-            && !self.is_disabled()
+            && !self.disabled()
         {
             control.activate(window, cx);
         }
+    }
+
+    /// Computes the id of a description in registration order.
+    #[must_use]
+    #[doc(alias = "descriptionId")]
+    pub fn description_id(&self, key: &str) -> String {
+        let id = self.id();
+        if key.is_empty()
+            || self
+                .context
+                .parts()
+                .all("description")
+                .first()
+                .is_some_and(|part| part.key().as_ref() == key)
+        {
+            format!("{id}-description")
+        } else {
+            format!("{id}-description-{key}")
+        }
+    }
+
+    /// Registers one legend or description until its subscription drops.
+    pub fn register(
+        &self,
+        list: FieldSetList,
+        id: impl Into<SharedString>,
+    ) -> crate::kernel::Subscription {
+        let entries = self.registered.clone();
+        let item = (list, id.into());
+        entries.borrow_mut().push(item.clone());
+        crate::kernel::Subscription::new(move || {
+            let mut entries = entries.borrow_mut();
+            if let Some(i) = entries.iter().position(|entry| entry == &item) {
+                entries.remove(i);
+            }
+        })
     }
 
     fn remember(&self, slot: &'static str, key: &SharedString, text: SharedString, cx: &mut App) {
@@ -312,7 +430,7 @@ pub(crate) fn field_around(scope: &Scope) -> Option<Rc<PrimitiveInstance<FieldAp
 /// Whether a [`FieldSet`] around a control disables it.
 pub(crate) fn set_disables(scope: &Scope) -> bool {
     let set = scope.find_where(|field: &PrimitiveInstance<FieldApi>| field.options().set);
-    set.is_some_and(|set| set.is_disabled())
+    set.is_some_and(|set| set.disabled())
 }
 
 impl Owner for PrimitiveInstance<FieldApi> {
@@ -349,6 +467,9 @@ type Part<Props> = PartContext<FieldApi, Props>;
 pub struct LabelPart;
 
 impl PartSpec for LabelPart {
+    fn standalone() -> Option<FieldOptions> {
+        Some(FieldOptions::default())
+    }
     type Primitive = FieldApi;
     type Props = ();
     type State = FieldState;
@@ -395,18 +516,28 @@ impl FieldLabel {
 pub struct DescriptionPart;
 
 impl PartSpec for DescriptionPart {
+    fn standalone() -> Option<FieldOptions> {
+        Some(FieldOptions::default())
+    }
     type Primitive = FieldApi;
-    type Props = ();
+    type Props = FieldDescriptionProps;
     type State = FieldState;
 
-    fn slot() -> SlotDefinition<FieldApi, (), FieldState> {
-        SlotDefinition::new("description", |_, part: &Part<()>| {
+    fn key(props: &FieldDescriptionProps, _: &Scope) -> SharedString {
+        props.value.clone().unwrap_or_default()
+    }
+    fn slot() -> SlotDefinition<FieldApi, FieldDescriptionProps, FieldState> {
+        SlotDefinition::new("description", |_, part: &Part<FieldDescriptionProps>| {
             part.instance.field_state()
         })
     }
 
-    fn bind(part: &Part<()>, text: SharedString, _: &mut Window, cx: &mut App) {
-        let key = part.handle.key().clone();
+    fn bind(part: &Part<FieldDescriptionProps>, text: SharedString, _: &mut Window, cx: &mut App) {
+        let key = part
+            .props
+            .value
+            .clone()
+            .unwrap_or_else(|| part.handle.key().clone());
         part.instance.remember("description", &key, text, cx);
     }
 }
@@ -420,7 +551,7 @@ impl FieldDescription {
     #[expect(clippy::new_without_default, reason = "a part is always a child")]
     #[must_use]
     pub fn new() -> Self {
-        Self::with_props(())
+        Self::with_props(Default::default())
     }
 }
 
@@ -429,22 +560,41 @@ impl FieldDescription {
 pub struct ErrorPart;
 
 impl PartSpec for ErrorPart {
+    fn standalone() -> Option<FieldOptions> {
+        Some(FieldOptions::default())
+    }
     type Primitive = FieldApi;
-    type Props = FieldErrorMatch;
+    type Props = FieldErrorProps;
     type State = FieldErrorState;
 
-    fn slot() -> SlotDefinition<FieldApi, FieldErrorMatch, FieldErrorState> {
-        SlotDefinition::new("error", |_, part: &Part<FieldErrorMatch>| FieldErrorState {
-            field: part.instance.field_state(),
-            message: part.instance.validity().message,
+    fn key(props: &FieldErrorProps, _: &Scope) -> SharedString {
+        props.value.clone().unwrap_or_default()
+    }
+    fn slot() -> SlotDefinition<FieldApi, FieldErrorProps, FieldErrorState> {
+        SlotDefinition::new("error", |_, part: &Part<FieldErrorProps>| {
+            let FieldState {
+                disabled,
+                required,
+                focused,
+                invalid,
+                valid,
+            } = part.instance.field_state();
+            FieldErrorState {
+                disabled,
+                required,
+                focused,
+                invalid,
+                valid,
+                message: part.instance.validity().message,
+            }
         })
         // GPUI has no announcer. A status node is a polite live region, so a
         // screen reader reads an error that changes while it shows.
         .role(Role::Status)
-        .present(|_, part| part.instance.error_shown(*part.props))
+        .present(|_, part| part.instance.error_shown(part.props.r#match))
     }
 
-    fn bind(part: &Part<FieldErrorMatch>, text: SharedString, _: &mut Window, cx: &mut App) {
+    fn bind(part: &Part<FieldErrorProps>, text: SharedString, _: &mut Window, cx: &mut App) {
         let text = if text.is_empty() {
             part.instance.validity().message
         } else {
@@ -454,7 +604,7 @@ impl PartSpec for ErrorPart {
         part.instance.remember("error", &key, text, cx);
     }
 
-    fn children(_: &Part<FieldErrorMatch>, state: &FieldErrorState) -> Option<AnyElement> {
+    fn children(_: &Part<FieldErrorProps>, state: &FieldErrorState) -> Option<AnyElement> {
         Some(state.message.clone().into_any_element())
     }
 }
@@ -468,19 +618,19 @@ impl FieldError {
     #[expect(clippy::new_without_default, reason = "a part is always a child")]
     #[must_use]
     pub fn new() -> Self {
-        Self::with_props(FieldErrorMatch::Any)
+        Self::with_props(FieldErrorProps::default())
     }
 
     /// When the error shows: `true` always, `false` never, or a validity flag
     /// such as [`ValidityKey::ValueMissing`] only for that problem. Upstream
     /// calls it `match`, a Rust keyword.
     #[must_use]
-    pub fn matches(self, matches: impl Into<FieldErrorMatch>) -> Self {
-        self.map_props(|props| *props = matches.into())
+    pub fn r#match(self, matches: impl Into<FieldErrorMatch>) -> Self {
+        self.map_props(|props| props.r#match = matches.into())
     }
 }
 
-/// The part behind [`FieldLegend`].
+/// The part behind [`FieldSetLegend`].
 #[derive(Debug)]
 pub struct LegendPart;
 
@@ -491,19 +641,20 @@ impl PartSpec for LegendPart {
 
     fn slot() -> SlotDefinition<FieldApi, (), FieldSetState> {
         SlotDefinition::new("legend", |_, part: &Part<()>| FieldSetState {
-            disabled: part.instance.is_disabled(),
+            disabled: part.instance.disabled(),
         })
     }
 
-    fn bind(part: &Part<()>, text: SharedString, window: &mut Window, cx: &mut App) {
-        LabelPart::bind(part, text, window, cx);
+    fn bind(part: &Part<()>, text: SharedString, _: &mut Window, cx: &mut App) {
+        part.instance
+            .remember("legend", part.handle.key(), text, cx);
     }
 }
 
 /// The text that names a [`FieldSet`].
-pub type FieldLegend = PartElement<LegendPart>;
+pub type FieldSetLegend = PartElement<LegendPart>;
 
-impl FieldLegend {
+impl FieldSetLegend {
     /// Makes a legend. Its text names the set.
     #[expect(clippy::new_without_default, reason = "a part is always a child")]
     #[must_use]
@@ -561,6 +712,10 @@ macro_rules! root {
                 self
             }
 
+            /// Enables primitive diagnostics.
+            #[must_use]
+            pub fn debug(mut self,debug:bool)->Self {self.options.debug=debug;self}
+
             /// Disables every control inside, and marks every part.
             #[must_use]
             pub fn disabled(mut self, disabled: bool) -> Self {
@@ -602,7 +757,7 @@ root! {
 }
 
 root! {
-    /// Groups fields under a [`FieldLegend`], and can disable them all.
+    /// Groups fields under a [`FieldSetLegend`], and can disable them all.
     FieldSet, FieldSetState, true
 }
 
@@ -664,7 +819,7 @@ impl RenderOnce for FieldSet {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (set, scope, id) = mount(self.id, self.options, window, cx);
         let state = FieldSetState {
-            disabled: set.is_disabled(),
+            disabled: set.disabled(),
         };
         let mut host = self.host;
         if let Some(restyle) = self.restyle {
@@ -742,7 +897,9 @@ pub(crate) struct Around {
 impl Around {
     /// Finds them. `form` is the control's own `form` option, `id` its id.
     pub(crate) fn find(scope: &Scope, form: Option<&SharedString>, id: Option<&ElementId>) -> Self {
-        let id = id.and_then(html_id);
+        let id = id
+            .or(scope.find::<ElementId>().as_deref())
+            .and_then(html_id);
         Self {
             field: field_around(scope),
             form: form_of(form, scope),
@@ -759,8 +916,8 @@ impl Around {
             label: label.or_else(|| field.and_then(|field| field.label())),
             description: field.and_then(|field| field.description()),
             name: field.and_then(|field| field.name()),
-            disabled: self.set_disabled || field.is_some_and(|field| field.is_disabled()),
-            invalid: field.is_some_and(|field| field.is_invalid()),
+            disabled: self.set_disabled || field.is_some_and(|field| field.disabled()),
+            invalid: field.is_some_and(|field| field.api().invalid()),
         }
     }
 
@@ -773,5 +930,263 @@ impl Around {
     /// The form the control submits with, for Enter.
     pub(crate) fn form(&self) -> Option<Rc<PrimitiveInstance<FormApi>>> {
         self.form.clone()
+    }
+}
+
+/// State projected onto the field label.
+pub type FieldLabelState = FieldState;
+/// State projected onto a field description.
+pub type FieldDescriptionState = FieldState;
+/// State projected onto an explicit control.
+pub type FieldControlState = FieldState;
+/// State of a legend within a set.
+pub type FieldSetLegendState = FieldSetState;
+/// State of a description within a set.
+pub type FieldSetDescriptionState = FieldSetState;
+/// The shared field implementation in set mode.
+pub type FieldSetApi = FieldApi;
+/// The primitive for a named group of fields.
+pub type FieldSetPrimitive = FieldApi;
+/// Options of a field set.
+pub type FieldSetOptions = FieldOptions;
+/// The lists of elements naming and describing a field set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FieldSetList {
+    /// Accessible names.
+    Legends,
+    /// Additional instructions.
+    Descriptions,
+}
+
+/// Explicit accessible naming for a control.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct FieldControlProps {
+    /// The control's own name.
+    pub label: Option<SharedString>,
+    /// Additional instructions.
+    #[doc(alias = "describedBy")]
+    pub described_by: Option<SharedString>,
+}
+/// Identity of a description among its siblings.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct FieldDescriptionProps {
+    /// Optional stable key.
+    pub value: Option<SharedString>,
+}
+/// Identity of a description for a set.
+pub type FieldSetDescriptionProps = FieldDescriptionProps;
+/// Identity and visibility of an error.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct FieldErrorProps {
+    /// Optional stable key.
+    pub value: Option<SharedString>,
+    /// Which validation result makes this error visible.
+    pub r#match: FieldErrorMatch,
+}
+
+/// The explicit control part of a field.
+#[derive(Debug)]
+pub struct ControlPart;
+impl PartSpec for ControlPart {
+    fn standalone() -> Option<FieldOptions> {
+        Some(FieldOptions::default())
+    }
+    type Primitive = FieldApi;
+    type Props = FieldControlProps;
+    type State = FieldState;
+    fn slot() -> SlotDefinition<FieldApi, Self::Props, Self::State> {
+        SlotDefinition::new("control", |_, part: &Part<FieldControlProps>| {
+            part.instance.field_state()
+        })
+        .attrs(|_, part| Attrs {
+            label: part.props.label.clone().or_else(|| part.instance.label()),
+            description: match (&part.props.described_by, part.instance.description()) {
+                (Some(own), Some(field)) => Some(format!("{own}. {field}").into()),
+                (own, field) => own.clone().or(field),
+            },
+            ..Default::default()
+        })
+    }
+}
+/// Provides field state and accessibility to an app-supplied control.
+pub type FieldControl = PartElement<ControlPart>;
+impl FieldControl {
+    /// Creates the control part.
+    #[must_use]
+    #[expect(clippy::new_without_default, reason = "a part is always a child")]
+    pub fn new() -> Self {
+        Self::with_props(Default::default())
+    }
+    /// Supplies an accessible name.
+    #[must_use]
+    pub fn label(self, label: impl Into<SharedString>) -> Self {
+        self.map_props(|p| p.label = Some(label.into()))
+    }
+    /// Supplies additional accessible instructions.
+    #[must_use]
+    #[doc(alias = "describedBy")]
+    pub fn described_by(self, text: impl Into<SharedString>) -> Self {
+        self.map_props(|p| p.described_by = Some(text.into()))
+    }
+}
+
+/// The description slot in a field set projects only its disabled state.
+#[derive(Debug)]
+pub struct SetDescriptionPart;
+impl PartSpec for SetDescriptionPart {
+    type Primitive = FieldApi;
+    type Props = FieldSetDescriptionProps;
+    type State = FieldSetDescriptionState;
+    fn slot() -> SlotDefinition<FieldApi, Self::Props, Self::State> {
+        SlotDefinition::new("description", |_, part: &Part<Self::Props>| FieldSetState {
+            disabled: part.instance.disabled(),
+        })
+    }
+    fn key(props: &Self::Props, scope: &Scope) -> SharedString {
+        DescriptionPart::key(props, scope)
+    }
+    fn bind(part: &Part<Self::Props>, text: SharedString, window: &mut Window, cx: &mut App) {
+        DescriptionPart::bind(part, text, window, cx);
+    }
+}
+/// A description directly under a field set.
+pub type FieldSetDescription = PartElement<SetDescriptionPart>;
+impl FieldSetDescription {
+    /// Describes the group.
+    #[must_use]
+    #[expect(clippy::new_without_default, reason = "a part is always a child")]
+    pub fn new() -> Self {
+        Self::with_props(Default::default())
+    }
+    /// Identifies this description across renders.
+    #[must_use]
+    pub fn value(self, key: impl Into<SharedString>) -> Self {
+        self.map_props(|p| p.value = Some(key.into()))
+    }
+}
+impl FieldDescription {
+    /// Identifies this description across renders.
+    #[must_use]
+    pub fn value(self, key: impl Into<SharedString>) -> Self {
+        self.map_props(|p| p.value = Some(key.into()))
+    }
+}
+impl FieldError {
+    /// Identifies this error across renders.
+    #[must_use]
+    pub fn value(self, key: impl Into<SharedString>) -> Self {
+        self.map_props(|p| p.value = Some(key.into()))
+    }
+}
+
+/// The parts that may also render without a containing field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldOutsideSlot {
+    /// A control name.
+    #[doc(alias = "label")]
+    Label,
+    /// Additional instructions.
+    #[doc(alias = "description")]
+    Description,
+    /// A validation message.
+    #[doc(alias = "error")]
+    Error,
+    /// An input.
+    #[doc(alias = "control")]
+    Control,
+}
+/// Initial state when no field supplies validation or focus.
+#[doc(alias = "fieldOutsideState")]
+pub const FIELD_OUTSIDE_STATE: FieldErrorState = FieldErrorState {
+    disabled: false,
+    focused: false,
+    invalid: false,
+    required: false,
+    valid: false,
+    message: SharedString::new_static(""),
+};
+/// Outside a field the slot name is the only inherited attribute.
+#[must_use]
+#[doc(alias = "fieldOutsideAttrs")]
+pub fn field_outside_attrs(slot: FieldOutsideSlot) -> Attrs {
+    let name = match slot {
+        FieldOutsideSlot::Control => "field-control",
+        FieldOutsideSlot::Description => "field-description",
+        FieldOutsideSlot::Error => "field-error",
+        FieldOutsideSlot::Label => "field-label",
+    };
+    Attrs {
+        slot: Some(name.into()),
+        ..Default::default()
+    }
+}
+/// A standalone error only shows for an explicit true match.
+#[must_use]
+#[doc(alias = "fieldOutsideErrorShown")]
+pub fn field_outside_error_shown(props: &FieldErrorProps) -> bool {
+    props.r#match == FieldErrorMatch::Always(true)
+}
+/// Checks an unassociated native label or unnamed control after attachment.
+#[doc(alias = "checkFieldOutside")]
+pub fn check_field_outside(slot: FieldOutsideSlot, associated: bool, fix: Option<&str>) {
+    if !associated && matches!(slot, FieldOutsideSlot::Control | FieldOutsideSlot::Label) {
+        crate::kernel::warn(
+            fix.unwrap_or("Give the control an accessible name and associate its label."),
+            Some(("field", None)),
+        );
+    }
+}
+
+/// Options for the layout-only field group.
+#[derive(Debug, Default)]
+pub struct FieldGroupOptions;
+/// A group with no validation behavior.
+#[derive(Debug)]
+pub struct FieldGroupPrimitive;
+impl FieldGroupPrimitive {
+    /// Groups declare no options.
+    #[must_use]
+    pub fn options() -> crate::kernel::PropSchema {
+        Default::default()
+    }
+    /// The layout slot.
+    #[must_use]
+    pub fn slots() -> crate::kernel::SlotFactory<Self> {
+        crate::kernel::SlotFactory::default().slot(SlotDefinition::new(
+            "group",
+            |_, _: &PartContext<Self, ()>| (),
+        ))
+    }
+}
+impl Primitive for FieldGroupPrimitive {
+    const NAME: &'static str = "field";
+    type Options = FieldGroupOptions;
+    type State = ();
+    type Key = ();
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        Self::slots()
+    }
+    fn state(_: &Self::Options) {}
+    fn setup(_: &PrimitiveContext<Self>) -> Self {
+        Self
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "field")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn standalone_field_parts_have_no_validation_and_only_explicit_errors_show() {
+        assert_eq!(FIELD_OUTSIDE_STATE, FieldErrorState::default());
+        let mut props = FieldErrorProps::default();
+        assert!(!field_outside_error_shown(&props));
+        props.r#match = FieldErrorMatch::Always(true);
+        assert!(field_outside_error_shown(&props));
+        assert_eq!(
+            field_outside_attrs(FieldOutsideSlot::Control)
+                .slot
+                .as_deref(),
+            Some("field-control")
+        );
     }
 }

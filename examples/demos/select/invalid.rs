@@ -67,14 +67,14 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                 )
                 .child(
                     FieldError::new()
-                        .matches(ValidityKey::ValueMissing)
+                        .r#match(ValidityKey::ValueMissing)
                         .map(styles::field_error)
                         .child("Choose a shipping method."),
                 ),
         )
         .child(
             Button::new()
-                .kind(ButtonType::Submit)
+                .r#type(ButtonType::Submit)
                 .map(|button| styles::button(button, true))
                 .child("Continue"),
         )

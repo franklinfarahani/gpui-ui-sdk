@@ -81,9 +81,9 @@ fn native_steps_validate_stop_and_restore(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn disabled_controls_explain_unavailable_actions(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::checks::{Checkbox, ToggleOptions};
+    use gpui_ui_sdk::checks::{AgentCheckbox, ToggleOptions};
     let disabled = cx.new(|cx| {
-        Checkbox::new(
+        AgentCheckbox::new(
             "Terms",
             ToggleOptions {
                 disabled: true,
@@ -394,12 +394,12 @@ fn undo_stops_at_a_value_written_while_disabled(cx: &mut TestAppContext) {
 }
 #[gpui::test]
 fn checked_history_respects_veto_and_undo_source(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::checks::{CheckState, Checkbox};
+    use gpui_ui_sdk::checks::{AgentCheckbox, CheckState};
     use std::{cell::Cell, rc::Rc};
     let veto = Rc::new(Cell::new(false));
     let refusal = veto.clone();
     let checkbox = cx.new(|cx| {
-        Checkbox::new("Weekly digest", Default::default(), cx)
+        AgentCheckbox::new("Weekly digest", Default::default(), cx)
             .on_checked_change(move |_| !refusal.get())
     });
     let agent = cx.new(|cx| {
@@ -425,8 +425,8 @@ fn checked_history_respects_veto_and_undo_source(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn malformed_batches_are_atomic_but_runtime_errors_keep_successes(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::checks::Switch;
-    let switch = cx.new(|cx| Switch::new("Switch", Default::default(), cx));
+    use gpui_ui_sdk::checks::AgentSwitch;
+    let switch = cx.new(|cx| AgentSwitch::new("Switch", Default::default(), cx));
     let agent = cx.new(|cx| {
         let mut agent = Agent::new(5);
         agent.track(&switch, Access::Interactive, cx);
@@ -516,7 +516,7 @@ fn query_pages_keep_original_keys_and_snapshot_hides_long_lists(cx: &mut TestApp
 fn actions_reveal_registered_sections_and_report_page_changes(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
         basic::Collapsible,
-        checks::Switch,
+        checks::AgentSwitch,
         kernel::define_primitive,
         pagination::{PaginationApi, PaginationOptions},
     };
@@ -530,8 +530,8 @@ fn actions_reveal_registered_sections_and_report_page_changes(cx: &mut TestAppCo
         )
     });
     let more = cx.new(|cx| Collapsible::new("Extras", false, |_, _| gpui::div(), cx));
-    let order = cx.new(|cx| Switch::new("Order 3", Default::default(), cx));
-    let gift = cx.new(|cx| Switch::new("Gift wrap", Default::default(), cx));
+    let order = cx.new(|cx| AgentSwitch::new("Order 3", Default::default(), cx));
+    let gift = cx.new(|cx| AgentSwitch::new("Gift wrap", Default::default(), cx));
     let agent = cx.new(|cx| {
         let mut a = Agent::new(20);
         let page = a.track(&pages, Access::Interactive, cx);
@@ -595,13 +595,13 @@ fn actions_reveal_registered_sections_and_report_page_changes(cx: &mut TestAppCo
 }
 #[gpui::test]
 async fn window_actions_wait_for_success_and_stop_on_error(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{basic::Button, checks::Switch};
+    use gpui_ui_sdk::{button::AgentButton, checks::AgentSwitch};
     use std::cell::Cell;
     use std::time::Duration;
     let clock = cx.executor();
     let (button, cx) = cx.add_window_view(|_, cx| {
         let attempts = Cell::new(0);
-        Button::new("Save", cx).with_async_action(move |_, _, cx| {
+        AgentButton::new("Save", cx).with_async_action(move |_, _, cx| {
             let attempt = attempts.get();
             attempts.set(attempt + 1);
             let wait = cx.background_executor().timer(Duration::from_millis(100));
@@ -615,7 +615,7 @@ async fn window_actions_wait_for_success_and_stop_on_error(cx: &mut TestAppConte
             }
         })
     });
-    let follow = cx.new(|cx| Switch::new("Done", Default::default(), cx));
+    let follow = cx.new(|cx| AgentSwitch::new("Done", Default::default(), cx));
     let agent = cx.new(|cx| {
         let mut agent = Agent::new(5);
         agent.track(&button, Access::Interactive, cx);
@@ -642,7 +642,7 @@ async fn window_actions_wait_for_success_and_stop_on_error(cx: &mut TestAppConte
 }
 #[gpui::test]
 async fn queued_actions_wait_for_delayed_tabs_and_cancel_cleanly(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{ChoiceGroup, ChoiceStyle, checks::Switch};
+    use gpui_ui_sdk::{ChoiceGroup, ChoiceStyle, checks::AgentSwitch};
     let clock = cx.executor();
     let (tabs, cx) = cx.add_window_view(|_, cx| {
         ChoiceGroup::new(
@@ -654,7 +654,7 @@ async fn queued_actions_wait_for_delayed_tabs_and_cancel_cleanly(cx: &mut TestAp
         )
         .controlled(true)
     });
-    let child = cx.new(|cx| Switch::new("Enabled", Default::default(), cx));
+    let child = cx.new(|cx| AgentSwitch::new("Enabled", Default::default(), cx));
     let registry = cx.new(|cx| {
         let mut agent = Agent::new(10);
         let parent = agent.track(&tabs, Access::Interactive, cx);
@@ -699,7 +699,7 @@ async fn queued_actions_wait_for_delayed_tabs_and_cancel_cleanly(cx: &mut TestAp
 
 #[gpui::test]
 async fn ignored_owner_writes_and_rounded_steps_prevent_later_actions(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{checks::Switch, text::TextInput};
+    use gpui_ui_sdk::{checks::AgentSwitch, text::TextInput};
     let clock = cx.executor();
     let (field, cx) = cx.add_window_view(|window, cx| {
         let mut field = TextInput::new("Name", window, cx);
@@ -718,7 +718,7 @@ async fn ignored_owner_writes_and_rounded_steps_prevent_later_actions(cx: &mut T
             cx,
         )
     });
-    let flag = cx.new(|cx| Switch::new("Save", Default::default(), cx));
+    let flag = cx.new(|cx| AgentSwitch::new("Save", Default::default(), cx));
     let registry = cx.new(|cx| {
         let mut agent = Agent::new(10);
         agent.track(&field, Access::Interactive, cx);
@@ -757,7 +757,7 @@ async fn ignored_owner_writes_and_rounded_steps_prevent_later_actions(cx: &mut T
 #[gpui::test]
 async fn failed_menu_actions_stop_the_batch(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
-        checks::Switch,
+        checks::AgentSwitch,
         menus::{Menu, MenuItem},
     };
     let (menu, cx) = cx.add_window_view(|window, cx| {
@@ -769,7 +769,7 @@ async fn failed_menu_actions_stop_the_batch(cx: &mut TestAppContext) {
         )
         .with_async_action(|_| async { Err("Save failed".into()) })
     });
-    let done = cx.new(|cx| Switch::new("Done", Default::default(), cx));
+    let done = cx.new(|cx| AgentSwitch::new("Done", Default::default(), cx));
     let agent = cx.new(|cx| {
         let mut a = Agent::new(4);
         a.track(&menu, Access::Interactive, cx);
@@ -917,7 +917,7 @@ async fn pending_response_preserves_the_custom_action_task(cx: &mut TestAppConte
         }
     }
     let clock = cx.executor();
-    let (_view, cx) = cx.add_window_view(|_, cx| gpui_ui_sdk::basic::Button::new("Root", cx));
+    let (_view, cx) = cx.add_window_view(|_, cx| gpui_ui_sdk::button::AgentButton::new("Root", cx));
     let slow = cx.new(|_| Slow(false));
     let agent = cx.new(|cx| {
         let mut agent = Agent::new(4);
@@ -950,7 +950,7 @@ async fn delayed_toggle_and_disclosure_acknowledgments_keep_the_action_source(
 ) {
     use gpui_ui_sdk::{
         basic::Collapsible,
-        checks::{CheckState, Checkbox, ToggleOptions},
+        checks::{AgentCheckbox, CheckState, ToggleOptions},
     };
     use std::{cell::Cell, rc::Rc, time::Duration};
     let clock = cx.executor();
@@ -959,7 +959,7 @@ async fn delayed_toggle_and_disclosure_acknowledgments_keep_the_action_source(
         ..Default::default()
     };
     let (checkbox, cx) =
-        cx.add_window_view(|_, cx| Checkbox::new("Ready", options(CheckState::Mixed), cx));
+        cx.add_window_view(|_, cx| AgentCheckbox::new("Ready", options(CheckState::Mixed), cx));
     let requested = Rc::new(Cell::new(None));
     let panel = cx.new(|cx| {
         Collapsible::new("Details", false, |_, _| gpui::div(), cx).with_change_handler(true, {
@@ -1138,11 +1138,11 @@ fn marked_choices_cover_selection_removal_and_bulk_actions(cx: &mut TestAppConte
 
 #[gpui::test]
 async fn unanswered_or_canceled_approval_releases_the_next_call(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::checks::Switch;
+    use gpui_ui_sdk::checks::AgentSwitch;
     use std::{cell::RefCell, time::Duration};
     let clock = cx.executor();
     let (switch, cx) =
-        cx.add_window_view(|_, cx| Switch::new("Publish report", Default::default(), cx));
+        cx.add_window_view(|_, cx| AgentSwitch::new("Publish report", Default::default(), cx));
     let registry = cx.new(|cx| {
         let mut a = Agent::new(8);
         a.track(&switch, Access::Confirm("Send report".into()), cx);
@@ -1314,9 +1314,9 @@ fn group_approval_uses_effective_selection_and_canonical_keys(cx: &mut TestAppCo
 
 #[gpui::test]
 fn word_targets_never_prefer_exact_untrusted_labels(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::checks::Switch;
+    use gpui_ui_sdk::checks::AgentSwitch;
     let entries: Vec<_> = ["Name", "Display name", "Username"]
-        .map(|label| cx.new(|cx| Switch::new(label, Default::default(), cx)))
+        .map(|label| cx.new(|cx| AgentSwitch::new(label, Default::default(), cx)))
         .into();
     let registry = cx.new(|cx| {
         let mut a = Agent::new(3);
@@ -1480,12 +1480,12 @@ fn ambiguous_choice_warnings_use_the_actual_selected_key(cx: &mut TestAppContext
 fn mounted_modal_prevents_actions_on_covered_controls(cx: &mut TestAppContext) {
     use gpui::IntoElement;
     use gpui_ui_sdk::{
-        checks::Switch,
+        checks::AgentSwitch,
         overlays::{Dialog, OverlayHost},
     };
     let (host, cx) = cx.add_window_view(OverlayHost::empty);
-    let page = cx.new(|cx| Switch::new("Accept terms", Default::default(), cx));
-    let child = cx.new(|cx| Switch::new("Notify me", Default::default(), cx));
+    let page = cx.new(|cx| AgentSwitch::new("Accept terms", Default::default(), cx));
+    let child = cx.new(|cx| AgentSwitch::new("Notify me", Default::default(), cx));
     let registry = cx.new(|cx| {
         let mut registry = Agent::new(5).with_overlay_host(&host);
         registry.track(&page, Access::Interactive, cx);
@@ -1533,14 +1533,14 @@ fn mounted_modal_prevents_actions_on_covered_controls(cx: &mut TestAppContext) {
 #[gpui::test]
 fn history_callbacks_keep_the_initiating_cause(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
-        checks::Switch,
+        checks::AgentSwitch,
         kernel::{Cause, ChangeSource},
     };
     use std::{cell::RefCell, rc::Rc};
     let sources = Rc::new(RefCell::new(Vec::new()));
     let seen = sources.clone();
     let checkbox = cx.new(|cx| {
-        Switch::new("Weekly digest", Default::default(), cx).on_checked_change(move |_| {
+        AgentSwitch::new("Weekly digest", Default::default(), cx).on_checked_change(move |_| {
             seen.borrow_mut().push(Cause::current().source);
             true
         })
@@ -1583,9 +1583,9 @@ fn history_callbacks_keep_the_initiating_cause(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn remounted_twins_reuse_public_refs_and_drop_private_state(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::checks::Switch;
+    use gpui_ui_sdk::checks::AgentSwitch;
     let switches = ["Résumé", "Résumé", "Private"]
-        .map(|name| cx.new(|cx| Switch::new(name, Default::default(), cx)));
+        .map(|name| cx.new(|cx| AgentSwitch::new(name, Default::default(), cx)));
     let registry = cx.new(|cx| {
         let mut a = Agent::new(8);
         a.track(&switches[0], Access::Interactive, cx);
@@ -1626,7 +1626,7 @@ fn remounted_twins_reuse_public_refs_and_drop_private_state(cx: &mut TestAppCont
     });
     let again = [true, false].map(|checked| {
         cx.new(|cx| {
-            Switch::new(
+            AgentSwitch::new(
                 "Résumé",
                 gpui_ui_sdk::checks::ToggleOptions {
                     default_checked: Some(checked),
@@ -1660,9 +1660,9 @@ fn remounted_twins_reuse_public_refs_and_drop_private_state(cx: &mut TestAppCont
 
 #[gpui::test]
 fn long_agent_results_prefer_touched_rows_and_bound_retained_fields(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::checks::Switch;
+    use gpui_ui_sdk::checks::AgentSwitch;
     let rows: Vec<_> = (0..150)
-        .map(|i| cx.new(|cx| Switch::new(format!("Admin {i}"), Default::default(), cx)))
+        .map(|i| cx.new(|cx| AgentSwitch::new(format!("Admin {i}"), Default::default(), cx)))
         .collect();
     let registry = cx.new(|cx| {
         let mut a = Agent::new(0);
@@ -1696,7 +1696,7 @@ fn agent_names_closed_places_and_tracks_rows_across_navigation(cx: &mut TestAppC
     use gpui_ui_sdk::{
         ChoiceGroup, ChoiceStyle,
         basic::{Accordion, AccordionItem},
-        checks::Switch,
+        checks::AgentSwitch,
         controls::AccordionMode,
     };
     let tabs = cx.new(|cx| {
@@ -1722,7 +1722,7 @@ fn agent_names_closed_places_and_tracks_rows_across_navigation(cx: &mut TestAppC
         )
     });
     let rows: Vec<_> = (0..13)
-        .map(|_| cx.new(|cx| Switch::new("Invite only", Default::default(), cx)))
+        .map(|_| cx.new(|cx| AgentSwitch::new("Invite only", Default::default(), cx)))
         .collect();
     let agent = cx.new(|cx| {
         let mut a = Agent::new(0);
@@ -1862,7 +1862,8 @@ async fn controlled_number_history_waits_for_owner_before_moving(cx: &mut TestAp
     }
     assert_eq!(proposals.get(), 2);
     drop(_listener);
-    let other = cx.new(|cx| gpui_ui_sdk::checks::Switch::new("Secondary", Default::default(), cx));
+    let other =
+        cx.new(|cx| gpui_ui_sdk::checks::AgentSwitch::new("Secondary", Default::default(), cx));
     agent.update(cx, |a, cx| a.track(&other, Access::Interactive, cx));
     let task = cx.update(|window, app| agent.update(app, |a, cx| a.seek_in(0, window, cx)));
     cx.run_until_parked();
@@ -1879,11 +1880,11 @@ async fn controlled_number_history_waits_for_owner_before_moving(cx: &mut TestAp
 
 #[gpui::test]
 fn row_press_uses_button_text_and_separates_matching_actions(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::basic::Button;
+    use gpui_ui_sdk::button::AgentButton;
     use gpui_ui_sdk::overlays::{OverlayHost, PopupControl};
     let (host, _) = cx.add_window_view(OverlayHost::empty);
     let popup = cx.new(|_| PopupControl::new("Actions", &host, || None));
-    let buttons = ["Notes (2)", "Refund 1042"].map(|s| cx.new(|cx| Button::new(s, cx)));
+    let buttons = ["Notes (2)", "Refund 1042"].map(|s| cx.new(|cx| AgentButton::new(s, cx)));
     let row = format!(
         "1042 Walnut standing desk {}",
         "long description ".repeat(7)
@@ -1920,15 +1921,15 @@ fn row_press_uses_button_text_and_separates_matching_actions(cx: &mut TestAppCon
 
 #[gpui::test]
 fn section_words_resolve_nested_controls_without_acting_on_similar_rows(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{basic::Collapsible, checks::Switch};
+    use gpui_ui_sdk::{basic::Collapsible, checks::AgentSwitch};
     let make_panel = |label, cx: &mut TestAppContext| {
         cx.new(|cx| Collapsible::new(label, false, |_, _| gpui::div(), cx))
     };
     let parent = make_panel("Notifications", cx);
     let panels = ["Email", "Slack"].map(|label| make_panel(label, cx));
     let alerts =
-        [0, 1].map(|_| cx.new(|cx| Switch::new("Deploy failures", Default::default(), cx)));
-    let admin = cx.new(|cx| Switch::new("Admin", Default::default(), cx));
+        [0, 1].map(|_| cx.new(|cx| AgentSwitch::new("Deploy failures", Default::default(), cx)));
+    let admin = cx.new(|cx| AgentSwitch::new("Admin", Default::default(), cx));
     let agent = cx.new(|cx| {
         let mut agent = Agent::new(10);
         let root = agent.track(&parent, Access::Interactive, cx);
@@ -1984,7 +1985,7 @@ fn section_words_resolve_nested_controls_without_acting_on_similar_rows(cx: &mut
 
 #[gpui::test]
 fn agent_reports_tab_and_section_reveals_before_the_target_edit(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{ChoiceGroup, ChoiceStyle, basic::Collapsible, checks::Switch};
+    use gpui_ui_sdk::{ChoiceGroup, ChoiceStyle, basic::Collapsible, checks::AgentSwitch};
     let tabs = cx.new(|cx| {
         ChoiceGroup::new(
             "Settings",
@@ -1997,8 +1998,8 @@ fn agent_reports_tab_and_section_reveals_before_the_target_edit(cx: &mut TestApp
         )
     });
     let section = cx.new(|cx| Collapsible::new("Email", false, |_, _| gpui::div(), cx));
-    let invite = cx.new(|cx| Switch::new("Invite only", Default::default(), cx));
-    let digest = cx.new(|cx| Switch::new("Weekly digest", Default::default(), cx));
+    let invite = cx.new(|cx| AgentSwitch::new("Invite only", Default::default(), cx));
+    let digest = cx.new(|cx| AgentSwitch::new("Weekly digest", Default::default(), cx));
     let agent = cx.new(|cx| {
         let mut a = Agent::new(10);
         let digest = a.track(&digest, Access::Interactive, cx);
@@ -2039,9 +2040,9 @@ fn agent_reports_tab_and_section_reveals_before_the_target_edit(cx: &mut TestApp
 
 #[gpui::test]
 fn visible_scoped_label_precedes_a_literal_label_on_another_page(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{basic::Collapsible, checks::Switch};
-    let visible = cx.new(|cx| Switch::new("Renew", Default::default(), cx));
-    let hidden = cx.new(|cx| Switch::new("Billing > Renew", Default::default(), cx));
+    use gpui_ui_sdk::{basic::Collapsible, checks::AgentSwitch};
+    let visible = cx.new(|cx| AgentSwitch::new("Renew", Default::default(), cx));
+    let hidden = cx.new(|cx| AgentSwitch::new("Billing > Renew", Default::default(), cx));
     let parent = cx.new(|cx| Collapsible::new("Other", false, |_, _| gpui::div(), cx));
     let agent = cx.new(|cx| {
         let mut agent = Agent::default();

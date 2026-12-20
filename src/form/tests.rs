@@ -2,9 +2,9 @@ use super::*;
 use crate::{
     button::{Button, ButtonType},
     checkbox::{Checkbox, CheckboxGroup, CheckboxIndicator},
-    field::{Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet},
+    field::{Field, FieldDescription, FieldError, FieldLabel, FieldSet, FieldSetLegend},
     forms::CheckedState,
-    input::{Input, InputClear, InputGroup, InputType},
+    input::{Input, InputGroup, InputGroupClear, InputType},
     label::Label,
     select::{Select, SelectContent, SelectController, SelectItem, SelectTrigger, SelectValue},
 };
@@ -98,7 +98,7 @@ fn button(tag: &'static str, kind: ButtonType) -> impl IntoElement {
         tag,
         Button::new()
             .id(tag)
-            .kind(kind)
+            .r#type(kind)
             .form("news")
             .w(px(40.))
             .h(px(20.))
@@ -187,7 +187,7 @@ fn field_errors_match_the_problem_and_enter_submits(cx: &mut TestAppContext) {
                     .child(tagged(
                         "email",
                         Input::new()
-                            .kind(InputType::Email)
+                            .r#type(InputType::Email)
                             .required(true)
                             .w(px(100.))
                             .h(px(20.)),
@@ -201,11 +201,11 @@ fn field_errors_match_the_problem_and_enter_submits(cx: &mut TestAppContext) {
                     }))
                     .child(error(
                         "missing",
-                        FieldError::new().matches(ValidityKey::ValueMissing),
+                        FieldError::new().r#match(ValidityKey::ValueMissing),
                     ))
                     .child(error(
                         "mismatch",
-                        FieldError::new().matches(ValidityKey::TypeMismatch),
+                        FieldError::new().r#match(ValidityKey::TypeMismatch),
                     )),
             )
             .child(button("save", ButtonType::Submit))
@@ -318,7 +318,7 @@ fn a_field_set_disables_its_fields_and_a_group_clears_its_input(cx: &mut TestApp
             .child(
                 FieldSet::new()
                     .disabled(true)
-                    .child(FieldLegend::new().child("Shipping"))
+                    .child(FieldSetLegend::new().child("Shipping"))
                     .child(
                         Field::new().child(tagged(
                             "off",
@@ -342,7 +342,7 @@ fn a_field_set_disables_its_fields_and_a_group_clears_its_input(cx: &mut TestApp
                                     .push(format!("{value} {}", details.reason.as_str()))
                             }),
                     ))
-                    .child(InputClear::new().size(px(10.)).child("x")),
+                    .child(InputGroupClear::new().size(px(10.)).child("x")),
             )
     });
     click(cx, "off");
@@ -359,4 +359,513 @@ fn a_field_set_disables_its_fields_and_a_group_clears_its_input(cx: &mut TestApp
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     assert_eq!(log.borrow()[2], " clear-press");
+}
+
+#[gpui::test]
+fn password_parts_restore_masking_and_report_submission_and_reset(cx: &mut TestAppContext) {
+    use crate::password_input::*;
+    let handle = create_password_input_controller();
+    let controller = handle.clone();
+    let form = FormController::new();
+    let target = form.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let reasons = log.clone();
+        Form::new()
+            .controller(&target)
+            .on_submit(submitted(log))
+            .child(
+                PasswordInput::new()
+                    .with_options(PasswordInputOptions {
+                        default_value: Some("secret".into()),
+                        name: Some("pin".into()),
+                        on_visible_change: Some(Rc::new(move |_, d, _, _| {
+                            reasons.borrow_mut().push(format!("{:?}", d.reason))
+                        })),
+                        ..Default::default()
+                    })
+                    .controller(&controller)
+                    .child(PasswordInputControl::new().w(px(120.)).h(px(30.)))
+                    .child(PasswordInputToggle::new().size(px(20.)).child("Show")),
+            )
+    });
+    assert!(!handle.is_visible());
+    assert_eq!(handle.get_value().as_ref(), "secret");
+    click(cx, "password-input-toggle");
+    assert!(handle.is_visible());
+    cx.update(|w, c| {
+        form.submit(w, c);
+        assert!(!handle.is_visible());
+        assert!(handle.set_value("changed", Default::default(), w, c));
+        assert!(handle.toggle_visible(Default::default(), w, c));
+        form.reset(w, c);
+    });
+    assert!(!handle.is_visible());
+    assert_eq!(handle.get_value().as_ref(), "secret");
+    assert_eq!(
+        *log.borrow(),
+        [
+            "TogglePress",
+            "FormSubmit",
+            "submitted pin=secret",
+            "Imperative",
+            "Reset"
+        ]
+    );
+}
+
+#[gpui::test]
+fn password_controlled_visibility_and_canceled_proposals_do_not_leak(cx: &mut TestAppContext) {
+    use crate::password_input::*;
+    let handle = create_password_input_controller();
+    let controller = handle.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let log = log.clone();
+        PasswordInput::new()
+            .with_options(PasswordInputOptions {
+                visible: Some(true),
+                value: Some("private".into()),
+                read_only: true,
+                on_visible_change: Some(Rc::new(move |_, d, _, _| {
+                    log.borrow_mut().push(format!("{:?}", d.reason))
+                })),
+                on_value_change: Some(Rc::new(|_, d, _, _| d.cancel())),
+                ..Default::default()
+            })
+            .controller(&controller)
+            .child(PasswordInputControl::new().w(px(120.)).h(px(30.)))
+            .child(PasswordInputToggle::new().size(px(20.)).child("Hide"))
+    });
+    click(cx, "password-input-toggle");
+    assert_eq!(*log.borrow(), ["TogglePress"]);
+    assert!(handle.is_visible());
+    cx.update(|w, c| assert!(!handle.clear(w, c)));
+    assert_eq!(handle.get_value().as_ref(), "private");
+    assert!(!format!("{handle:?}").contains("private"));
+}
+
+#[gpui::test]
+fn textarea_controller_and_submit_shortcut_share_the_current_editor(cx: &mut TestAppContext) {
+    use crate::input::{Textarea, TextareaController, TextareaShortcut};
+    let handle = TextareaController::default();
+    let controller = handle.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let log = log.clone();
+        Textarea::new()
+            .default_value("original")
+            .auto_resize(true)
+            .controller(&controller)
+            .w(px(180.))
+            .submit_shortcut(TextareaShortcut::Enter)
+            .on_submit(move |text, details, _, _| {
+                log.borrow_mut()
+                    .push(format!("{} {text}", details.event.keystroke.key))
+            })
+    });
+    cx.update(|w, c| {
+        assert_eq!(handle.get_value().as_ref(), "original");
+        assert!(handle.set_value("edited", w, c));
+        handle.focus(w, c);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), ["enter edited"]);
+    cx.update(|w, c| assert!(handle.clear(w, c)));
+    assert!(handle.get_value().is_empty());
+}
+
+#[gpui::test]
+fn input_controller_observes_cancellation_and_controlled_values(cx: &mut TestAppContext) {
+    let handle = crate::input::create_input_controller();
+    let controller = handle.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let log = log.clone();
+        Input::new()
+            .value("held")
+            .controller(&controller)
+            .on_value_change(move |v, d, _, _| {
+                log.borrow_mut().push(format!("{} {v}", d.reason.as_str()));
+                if v.is_empty() {
+                    d.cancel();
+                }
+            })
+    });
+    cx.update(|w, c| {
+        assert!(!handle.clear(w, c));
+        assert!(handle.set_value("next", w, c));
+        assert_eq!(handle.get_value().as_ref(), "held");
+    });
+    assert_eq!(*log.borrow(), ["imperative ", "imperative next"]);
+}
+
+#[gpui::test]
+fn sibling_label_activates_the_control_with_its_explicit_id(cx: &mut TestAppContext) {
+    let (cx, log) = mount(cx, |log| {
+        let log = log.clone();
+        div()
+            .child(tagged(
+                "caption",
+                Label::new().html_for("address").child("Address"),
+            ))
+            .child(
+                Input::new()
+                    .id("address")
+                    .on_value_change(move |text, _, _, _| log.borrow_mut().push(text.to_string())),
+            )
+    });
+    click(cx, "caption");
+    cx.simulate_input("A");
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), ["A"]);
+}
+
+#[gpui::test]
+fn standalone_field_parts_and_field_set_description_project_their_own_state(
+    cx: &mut TestAppContext,
+) {
+    use crate::field::{FieldControl, FieldSetDescription, FieldSetState};
+    let (cx, _) = mount(cx, |_| {
+        div()
+            .child(FieldLabel::new().child("Name"))
+            .child(FieldControl::new().label("Name"))
+            .child(FieldDescription::new().child("Instructions"))
+            .child(error("outside-default", FieldError::new()))
+            .child(error("outside-visible", FieldError::new().r#match(true)))
+            .child(FieldSet::new().disabled(true).child(
+                FieldSetDescription::new().value("hint").with_state(
+                    |part, state: &FieldSetState| {
+                        assert!(state.disabled);
+                        part.child("Disabled")
+                    },
+                ),
+            ))
+    });
+    assert!(!shows(cx, "outside-default"));
+    assert!(shows(cx, "outside-visible"));
+}
+
+#[gpui::test]
+fn failed_button_actions_keep_the_error_until_the_next_press(cx: &mut TestAppContext) {
+    let failed = Rc::new(std::cell::Cell::new(true));
+    let (cx, log) = mount(cx, move |log| {
+        let failed = failed.clone();
+        let log = log.clone();
+        tagged(
+            "save-action",
+            Button::new()
+                .child("Save")
+                .on_click(move |_, _, _| {
+                    gpui::Task::ready(if failed.replace(false) {
+                        Err("offline")
+                    } else {
+                        Ok(())
+                    })
+                })
+                .with_state(move |button, state| {
+                    log.borrow_mut()
+                        .push(state.error.as_deref().unwrap_or("clear").to_owned());
+                    button
+                }),
+        )
+    });
+    click(cx, "save-action");
+    assert_eq!(log.borrow().last().unwrap(), "offline");
+    click(cx, "save-action");
+    assert_eq!(log.borrow().last().unwrap(), "clear");
+}
+
+#[gpui::test]
+fn disabled_password_parts_share_required_state_and_ignore_toggle_presses(cx: &mut TestAppContext) {
+    use crate::password_input::*;
+    let handle = create_password_input_controller();
+    let controller = handle.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let log = log.clone();
+        PasswordInput::new()
+            .name("password")
+            .auto_complete("new-password")
+            .required(true)
+            .disabled(true)
+            .controller(&controller)
+            .on_visible_change(move |_, _, _, _| log.borrow_mut().push("called".into()))
+            .child(PasswordInputControl::new().with_state(|part, state| {
+                assert!(state.disabled && state.required);
+                part
+            }))
+            .child(
+                PasswordInputToggle::new()
+                    .size(px(24.))
+                    .with_state(|part, state| {
+                        assert!(state.disabled);
+                        part.child("Show")
+                    }),
+            )
+    });
+    click(cx, "password-input-toggle");
+    assert!(!handle.is_visible());
+    assert!(log.borrow().is_empty());
+}
+
+#[gpui::test]
+fn a_field_supplies_live_names_only_to_unnamed_controls(cx: &mut TestAppContext) {
+    let name = Rc::new(std::cell::Cell::new("first"));
+    let current = name.clone();
+    let form = FormController::new();
+    let target = form.clone();
+    let (cx, log) = mount(cx, move |log| {
+        Form::new()
+            .controller(&target)
+            .on_submit(submitted(log))
+            .child(
+                Field::new()
+                    .name(current.get())
+                    .child(Input::new().default_value("A")),
+            )
+            .child(
+                Field::new()
+                    .name(current.get())
+                    .child(Input::new().name("first").default_value("B")),
+            )
+    });
+    cx.update(|w, c| form.submit(w, c));
+    name.set("second");
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    cx.update(|w, c| form.submit(w, c));
+    assert_eq!(
+        *log.borrow(),
+        ["submitted first=A&first=B", "submitted second=A&first=B"]
+    );
+}
+
+#[gpui::test]
+fn fieldset_disabling_is_live_and_independent_of_button_type(cx: &mut TestAppContext) {
+    let disabled = Rc::new(std::cell::Cell::new(true));
+    let current = disabled.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let log = log.clone();
+        FieldSet::new().disabled(current.get()).child(tagged(
+            "live-button",
+            Button::new()
+                .r#type(ButtonType::Button)
+                .child("Apply")
+                .on_click(move |_, _, _| log.borrow_mut().push("pressed".into())),
+        ))
+    });
+    click(cx, "live-button");
+    assert!(log.borrow().is_empty());
+    disabled.set(false);
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    click(cx, "live-button");
+    assert_eq!(*log.borrow(), ["pressed"]);
+}
+
+#[gpui::test]
+fn explicit_validity_does_not_claim_valid_or_hide_a_forced_error(cx: &mut TestAppContext) {
+    let (cx, _) = mount(cx, |_| {
+        Field::new()
+            .invalid(false)
+            .child(Input::new().required(true))
+            .child(FieldLabel::new().with_state(|label, state| {
+                assert!(!state.valid && !state.invalid);
+                label.child("Email")
+            }))
+            .child(error("default-error", FieldError::new()))
+            .child(error("forced-error", FieldError::new().r#match(true)))
+    });
+    assert!(shows(cx, "forced-error"));
+    assert!(!shows(cx, "default-error"));
+}
+
+#[gpui::test]
+fn a_sibling_label_follows_a_changed_target_and_can_return(cx: &mut TestAppContext) {
+    let id = Rc::new(std::cell::Cell::new("one"));
+    let target = id.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let a = log.clone();
+        let b = log.clone();
+        div()
+            .child(tagged(
+                "choose",
+                Label::new().html_for(target.get()).child("Choose"),
+            ))
+            .child(
+                Checkbox::new()
+                    .id("one")
+                    .size(px(20.))
+                    .on_checked_change(move |_, _, _, _| a.borrow_mut().push("one".into())),
+            )
+            .child(
+                Checkbox::new()
+                    .id("two")
+                    .size(px(20.))
+                    .on_checked_change(move |_, _, _, _| b.borrow_mut().push("two".into())),
+            )
+    });
+    for name in ["one", "two", "missing", "one"] {
+        id.set(name);
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        click(cx, "choose");
+    }
+    assert_eq!(*log.borrow(), ["one", "two", "one"]);
+}
+
+#[gpui::test]
+fn controlled_text_fields_propose_their_explicit_defaults_on_form_reset(cx: &mut TestAppContext) {
+    use crate::input::Textarea;
+    use crate::password_input::{PasswordInput, PasswordInputControl};
+    let form = FormController::new();
+    let target = form.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let input = log.clone();
+        let password = log.clone();
+        let area = log.clone();
+        Form::new()
+            .controller(&target)
+            .child(
+                Input::new()
+                    .value("Grace")
+                    .default_value("Ada")
+                    .on_value_change(move |v, d, _, _| {
+                        input
+                            .borrow_mut()
+                            .push(format!("{} {v}", d.reason.as_str()));
+                    }),
+            )
+            .child(
+                PasswordInput::new()
+                    .value("changed")
+                    .default_value("initial")
+                    .on_value_change(move |v, d, _, _| {
+                        password
+                            .borrow_mut()
+                            .push(format!("{} {v}", d.reason.as_str()));
+                    })
+                    .child(PasswordInputControl::new()),
+            )
+            .child(
+                Textarea::new()
+                    .value("B")
+                    .default_value("A")
+                    .on_value_change(move |v, d, _, _| {
+                        area.borrow_mut().push(format!("{} {v}", d.reason.as_str()));
+                    }),
+            )
+    });
+    cx.update(|w, c| form.reset(w, c));
+    assert_eq!(*log.borrow(), ["reset Ada", "reset initial", "reset A"]);
+}
+
+#[gpui::test]
+fn checkbox_group_focus_follows_the_current_order_after_reordering(cx: &mut TestAppContext) {
+    use crate::checkbox::CheckboxGroupController;
+    let reversed = Rc::new(std::cell::Cell::new(false));
+    let order = reversed.clone();
+    let group = CheckboxGroupController::new();
+    let target = group.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let names = if order.get() { ["b", "a"] } else { ["a", "b"] };
+        CheckboxGroup::new()
+            .controller(&target)
+            .child(Checkbox::new().value("off").disabled(true))
+            .children(names.into_iter().map(|name| {
+                let log = log.clone();
+                Checkbox::new()
+                    .id(name)
+                    .value(name)
+                    .size(px(20.))
+                    .on_checked_change(move |_, _, _, _| log.borrow_mut().push(name.into()))
+            }))
+    });
+    for reverse in [false, true] {
+        reversed.set(reverse);
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        cx.update(|w, c| group.focus(w, c));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("space");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(*log.borrow(), ["a", "b"]);
+}
+
+#[gpui::test]
+fn password_toggle_without_a_pointer_uses_the_programmatic_press(cx: &mut TestAppContext) {
+    use crate::{
+        kernel::{BaseSlotProps, define_primitive, press},
+        password_input::*,
+    };
+    let api =
+        define_primitive::<PasswordInputApi>().create("password", PasswordInputOptions::default());
+    let (cx, _) = mount(cx, |_| div());
+    cx.update(|window, cx| {
+        let part = api
+            .part::<_, PasswordInputState>("toggle", BaseSlotProps::default(), Rc::new(()), cx)
+            .unwrap();
+        press(&part).unwrap()(window, cx);
+        assert!(api.is_visible());
+    });
+}
+
+#[gpui::test]
+fn a_control_announces_its_own_description_before_the_fields(cx: &mut TestAppContext) {
+    use crate::field::FieldControl;
+    let (_, log) = mount(cx, |log| {
+        let log = log.clone();
+        Field::new()
+            .child(FieldDescription::new().child("Group hint"))
+            .child(FieldControl::new().described_by("Own hint").render(
+                move |mut props, _, _, _| {
+                    if let Some(text) = props.attrs_mut().description.clone() {
+                        log.borrow_mut().push(text.to_string());
+                    }
+                    props.apply(div())
+                },
+            ))
+    });
+    assert_eq!(
+        log.borrow().last().map(String::as_str),
+        Some("Own hint. Group hint")
+    );
+}
+
+#[gpui::test]
+fn fieldset_changes_reach_checkbox_and_radio_groups(cx: &mut TestAppContext) {
+    let disabled = Rc::new(std::cell::Cell::new(true));
+    let next = disabled.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let (a, b, c) = (log.clone(), log.clone(), log.clone());
+        FieldSet::new()
+            .disabled(next.get())
+            .child(Checkbox::new().with_state(move |part, s| {
+                a.borrow_mut().push(format!("check {}", s.disabled));
+                part
+            }))
+            .child(CheckboxGroup::new().with_state(move |part, s| {
+                b.borrow_mut().push(format!("checks {}", s.disabled));
+                part
+            }))
+            .child(crate::radio::RadioGroup::new().with_state(move |part, s| {
+                c.borrow_mut().push(format!("radio {}", s.disabled));
+                part
+            }))
+    });
+    for value in [true, false] {
+        disabled.set(value);
+        log.borrow_mut().clear();
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        for part in ["check", "checks", "radio"] {
+            assert!(
+                log.borrow().contains(&format!("{part} {value}")),
+                "{:?}",
+                log.borrow()
+            );
+        }
+    }
 }

@@ -2,75 +2,19 @@
 
 use crate::{
     agent::{Control, State, item_index},
-    controls::{Accordion as AccordionModel, AccordionMode, Disclosure},
+    button::DefaultActivation,
+    controls::{Accordion as AccordionModel, AccordionMode},
     navigation::{Item, NavigationKey, Orientation, RovingNavigation},
-    separator::{Separator, SeparatorOrientation},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, IntoElement, KeyDownEvent, KeyboardButton, Render, Role, SharedString,
-    Stateful, Toggled, Window, div, prelude::*, rgb,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, EventEmitter, FocusHandle, Focusable,
+    IntoElement, KeyDownEvent, KeyboardButton, Render, Role, SharedString, Stateful, Toggled,
+    Window, div, prelude::*, rgb,
 };
 
 use serde_json::{Value, json};
 
 type Panel = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
-
-use std::{future::Future, pin::Pin};
-
-type Activation = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-type SyncAction = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) -> Result<(), SharedString>>;
-type ActionFuture = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
-type AsyncAction = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) -> ActionFuture>;
-enum ButtonAction {
-    Sync(SyncAction),
-    Async(AsyncAction),
-}
-
-impl std::fmt::Debug for ButtonAction {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Sync(_) => "Sync(..)",
-            Self::Async(_) => "Async(..)",
-        })
-    }
-}
-
-enum DefaultActivation {
-    Submit(Activation),
-    Link(SharedString),
-}
-
-impl std::fmt::Debug for DefaultActivation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Submit(_) => f.write_str("Submit(..)"),
-            Self::Link(href) => f.debug_tuple("Link").field(href).finish(),
-        }
-    }
-}
-
-impl DefaultActivation {
-    fn role(&self) -> Role {
-        match self {
-            Self::Submit(_) => Role::Button,
-            Self::Link(_) => Role::Link,
-        }
-    }
-
-    fn run(&self, event: &ClickEvent, window: &mut Window, cx: &mut App) {
-        if !window.default_prevented() {
-            match self {
-                Self::Submit(submit) => submit(event, window, cx),
-                Self::Link(url) => cx.open_url(url),
-            }
-        }
-    }
-}
-
-fn link_ignores(event: &ClickEvent) -> bool {
-    matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Space)
-}
 
 /// A proposed state change that can be canceled before it is applied.
 #[derive(Debug)]
@@ -151,326 +95,6 @@ fn pressable(
         element
             .cursor_pointer()
             .hover(|style| style.bg(rgb(palette.highlight)))
-    }
-}
-
-/// A button activation, including its GPUI input source.
-#[derive(Clone, Debug)]
-pub struct Pressed(pub ClickEvent);
-
-/// A change in a button action's lifecycle.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ButtonActionEvent {
-    /// The action started or stopped waiting.
-    Pending(bool),
-    /// The action returned an error.
-    Error(SharedString),
-    /// A new press cleared the previous error.
-    ErrorCleared,
-}
-
-/// A native focusable action with optional pending and disabled states.
-pub struct Button {
-    label: SharedString,
-    content: Option<Panel>,
-    focus: FocusHandle,
-    disabled: bool,
-    focusable_when_disabled: bool,
-    pending: bool,
-    running: bool,
-    error: Option<SharedString>,
-    action: Option<ButtonAction>,
-    action_debug: Option<Box<dyn Fn(ButtonActionEvent)>>,
-    pending_announcement: SharedString,
-    announcement_timer: Option<gpui::Task<()>>,
-    announce_pending: bool,
-    activation: Option<DefaultActivation>,
-}
-
-impl std::fmt::Debug for Button {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Button")
-            .field("label", &self.label)
-            .field("focus", &self.focus)
-            .field("disabled", &self.disabled)
-            .field("focusable_when_disabled", &self.focusable_when_disabled)
-            .field("pending", &self.pending)
-            .field("running", &self.running)
-            .field("error", &self.error)
-            .field("action", &self.action)
-            .field("pending_announcement", &self.pending_announcement)
-            .field("announcement_timer", &self.announcement_timer)
-            .field("announce_pending", &self.announce_pending)
-            .field("activation", &self.activation)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Button {
-    /// Creates an enabled button.
-    pub fn new(label: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
-        Self {
-            label: label.into(),
-            content: None,
-            focus: cx.focus_handle().tab_stop(true),
-            disabled: false,
-            focusable_when_disabled: false,
-            pending: false,
-            running: false,
-            error: None,
-            action: None,
-            action_debug: None,
-            pending_announcement: "Loading".into(),
-            announcement_timer: None,
-            announce_pending: false,
-            activation: None,
-        }
-    }
-
-    /// Uses custom content while retaining the button's accessible label.
-    #[must_use]
-    pub fn with_content<E: IntoElement>(
-        mut self,
-        content: impl Fn(&mut Window, &mut App) -> E + 'static,
-    ) -> Self {
-        self.content = Some(Box::new(move |window, cx| {
-            content(window, cx).into_any_element()
-        }));
-        self
-    }
-
-    /// Runs an asynchronous action on activation and keeps the button pending until it settles.
-    #[must_use]
-    pub fn with_async_action<F>(
-        mut self,
-        action: impl Fn(&ClickEvent, &mut Window, &mut App) -> F + 'static,
-    ) -> Self
-    where
-        F: Future<Output = Result<(), SharedString>> + 'static,
-    {
-        self.action = Some(ButtonAction::Async(Box::new(move |event, window, cx| {
-            Box::pin(action(event, window, cx))
-        })));
-        self
-    }
-
-    /// Runs a synchronous action and exposes its error without entering pending state.
-    #[must_use]
-    pub fn with_action(
-        mut self,
-        action: impl Fn(&ClickEvent, &mut Window, &mut App) -> Result<(), SharedString> + 'static,
-    ) -> Self {
-        self.action = Some(ButtonAction::Sync(Box::new(action)));
-        self
-    }
-
-    /// Sends action lifecycle changes to a caller-supplied debug sink.
-    #[must_use]
-    pub fn with_action_debug(mut self, debug: impl Fn(ButtonActionEvent) + 'static) -> Self {
-        self.action_debug = Some(Box::new(debug));
-        self
-    }
-
-    fn debug_action(&self, event: ButtonActionEvent) {
-        if let Some(debug) = &self.action_debug {
-            debug(event);
-        }
-    }
-
-    fn record_action_result(&mut self, result: &Result<(), SharedString>) {
-        self.error = result.as_ref().err().cloned();
-        if let Some(error) = &self.error {
-            self.debug_action(ButtonActionEvent::Error(error.clone()));
-            if cfg!(debug_assertions) {
-                eprintln!("Button {:?}: an action failed: {error}", self.label);
-            }
-        }
-    }
-
-    /// Sets the live announcement for an action still pending after one second.
-    /// An empty announcement silences it.
-    #[must_use]
-    pub fn with_pending_announcement(mut self, message: impl Into<SharedString>) -> Self {
-        self.pending_announcement = message.into();
-        self
-    }
-
-    /// Submits through the supplied native form handler on activation.
-    #[must_use]
-    pub fn with_submit(
-        mut self,
-        submit: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.activation = Some(DefaultActivation::Submit(Box::new(submit)));
-        self
-    }
-
-    /// Opens the URL through the platform on activation and exposes a link role.
-    #[must_use]
-    pub fn with_link(mut self, url: impl Into<SharedString>) -> Self {
-        self.activation = Some(DefaultActivation::Link(url.into()));
-        self
-    }
-
-    /// Reports externally supplied pending state or an action in flight.
-    #[must_use]
-    pub fn is_pending(&self) -> bool {
-        self.pending || self.running
-    }
-
-    /// Returns the last action error. A new activation clears it.
-    #[must_use]
-    pub fn error(&self) -> Option<&SharedString> {
-        self.error.as_ref()
-    }
-
-    fn activate(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.is_pending() {
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
-        }
-        if window.default_prevented() {
-            return;
-        }
-        if matches!(self.activation, Some(DefaultActivation::Link(_))) && link_ignores(event) {
-            return;
-        }
-        cx.stop_propagation();
-        self.start(event, window, None, cx);
-    }
-
-    fn start(
-        &mut self,
-        event: &ClickEvent,
-        window: &mut Window,
-        completion: Option<futures_channel::oneshot::Sender<Result<(), String>>>,
-        cx: &mut Context<Self>,
-    ) {
-        self.emit_press(event, cx);
-        match &self.action {
-            Some(ButtonAction::Sync(action)) => {
-                let result = action(event, window, cx);
-                self.record_action_result(&result);
-                if let Some(done) = completion {
-                    let _ = done.send(result.map_err(|error| error.to_string()));
-                }
-            }
-            Some(ButtonAction::Async(action)) => {
-                let future = action(event, window, cx);
-                self.running = true;
-                self.debug_action(ButtonActionEvent::Pending(true));
-                self.sync_pending_announcement(cx);
-                cx.spawn(async move |button, cx| {
-                    let result = future.await;
-                    let _ = button.update(cx, |button, cx| {
-                        button.running = false;
-                        button.debug_action(ButtonActionEvent::Pending(false));
-                        button.record_action_result(&result);
-                        button.sync_pending_announcement(cx);
-                        cx.notify();
-                    });
-                    if let Some(done) = completion {
-                        let _ = done.send(result.map_err(|error| error.to_string()));
-                    }
-                })
-                .detach();
-            }
-            None => {}
-        }
-        cx.notify();
-        if let Some(activation) = &self.activation {
-            activation.run(event, window, cx);
-        }
-    }
-
-    fn emit_press(&mut self, event: &ClickEvent, cx: &mut Context<Self>) {
-        if self.error.take().is_some() {
-            self.debug_action(ButtonActionEvent::ErrorCleared);
-        }
-        cx.emit(Pressed(event.clone()));
-    }
-
-    /// Suppresses activation and optionally retains the button's tab stop.
-    pub fn set_disabled(&mut self, disabled: bool, keep_focusable: bool, cx: &mut Context<Self>) {
-        self.disabled = disabled;
-        self.focusable_when_disabled = keep_focusable;
-        cx.notify();
-    }
-
-    /// Suppresses further activation while the consumer's action is pending.
-    pub fn set_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
-        self.pending = pending;
-        self.sync_pending_announcement(cx);
-        cx.notify();
-    }
-
-    fn sync_pending_announcement(&mut self, cx: &mut Context<Self>) {
-        if !self.is_pending() {
-            self.announcement_timer = None;
-            self.announce_pending = false;
-        } else if self.announcement_timer.is_none() && !self.pending_announcement.is_empty() {
-            let delay = cx
-                .background_executor()
-                .timer(std::time::Duration::from_secs(1));
-            self.announcement_timer = Some(cx.spawn(async move |button, cx| {
-                delay.await;
-                let _ = button.update(cx, |button, cx| {
-                    button.announce_pending = true;
-                    cx.notify();
-                });
-            }));
-        }
-    }
-}
-
-impl EventEmitter<Pressed> for Button {}
-
-impl Focusable for Button {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for Button {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match &self.content {
-            Some(content) => content(window, cx),
-            None => self.label.clone().into_any_element(),
-        };
-        let mut element = pressable(
-            cx,
-            "button",
-            self.label.clone(),
-            (!self.disabled || self.focusable_when_disabled).then_some(&self.focus),
-            self.disabled || self.is_pending(),
-        )
-        .child(content);
-        if let Some(activation) = &self.activation {
-            element = element.role(activation.role());
-        }
-        if self.is_pending() {
-            let announcement = self
-                .announce_pending
-                .then(|| self.pending_announcement.clone());
-            element = element
-                .aria_description("Pending")
-                .a11y_synthetic_children(move |tree| {
-                    let button = tree.parent_node();
-                    mark_disabled(button);
-                    button.set_busy();
-                    if let Some(message) = announcement {
-                        let mut status = gpui::accesskit::Node::new(Role::Status);
-                        status.set_label(message.as_str());
-                        status.set_live(gpui::accesskit::Live::Polite);
-                        status.set_live_atomic();
-                        tree.push_child(tree.synthetic_node_id("pending-status"), status);
-                    }
-                });
-        } else if let Some(error) = &self.error {
-            element = element.aria_description(error.clone());
-        }
-        element.on_click(cx.listener(Self::activate))
     }
 }
 
@@ -662,7 +286,6 @@ pub struct GroupItem {
     focusable_when_disabled: bool,
     activation: Option<DefaultActivation>,
     on_pressed_change: Option<ChangeHandler<ToggleChanged>>,
-    toolbar_input: Option<gpui::Entity<crate::text::Input>>,
 }
 
 impl std::fmt::Debug for GroupItem {
@@ -674,7 +297,6 @@ impl std::fmt::Debug for GroupItem {
             .field("disabled", &self.disabled)
             .field("focusable_when_disabled", &self.focusable_when_disabled)
             .field("activation", &self.activation)
-            .field("toolbar_input", &self.toolbar_input)
             .finish_non_exhaustive()
     }
 }
@@ -691,16 +313,7 @@ impl GroupItem {
             focusable_when_disabled: true,
             activation: None,
             on_pressed_change: None,
-            toolbar_input: None,
         }
-    }
-
-    /// Renders a native text field when this item belongs to a toolbar.
-    /// The toolbar owns its disabled and read-only state.
-    #[must_use]
-    pub fn with_toolbar_input(mut self, input: gpui::Entity<crate::text::Input>) -> Self {
-        self.toolbar_input = Some(input);
-        self
     }
 
     /// Intercepts the item's change before the parent group's change handler.
@@ -1121,578 +734,6 @@ impl Render for ToggleGroup {
     }
 }
 
-/// A toolbar command was activated.
-#[derive(Clone, Debug)]
-pub struct ToolbarPressed {
-    /// The command's key.
-    pub key: SharedString,
-    /// The interaction that activated it.
-    pub source: ClickEvent,
-}
-
-/// A node in a toolbar. Every command shares one roving tab stop.
-#[derive(Debug)]
-pub enum ToolbarItem {
-    /// A pressable command or link.
-    Command(GroupItem),
-    /// A structural separator across the toolbar's orientation.
-    Separator,
-    /// An exclusive selection whose segments share the toolbar's tab stop.
-    Segmented {
-        /// Accessible name of the radio group.
-        label: SharedString,
-        /// Segments in presentation order. Their keys must be unique within the toolbar.
-        items: Vec<GroupItem>,
-        /// The initially checked segment's key, if any.
-        selected: Option<SharedString>,
-    },
-    /// An accessible group whose disabled state applies to all descendants.
-    Group {
-        /// Accessible group name.
-        label: SharedString,
-        /// Whether descendant activation is disabled.
-        disabled: bool,
-        /// Nodes in presentation and keyboard order.
-        items: Vec<ToolbarItem>,
-    },
-}
-
-#[derive(Debug)]
-enum ToolbarNode {
-    Command(usize),
-    Separator,
-    Group(SharedString, bool, Vec<Self>),
-    Segmented(SharedString, bool, Vec<Self>),
-}
-
-impl ToolbarNode {
-    fn collect(
-        nodes: Vec<ToolbarItem>,
-        disabled: bool,
-        commands: &mut Vec<GroupItem>,
-        inherited_disabled: &mut Vec<bool>,
-        segment_groups: &mut Vec<Option<usize>>,
-        selections: &mut Vec<Option<SharedString>>,
-    ) -> Vec<Self> {
-        nodes
-            .into_iter()
-            .map(|node| match node {
-                ToolbarItem::Command(mut command) => {
-                    command.disabled |= disabled;
-                    let index = commands.len();
-                    commands.push(command);
-                    inherited_disabled.push(disabled);
-                    segment_groups.push(None);
-                    Self::Command(index)
-                }
-                ToolbarItem::Separator => Self::Separator,
-                ToolbarItem::Group {
-                    label,
-                    disabled: group_disabled,
-                    items,
-                } => Self::Group(
-                    label,
-                    disabled || group_disabled,
-                    Self::collect(
-                        items,
-                        disabled || group_disabled,
-                        commands,
-                        inherited_disabled,
-                        segment_groups,
-                        selections,
-                    ),
-                ),
-                ToolbarItem::Segmented {
-                    label,
-                    items,
-                    selected,
-                } => {
-                    let group = selections.len();
-                    selections
-                        .push(selected.filter(|key| items.iter().any(|item| item.key == *key)));
-                    let start = commands.len();
-                    let nodes = Self::collect(
-                        items.into_iter().map(ToolbarItem::Command).collect(),
-                        disabled,
-                        commands,
-                        inherited_disabled,
-                        segment_groups,
-                        selections,
-                    );
-                    segment_groups[start..].fill(Some(group));
-                    Self::Segmented(label, disabled, nodes)
-                }
-            })
-            .collect()
-    }
-}
-
-/// A named, oriented set of commands with a roving tab stop.
-#[derive(Debug)]
-pub struct Toolbar {
-    name: SharedString,
-    group: Group,
-    nodes: Vec<ToolbarNode>,
-    inherited_disabled: Vec<bool>,
-    segment_groups: Vec<Option<usize>>,
-    selections: Vec<Option<SharedString>>,
-    focus_observers: Vec<gpui::Subscription>,
-    empty_focus: FocusHandle,
-}
-
-impl Toolbar {
-    /// Creates a toolbar with a fixed list of uniquely keyed commands.
-    pub fn new(
-        name: impl Into<SharedString>,
-        items: Vec<GroupItem>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::with_items(
-            name,
-            items.into_iter().map(ToolbarItem::Command).collect(),
-            cx,
-        )
-    }
-
-    /// Creates a toolbar with named nested groups, commands, and separators.
-    pub fn with_items(
-        name: impl Into<SharedString>,
-        items: Vec<ToolbarItem>,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let mut commands = Vec::new();
-        let mut inherited_disabled = Vec::new();
-        let mut segment_groups = Vec::new();
-        let mut selections = Vec::new();
-        let nodes = ToolbarNode::collect(
-            items,
-            false,
-            &mut commands,
-            &mut inherited_disabled,
-            &mut segment_groups,
-            &mut selections,
-        );
-        let mut toolbar = Self {
-            name: name.into(),
-            group: Group::new(commands, cx),
-            nodes,
-            inherited_disabled,
-            segment_groups,
-            selections,
-            focus_observers: Vec::new(),
-            empty_focus: cx.focus_handle(),
-        };
-        for (index, item) in toolbar.group.items.iter().enumerate() {
-            if let Some(input) = &item.toolbar_input {
-                toolbar.group.handles[index] = input.read(cx).focus_handle(cx);
-                toolbar.sync_input(index, cx);
-            }
-        }
-        toolbar
-    }
-
-    /// Reports whether the keyed segment is selected.
-    #[must_use]
-    pub fn is_segment_selected(&self, key: &str) -> bool {
-        self.selections
-            .iter()
-            .flatten()
-            .any(|selected| selected.as_ref() == key)
-    }
-
-    fn emit_command(&self, index: usize, source: &ClickEvent, cx: &mut Context<Self>) {
-        cx.emit(ToolbarPressed {
-            key: self.group.items[index].key.clone(),
-            source: source.clone(),
-        });
-    }
-
-    fn activate_command(
-        &mut self,
-        index: usize,
-        source: &ClickEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(group) = self.segment_groups[index] {
-            let key = &self.group.items[index].key;
-            if self.selections[group].as_ref() == Some(key) {
-                return;
-            }
-            self.selections[group] = Some(key.clone());
-        }
-        self.emit_command(index, source, cx);
-        if let Some(activation) = &self.group.items[index].activation {
-            activation.run(source, window, cx);
-        }
-    }
-
-    /// Sets arrow-key orientation, wrapping, and horizontal direction.
-    pub fn set_navigation(&mut self, navigation: RovingNavigation, cx: &mut Context<Self>) {
-        self.group.navigation = navigation;
-        cx.notify();
-    }
-
-    /// Disables every command and makes focusable fields read only.
-    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
-        if self.group.disabled != disabled {
-            self.group.disabled = disabled;
-            for index in 0..self.group.items.len() {
-                self.sync_input(index, cx);
-            }
-            cx.notify();
-        }
-    }
-
-    /// Updates the availability of a command identified by its key.
-    pub fn set_command_disabled(&mut self, key: &str, disabled: bool, cx: &mut Context<Self>) {
-        if let Some(index) = self
-            .group
-            .items
-            .iter()
-            .position(|item| item.key.as_ref() == key)
-        {
-            let disabled = disabled || self.inherited_disabled[index];
-            if self.group.items[index].disabled != disabled {
-                self.group.items[index].disabled = disabled;
-                self.sync_input(index, cx);
-                cx.notify();
-            }
-        }
-    }
-
-    fn sync_input(&self, index: usize, cx: &mut App) {
-        let item = &self.group.items[index];
-        if let Some(input) = &item.toolbar_input {
-            let disabled = self.group.disabled(index);
-            input.update(cx, |input, cx| {
-                input.set_disabled(disabled && !item.focusable_when_disabled, cx);
-                input.set_read_only(disabled && item.focusable_when_disabled, cx);
-            });
-        }
-    }
-
-    fn separator(&self, id: impl Into<ElementId>) -> Separator {
-        let orientation = if self.group.navigation.orientation == Orientation::Vertical {
-            SeparatorOrientation::Horizontal
-        } else {
-            SeparatorOrientation::Vertical
-        };
-        Separator::new().id(id).orientation(orientation)
-    }
-
-    fn render_nodes(
-        &self,
-        nodes: &[ToolbarNode],
-        candidates: &[usize],
-        stop: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut children = Vec::new();
-        for (position, node) in nodes.iter().enumerate() {
-            match node {
-                ToolbarNode::Separator => {
-                    children.push(self.separator(("separator", position)).into_any_element())
-                }
-                ToolbarNode::Group(label, disabled, nodes)
-                | ToolbarNode::Segmented(label, disabled, nodes) => {
-                    let role = if matches!(node, ToolbarNode::Segmented(..)) {
-                        Role::RadioGroup
-                    } else {
-                        Role::Group
-                    };
-                    let disabled = *disabled || self.group.disabled;
-                    children.push(
-                        self.group
-                            .root("toolbar-group", role, label.clone())
-                            .id(("toolbar-group", position))
-                            .a11y_synthetic_children(move |tree| {
-                                if disabled {
-                                    tree.parent_node().set_disabled();
-                                }
-                            })
-                            .children(self.render_nodes(nodes, candidates, stop, window, cx))
-                            .into_any_element(),
-                    );
-                }
-                ToolbarNode::Command(index) => {
-                    let index = *index;
-                    let item = &self.group.items[index];
-                    if item.separator_before {
-                        children.push(
-                            self.separator(("command-separator", index))
-                                .into_any_element(),
-                        );
-                    }
-                    let navigate = cx.listener(move |this, event, window, cx| {
-                        if !window.default_prevented()
-                            && let Some(target) =
-                                this.group
-                                    .navigate(&this.group.candidates(true), index, event)
-                        {
-                            window.prevent_default();
-                            cx.stop_propagation();
-                            this.group.focus(target, window, cx);
-                            if let Some(input) = &this.group.items[target].toolbar_input {
-                                let forward = match arrow_key(event) {
-                                    Some(NavigationKey::End | NavigationKey::Down) => true,
-                                    Some(NavigationKey::Left) => this.group.navigation.rtl,
-                                    Some(NavigationKey::Right) => !this.group.navigation.rtl,
-                                    _ => false,
-                                };
-                                input.update(cx, |input, cx| {
-                                    let caret = if forward {
-                                        input.value().encode_utf16().count()
-                                    } else {
-                                        0
-                                    };
-                                    input.set_selected_text_range(caret..caret, window, cx);
-                                });
-                            }
-                            cx.notify();
-                        }
-                    });
-                    if let Some(input) = &item.toolbar_input {
-                        self.group.handles[index]
-                            .clone()
-                            .tab_stop(stop == Some(index));
-                        children.push(
-                            div()
-                                .id(("field", index))
-                                .capture_key_down({
-                                    let input = input.clone();
-                                    let rtl = self.group.navigation.rtl;
-                                    move |event, window, cx| {
-                                        let field = input.read(cx);
-                                        if field.is_composing()
-                                            || !match event.keystroke.key.as_str() {
-                                                "left" if !rtl => field.caret_at_start(),
-                                                "right" if rtl => field.caret_at_start(),
-                                                "left" | "right" => field.caret_at_end(),
-                                                "home" | "end" => false,
-                                                _ => true,
-                                            }
-                                        {
-                                            return;
-                                        }
-                                        navigate(event, window, cx);
-                                    }
-                                })
-                                .child(input.clone())
-                                .into_any_element(),
-                        );
-                        continue;
-                    }
-                    let mut element = self
-                        .group
-                        .item(
-                            index,
-                            candidates.contains(&index),
-                            stop == Some(index),
-                            window,
-                            cx,
-                        )
-                        .on_key_down(navigate);
-                    if self.segment_groups[index].is_some() {
-                        let checked = self.is_segment_selected(&item.key);
-                        element = element.role(Role::RadioButton).aria_toggled(checked.into());
-                    } else if let Some(activation) = &item.activation {
-                        element = element.role(activation.role());
-                    }
-                    element = element.on_click(cx.listener(
-                        move |this, source: &ClickEvent, window, cx| {
-                            if window.default_prevented() {
-                                return;
-                            }
-                            cx.stop_propagation();
-                            if this.group.disabled(index) {
-                                window.prevent_default();
-                                return;
-                            }
-                            let item = &this.group.items[index];
-                            if matches!(item.activation, Some(DefaultActivation::Link(_)))
-                                && link_ignores(source)
-                            {
-                                return;
-                            }
-                            this.group.focus(index, window, cx);
-                            this.activate_command(index, source, window, cx);
-                            cx.notify();
-                        },
-                    ));
-                    children.push(element.into_any_element());
-                }
-            }
-        }
-        children
-    }
-}
-
-impl EventEmitter<ToolbarPressed> for Toolbar {}
-
-impl Toolbar {
-    fn agent_buttons(&self) -> impl Iterator<Item = (usize, &GroupItem)> {
-        self.group.items.iter().enumerate().filter(|(index, item)| {
-            self.segment_groups[*index].is_none()
-                && item.toolbar_input.is_none()
-                && !matches!(item.activation, Some(DefaultActivation::Link(_)))
-        })
-    }
-
-    fn agent_command(&self, action: &str, args: &[Value]) -> Result<usize, String> {
-        let ("press", [Value::String(label)]) = (action, args) else {
-            return Err("Expected press with the button's text".into());
-        };
-        let words = |text: &str| {
-            crate::fold(text)
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|word| !word.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let exact = crate::fold(label);
-        let requested = words(label);
-        let mut best = None;
-        let mut ambiguous = false;
-        for (index, item) in self.agent_buttons() {
-            let label_words = words(&item.label);
-            let rank = if crate::fold(&item.label) == exact {
-                0
-            } else if !requested.is_empty()
-                && format!(" {label_words} ").contains(&format!(" {requested} "))
-            {
-                1
-            } else {
-                let mut label = label_words.split_whitespace();
-                let mut asked = requested.split_whitespace();
-                if label.next() != asked.next()
-                    || label.clone().next().is_none()
-                    || !label.all(|word| asked.by_ref().any(|part| part == word))
-                {
-                    continue;
-                }
-                2
-            };
-            match best {
-                Some((previous, _)) if previous < rank => {}
-                Some((previous, _)) if previous == rank => ambiguous = true,
-                _ => {
-                    best = Some((rank, index));
-                    ambiguous = false;
-                }
-            }
-        }
-        if ambiguous {
-            return Err(format!("More than one toolbar button matches {label:?}"));
-        }
-        let (_, index) = best.ok_or_else(|| format!("No toolbar button matches {label:?}"))?;
-        if self.group.disabled(index) {
-            return Err(format!(
-                "Toolbar button {:?} is disabled",
-                self.group.items[index].label
-            ));
-        }
-        Ok(index)
-    }
-}
-
-impl Control for Toolbar {
-    fn name(&self) -> (&str, &str) {
-        ("toolbar", &self.name)
-    }
-
-    fn inspect(&self) -> State {
-        let buttons: Vec<_> = self
-            .agent_buttons()
-            .map(|(_, item)| item.label.as_ref())
-            .collect();
-        let actions: &[_] = if buttons.is_empty() { &[] } else { &["press"] };
-        let mut state = agent_state(Value::Null, self.group.disabled, actions);
-        if !buttons.is_empty() {
-            state.properties.insert("buttons".into(), json!(buttons));
-        }
-        state
-    }
-
-    fn apply(
-        &mut self,
-        action: &str,
-        args: &[Value],
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        let index = self.agent_command(action, args)?;
-        if self.group.items[index].activation.is_some() {
-            return Err("This toolbar button requires a window".into());
-        }
-        self.emit_command(index, &toolbar_agent_click(), cx);
-        Ok(())
-    }
-
-    fn apply_in(
-        &mut self,
-        action: &str,
-        args: &[Value],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Option<gpui::Task<Result<(), String>>>, String> {
-        let index = self.agent_command(action, args)?;
-        self.activate_command(index, &toolbar_agent_click(), window, cx);
-        Ok(None)
-    }
-}
-
-fn toolbar_agent_click() -> ClickEvent {
-    ClickEvent::Keyboard(gpui::KeyboardClickEvent {
-        button: KeyboardButton::Enter,
-        ..Default::default()
-    })
-}
-
-impl Focusable for Toolbar {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.group
-            .tab_stop(&self.group.candidates(true), None)
-            .map(|index| self.group.handles[index].clone())
-            .unwrap_or_else(|| self.empty_focus.clone())
-    }
-}
-
-impl Render for Toolbar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.focus_observers.is_empty() {
-            self.focus_observers = self
-                .group
-                .handles
-                .iter()
-                .enumerate()
-                .map(|(index, handle)| {
-                    cx.on_focus(handle, window, move |this, _, cx| {
-                        if this.group.remembered != Some(index) {
-                            this.group.remembered = Some(index);
-                            cx.notify();
-                        }
-                    })
-                })
-                .collect();
-        }
-        let candidates = self.group.candidates(true);
-        let stop = self.group.tab_stop(&candidates, None);
-        self.group
-            .root("toolbar", Role::Toolbar, self.name.clone())
-            .a11y_synthetic_children({
-                let disabled = self.group.disabled;
-                move |tree| {
-                    if disabled {
-                        tree.parent_node().set_disabled();
-                    }
-                }
-            })
-            .tab_group()
-            .children(self.render_nodes(&self.nodes, &candidates, stop, window, cx))
-    }
-}
-
 /// A user opened or closed a collapsible.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CollapsibleChanged(pub bool);
@@ -1700,7 +741,7 @@ pub struct CollapsibleChanged(pub bool);
 /// A focusable trigger and a body shown only while open.
 pub struct Collapsible {
     label: SharedString,
-    disclosure: Disclosure,
+    open: bool,
     disabled: bool,
     focus: FocusHandle,
     body: Panel,
@@ -1715,7 +756,7 @@ impl std::fmt::Debug for Collapsible {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Collapsible")
             .field("label", &self.label)
-            .field("disclosure", &self.disclosure)
+            .field("open", &self.open)
             .field("disabled", &self.disabled)
             .field("focus", &self.focus)
             .field("keep_mounted", &self.keep_mounted)
@@ -1736,7 +777,7 @@ impl Collapsible {
     ) -> Self {
         Self {
             label: label.into(),
-            disclosure: Disclosure { open },
+            open,
             disabled: false,
             focus: cx.focus_handle().tab_stop(true),
             body: Box::new(move |window, cx| body(window, cx).into_any_element()),
@@ -1770,12 +811,12 @@ impl Collapsible {
     /// Reports whether the panel is open.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        self.disclosure.open
+        self.open
     }
 
     /// Opens or closes the panel programmatically.
     pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.disclosure.open = open;
+        self.open = open;
         cx.notify();
     }
 
@@ -1900,6 +941,9 @@ impl Render for Collapsible {
                 return;
             }
             cx.stop_propagation();
+            if !this.disabled {
+                crate::disclosure::focus_pressed_trigger(Some(&this.focus), window, cx);
+            }
             if !this.request_open(!this.is_open(), Some(source), cx) {
                 window.prevent_default();
             }
@@ -2320,73 +1364,6 @@ fn agent_state(value: Value, disabled: bool, actions: &[&'static str]) -> State 
     state
 }
 
-impl Control for Button {
-    fn name(&self) -> (&str, &str) {
-        ("button", &self.label)
-    }
-
-    fn inspect(&self) -> State {
-        let mut state = agent_state(Value::Null, self.disabled, &[]);
-        let pending = self.is_pending();
-        state.properties.insert("pending".into(), pending.into());
-        if !pending && !self.disabled {
-            state.actions.push("press");
-        }
-        state
-    }
-
-    fn apply(
-        &mut self,
-        action: &str,
-        args: &[Value],
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if (action, args) != ("press", &[]) {
-            return Err("Expected press without arguments".into());
-        }
-        if !self.inspect().actions.contains(&"press") {
-            return Err("The button is unavailable for agent activation".into());
-        }
-        if self.action.is_some() || self.activation.is_some() {
-            return Err("This button requires a window".into());
-        }
-        self.emit_press(
-            &ClickEvent::Keyboard(gpui::KeyboardClickEvent {
-                button: KeyboardButton::Enter,
-                ..Default::default()
-            }),
-            cx,
-        );
-        Ok(())
-    }
-    fn apply_in(
-        &mut self,
-        action: &str,
-        args: &[Value],
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<Option<gpui::Task<Result<(), String>>>, String> {
-        if action != "press" || !args.is_empty() || self.disabled || self.is_pending() {
-            return Err("Button cannot be pressed".into());
-        }
-        let event = ClickEvent::Keyboard(gpui::KeyboardClickEvent {
-            button: KeyboardButton::Enter,
-            ..Default::default()
-        });
-        if self.action.is_none() {
-            self.start(&event, window, None, cx);
-            return Ok(None);
-        }
-        let (send, receive) = futures_channel::oneshot::channel();
-        self.start(&event, window, Some(send), cx);
-        Ok(Some(cx.spawn(async move |_, _| {
-            receive
-                .await
-                .map_err(|_| "Button action was cancelled".to_owned())?
-        })))
-    }
-}
-
 impl Control for Toggle {
     fn name(&self) -> (&str, &str) {
         ("toggle", &self.label)
@@ -2693,6 +1670,10 @@ impl Control for Accordion {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "basic")))]
 mod tests {
     use super::*;
+    use crate::{
+        button::{AgentButton, Pressed},
+        separator::{Separator, SeparatorOrientation},
+    };
     use gpui::{KeyUpEvent, Keystroke, TestAppContext, VisualContext, VisualTestContext};
     use std::{cell::RefCell, rc::Rc};
 
@@ -2710,197 +1691,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn toolbar_agent_presses_buttons_by_text(cx: &mut TestAppContext) {
-        use crate::agent::{Access, Agent, Step};
-
-        let (toolbar, visual) = cx.add_window_view(|_, cx| {
-            Toolbar::with_items(
-                "Format",
-                vec![
-                    ToolbarItem::Command(GroupItem::new("b", "Bold")),
-                    ToolbarItem::Group {
-                        label: "Style".into(),
-                        disabled: false,
-                        items: vec![ToolbarItem::Command(GroupItem::new("i", "Italic"))],
-                    },
-                ],
-                cx,
-            )
-        });
-        let pressed = Rc::new(RefCell::new(Vec::new()));
-        let _sub = visual.update(|_, cx| {
-            cx.subscribe(&toolbar, {
-                let pressed = pressed.clone();
-                move |_, event: &ToolbarPressed, _| pressed.borrow_mut().push(event.key.clone())
-            })
-        });
-        let agent = visual.update(|_, cx| cx.new(|_| Agent::new(16)));
-        agent.update(visual, |agent, cx| {
-            agent.track(&toolbar, Access::Interactive, cx);
-            let snapshot = agent.snapshot(cx);
-            assert_eq!(
-                snapshot[0].state.properties["buttons"],
-                json!(["Bold", "Italic"])
-            );
-            assert_eq!(snapshot[0].state.actions, ["press"]);
-            let press = |text| Step {
-                target: "Format".into(),
-                action: "press".into(),
-                args: vec![json!(text)],
-            };
-            assert!(agent.act(&[press("Italic")], cx).is_ok());
-            assert!(agent.act(&[press("i")], cx).is_err());
-            toolbar.update(cx, |toolbar, cx| {
-                toolbar.set_command_disabled("i", true, cx)
-            });
-            assert!(agent.act(&[press("Italic")], cx).is_err());
-            toolbar.update(cx, |toolbar, cx| toolbar.set_disabled(true, cx));
-            assert!(agent.act(&[press("Bold")], cx).is_err());
-        });
-        assert_eq!(pressed.borrow().as_slice(), [SharedString::from("i")]);
-    }
-
-    fn segmented_toolbar(cx: &mut Context<Toolbar>) -> Toolbar {
-        Toolbar::with_items(
-            "Drawing",
-            vec![
-                ToolbarItem::Command(GroupItem::new("undo", "Undo")),
-                ToolbarItem::Segmented {
-                    label: "Tools".into(),
-                    items: ["select", "draw", "erase"]
-                        .into_iter()
-                        .map(|key| GroupItem::new(key, key))
-                        .collect(),
-                    selected: Some("draw".into()),
-                },
-                ToolbarItem::Command(GroupItem::new("redo", "Redo")),
-            ],
-            cx,
-        )
-    }
-
-    #[gpui::test]
-    fn segmented_toolbar_arrows_roam_and_activation_checks(cx: &mut TestAppContext) {
-        struct Host {
-            toolbar: gpui::Entity<Toolbar>,
-            after: FocusHandle,
-        }
-        impl Render for Host {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                div().child(self.toolbar.clone()).child(pressable(
-                    cx,
-                    "after",
-                    "After".into(),
-                    Some(&self.after),
-                    false,
-                ))
-            }
-        }
-        let (host, visual) = cx.add_window_view(|_, cx| Host {
-            toolbar: cx.new(segmented_toolbar),
-            after: cx.focus_handle().tab_stop(true),
-        });
-        let (toolbar, after) =
-            host.read_with(visual, |host, _| (host.toolbar.clone(), host.after.clone()));
-        let handles = toolbar.read_with(visual, |toolbar, _| toolbar.group.handles.clone());
-        visual.focus(&toolbar);
-        visual.update(|window, cx| {
-            assert!(handles[0].is_focused(window));
-            window.focus_next(cx);
-            assert!(after.is_focused(window));
-            window.focus_prev(cx);
-            assert!(handles[0].is_focused(window));
-        });
-        keys(visual, "right");
-        visual.update(|window, _| assert!(handles[1].is_focused(window)));
-        assert!(toolbar.read_with(visual, |toolbar, _| toolbar.is_segment_selected("draw")));
-        keys(visual, "space right right");
-        visual.update(|window, _| assert!(handles[3].is_focused(window)));
-        assert!(toolbar.read_with(visual, |toolbar, _| toolbar.is_segment_selected("select")));
-        keys(visual, "enter right");
-        visual.update(|window, _| assert!(handles[4].is_focused(window)));
-        assert!(toolbar.read_with(visual, |toolbar, _| toolbar.is_segment_selected("erase")));
-        keys(visual, "left");
-        assert_eq!(
-            toolbar.read_with(visual, |toolbar, cx| toolbar.focus_handle(cx)),
-            handles[3]
-        );
-    }
-
-    #[gpui::test]
-    fn disabled_segmented_toolbar_allows_focus_without_activation(cx: &mut TestAppContext) {
-        let (toolbar, visual) = cx.add_window_view(|_, cx| {
-            let mut toolbar = segmented_toolbar(cx);
-            toolbar.set_disabled(true, cx);
-            toolbar
-        });
-        visual.focus(&toolbar);
-        keys(visual, "right space enter");
-        visual.update(|window, cx| {
-            let toolbar = toolbar.read(cx);
-            assert!(toolbar.group.handles[1].is_focused(window));
-            assert_eq!(toolbar.focus_handle(cx), toolbar.group.handles[1]);
-            assert!(toolbar.is_segment_selected("draw"));
-        });
-    }
-
-    #[gpui::test]
-    fn toolbar_first_enabled_item_claims_tab_stop_across_roles(cx: &mut TestAppContext) {
-        let (toolbar, visual) = cx.add_window_view(|window, cx| {
-            let input = cx
-                .new(|cx| crate::text::Input::new("Search", window, cx).with_default_value("café"));
-            Toolbar::with_items(
-                "Actions",
-                vec![
-                    ToolbarItem::Group {
-                        label: "Unavailable".into(),
-                        disabled: true,
-                        items: vec![ToolbarItem::Group {
-                            label: "Nested".into(),
-                            disabled: false,
-                            items: vec![ToolbarItem::Command(GroupItem::new(
-                                "disabled", "Disabled",
-                            ))],
-                        }],
-                    },
-                    ToolbarItem::Command(
-                        GroupItem::new("link", "Link").with_link("https://example.com"),
-                    ),
-                    ToolbarItem::Command(
-                        GroupItem::new("field", "Search").with_toolbar_input(input),
-                    ),
-                ],
-                cx,
-            )
-        });
-        toolbar.update(visual, |toolbar, cx| {
-            assert_eq!(toolbar.focus_handle(cx), toolbar.group.handles[1]);
-            toolbar.set_command_disabled("disabled", false, cx);
-            assert_eq!(toolbar.focus_handle(cx), toolbar.group.handles[1]);
-        });
-        visual.focus(&toolbar);
-        keys(visual, "right");
-        visual.update(|window, cx| {
-            let toolbar = toolbar.read(cx);
-            assert!(toolbar.group.handles[2].is_focused(window));
-            assert!(
-                toolbar.group.items[2]
-                    .toolbar_input
-                    .as_ref()
-                    .unwrap()
-                    .read(cx)
-                    .caret_at_end()
-            );
-        });
-        keys(visual, "right enter");
-        visual.update(|window, cx| {
-            let toolbar = toolbar.read(cx);
-            assert!(toolbar.group.handles[0].is_focused(window));
-            assert!(toolbar.group.disabled(0));
-        });
-    }
-
-    #[gpui::test]
     fn async_button_reports_failure_then_retries_and_submits_once_per_press(
         cx: &mut TestAppContext,
     ) {
@@ -2911,7 +1701,7 @@ mod tests {
         let app = cx.clone();
         let (button, visual) = cx.add_window_view(|_, cx| {
             let attempts = Cell::new(0);
-            Button::new("Save", cx)
+            AgentButton::new("Save", cx)
                 .with_submit({
                     let submissions = submissions.clone();
                     move |_, _, _| submissions.set(submissions.get() + 1)
@@ -2956,46 +1746,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn nested_toolbar_arrows_cross_groups_and_open_only_enabled_links(cx: &mut TestAppContext) {
-        let app = cx.clone();
-        let (toolbar, visual) = cx.add_window_view(|_, cx| {
-            Toolbar::with_items(
-                "Files",
-                vec![
-                    ToolbarItem::Command(GroupItem::new("start", "Start")),
-                    ToolbarItem::Group {
-                        label: "Unavailable links".into(),
-                        disabled: true,
-                        items: vec![ToolbarItem::Command(
-                            GroupItem::new("blocked", "Blocked")
-                                .with_link("https://example.com/blocked"),
-                        )],
-                    },
-                    ToolbarItem::Separator,
-                    ToolbarItem::Group {
-                        label: "Available links".into(),
-                        disabled: false,
-                        items: vec![ToolbarItem::Command(
-                            GroupItem::new("help", "Help").with_link("https://example.com/help"),
-                        )],
-                    },
-                ],
-                cx,
-            )
-        });
-        visual.focus(&toolbar);
-        keys(visual, "right enter");
-        assert!(app.opened_url().is_none());
-        keys(visual, "right space");
-        assert!(app.opened_url().is_none());
-        keys(visual, "enter");
-        assert_eq!(
-            app.opened_url().as_deref(),
-            Some("https://example.com/help")
-        );
-    }
-
-    #[gpui::test]
     fn controlled_toggle_requests_a_change_and_waits_for_owner(cx: &mut TestAppContext) {
         let requests = Rc::new(RefCell::new(Vec::new()));
         let (toggle, visual) = cx.add_window_view(|_, cx| {
@@ -3022,7 +1772,7 @@ mod tests {
 
     #[gpui::test]
     fn button_activates_once_and_pending_suppresses_activation(cx: &mut TestAppContext) {
-        let (button, cx) = cx.add_window_view(|_, cx| Button::new("Run", cx));
+        let (button, cx) = cx.add_window_view(|_, cx| AgentButton::new("Run", cx));
         let presses = Rc::new(RefCell::new(Vec::new()));
         let _subscription = cx.update(|_, cx| {
             cx.subscribe(&button, {
@@ -3081,34 +1831,6 @@ mod tests {
         assert_eq!(
             group.read_with(cx, |group, _| group.pressed()),
             vec![SharedString::from("c")]
-        );
-    }
-
-    #[gpui::test]
-    fn toolbar_skips_items_with_native_disabled_behavior(cx: &mut TestAppContext) {
-        let (toolbar, cx) = cx.add_window_view(|_, cx| {
-            Toolbar::new(
-                "Edit",
-                vec![
-                    GroupItem::new("cut", "Cut"),
-                    GroupItem::new("copy", "Copy").disabled(false),
-                    GroupItem::new("paste", "Paste"),
-                ],
-                cx,
-            )
-        });
-        let commands = Rc::new(RefCell::new(Vec::new()));
-        let _subscription = cx.update(|_, cx| {
-            cx.subscribe(&toolbar, {
-                let commands = commands.clone();
-                move |_, event: &ToolbarPressed, _| commands.borrow_mut().push(event.key.clone())
-            })
-        });
-        cx.focus(&toolbar);
-        keys(cx, "right enter right space");
-        assert_eq!(
-            *commands.borrow(),
-            vec![SharedString::from("paste"), SharedString::from("cut")]
         );
     }
 
@@ -3183,29 +1905,6 @@ mod tests {
         disclosure.update(cx, |view, cx| view.set_open(true, cx));
         assert!(disclosure.read_with(cx, |view, _| view.is_open()));
         assert_eq!(*requests.borrow(), [true]);
-    }
-
-    #[gpui::test]
-    fn toolbar_moves_tab_stop_when_command_becomes_disabled(cx: &mut TestAppContext) {
-        let (toolbar, cx) = cx.add_window_view(|_, cx| {
-            Toolbar::new(
-                "Edit",
-                vec![GroupItem::new("cut", "Cut"), GroupItem::new("copy", "Copy")],
-                cx,
-            )
-        });
-        let (cut, copy) = toolbar.read_with(cx, |toolbar, _| {
-            (
-                toolbar.group.handles[0].clone(),
-                toolbar.group.handles[1].clone(),
-            )
-        });
-        assert_eq!(toolbar.read_with(cx, |view, cx| view.focus_handle(cx)), cut);
-        toolbar.update(cx, |view, cx| view.set_command_disabled("cut", true, cx));
-        assert_eq!(
-            toolbar.read_with(cx, |view, cx| view.focus_handle(cx)),
-            copy
-        );
     }
 
     #[gpui::test]

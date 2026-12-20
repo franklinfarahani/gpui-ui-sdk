@@ -48,6 +48,27 @@
       },
       "to": "r#ref",
       "reason": "`ref` is a Rust keyword, so the name keeps its spelling as a raw identifier"
+    },
+    {
+      "match": {
+        "id": "file-input::fileInput.input"
+      },
+      "to": "FileInputControl",
+      "reason": "FileInput names the root, so its native input needs a distinct Rust type"
+    },
+    {
+      "match": {
+        "id": "radio::radioGroup.root"
+      },
+      "to": "Radio",
+      "reason": "RadioGroup names the group, so its individual radio needs a distinct Rust type"
+    },
+    {
+      "match": {
+        "id": "switch::switchPrimitive.root"
+      },
+      "to": "Switch",
+      "reason": "SwitchPrimitive names the core definition and Switch names its root part"
     }
   ],
   "waivers": [
@@ -278,6 +299,156 @@
         "id": "preferences::PointerKindOptions.view"
       },
       "reason": "design.md forced adaptations: GPUI exposes no window media queries for pointer capabilities. PointerKind::bind listens on the rendered surface of the target window."
+    },
+    {
+      "match": {
+        "id": "checkbox::checkbox.input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "checkbox::checkboxGroup.group-input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "checkbox::CheckboxGroupGeneric"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "checkbox::CheckboxGroupGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "checkbox::CheckboxGroupGeneric.options"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "checkbox::CheckboxGroupGeneric.props"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "checkbox::CheckboxGroupGeneric.state"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "checkbox::CheckboxGroupGeneric.T"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "checkbox::CheckboxGroupGeneric.U"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "checkbox::CheckboxGroupPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "otp-input::OTPInputApi.internal"
+      },
+      "reason": "design.md forced adaptations: The renderer's internal binding to the native editor or form control stays private in Rust. The public controller and parts own these operations."
+    },
+    {
+      "match": {
+        "id": "radio::radioGroup.input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupGeneric"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupGeneric.options"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupGeneric.props"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupGeneric.state"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupGeneric.T"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupGeneric.U"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupInputProps"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupInputProps.disabled"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupInputProps.value"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "radio::RadioGroupPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "switch::SwitchApi.internal"
+      },
+      "reason": "design.md forced adaptations: The renderer's internal binding to the native editor or form control stays private in Rust. The public controller and parts own these operations."
+    },
+    {
+      "match": {
+        "id": "switch::switchPrimitive.input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
     }
   ],
   "additions": [
@@ -940,6 +1111,234 @@
     {
       "path": "forms::FileRules::validate_files",
       "reason": "design.md forced adaptations: Rust associates the exported files.ts validator with the rules that own its generic callback"
+    },
+    {
+      "path": "disclosure::PendingReason",
+      "reason": "design.md forced adaptations: Rust needs a named type for the object returned by the upstream function or constant"
+    },
+    {
+      "path": "selection::ByCellRange",
+      "reason": "design.md forced adaptations: Rust needs a named type for the object returned by the upstream function or constant"
+    },
+    {
+      "path": "selection::Lasso",
+      "reason": "design.md forced adaptations: Rust needs a named type for the object returned by the upstream function or constant"
+    },
+    {
+      "path": "gauge::GaugeAria",
+      "reason": "design.md forced adaptations: GPUI uses typed accessibility, edge and event results in place of element attributes and DOM events"
+    },
+    {
+      "path": "selection::CellRangeAttrs",
+      "reason": "design.md forced adaptations: GPUI uses typed accessibility, edge and event results in place of element attributes and DOM events"
+    },
+    {
+      "path": "selection::CellRangeEdge",
+      "reason": "design.md forced adaptations: GPUI uses typed accessibility, edge and event results in place of element attributes and DOM events"
+    },
+    {
+      "path": "selection::CellRangeKeyResult",
+      "reason": "design.md forced adaptations: GPUI uses typed accessibility, edge and event results in place of element attributes and DOM events"
+    },
+    {
+      "path": "selection::CellRangeKey",
+      "reason": "design.md forced adaptations: typed access to a primitive state field replaces JavaScript property lookup"
+    },
+    {
+      "path": "selection::LassoDraftKey",
+      "reason": "design.md forced adaptations: typed access to a primitive state field replaces JavaScript property lookup"
+    },
+    {
+      "path": "selection::LassoOptions::announce",
+      "reason": "design.md forced adaptations: GPUI announcements need an app context supplied by the native adapter"
+    },
+    {
+      "path": "selection::CellRangeSelection::pointer_move",
+      "reason": "design.md forced adaptations: GPUI forwards captured mouse movement, release and layout changes from its frame callbacks"
+    },
+    {
+      "path": "selection::CellRangeSelection::pointer_up",
+      "reason": "design.md forced adaptations: GPUI forwards captured mouse movement, release and layout changes from its frame callbacks"
+    },
+    {
+      "path": "selection::CellRangeSelection::resize",
+      "reason": "design.md forced adaptations: GPUI forwards captured mouse movement, release and layout changes from its frame callbacks"
+    },
+    {
+      "path": "calendar::CalendarStore",
+      "reason": "design.md forced adaptations: Rust requires the associated store type of a public Primitive implementation to be public."
+    },
+    {
+      "path": "file_input::FileInputStore",
+      "reason": "design.md forced adaptations: Rust requires the associated store type of a public Primitive implementation to be public."
+    },
+    {
+      "path": "otp_input::OtpInputStore",
+      "reason": "design.md forced adaptations: Rust requires the associated store type of a public Primitive implementation to be public."
+    },
+    {
+      "path": "password_input::PasswordInputStore",
+      "reason": "design.md forced adaptations: Rust requires the associated store type of a public Primitive implementation to be public."
+    },
+    {
+      "path": "radio::RadioStore",
+      "reason": "design.md forced adaptations: Rust requires the associated store type of a public Primitive implementation to be public."
+    },
+    {
+      "path": "switch::SwitchStore",
+      "reason": "design.md forced adaptations: Rust requires the associated store type of a public Primitive implementation to be public."
+    },
+    {
+      "path": "timeline::TimelineStore",
+      "reason": "design.md forced adaptations: Rust requires the associated store type of a public Primitive implementation to be public."
+    },
+    {
+      "path": "toolbar::ToolbarStore",
+      "reason": "design.md forced adaptations: Rust requires the associated store type of a public Primitive implementation to be public."
+    },
+    {
+      "path": "kernel::Attrs::disabled",
+      "reason": "design.md forced adaptations: GPUI maps slot attributes onto typed AccessKit properties on each render."
+    },
+    {
+      "path": "kernel::Attrs::busy",
+      "reason": "design.md forced adaptations: GPUI maps slot attributes onto typed AccessKit properties on each render."
+    },
+    {
+      "path": "kernel::Attrs::current",
+      "reason": "design.md forced adaptations: GPUI maps slot attributes onto typed AccessKit properties on each render."
+    },
+    {
+      "path": "kernel::Attrs::hidden",
+      "reason": "design.md forced adaptations: GPUI maps slot attributes onto typed AccessKit properties on each render."
+    },
+    {
+      "path": "calendar::CalendarPageBy",
+      "reason": "design.md forced adaptations: Rust represents the upstream option or result union with an enum."
+    },
+    {
+      "path": "calendar::CalendarValue::Single",
+      "reason": "design.md forced adaptations: Rust represents the upstream option or result union with an enum."
+    },
+    {
+      "path": "calendar::CalendarValue::Range",
+      "reason": "design.md forced adaptations: Rust represents the upstream option or result union with an enum."
+    },
+    {
+      "path": "calendar::CalendarValue::Multiple",
+      "reason": "design.md forced adaptations: Rust represents the upstream option or result union with an enum."
+    },
+    {
+      "path": "field::FieldSetList",
+      "reason": "design.md forced adaptations: Rust represents the upstream option or result union with an enum."
+    },
+    {
+      "path": "otp_input::OtpInputMode",
+      "reason": "design.md forced adaptations: Rust represents the upstream option or result union with an enum."
+    },
+    {
+      "path": "otp_input::OtpInputTextAlign",
+      "reason": "design.md forced adaptations: Rust represents the upstream option or result union with an enum."
+    },
+    {
+      "path": "input::TextareaShortcut",
+      "reason": "design.md forced adaptations: Rust represents the upstream option or result union with an enum."
+    },
+    {
+      "path": "selection::LassoReason",
+      "reason": "design.md forced adaptations: Rust represents the upstream option or result union with an enum."
+    },
+    {
+      "path": "toolbar::ToolbarOptions::rtl",
+      "reason": "design.md forced adaptations: GPUI supplies no computed text direction for a toolbar."
+    },
+    {
+      "path": "button::AgentButton",
+      "reason": "design.md forced adaptations: The native agent and its event subscriptions require persistent GPUI entities. These unstyled adapters keep existing agent registrations working."
+    },
+    {
+      "path": "button::ButtonActionEvent",
+      "reason": "design.md forced adaptations: The native agent and its event subscriptions require persistent GPUI entities. These unstyled adapters keep existing agent registrations working."
+    },
+    {
+      "path": "button::Pressed",
+      "reason": "design.md forced adaptations: The native agent and its event subscriptions require persistent GPUI entities. These unstyled adapters keep existing agent registrations working."
+    },
+    {
+      "path": "checks::AgentCheckbox",
+      "reason": "design.md forced adaptations: The native agent and its event subscriptions require persistent GPUI entities. These unstyled adapters keep existing agent registrations working."
+    },
+    {
+      "path": "checks::AgentSwitch",
+      "reason": "design.md forced adaptations: The native agent and its event subscriptions require persistent GPUI entities. These unstyled adapters keep existing agent registrations working."
+    },
+    {
+      "path": "toolbar::ToolbarAgent",
+      "reason": "design.md forced adaptations: The native agent and its event subscriptions require persistent GPUI entities. These unstyled adapters keep existing agent registrations working."
+    },
+    {
+      "path": "file_input::FileCapture",
+      "reason": "design.md forced adaptations: GPUI provides paths or native clipboard images, focus handles and host capture callbacks in place of browser File, DOM targets and camera capture."
+    },
+    {
+      "path": "file_input::SelectedFile",
+      "reason": "design.md forced adaptations: GPUI provides paths or native clipboard images, focus handles and host capture callbacks in place of browser File, DOM targets and camera capture."
+    },
+    {
+      "path": "file_input::InMemoryFile",
+      "reason": "design.md forced adaptations: GPUI provides paths or native clipboard images, focus handles and host capture callbacks in place of browser File, DOM targets and camera capture."
+    },
+    {
+      "path": "file_input::FileInputApi::in_memory_file",
+      "reason": "design.md forced adaptations: GPUI provides paths or native clipboard images, focus handles and host capture callbacks in place of browser File, DOM targets and camera capture."
+    },
+    {
+      "path": "file_input::FileInputPasteTarget::Document",
+      "reason": "design.md forced adaptations: GPUI provides paths or native clipboard images, focus handles and host capture callbacks in place of browser File, DOM targets and camera capture."
+    },
+    {
+      "path": "file_input::FileInputPasteTarget::Element",
+      "reason": "design.md forced adaptations: GPUI provides paths or native clipboard images, focus handles and host capture callbacks in place of browser File, DOM targets and camera capture."
+    },
+    {
+      "path": "file_input::FileInputValueChangeDetails::change",
+      "reason": "design.md forced adaptations: Rust composes native file change details and cancelable interaction details explicitly."
+    },
+    {
+      "path": "file_input::FileInputValueChangeDetails::details",
+      "reason": "design.md forced adaptations: Rust composes native file change details and cancelable interaction details explicitly."
+    },
+    {
+      "path": "file_input::FileInputTriggerProps::controller",
+      "reason": "design.md forced adaptations: An external trigger uses a typed controller to find the native file picker."
+    },
+    {
+      "path": "input::InputOptions::props",
+      "reason": "design.md forced adaptations: Native controls take typed properties in place of attributes on a caller-provided HTML input."
+    },
+    {
+      "path": "input::TextareaOptions::props",
+      "reason": "design.md forced adaptations: Native controls take typed properties in place of attributes on a caller-provided HTML input."
+    },
+    {
+      "path": "input::TextareaOptions::name",
+      "reason": "design.md forced adaptations: Native controls take typed properties in place of attributes on a caller-provided HTML input."
+    },
+    {
+      "path": "input::TextareaOptions::placeholder",
+      "reason": "design.md forced adaptations: Native controls take typed properties in place of attributes on a caller-provided HTML input."
+    },
+    {
+      "path": "input::TextareaSubmitDetails::value",
+      "reason": "design.md forced adaptations: A GPUI keyboard event has no input target from which to read the submitted text."
+    },
+    {
+      "path": "otp_input::RootPartSpec",
+      "reason": "design.md forced adaptations: The adapter uses a public part spec to select and render the OTP root slot."
+    },
+    {
+      "path": "label::LabelApi::text",
+      "reason": "design.md forced adaptations: GPUI cannot follow HTML label references. Controls read the text from the mounted label."
     }
   ]
 }

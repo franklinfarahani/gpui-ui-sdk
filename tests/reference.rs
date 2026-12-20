@@ -2,7 +2,7 @@
 
 use gpui::{AppContext, TestAppContext};
 use gpui_ui_sdk::{
-    checks::{CheckState, Checkbox, CheckedChangeReason, ToggleOptions},
+    checks::{AgentCheckbox, CheckState, CheckedChangeReason, ToggleOptions},
     color::{color_distance, contrast_ratio, parse_color},
     date::{
         DateTimeFormatOptions, MonthFormat, NameWidth, NumericFormat, ParseDateOptions,
@@ -349,7 +349,7 @@ fn checkbox_trace(cx: &mut TestAppContext, initial: &Value, mode: &str, trace: &
     let capture = events.clone();
     let veto = mode == "veto";
     let view = cx.new(|cx| {
-        Checkbox::new(
+        AgentCheckbox::new(
             "Reference",
             ToggleOptions {
                 default_checked: Some(initial),

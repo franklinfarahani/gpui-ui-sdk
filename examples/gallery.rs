@@ -5,14 +5,16 @@ use gpui::{
     rgb,
 };
 use gpui_ui_sdk::{
-    Calendar, ChoiceGroup, ChoiceStyle, Select, Slider,
+    ChoiceGroup, ChoiceStyle, Select, Slider,
     agent::{Access, Agent, Source, Step},
-    calendar::{DateBounds, Selection},
-    controls::{CheckState, Disclosure},
+    calendar::{
+        Calendar, CalendarDay, CalendarGrid, CalendarHeading, CalendarNext, CalendarPrevious,
+        CalendarValue, CalendarWeek, CalendarWeekday, CalendarWeekdays,
+    },
+    controls::CheckState,
     navigation::Item,
     number::StepRange,
     theme::Palette,
-    time::{Date, Month},
 };
 
 pub(crate) struct Gallery {
@@ -20,9 +22,9 @@ pub(crate) struct Gallery {
     assignee: Entity<Select>,
     location: Entity<ChoiceGroup>,
     duration: Entity<Slider>,
-    date: Entity<Calendar>,
+    date: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     reminders: bool,
-    details: Disclosure,
+    details: bool,
     agenda: CheckState,
 }
 
@@ -72,9 +74,7 @@ impl Gallery {
                 cx,
             )
         });
-        let day = Date::from_calendar_date(2026, Month::December, 15).unwrap();
-        let date = cx
-            .new(|cx| Calendar::new(day, Selection::Single(Some(day)), DateBounds::default(), cx));
+        let date = std::rc::Rc::new(std::cell::RefCell::new(Some("2026-12-15".to_owned())));
         let agent = cx.new(|cx| {
             let mut agent = Agent::new(64);
             agent.track(&assignee, Access::Interactive, cx);
@@ -85,7 +85,6 @@ impl Gallery {
         cx.observe(&agent, |_, _, cx| cx.notify()).detach();
         cx.observe(&assignee, |_, _, cx| cx.notify()).detach();
         cx.observe(&duration, |_, _, cx| cx.notify()).detach();
-        cx.observe(&date, |_, _, cx| cx.notify()).detach();
         cx.observe(&location, |_, _, cx| cx.notify()).detach();
         window.focus(&assignee.focus_handle(cx), cx);
         Self {
@@ -95,7 +94,7 @@ impl Gallery {
             duration,
             date,
             reminders: true,
-            details: Disclosure::default(),
+            details: false,
             agenda: CheckState::Unchecked,
         }
     }
@@ -125,10 +124,64 @@ impl Render for Gallery {
             .read(cx)
             .value()
             .map_or("Unassigned", |v| v.label.as_str());
-        let date = match self.date.read(cx).selection() {
-            Selection::Single(Some(d)) => format!("{} {}, {}", d.month(), d.day(), d.year()),
-            _ => "Choose a day".to_string(),
-        };
+        let date = self
+            .date
+            .borrow()
+            .as_deref()
+            .map(|day| gpui_ui_sdk::date::format_date(day, Some("en-US"), None))
+            .unwrap_or_else(|| "Choose a day".to_owned());
+        let selection = self.date.clone();
+        let calendar = Calendar::new()
+            .default_month("2026-12")
+            .today("2026-12-15")
+            .default_value(CalendarValue::Single(Some("2026-12-15".into())))
+            .on_value_change(move |value, _| {
+                if let CalendarValue::Single(day) = value {
+                    selection.replace(day);
+                }
+            })
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(CalendarPrevious::new().cursor_pointer().child("‹"))
+                    .child(CalendarHeading::new().with_state(|h, s| h.child(s.label.clone())))
+                    .child(CalendarNext::new().cursor_pointer().child("›")),
+            )
+            .child(CalendarWeekdays::new().flex().children((0..7).map(|i| {
+                CalendarWeekday::new(i)
+                    .w(px(34.))
+                    .text_center()
+                    .with_state(|d, s| d.child(s.label.clone()))
+            })))
+            .child(CalendarGrid::new(0).with_state(move |grid, s| {
+                grid.flex().flex_col().children(s.weeks.iter().map(|week| {
+                    CalendarWeek::new().flex().children(week.iter().map(|day| {
+                        if day.hidden {
+                            div().size(px(34.)).into_any_element()
+                        } else {
+                            CalendarDay::new(day.date.clone(), 0)
+                                .size(px(34.))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_md()
+                                .with_state(move |d, s| {
+                                    d.when(s.selected, |d| {
+                                        d.bg(rgb(palette.highlight))
+                                            .text_color(rgb(palette.on_highlight))
+                                    })
+                                })
+                                .child(day.date[8..].trim_start_matches('0').to_owned())
+                                .into_any_element()
+                        }
+                    }))
+                }))
+            }));
         let location =
             ["Remote", "In person", "Hybrid"][self.location.read(cx).selected().unwrap()];
         let minutes = self.duration.read(cx).value();
@@ -212,13 +265,13 @@ impl Render for Gallery {
             .child(palette.disclosure(
                 "details",
                 "More options",
-                self.details.open,
+                self.details,
                 cx.listener(|this, _, _, cx| {
-                    this.details.toggle();
+                    this.details = !this.details;
                     cx.notify();
                 }),
             ))
-            .when(self.details.open, |d| {
+            .when(self.details, |d| {
                 d.child(palette.checkbox(
                     "agenda",
                     "Include agenda",
@@ -293,7 +346,7 @@ impl Render for Gallery {
                                     .flex_col()
                                     .gap_2()
                                     .child(caption(palette, "Date"))
-                                    .child(self.date.clone()),
+                                    .child(calendar),
                             ),
                     )
                     .child(
@@ -408,7 +461,7 @@ mod tests {
         view.read_with(cx, |gallery, _| assert!(!gallery.reminders));
         cx.simulate_keystrokes("tab");
         press_space(cx);
-        view.read_with(cx, |gallery, _| assert!(gallery.details.open));
+        view.read_with(cx, |gallery, _| assert!(gallery.details));
         cx.simulate_keystrokes("tab");
         press_space(cx);
         view.read_with(cx, |gallery, _| {

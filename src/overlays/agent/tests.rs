@@ -520,7 +520,7 @@ async fn row_press_prefers_the_open_popup_over_a_standalone_button(cx: &mut Test
             )
         })
     });
-    let button = cx.new(|cx| crate::basic::Button::new("Delete", cx));
+    let button = cx.new(|cx| crate::button::AgentButton::new("Delete", cx));
     let agent = cx.new(|cx| {
         let mut agent = Agent::default().with_overlay_host(&host);
         agent.track_in_row(&button, Access::Interactive, "Order 1042", cx);

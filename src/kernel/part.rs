@@ -167,7 +167,7 @@ impl PartHandle {
         })
     }
 
-    fn is_connected(&self) -> bool {
+    pub(crate) fn is_connected(&self) -> bool {
         self.is_leased() || self.binding.borrow().strong_count() > 0
     }
 
@@ -426,6 +426,14 @@ pub struct Attrs {
     pub size_of_set: Option<usize>,
     /// Whether it is the active item of an ancestor that has focus.
     pub active_descendant: bool,
+    /// Whether the native accessibility node is unavailable.
+    pub disabled: bool,
+    /// Whether assistive technology should skip the node.
+    pub hidden: bool,
+    /// Whether the feed is changing.
+    pub busy: bool,
+    /// The node's current position in a sequence.
+    pub current: Option<gpui::accesskit::AriaCurrent>,
 }
 
 /// Everything a slot's functions can read about one part.
@@ -488,6 +496,7 @@ type Read<P, Props, V> = fn(&<P as Primitive>::State, &PartContext<P, Props>) ->
 type Handler<P, Props, E> = fn(&PartContext<P, Props>, &E, &mut Window, &mut App);
 type OnPress<P, Props> = fn(&PartContext<P, Props>, Press<'_>, &mut Window, &mut App);
 type Bind<P, Props> = fn(&PartContext<P, Props>) -> Option<Subscription>;
+type NativeBind<P, Props> = fn(&PartContext<P, Props>, &mut Window, &mut App) -> Subscription;
 type Activate = Box<dyn FnMut(&mut Window, &mut App)>;
 
 /// A typed handler for one of a slot's GPUI events.
@@ -530,8 +539,12 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
     pub(crate) key: fn(&Props) -> SharedString,
     requires_scope: fn(&PrimitiveInstance<P>, &Scope) -> bool,
     bind: Option<Bind<P, Props>>,
+    pub(crate) native_bind: Option<NativeBind<P, Props>>,
     pub(super) asleep: Option<Bind<P, Props>>,
     connect: Option<fn(&PartHandle) -> Subscription>,
+    external_files: Option<Handler<P, Props, gpui::ExternalPaths>>,
+    external_drag: Option<Handler<P, Props, gpui::DragMoveEvent<gpui::ExternalPaths>>>,
+    external_exit: Option<fn(&PartContext<P, Props>)>,
     name: &'static str,
     role: Option<Role>,
     state: Read<P, Props, V>,
@@ -579,8 +592,12 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
             key: |_| SharedString::default(),
             requires_scope: |_, _| true,
             bind: None,
+            native_bind: None,
             asleep: None,
             connect: None,
+            external_files: None,
+            external_drag: None,
+            external_exit: None,
             attrs: |_, _| Attrs::default(),
             live: None,
             selects: Vec::new(),
@@ -700,6 +717,29 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         self
     }
 
+    pub(crate) fn bind_native(mut self, run: NativeBind<P, Props>) -> Self {
+        self.native_bind = Some(run);
+        self
+    }
+
+    pub(crate) fn external_files(mut self, run: Handler<P, Props, gpui::ExternalPaths>) -> Self {
+        self.external_files = Some(run);
+        self
+    }
+
+    pub(crate) fn external_drag(
+        mut self,
+        run: Handler<P, Props, gpui::DragMoveEvent<gpui::ExternalPaths>>,
+    ) -> Self {
+        self.external_drag = Some(run);
+        self
+    }
+
+    pub(crate) fn external_exit(mut self, run: fn(&PartContext<P, Props>)) -> Self {
+        self.external_exit = Some(run);
+        self
+    }
+
     /// Runs at binding time even before the API is initialized.
     #[must_use]
     pub fn asleep(mut self, run: Bind<P, Props>) -> Self {
@@ -784,6 +824,30 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         let mut attach: Vec<Attach> = Vec::new();
         if self.occludes {
             attach.push(Box::new(|i| i.occlude_mouse()));
+        }
+        if let Some(run) = self.external_files {
+            let context = context.clone();
+            attach.push(Box::new(move |i| {
+                i.on_drop(move |event: &gpui::ExternalPaths, window, cx| {
+                    if !window.default_prevented() {
+                        run(&context.for_event(), event, window, cx);
+                    }
+                });
+            }));
+        }
+        if let Some(run) = self.external_drag {
+            let context = context.clone();
+            attach.push(Box::new(move |i| {
+                i.on_drag_move(move |event, window, cx| {
+                    run(&context.for_event(), event, window, cx);
+                });
+            }));
+        }
+        if let Some(run) = self.external_exit {
+            let context = context.clone();
+            attach.push(Box::new(move |i| {
+                i.on_file_drop_exit(move |_, _, _| run(&context.for_event()));
+            }));
         }
         for on in &self.on {
             let context = context.clone();
@@ -1119,6 +1183,23 @@ impl PartProps {
         }
         if attrs.active_descendant {
             element = element.aria_active_descendant();
+        }
+        if attrs.disabled || attrs.hidden || attrs.busy || attrs.current.is_some() {
+            element = element.a11y_synthetic_children(move |builder| {
+                let node = builder.parent_node();
+                if attrs.disabled {
+                    node.set_disabled();
+                }
+                if attrs.hidden {
+                    node.set_hidden();
+                }
+                if attrs.busy {
+                    node.set_busy();
+                }
+                if let Some(current) = attrs.current {
+                    node.set_aria_current(current);
+                }
+            });
         }
         element.children(self.children)
     }

@@ -26,6 +26,8 @@ use std::{
 /// The label's options.
 #[derive(Debug, Clone, Default)]
 pub struct LabelOptions {
+    /// Enable diagnostics.
+    pub debug: bool,
     html_for: Option<SharedString>,
 }
 
@@ -43,9 +45,26 @@ impl std::fmt::Debug for LabelApi {
     }
 }
 
-impl Primitive for LabelApi {
-    fn slots() -> crate::kernel::SlotFactory<Self> {
+/// Core definition of Label.
+pub type LabelPrimitive = LabelApi;
+impl LabelApi {
+    /// Declared option types.
+    #[must_use]
+    pub fn options() -> crate::kernel::PropSchema {
+        crate::kernel::PropSchema::default()
+    }
+    /// Slot definitions for this primitive.
+    #[must_use]
+    pub fn slots() -> crate::kernel::SlotFactory<Self> {
         crate::kernel::SlotFactory::default().slot(LabelPart::slot())
+    }
+}
+impl Primitive for LabelApi {
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        Self::slots()
     }
 
     const NAME: &'static str = "label";
@@ -184,9 +203,14 @@ impl RootPart for LabelPart {
         _: &mut Window,
         _: &mut App,
     ) {
-        if let Some(id) = &label.options().html_for {
-            LABELS.with(|labels| labels.borrow_mut().insert(id.clone(), Rc::downgrade(label)));
-        }
+        LABELS.with(|labels| {
+            let mut labels = labels.borrow_mut();
+            let weak = Rc::downgrade(label);
+            labels.retain(|_, existing| existing.strong_count() > 0 && !existing.ptr_eq(&weak));
+            if let Some(id) = &label.options().html_for {
+                labels.insert(id.clone(), weak);
+            }
+        });
     }
 }
 
@@ -195,6 +219,12 @@ impl RootPart for LabelPart {
 pub type Label = Root<LabelPart>;
 
 impl Label {
+    /// Enables primitive diagnostics.
+    #[must_use]
+    pub fn debug(self, debug: bool) -> Self {
+        self.set(|o| o.debug = debug)
+    }
+
     /// Makes a label.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]

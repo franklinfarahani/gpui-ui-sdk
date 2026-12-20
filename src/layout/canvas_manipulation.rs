@@ -2,7 +2,8 @@ use super::{
     BOX_EDGE_HANDLES, BOX_HANDLE_SIZE, CanvasView, Point, ResizeBox, ResizeHandle, Viewport,
     box_handle_offset,
 };
-use crate::manipulation::{Connect, ConnectRole, Lasso, PartBounds, Pointer, Rect};
+use crate::manipulation::{Connect, ConnectRole, PartBounds, Pointer, Rect};
+use crate::selection::Lasso;
 use gpui::{
     Bounds, Context, CursorStyle, Div, FocusHandle, InteractiveElement, Keystroke, MouseButton,
     Pixels, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Role, div, point, px,
@@ -526,9 +527,8 @@ mod tests {
     use super::*;
     use crate::{
         layout::{CanvasResizeOptions, create_resize},
-        manipulation::{
-            ConnectOptions, ConnectReason, LassoOptions, LassoReason, create_connect, create_lasso,
-        },
+        manipulation::{ConnectOptions, ConnectReason, create_connect},
+        selection::{LassoOptions, LassoReason, create_lasso},
     };
     use gpui::{Modifiers, TestAppContext};
     use std::{cell::RefCell, rc::Rc};

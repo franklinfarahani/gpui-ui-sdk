@@ -1,4 +1,5 @@
 use super::*;
+use crate::selection::{LassoDraftKey, LassoOptions, LassoReason, create_lasso};
 use std::{cell::RefCell, rc::Rc};
 
 fn pointer(x: f64, y: f64) -> Pointer {
@@ -101,6 +102,39 @@ fn lasso_secondary_touch_cannot_replace_or_commit_the_primary_draft() {
         *calls.borrow(),
         [(vec!["a".to_string(), "d".to_string()], LassoReason::Lasso)]
     );
+}
+
+#[test]
+fn lasso_reads_current_selection_and_clears_the_live_field_before_reporting() {
+    let field = Rc::new(RefCell::new(None));
+    let get = field.clone();
+    let set = field.clone();
+    let observed = field.clone();
+    let mut lasso = create_lasso(
+        vec!["stale".into()],
+        LassoOptions {
+            draft: Some(LassoDraftKey {
+                get: Rc::new(move || get.borrow().clone()),
+                set: Rc::new(move |value| *set.borrow_mut() = value),
+            }),
+            selected: Some(Box::new(|| vec!["current".into()])),
+            set: Some(Box::new(move |keys, _| {
+                assert!(observed.borrow().is_none());
+                assert_eq!(keys, ["current", "hit"]);
+                false
+            })),
+            ..Default::default()
+        },
+    );
+    let mut down = pointer(100., 100.);
+    down.modifiers.shift = true;
+    let surface = rect(0., 0., 500., 500.);
+    let items = [part("hit", rect(120., 110., 140., 130.))];
+    assert!(lasso.pointer_down(down, surface, &items));
+    lasso.pointer_move(pointer(200., 200.));
+    assert_eq!(field.borrow().as_ref().unwrap().keys, ["current", "hit"]);
+    assert!(!lasso.pointer_up(pointer(200., 200.)));
+    assert!(lasso.style().is_none());
 }
 
 #[test]

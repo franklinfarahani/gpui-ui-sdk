@@ -8,13 +8,11 @@ use gpui::{Keystroke, Modifiers};
 
 mod area;
 mod connect;
-mod lasso;
 mod movement;
 mod preview;
 
 pub use area::*;
 pub use connect::*;
-pub use lasso::*;
 pub use movement::*;
 pub use preview::*;
 
@@ -201,11 +199,15 @@ pub enum AnnouncementPriority {
 /// Supplies an announcement to the host view or application.
 pub type Announce = Box<dyn FnMut(String, AnnouncementPriority)>;
 
-type ChangeHandler<T, R> = Box<dyn FnMut(T, Change<'_, R>) -> bool>;
-type KeyFilter = Box<dyn Fn(&str) -> bool>;
+pub(crate) type ChangeHandler<T, R> = Box<dyn FnMut(T, Change<'_, R>) -> bool>;
+pub(crate) type KeyFilter = Box<dyn Fn(&str) -> bool>;
 type KeyLabel = Box<dyn Fn(&str) -> String>;
 
-fn say(announce: &mut Option<Announce>, message: String, priority: AnnouncementPriority) {
+pub(crate) fn say(
+    announce: &mut Option<Announce>,
+    message: String,
+    priority: AnnouncementPriority,
+) {
     if let Some(announce) = announce {
         announce(message, priority);
     }
@@ -215,14 +217,14 @@ fn say(announce: &mut Option<Announce>, message: String, priority: AnnouncementP
 pub const DRAG_THRESHOLD: f64 = 3.0;
 
 #[derive(Debug)]
-struct Gesture {
-    down: Pointer,
+pub(crate) struct Gesture {
+    pub(crate) down: Pointer,
     last: Pointer,
     started: bool,
 }
 
 impl Gesture {
-    fn new(down: Pointer, started: bool) -> Self {
+    pub(crate) fn new(down: Pointer, started: bool) -> Self {
         Self {
             down,
             last: down,
@@ -230,7 +232,7 @@ impl Gesture {
         }
     }
 
-    fn matches(&self, sample: Pointer) -> bool {
+    pub(crate) fn matches(&self, sample: Pointer) -> bool {
         self.down.id == sample.id && self.down.kind == sample.kind
     }
 
@@ -241,7 +243,7 @@ impl Gesture {
         }
     }
 
-    fn update(&mut self, sample: Pointer) -> bool {
+    pub(crate) fn update(&mut self, sample: Pointer) -> bool {
         let offset = self.offset(sample);
         if !self.matches(sample)
             || (!self.started && offset.x.abs() < DRAG_THRESHOLD && offset.y.abs() < DRAG_THRESHOLD)
@@ -254,7 +256,10 @@ impl Gesture {
     }
 }
 
-fn can_start_or_recover_lost_release(gesture: Option<&Gesture>, sample: Pointer) -> bool {
+pub(crate) fn can_start_or_recover_lost_release(
+    gesture: Option<&Gesture>,
+    sample: Pointer,
+) -> bool {
     sample.accepts() && gesture.is_none_or(|gesture| gesture.down.kind == sample.kind)
 }
 

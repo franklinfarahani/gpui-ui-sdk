@@ -14,7 +14,7 @@
 //!
 //! Input: a one-line text field that reports why its value changes, takes part
 //! in its form, and validates like a native input. [`InputGroup`] puts text and
-//! icons around it, and [`InputClear`] empties it.
+//! icons around it, and [`InputGroupClear`] empties it.
 
 use crate::{
     field::{Around, FieldProps},
@@ -79,18 +79,19 @@ pub enum InputType {
 /// The input's options.
 #[derive(Clone, Default)]
 pub struct InputOptions {
+    /// Native root properties.
+    pub props: InputProps,
+    /// Enable diagnostics.
+    pub debug: bool,
     value: Option<SharedString>,
     default_value: Option<SharedString>,
     on_value_change: Option<OnChange>,
     controller: Option<InputController>,
-    disabled: bool,
-    read_only: bool,
-    required: bool,
     name: Option<SharedString>,
     form: Option<SharedString>,
     placeholder: Option<SharedString>,
     auto_complete: Option<SharedString>,
-    kind: InputType,
+    r#type: InputType,
     field: FieldProps,
 }
 
@@ -100,14 +101,14 @@ impl std::fmt::Debug for InputOptions {
             .field("value", &self.value)
             .field("default_value", &self.default_value)
             .field("controller", &self.controller)
-            .field("disabled", &self.disabled)
-            .field("read_only", &self.read_only)
-            .field("required", &self.required)
+            .field("disabled", &self.props.disabled)
+            .field("read_only", &self.props.read_only)
+            .field("required", &self.props.required)
             .field("name", &self.name)
             .field("form", &self.form)
             .field("placeholder", &self.placeholder)
             .field("auto_complete", &self.auto_complete)
-            .field("kind", &self.kind)
+            .field("type", &self.r#type)
             .field("field", &self.field)
             .finish_non_exhaustive()
     }
@@ -143,9 +144,30 @@ pub struct InputApi {
     form: RefCell<Weak<PrimitiveInstance<FormApi>>>,
 }
 
-impl Primitive for InputApi {
-    fn slots() -> crate::kernel::SlotFactory<Self> {
+/// Core definition of Input.
+pub type InputPrimitive = InputApi;
+impl InputApi {
+    /// Declared option types.
+    #[must_use]
+    pub fn options() -> crate::kernel::PropSchema {
+        crate::kernel::PropSchema::default()
+            .with("value", crate::kernel::PropKind::String)
+            .with("defaultValue", crate::kernel::PropKind::String)
+            .with("onValueChange", crate::kernel::PropKind::Callback)
+            .with("controller", crate::kernel::PropKind::Value)
+    }
+    /// Slot definitions for this primitive.
+    #[must_use]
+    pub fn slots() -> crate::kernel::SlotFactory<Self> {
         crate::kernel::SlotFactory::default().slot(InputPart::slot())
+    }
+}
+impl Primitive for InputApi {
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        Self::slots()
     }
 
     const NAME: &'static str = "input";
@@ -246,7 +268,7 @@ impl InputApi {
 
     fn is_disabled(&self) -> bool {
         let options = self.context.options();
-        options.disabled || options.field.disabled
+        options.props.disabled || options.field.disabled
     }
 
     /// The current value.
@@ -260,13 +282,14 @@ impl InputApi {
         InputState {
             filled: !self.value.get().is_empty(),
             disabled: self.is_disabled(),
-            read_only: options.read_only,
-            required: options.required,
+            read_only: options.props.read_only,
+            required: options.props.required,
         }
     }
 
     /// Proposes a value. Returns false when nothing changed or it was canceled.
-    fn set_value(
+    #[doc(alias = "setValue")]
+    pub fn set_value(
         &self,
         value: SharedString,
         how: Interaction,
@@ -285,7 +308,7 @@ impl InputApi {
     }
 
     fn editable(&self) -> bool {
-        !self.is_disabled() && !self.context.options().read_only
+        !self.is_disabled() && !self.context.options().props.read_only
     }
 
     fn text(&self) -> Option<Entity<TextInput>> {
@@ -333,11 +356,13 @@ impl InputApi {
         input
     }
 
-    fn clear(&self, how: Interaction, window: &mut Window, cx: &mut App) -> bool {
+    /// Requests an empty value.
+    pub fn clear(&self, how: Interaction, window: &mut Window, cx: &mut App) -> bool {
         self.set_value(SharedString::default(), how, window, cx)
     }
 
-    fn focus_text(&self, window: &mut Window, cx: &mut App) {
+    /// Moves focus to the native field.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some(text) = self.text() {
             let focus = text.read(cx).focus().clone();
             focus.focus(window, cx);
@@ -350,8 +375,8 @@ impl InputApi {
 fn described(api: &InputApi, options: &InputOptions) -> Option<SharedString> {
     let flags = [
         api.is_disabled().then_some("Unavailable"),
-        (options.read_only && !api.is_disabled()).then_some("Read only"),
-        options.required.then_some("Required"),
+        (options.props.read_only && !api.is_disabled()).then_some("Read only"),
+        options.props.required.then_some("Required"),
         options.field.invalid.then_some("Invalid"),
         options.field.description.as_deref(),
     ];
@@ -360,6 +385,10 @@ fn described(api: &InputApi, options: &InputOptions) -> Option<SharedString> {
 }
 
 impl Control for PrimitiveInstance<InputApi> {
+    fn part(&self) -> Option<std::rc::Rc<crate::kernel::PartHandle>> {
+        self.context().parts().all("root").into_iter().next()
+    }
+
     fn kind(&self) -> ControlKind {
         ControlKind::Text
     }
@@ -369,7 +398,7 @@ impl Control for PrimitiveInstance<InputApi> {
     }
 
     fn required(&self) -> bool {
-        self.context.options().required
+        self.context.options().props.required
     }
 
     // A read-only field doesn't validate, as a native one.
@@ -381,13 +410,13 @@ impl Control for PrimitiveInstance<InputApi> {
         let options = self.context.options();
         let value = self.value.get();
         if value.is_empty() {
-            return if options.required {
+            return if options.props.required {
                 Validity::missing(Missing::Text)
             } else {
                 Validity::default()
             };
         }
-        match type_mismatch(options.kind, &value) {
+        match type_mismatch(options.r#type, &value) {
             Some(message) => Validity {
                 flags: vec![ValidityKey::TypeMismatch],
                 message: message.into(),
@@ -404,7 +433,7 @@ impl Control for PrimitiveInstance<InputApi> {
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
-        self.focus_text(window, cx);
+        self.api().focus(window, cx);
     }
 
     fn is_focused(&self, window: &Window, cx: &App) -> bool {
@@ -493,6 +522,12 @@ impl RootPart for InputPart {
 pub type Input = Root<InputPart>;
 
 impl Input {
+    /// Enables primitive diagnostics.
+    #[must_use]
+    pub fn debug(self, debug: bool) -> Self {
+        self.set(|o| o.debug = debug)
+    }
+
     /// Makes an input.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
@@ -537,20 +572,20 @@ impl Input {
     /// Disables the field.
     #[must_use]
     pub fn disabled(self, disabled: bool) -> Self {
-        self.set(|options| options.disabled = disabled)
+        self.set(|options| options.props.disabled = disabled)
     }
 
     /// Makes the field read-only.
     #[doc(alias = "readOnly")]
     #[must_use]
     pub fn read_only(self, read_only: bool) -> Self {
-        self.set(|options| options.read_only = read_only)
+        self.set(|options| options.props.read_only = read_only)
     }
 
     /// Blocks its form's submission while it's empty.
     #[must_use]
     pub fn required(self, required: bool) -> Self {
-        self.set(|options| options.required = required)
+        self.set(|options| options.props.required = required)
     }
 
     /// The name it submits under. Without one, a field's name.
@@ -585,8 +620,8 @@ impl Input {
     /// What kind of text it takes, which its validation checks. Upstream
     /// calls it `type`, a Rust keyword.
     #[must_use]
-    pub fn kind(self, kind: InputType) -> Self {
-        self.set(|options| options.kind = kind)
+    pub fn r#type(self, kind: InputType) -> Self {
+        self.set(|options| options.r#type = kind)
     }
 }
 
@@ -635,7 +670,7 @@ impl InputController {
     /// Moves focus to the field.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         if let Some(input) = self.0.instance() {
-            input.focus_text(window, cx);
+            input.focus(window, cx);
         }
     }
 }
@@ -661,19 +696,36 @@ pub struct InputGroupApi {
     input: RefCell<Weak<PrimitiveInstance<InputApi>>>,
 }
 
-impl Primitive for InputGroupApi {
-    fn slots() -> crate::kernel::SlotFactory<Self> {
+/// Core definition of [`InputGroup`].
+pub type InputGroupPrimitive = InputGroupApi;
+impl InputGroupApi {
+    /// Declared option types.
+    #[must_use]
+    pub fn options() -> crate::kernel::PropSchema {
+        crate::kernel::PropSchema::default()
+    }
+    /// Slot definitions for this primitive.
+    #[must_use]
+    pub fn slots() -> crate::kernel::SlotFactory<Self> {
         crate::kernel::SlotFactory::default()
             .slot(GroupPart::slot())
             .slot(ClearPart::slot())
     }
+}
+impl Primitive for InputGroupApi {
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+    fn slots() -> crate::kernel::SlotFactory<Self> {
+        Self::slots()
+    }
 
     const NAME: &'static str = "input";
-    type Options = ();
+    type Options = InputGroupOptions;
     type State = ();
     type Key = ();
 
-    fn state(_: &()) {}
+    fn state(_: &InputGroupOptions) {}
 
     fn setup(context: &PrimitiveContext<Self>) -> Self {
         Self {
@@ -684,30 +736,34 @@ impl Primitive for InputGroupApi {
 }
 
 impl InputGroupApi {
-    fn input(&self) -> Option<Rc<PrimitiveInstance<InputApi>>> {
+    /// The mounted control.
+    #[must_use]
+    pub fn control(&self) -> Option<Rc<PrimitiveInstance<InputApi>>> {
         self.input.borrow().upgrade()
     }
 
     fn group_state(&self) -> InputGroupState {
-        self.input().map_or_else(InputGroupState::default, |input| {
-            let state = input.input_state();
-            InputGroupState {
-                filled: state.filled,
-                disabled: state.disabled,
-                read_only: state.read_only,
-            }
-        })
+        self.control()
+            .map_or_else(InputGroupState::default, |input| {
+                let state = input.input_state();
+                InputGroupState {
+                    filled: state.filled,
+                    disabled: state.disabled,
+                    read_only: state.read_only,
+                }
+            })
     }
 
     // Empties the field the way typing would, then returns focus to it.
-    fn clear(&self, event: Option<InputEvent>, window: &mut Window, cx: &mut App) {
+    /// Empties the field and restores its focus.
+    pub fn clear(&self, event: Option<InputEvent>, window: &mut Window, cx: &mut App) {
         let state = self.group_state();
-        if let Some(input) = self.input()
+        if let Some(input) = self.control()
             && !state.disabled
             && !state.read_only
         {
             input.clear(how(ChangeReason::ClearPress, event), window, cx);
-            input.focus_text(window, cx);
+            input.focus(window, cx);
         }
     }
 }
@@ -729,7 +785,7 @@ impl PartSpec for GroupPart {
         })
         // Presses on the group's own text and icons focus the field, like a label would.
         .press(|part, press, window, cx| {
-            let Some(input) = part.instance.input() else {
+            let Some(input) = part.instance.control() else {
                 return;
             };
             let at = press.event.and_then(|event| event.mouse_position());
@@ -743,7 +799,7 @@ impl PartSpec for GroupPart {
                 .zip(at)
                 .is_some_and(|(bounds, at)| bounds.contains(&at));
             if !inside && !on_clear && !input.is_disabled() {
-                input.focus_text(window, cx);
+                input.focus(window, cx);
             }
         })
         // Escape empties a filled field that has a clear button, like a
@@ -771,16 +827,22 @@ impl RootPart for GroupPart {}
 pub type InputGroup = Root<GroupPart>;
 
 impl InputGroup {
+    /// Enables primitive diagnostics.
+    #[must_use]
+    pub fn debug(self, debug: bool) -> Self {
+        self.set(|o| o.debug = debug)
+    }
+
     /// Makes a group.
     #[track_caller]
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
     #[must_use]
     pub fn new() -> Self {
-        Self::make(())
+        Self::make(InputGroupOptions::default())
     }
 }
 
-/// The part behind [`InputClear`].
+/// The part behind [`InputGroupClear`].
 #[derive(Debug)]
 pub struct ClearPart;
 
@@ -807,9 +869,9 @@ impl PartSpec for ClearPart {
 }
 
 /// A button that empties the field. It shows while the field has text it can clear.
-pub type InputClear = PartElement<ClearPart>;
+pub type InputGroupClear = PartElement<ClearPart>;
 
-impl InputClear {
+impl InputGroupClear {
     /// Makes a clear button.
     #[expect(clippy::new_without_default, reason = "a part is always a child")]
     #[must_use]
@@ -817,3 +879,34 @@ impl InputClear {
         Self::with_props(())
     }
 }
+
+/// Creates an external input controller.
+#[must_use]
+#[doc(alias = "createInputController")]
+pub fn create_input_controller() -> InputController {
+    InputController::new()
+}
+/// Native properties of the input root.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InputProps {
+    /// Disables interaction.
+    pub disabled: bool,
+    /// Prevents editing.
+    #[doc(alias = "readOnly")]
+    pub read_only: bool,
+    /// Requires a nonempty value.
+    pub required: bool,
+}
+
+/// Options for the group surrounding an input.
+#[derive(Debug, Default, Clone)]
+pub struct InputGroupOptions {
+    /// Enable diagnostics.
+    pub debug: bool,
+}
+/// State shown by the clear button.
+pub type InputGroupClearState = InputGroupState;
+
+pub mod editor;
+mod textarea;
+pub use textarea::*;

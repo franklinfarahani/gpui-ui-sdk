@@ -158,6 +158,10 @@ pub(crate) fn announcement(id: &'static str, text: SharedString) -> AnyElement {
 
 /// A control as its form and field see it.
 pub(crate) trait Control {
+    fn part(&self) -> Option<Rc<crate::kernel::PartHandle>> {
+        None
+    }
+
     fn kind(&self) -> ControlKind {
         ControlKind::Value
     }
@@ -180,6 +184,8 @@ pub(crate) trait Control {
     }
 
     /// Adds what it submits.
+    fn before_submit(&self, _window: &mut Window, _cx: &mut App) {}
+
     fn entries(&self, _data: &mut FormData) {}
 
     fn focus(&self, window: &mut Window, cx: &mut App);

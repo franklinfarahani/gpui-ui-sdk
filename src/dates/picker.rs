@@ -8,8 +8,8 @@ use crate::{
     agent::{Control, State},
     calendar::{DateBounds, RangeRules, Selection, allowed_range},
     calendar_view::{
-        Calendar, CalendarOptions, DateChanged, month_value, page_calendar_month,
-        parse_agent_selection, selection_entries, selection_value,
+        Calendar, DateChanged, DatePickerCalendarOptions as CalendarOptions, month_value,
+        page_calendar_month, parse_agent_selection, selection_entries, selection_value,
     },
     forms::{FormControl, FormValue, Violation},
     styled_select::popup,
@@ -227,7 +227,7 @@ impl Draft {
     }
 }
 
-/// Date or range fields combined with an anchored [Calendar] popup.
+/// Date or range fields combined with an anchored calendar popup.
 #[derive(Debug)]
 pub struct DatePicker {
     label: SharedString,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::button::{AgentButton, ButtonActionEvent};
 use gpui::px;
 
 fn accessibility_nodes(visual: &mut VisualTestContext) -> Vec<Value> {
@@ -19,7 +20,7 @@ fn sync_button_records_errors_without_pending(cx: &mut TestAppContext) {
     let changes = Rc::new(RefCell::new(Vec::new()));
     let (view, visual) = cx.add_window_view(|_, cx| {
         let attempts = Cell::new(0);
-        Button::new("Save", cx)
+        AgentButton::new("Save", cx)
             .with_action(move |_, _, _| {
                 let attempt = attempts.replace(attempts.get() + 1);
                 if attempt == 0 {
@@ -60,7 +61,7 @@ fn button_announces_loading_only_after_one_second_and_until_settled(cx: &mut Tes
     let app = cx.clone();
     let events = Rc::new(RefCell::new(Vec::new()));
     let (view, visual) = cx.add_window_view(|_, cx| {
-        Button::new("Save", cx)
+        AgentButton::new("Save", cx)
             .with_async_action(|_, _, cx| {
                 let timer = cx.background_executor().timer(Duration::from_secs(2));
                 async move {
@@ -138,7 +139,7 @@ fn button_pending_announcement_respects_settlement_silence_and_removal(cx: &mut 
         (1500, "Loading", None, true),
     ] {
         let (view, visual) = cx.add_window_view(|_, cx| {
-            Button::new("Save", cx)
+            AgentButton::new("Save", cx)
                 .with_pending_announcement(message)
                 .with_async_action(move |_, _, cx| {
                     let timer = cx.background_executor().timer(Duration::from_millis(delay));
@@ -312,81 +313,6 @@ fn toggle_group_tab_stop_prefers_pressed_enabled_and_values_follow_item_order(
 }
 
 #[gpui::test]
-fn toolbar_reports_roles_orientation_and_disabled_groups_follow_root(cx: &mut TestAppContext) {
-    let (view, visual) = cx.add_window_view(|_, cx| {
-        Toolbar::with_items(
-            "Tools",
-            vec![
-                ToolbarItem::Separator,
-                ToolbarItem::Group {
-                    label: "Group".into(),
-                    disabled: false,
-                    items: vec![ToolbarItem::Command(
-                        GroupItem::new("help", "Help").with_link("https://example.com/help"),
-                    )],
-                },
-            ],
-            cx,
-        )
-    });
-    visual.simulate_accessibility_activation();
-    let nodes = accessibility_nodes(visual);
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node["role"] == "Toolbar" && node["orientation"] == "Horizontal")
-    );
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node["role"] == "Splitter" && node["orientation"] == "Vertical")
-    );
-    assert!(nodes.iter().any(|node| {
-        node["label"] == "Help"
-            && node["role"] == "Link"
-            && node["on_action"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("Click"))
-    }));
-    view.update(visual, |view, cx| {
-        view.set_navigation(
-            RovingNavigation {
-                orientation: Orientation::Vertical,
-                wrap: true,
-                rtl: false,
-            },
-            cx,
-        );
-        view.set_disabled(true, cx);
-    });
-    let nodes = accessibility_nodes(visual);
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node["role"] == "Toolbar" && node["orientation"] == "Vertical")
-    );
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node["role"] == "Splitter" && node["orientation"] == "Horizontal")
-    );
-    assert!(nodes.iter().any(|node| {
-        node["label"] == "Help"
-            && node["role"] == "Link"
-            && node["description"] == "Unavailable"
-            && node["on_action"]
-                .as_array()
-                .is_none_or(|actions| !actions.contains(&json!("Click")))
-    }));
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node["role"] == "Group" && node["label"] == "Group")
-    );
-}
-
-#[gpui::test]
 fn collapsible_mount_and_keyboard_lifecycle(cx: &mut TestAppContext) {
     use std::cell::Cell;
     for keep_mounted in [false, true] {
@@ -491,52 +417,6 @@ fn toggle_group_keeps_values_without_items_after_visible_values(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn toolbar_disabled_fields_are_read_only_or_removed_from_focus(cx: &mut TestAppContext) {
-    let (toolbar, visual) = cx.add_window_view(|window, cx| {
-        let readonly = cx.new(|cx| crate::text::Input::new("Read only", window, cx));
-        let unavailable = cx.new(|cx| crate::text::Input::new("Unavailable field", window, cx));
-        Toolbar::new(
-            "Tools",
-            vec![
-                GroupItem::new("read", "Read only").with_toolbar_input(readonly),
-                GroupItem::new("skip", "Unavailable field")
-                    .with_toolbar_input(unavailable)
-                    .disabled(false),
-            ],
-            cx,
-        )
-    });
-    let first = toolbar.read_with(visual, |toolbar, _| toolbar.group.handles[0].clone());
-    visual.simulate_accessibility_activation();
-    visual.focus(&toolbar);
-    visual.update(|window, _| assert!(first.is_focused(window)));
-    let nodes = accessibility_nodes(visual);
-    assert!(nodes.iter().any(|node| node["label"] == "Unavailable field"
-        && node["role"] == "TextInput"
-        && node["description"] == "Unavailable"));
-    toolbar.update(visual, |toolbar, cx| toolbar.set_disabled(true, cx));
-    let nodes = accessibility_nodes(visual);
-    assert!(nodes.iter().any(|node| node["label"] == "Read only"
-        && node["role"] == "TextInput"
-        && node["description"] == "Read only"));
-    visual.update(|window, _| assert!(first.is_focused(window)));
-    keys(visual, "a enter space");
-    let input = toolbar.read_with(visual, |toolbar, _| {
-        toolbar.group.items[0].toolbar_input.clone().unwrap()
-    });
-    assert_eq!(
-        input.read_with(visual, |input, _| input.value().to_string()),
-        ""
-    );
-    toolbar.update(visual, |toolbar, cx| toolbar.set_disabled(false, cx));
-    keys(visual, "a");
-    assert_eq!(
-        input.read_with(visual, |input, _| input.value().to_string()),
-        "a"
-    );
-}
-
-#[gpui::test]
 fn handled_keydown_cannot_activate_disclosure(cx: &mut TestAppContext) {
     struct Host(gpui::Entity<Collapsible>);
 
@@ -565,14 +445,14 @@ fn handled_keydown_cannot_activate_disclosure(cx: &mut TestAppContext) {
 fn standalone_link_ignores_space_and_disabled_activation(cx: &mut TestAppContext) {
     let app = cx.clone();
     let (host, visual) = cx.add_window_view(|_, cx| {
-        let link = cx.new(|cx| Button::new("Open", cx).with_link("https://example.com/"));
-        let successor = cx.new(|cx| Button::new("Next", cx));
+        let link = cx.new(|cx| AgentButton::new("Open", cx).with_link("https://example.com/"));
+        let successor = cx.new(|cx| AgentButton::new("Next", cx));
         LinkHost { link, successor }
     });
 
     struct LinkHost {
-        link: gpui::Entity<Button>,
-        successor: gpui::Entity<Button>,
+        link: gpui::Entity<AgentButton>,
+        successor: gpui::Entity<AgentButton>,
     }
 
     impl Render for LinkHost {
@@ -638,20 +518,4 @@ fn collapsible_pointer_veto_leaves_closed_and_reports_its_source(cx: &mut TestAp
     visual.simulate_click(gpui::point(px(10.), px(10.)), gpui::Modifiers::default());
     assert_eq!(*requests.borrow(), [(true, true)]);
     assert!(!view.read_with(visual, |view, _| view.is_open()));
-}
-
-#[gpui::test]
-fn toolbar_only_leaves_a_field_at_a_caret_boundary(cx:&mut TestAppContext){
-    let (toolbar,visual)=cx.add_window_view(|window,cx|{
-        let input=cx.new(|cx|crate::text::Input::new("Search",window,cx));
-        Toolbar::new("Actions",vec![GroupItem::new("search","Search").with_toolbar_input(input),GroupItem::new("save","Save")],cx)
-    });
-    visual.focus(&toolbar);
-    let focused=|index:usize,visual:&mut gpui::VisualTestContext|visual.update(|window,app|assert!(toolbar.read(app).group.handles[index].is_focused(window)));
-    visual.simulate_keystrokes("right");
-    focused(1,visual);
-    visual.simulate_keystrokes("left a left right");
-    focused(0,visual);
-    visual.simulate_keystrokes("right");
-    focused(1,visual);
 }

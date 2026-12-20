@@ -14,10 +14,10 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `alert-dialog` | [`overlays::AlertDialog`] |
 | `autocomplete` | [`search::Autocomplete`] |
 | `avatar` | [`avatar::Avatar`] |
-| `button` | [`basic::Button`] |
-| `calendar` | [`Calendar`] |
+| `button` | [`button::Button`] |
+| `calendar` | [`calendar::Calendar`] |
 | `carousel` | [`panes::Carousel`] |
-| `checkbox` | [`checks::Checkbox`] |
+| `checkbox` | [`checkbox::Checkbox`] |
 | `collapsible` | [`basic::Collapsible`] |
 | `color-picker` | [`colors::ColorPicker`] |
 | `combobox` | [`search::Combobox`] |
@@ -26,25 +26,25 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `date-picker` | [`dates::DatePicker`] |
 | `dialog` | [`overlays::Dialog`] |
 | `drawer` | [`overlays::Drawer`] |
-| `field` | [`forms::Field`] |
-| `file-input` | [`forms::FileInput`] |
+| `field` | [`field::Field`] |
+| `file-input` | [`file_input::FileInput`] |
 | `hover-card` | [`feedback::HoverCard`] |
 | `image-cropper` | [`crop::ImageCropper`] |
-| `input` | [`text::Input`] |
-| `label` | [`forms::Label`] |
+| `input` | [`input::Input`] |
+| `label` | [`label::Label`] |
 | `listbox` | [`ListBox`] |
 | `menu` | [`menus::Menu`] |
 | `menubar` | [`menus::Menubar`] |
 | `meter` | [`numeric::Meter`] |
 | `navigation-menu` | [`menus::NavigationMenu`] |
 | `number-input` | [`numeric::NumberInput`] |
-| `otp-input` | [`editors::OtpInput`] |
+| `otp-input` | [`otp_input::OtpInput`] |
 | `pagination` | [`pagination::Pagination`] |
-| `password-input` | [`text::PasswordInput`] |
+| `password-input` | [`password_input::PasswordInput`] |
 | `popover` | [`overlays::Popover`] |
 | `preferences` | [`preferences::Preference`] |
 | `progress` | [`checks::Progress`] |
-| `radio` | [`ChoiceStyle::Radio`] |
+| `radio` | [`radio::RadioGroup`] |
 | `rating` | [`numeric::Rating`] |
 | `resizable` | [`panes::Resizable`] |
 | `scroll-area` | [`panes::ScrollArea`] |
@@ -52,15 +52,15 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `select` | [`Select`] |
 | `separator` | [`separator::Separator`] |
 | `slider` | [`Slider`] |
-| `switch` | [`checks::Switch`] |
+| `switch` | [`switch::Switch`] |
 | `tabs` | [`ChoiceStyle::Tabs`] |
-| `textarea` | [`multiline::Textarea`] |
+| `textarea` | [`input::Textarea`] |
 | `time-input` | [`dates::TimeInput`] |
 | `timeline` | [`timeline::Timeline`] |
 | `toast` | [`feedback::Toast`] |
 | `toggle` | [`basic::Toggle`] |
 | `token-input` | [`editors::TokenInput`] |
-| `toolbar` | [`basic::Toolbar`] |
+| `toolbar` | [`toolbar::Toolbar`] |
 | `tooltip` | [`feedback::Tooltip`] |
 | `tree` | [`tree_view::Tree`] |
 | `trigger-menu` | [`menus::TriggerMenu`] |
@@ -78,9 +78,9 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `keep-focus` | [`focus::keep_focus`] |
 | `input-hints` | [`forms::input_hints`] |
 | `shortcuts` | [`platform::Shortcuts`] |
-| `create-selection` | [`navigation::Selection`] |
-| `create-lasso` | [`manipulation::create_lasso`] |
-| `create-cell-range` | [`grid::create_cell_range`] |
+| `create-selection` | [`selection::create_selection`] |
+| `create-lasso` | [`selection::create_lasso`] |
+| `create-cell-range` | [`selection::create_cell_range`] |
 | `bind-drag` | [`dnd::bind_drag`] |
 | `create-reorder` | [`dnd::create_reorder`] |
 | `create-tree-reorder` | [`tree_view::create_tree_reorder`] |
@@ -133,7 +133,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 ### Known differences
 
 - **Platform integration.** The host supplies the GPUI window, Tab traversal, safe-area and keyboard insets, and custom drag previews. The port uses AccessKit and GPUI styling. It has no DOM, CSS, server renderer, browser autofill or JavaScript framework bindings. Virtual lists can search unmounted rows with Ctrl/Cmd+F. They count one result per matching row.
-- **Forms and files.** Files can come from the native picker, drops, a host camera callback or the clipboard. Pasted images submit as `FormValue::FileBytes`. A memory identifier alone cannot restore bytes after removal. MIME inference uses common file extensions. Text and textarea submission require binding a form. The clipboard API does not supply HTML for mixed image and rich text decisions.
+- **Forms and files.** Files can come from the native picker, drops, a host camera callback or the clipboard. The native form submits a path for each file. For a pasted image it submits a memory key. Read the bytes with `FileInputApi::in_memory_file` while the image is selected. MIME inference uses common file extensions. Text and textarea submission require binding a form. The clipboard API does not supply HTML for mixed image and rich text decisions.
 - **Automation.** Hosts explicitly register views, section relationships and approval rules. There is no automatic browser discovery. Immediate actions and window tasks have different timing. Pending work can outlive the caller. An unacknowledged controlled update can time out. `seek_in` waits up to one second for each owner acknowledgment. Synchronous selective undo requires immediate acceptance. Observers report applied changes by default. Checkboxes, switches and sliders supply request timing and input details. Password observation requires explicit redacted registration. A replacement view can reuse a retired ref. It cannot inherit a pending approval or an undo request from the original view.
 - **Language and input.** Parsing uses a 33-locale lexicon. Display patterns cover 56 locales. Named time zones use Jiff and its available time zone database. Numeric and date formatting cover a subset of Intl calendars, eras, units, currency names and plurals. Caret behavior in mixed-direction text and platform IME composition need testing outside GPUI's simulated environment.
 - **Interaction.** The host supplies relative deltas and lock-loss notifications for pointer lock. GPUI sets a minimum touch hold delay. The immediate touch handle consumes short taps. Use `DragBinding::touch_hold_handle` to allow clicks and scrolling before pickup. Drawer swipes start on the grip. Canvas edits use one touch at a time. Zoom uses GPUI pinch events. The desktop portal eyedropper requires a Linux portal or a host callback. Screen reader announcements, hardware gestures and camera capture still need device testing.

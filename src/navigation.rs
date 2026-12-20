@@ -245,7 +245,7 @@ pub enum SelectionMode {
 /// The caller owns item ordering. Reset selection and anchor when indices
 /// change identity after reordering or replacing the collection.
 #[derive(Clone, Debug, Default)]
-pub struct Selection {
+pub(crate) struct Selection {
     mode: SelectionMode,
     selected: Vec<usize>,
     anchor: Option<(usize, Vec<usize>)>,
@@ -254,7 +254,7 @@ pub struct Selection {
 impl Selection {
     /// Starts with an empty selection in the given mode.
     #[must_use]
-    pub fn new(mode: SelectionMode) -> Self {
+    pub(crate) fn new(mode: SelectionMode) -> Self {
         Self {
             mode,
             ..Self::default()
@@ -263,41 +263,41 @@ impl Selection {
 
     /// Returns whether this selection allows multiple items.
     #[must_use]
-    pub fn mode(&self) -> SelectionMode {
+    pub(crate) fn mode(&self) -> SelectionMode {
         self.mode
     }
 
     /// Returns selected indices in selection order.
     #[must_use]
-    pub fn selected(&self) -> &[usize] {
+    pub(crate) fn selected(&self) -> &[usize] {
         &self.selected
     }
 
     /// Reports whether an index is selected.
     #[must_use]
-    pub fn is_selected(&self, index: usize) -> bool {
+    pub(crate) fn is_selected(&self, index: usize) -> bool {
         self.selected.contains(&index)
     }
 
     /// Returns the starting index of the next Shift range.
     #[must_use]
-    pub fn anchor(&self) -> Option<usize> {
+    pub(crate) fn anchor(&self) -> Option<usize> {
         self.anchor.as_ref().map(|(index, _)| *index)
     }
 
     /// Saves the selection as the range base, or clears the anchor with `None`.
-    pub fn set_anchor(&mut self, index: Option<usize>) {
+    pub(crate) fn set_anchor(&mut self, index: Option<usize>) {
         self.anchor = index.map(|index| (index, self.selected.clone()));
     }
 
     /// Clears the selection and its anchor.
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.selected.clear();
         self.anchor = None;
     }
 
     /// Selects only the given item and sets the anchor there.
-    pub fn choose(&mut self, items: &[Item], index: usize) {
+    pub(crate) fn choose(&mut self, items: &[Item], index: usize) {
         if enabled(items, index) {
             self.selected.clear();
             self.selected.push(index);
@@ -307,7 +307,7 @@ impl Selection {
 
     /// Applies Ctrl-click or Ctrl-Space. In single mode, selecting a new item
     /// replaces the previous selection, and toggling the selected item clears it.
-    pub fn toggle(&mut self, items: &[Item], index: usize) {
+    pub(crate) fn toggle(&mut self, items: &[Item], index: usize) {
         if !enabled(items, index) {
             return;
         }
@@ -329,27 +329,25 @@ impl Selection {
     /// # Panics
     ///
     /// Only on a broken internal invariant: an anchor is set just before it's read.
-    pub fn extend(&mut self, items: &[Item], to: usize, from: Option<usize>, additive: bool) {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "navigation")))]
+    pub(crate) fn extend(
+        &mut self,
+        items: &[Item],
+        to: usize,
+        from: Option<usize>,
+        additive: bool,
+    ) {
         if self.mode == SelectionMode::Single {
             self.choose(items, to);
-            return;
+        } else {
+            self.extend_visible(
+                items,
+                &(0..items.len()).collect::<Vec<_>>(),
+                to,
+                from,
+                additive,
+            );
         }
-        if to >= items.len() {
-            return;
-        }
-        if self.anchor().is_none_or(|index| index >= items.len()) {
-            self.set_anchor(from.filter(|&index| index < items.len()).or(Some(to)));
-        }
-        let (start, base) = self.anchor.as_ref().unwrap();
-        self.selected.clear();
-        if additive {
-            self.selected.extend_from_slice(base);
-        }
-        let mut members: std::collections::HashSet<_> = self.selected.iter().copied().collect();
-        self.selected.extend(
-            ((*start).min(to)..=(*start).max(to))
-                .filter(|&index| enabled(items, index) && members.insert(index)),
-        );
     }
 
     pub(crate) fn extend_visible(
@@ -368,33 +366,26 @@ impl Selection {
             start
         });
         let base = &self.anchor.as_ref().unwrap().1;
-        self.selected.clear();
-        if additive {
-            self.selected.extend_from_slice(base);
-        }
-        let mut included: std::collections::HashSet<_> = self.selected.iter().copied().collect();
-        self.selected.extend(
-            order[start.min(end)..=start.max(end)]
-                .iter()
-                .copied()
-                .filter(|&key| enabled(items, key) && included.insert(key)),
+        self.selected = crate::selection::range_selection(
+            order,
+            &order[start],
+            &order[end],
+            if additive { base } else { &[] },
+            |&key| enabled(items, key),
         );
     }
 
     pub(crate) fn toggle_visible(&mut self, items: &[Item], order: &[usize]) {
-        let selectable = order.iter().copied().filter(|&index| enabled(items, index));
-        let visible: std::collections::HashSet<_> = selectable.clone().collect();
-        let mut selected: std::collections::HashSet<_> = self.selected.iter().copied().collect();
-        if visible.is_subset(&selected) {
-            self.selected.retain(|i| !visible.contains(i));
-        } else {
-            self.selected
-                .extend(selectable.filter(|i| selected.insert(*i)));
-        }
+        let selectable: Vec<_> = order
+            .iter()
+            .copied()
+            .filter(|&index| enabled(items, index))
+            .collect();
+        self.selected = crate::selection::all_toggled(&self.selected, &selectable);
     }
 
     /// Selects every enabled item in multiple mode, preserving existing selections.
-    pub fn select_all(&mut self, items: &[Item]) {
+    pub(crate) fn select_all(&mut self, items: &[Item]) {
         if self.mode == SelectionMode::Multiple {
             let members: std::collections::HashSet<_> = self.selected.iter().copied().collect();
             self.selected
@@ -406,22 +397,10 @@ impl Selection {
 
     /// Applies Ctrl+A in multiple mode. If all enabled items are selected,
     /// deselects them. Any selected disabled items keep their selection.
-    pub fn toggle_all(&mut self, items: &[Item]) {
-        if self.mode != SelectionMode::Multiple {
-            return;
-        }
-        let count = items.iter().filter(|item| !item.disabled).count();
-        if count > 0
-            && self
-                .selected
-                .iter()
-                .filter(|&&index| enabled(items, index))
-                .count()
-                == count
-        {
-            self.selected.retain(|&index| !enabled(items, index));
-        } else {
-            self.select_all(items);
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "navigation")))]
+    pub(crate) fn toggle_all(&mut self, items: &[Item]) {
+        if self.mode == SelectionMode::Multiple {
+            self.toggle_visible(items, &(0..items.len()).collect::<Vec<_>>());
         }
     }
 }

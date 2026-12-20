@@ -10,7 +10,7 @@ use gpui::{
     accesskit::{Action, ActionData, Invalid, Node, Role},
     div, fill, point,
     prelude::*,
-    px, relative, rgb, size,
+    px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -30,9 +30,10 @@ pub enum TextareaShortcut {
 }
 
 /// Initial content and presentation for a multiline text field.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextareaOptions {
     /// Initial value. The entity owns subsequent edits.
+    #[doc(alias = "defaultValue")]
     pub default_value: String,
     /// Accessible name.
     pub label: SharedString,
@@ -49,12 +50,14 @@ pub struct TextareaOptions {
     /// Exposes that the current value failed validation.
     pub invalid: bool,
     /// Sizes the field to the wrapped content between the row limits.
+    #[doc(alias = "autoResize")]
     pub auto_resize: bool,
     /// Visible rows when growth is disabled, or minimum rows when enabled.
     pub rows: usize,
     /// Optional upper row limit when growing, after which the field scrolls.
     pub max_rows: Option<usize>,
     /// Key used to invoke the submit callback.
+    #[doc(alias = "submitShortcut")]
     pub submit_shortcut: Option<TextareaShortcut>,
     /// Aligns text from the right edge for right-to-left presentation.
     pub right_to_left: bool,
@@ -88,6 +91,7 @@ pub struct TextareaState {
     /// Whether interaction is disabled.
     pub disabled: bool,
     /// Whether the field blocks editing.
+    #[doc(alias = "readOnly")]
     pub read_only: bool,
     /// Whether the field is required.
     pub required: bool,
@@ -108,10 +112,10 @@ pub struct TextareaSubmitDetails {
     /// Text present at the time of submission.
     pub value: String,
     /// The triggering keystroke.
-    pub keystroke: Keystroke,
+    pub event: gpui::KeyDownEvent,
 }
 
-type Submit = Box<dyn Fn(&TextareaSubmitDetails, &mut Window, &mut Context<Textarea>)>;
+pub(super) type Submit = Box<dyn Fn(&TextareaSubmitDetails, &mut Window, &mut Context<Textarea>)>;
 
 #[derive(Debug, Clone, Default)]
 struct Document {
@@ -296,6 +300,7 @@ impl Textarea {
     }
 
     /// Installs the submit callback for the configured shortcut.
+    #[doc(alias = "onSubmit")]
     pub fn on_submit(
         &mut self,
         callback: impl Fn(&TextareaSubmitDetails, &mut Window, &mut Context<Self>) + 'static,
@@ -328,6 +333,9 @@ impl Textarea {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.options == options {
+            return;
+        }
         if self.form_disabled || options.disabled || options.read_only {
             self.finish_composition(window, cx);
         }
@@ -340,6 +348,7 @@ impl Textarea {
     }
 
     /// Installs a synchronous handler for requested value changes.
+    #[doc(alias = "onValueChange")]
     pub fn on_value_change(
         &mut self,
         handler: impl Fn(&str, &mut ChangeDetails<TextChangeReason, InputEvent>) + 'static,
@@ -382,7 +391,7 @@ impl Textarea {
         self.set_value("", window, cx);
     }
 
-    fn committed_value(&self) -> &str {
+    pub(super) fn committed_value(&self) -> &str {
         self.composition
             .as_ref()
             .map_or(self.value(), |state| &state.original.text)
@@ -611,6 +620,10 @@ impl Textarea {
         !between.contains('\n')
     }
 
+    pub(super) fn set_submit(&mut self, submit: Option<Submit>) {
+        self.submit = submit;
+    }
+
     fn keyboard(
         &mut self,
         event: &gpui::KeyDownEvent,
@@ -714,7 +727,7 @@ impl Textarea {
                     submit(
                         &TextareaSubmitDetails {
                             value: self.value().to_owned(),
-                            keystroke: key.clone(),
+                            event: event.clone(),
                         },
                         window,
                         cx,
@@ -835,7 +848,6 @@ struct EditorLayout {
 }
 
 fn shape(
-    palette: crate::theme::Palette,
     text: &str,
     width: Pixels,
     marked: Option<&Range<usize>>,
@@ -847,7 +859,7 @@ fn shape(
         len: text.len(),
         font: style.font(),
         color: if placeholder {
-            rgb(palette.muted).into()
+            style.color.opacity(0.55)
         } else {
             style.color
         },
@@ -892,12 +904,7 @@ fn shape(
 }
 
 impl EditorLayout {
-    fn new(
-        input: &Textarea,
-        bounds: Bounds<Pixels>,
-        window: &Window,
-        palette: crate::theme::Palette,
-    ) -> Self {
+    fn new(input: &Textarea, bounds: Bounds<Pixels>, window: &Window) -> Self {
         let placeholder = input.value().is_empty() && !input.options.placeholder.is_empty();
         let text = if placeholder {
             input.options.placeholder.as_ref()
@@ -906,7 +913,6 @@ impl EditorLayout {
         };
         let line_height = window.line_height().max(px(1.));
         let lines = shape(
-            palette,
             text,
             (bounds.size.width - px(2.)).max(px(1.)),
             input.composition.as_ref().map(|state| &state.marked),
@@ -1101,14 +1107,13 @@ impl Element for TextSurface {
         let marked = input.composition.as_ref().map(|state| state.marked.clone());
         let text_style = window.text_style();
         let max_rows = options.max_rows.unwrap_or(usize::MAX).max(rows);
-        let palette = crate::theme::Palette::get(cx);
+
         let node = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.unwrap_or(match available.width {
                 AvailableSpace::Definite(width) => width,
                 _ => px(240.),
             });
             let lines = shape(
-                palette,
                 &text,
                 width - px(2.),
                 marked.as_ref(),
@@ -1140,7 +1145,7 @@ impl Element for TextSurface {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let input = self.0.read(cx);
-        let mut layout = EditorLayout::new(input, bounds, window, crate::theme::Palette::get(cx));
+        let mut layout = EditorLayout::new(input, bounds, window);
         if input.reveal_caret && !layout.placeholder {
             let top =
                 layout.caret_row(input.document.caret, input.upstream_caret) * layout.line_height;
@@ -1163,7 +1168,6 @@ impl Element for TextSurface {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let palette = crate::theme::Palette::get(cx);
         let Some(layout) = prepaint.take() else {
             return;
         };
@@ -1202,7 +1206,7 @@ impl Element for TextSurface {
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             if focused && !selection.is_empty() {
                 for rect in layout.selection_rects(selection.clone(), upstream) {
-                    window.paint_quad(fill(rect, rgb(palette.accent).opacity(0.3)));
+                    window.paint_quad(fill(rect, window.text_style().color.opacity(0.3)));
                 }
             }
             let align = if layout.right_to_left {
@@ -1255,7 +1259,6 @@ fn set_accessible_state(node: &mut Node, state: TextareaState) {
 
 impl Render for Textarea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
         self.window = Some(window.window_handle());
         if self.blur_subscription.is_none() {
             self.blur_subscription = Some(cx.on_blur(&self.focus, window, |input, window, cx| {
@@ -1267,17 +1270,6 @@ impl Render for Textarea {
         let mut root = div()
             .id("textarea")
             .w_full()
-            .border_1()
-            .rounded_md()
-            .px_2()
-            .py_1()
-            .border_color(if state.invalid {
-                rgb(palette.danger)
-            } else if self.focus.is_focused(window) && !state.disabled {
-                rgb(palette.accent)
-            } else {
-                rgb(palette.muted).opacity(0.63)
-            })
             .role(Role::MultilineTextInput)
             .aria_label(self.options.label.clone())
             .aria_description(self.options.description.clone())
@@ -1706,7 +1698,7 @@ impl crate::agent::Control for Textarea {
     }
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "multiline")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "input")))]
 mod tests {
     use super::*;
     use gpui::TestAppContext;
@@ -1934,7 +1926,7 @@ mod tests {
         cx.simulate_keystrokes(mod_enter);
         assert_eq!(results.borrow().len(), 3);
         assert_eq!(callbacks.borrow()[0].value, "draft\n\n\n");
-        assert_eq!(callbacks.borrow()[0].keystroke.key, "enter");
+        assert_eq!(callbacks.borrow()[0].event.keystroke.key, "enter");
     }
 
     #[gpui::test]
@@ -2244,8 +2236,8 @@ mod tests {
         let submissions = submissions.borrow();
         assert_eq!(submissions.len(), 1);
         assert_eq!(submissions[0].value, "draft\n日本");
-        assert_eq!(submissions[0].keystroke.key, "enter");
-        assert!(!submissions[0].keystroke.modifiers.shift);
+        assert_eq!(submissions[0].event.keystroke.key, "enter");
+        assert!(!submissions[0].event.keystroke.modifiers.shift);
         area.read_with(cx, |area, _| assert_eq!(area.value(), "draft\n日本"));
     }
 

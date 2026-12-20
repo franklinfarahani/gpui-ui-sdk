@@ -8,13 +8,13 @@ use gpui_ui_sdk::{
     ChoiceGroup, ChoiceStyle,
     forms::{Field, Form, FormValue},
     image::{CropImageOptions, ImageCrop, ImageSource, crop_image},
+    input::editor::{Textarea, TextareaOptions},
     layout::{Point, ResizeBox, ResizeHandle, ResizeLimits, create_resize},
     motion::{Presence, PresenceMotion, PresencePhase, animate_in},
-    multiline::{Textarea, TextareaOptions},
     navigation::Item,
     number::StepRange,
     numeric::{RangeSlider, RangeSliderCommitted, RangeSliderOptions},
-    text::PasswordInput,
+    text::PasswordEditor,
     timeline::{Span, SpanTrack, SpansOptions, create_spans},
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -120,7 +120,7 @@ fn placeholder_never_becomes_a_document_offset(cx: &mut TestAppContext) {
 #[gpui::test]
 fn password_keyboard_reveal_submit_and_reset(cx: &mut TestAppContext) {
     let (input, cx) = cx.add_window_view(|window, cx| {
-        PasswordInput::new("Passphrase", window, cx).with_default_value("initial")
+        PasswordEditor::new("Passphrase", window, cx).with_default_value("initial")
     });
     let field = cx.new(|cx| Field::new("pass", "Passphrase", input.clone(), cx));
     let mut form = Form::new();
@@ -241,51 +241,46 @@ fn immediate_completion_can_read_the_presence_entity(cx: &mut TestAppContext) {
 #[gpui::test]
 fn multiple_calendar_toggles_in_sorted_order_and_validates_agent_writes(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
-        Calendar, CalendarOptions,
         agent::Control,
-        calendar::{DateBounds, Selection},
-        forms::FormControl,
+        calendar::{CalendarApi, CalendarMode, CalendarOptions, DateMatcher},
+        kernel::define_primitive,
         time::{Date, Month},
     };
     use serde_json::json;
-    let day = |n| Date::from_calendar_date(2026, Month::October, n).unwrap();
-    let (calendar, cx) = cx.add_window_view(|_, cx| {
-        let mut calendar = Calendar::new(
-            day(16),
-            Selection::Multiple(Default::default()),
-            DateBounds::default(),
-            cx,
-        );
-        calendar.set_options(
+    let calendar = cx.new(|_| {
+        define_primitive::<CalendarApi>().create(
+            "calendar",
             CalendarOptions {
-                unavailable: Some(Box::new(|date| date.day() == 17)),
+                mode: CalendarMode::Multiple,
+                default_month: Some("2026-10".into()),
+                unavailable: Rc::new(vec![DateMatcher::Date(
+                    Date::from_calendar_date(2026, Month::October, 17).unwrap(),
+                )]),
                 ..Default::default()
             },
-            cx,
-        );
-        calendar.set_required(true, cx);
-        calendar
+        )
     });
-    cx.focus(&calendar);
-    cx.simulate_keystrokes("space left space");
     calendar.update(cx, |calendar, cx| {
+        calendar
+            .apply("setValue", &[json!(["2026-10-16", "2026-10-15"])], cx)
+            .unwrap();
         assert_eq!(
             calendar.inspect().value,
             json!(["2026-10-15", "2026-10-16"])
         );
-        assert_eq!(calendar.form_values().len(), 2);
         assert!(
             calendar
                 .apply("setValue", &[json!(["2026-10-17"])], cx)
                 .is_err()
         );
-        assert_eq!(calendar.form_values().len(), 2);
-    });
-    cx.simulate_keystrokes("space");
-    calendar.update(cx, |calendar, cx| {
+        assert_eq!(
+            calendar.inspect().value,
+            json!(["2026-10-15", "2026-10-16"])
+        );
+        calendar
+            .apply("setValue", &[json!(["2026-10-16"])], cx)
+            .unwrap();
         assert_eq!(calendar.inspect().value, json!(["2026-10-16"]));
-        calendar.reset(cx);
-        assert!(!calendar.violations().is_empty());
     });
 }
 

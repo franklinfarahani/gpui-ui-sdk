@@ -123,6 +123,9 @@ impl FormApi {
                 return;
             }
         }
+        for control in &controls {
+            control.before_submit(window, cx);
+        }
         let mut data = FormData::default();
         for control in controls.iter().filter(|control| !control.disabled()) {
             control.entries(&mut data);

@@ -17,7 +17,7 @@ use crate::{
 use gpui::{
     App, Bounds, Context, Div, Element, ElementId, EventEmitter, FocusHandle, Focusable,
     GlobalElementId, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, Pixels,
-    Render, Role, SharedString, Stateful, Subscription, Window,
+    Render, Role, SharedString, Stateful, Window,
     accesskit::{Action, AriaCurrent, Node},
     div,
     prelude::*,
@@ -34,7 +34,7 @@ use time::{Date, Month, Weekday};
 const WEEKDAYS: [&str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
 /// Display and interaction settings for a native calendar.
-pub struct CalendarOptions {
+pub struct DatePickerCalendarOptions {
     /// First weekday shown in each week.
     pub week_start: Weekday,
     /// Keep six rows in each month.
@@ -79,9 +79,9 @@ pub struct CalendarOptions {
     pub today: Option<Date>,
 }
 
-impl std::fmt::Debug for CalendarOptions {
+impl std::fmt::Debug for DatePickerCalendarOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CalendarOptions")
+        f.debug_struct("DatePickerCalendarOptions")
             .field("week_start", &self.week_start)
             .field("fixed_weeks", &self.fixed_weeks)
             .field("show_outside_days", &self.show_outside_days)
@@ -106,7 +106,7 @@ impl std::fmt::Debug for CalendarOptions {
     }
 }
 
-impl Default for CalendarOptions {
+impl Default for DatePickerCalendarOptions {
     fn default() -> Self {
         Self {
             week_start: Weekday::Sunday,
@@ -134,7 +134,7 @@ impl Default for CalendarOptions {
     }
 }
 
-impl CalendarOptions {
+impl DatePickerCalendarOptions {
     /// Marks a day unavailable when it matches any of the supplied rules.
     #[must_use]
     pub fn with_unavailable_dates(mut self, rules: impl IntoIterator<Item = DateMatcher>) -> Self {
@@ -169,7 +169,7 @@ fn english_date(date: Date) -> SharedString {
 }
 
 pub(crate) fn calendar_date_label(
-    options: &CalendarOptions,
+    options: &DatePickerCalendarOptions,
     locale: Option<&str>,
     date: Date,
 ) -> SharedString {
@@ -223,7 +223,7 @@ fn selected_date(selection: &Selection, visible: impl Fn(Date) -> bool) -> Optio
 
 /// A date, set of dates or completed range was committed.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DateChanged(pub Selection);
+pub(crate) struct DateChanged(pub Selection);
 
 type CalendarChange<T> = Box<dyn Fn(&T, &mut ChangeDetails<ChangeReason>, &mut App)>;
 
@@ -249,7 +249,7 @@ fn accepts<T>(
 
 /// The date-specific state used by a rendered calendar day.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CalendarDayState {
+pub(crate) struct CalendarDayState {
     /// Whether this date belongs to a displayed month.
     pub visible: bool,
     /// Whether the day is the calendar's current keyboard stop.
@@ -285,12 +285,12 @@ struct MonthSelectors {
 }
 
 /// A native calendar with one keyboard tab stop for the date grids.
-pub struct Calendar {
+pub(crate) struct Calendar {
     focused_date: Date,
     first_month: i32,
     selectors: Option<MonthSelectors>,
     hovered: Option<Date>,
-    options: Rc<CalendarOptions>,
+    options: Rc<DatePickerCalendarOptions>,
     field_disabled: bool,
     locale: Option<String>,
     week_start_override: Option<Weekday>,
@@ -337,7 +337,7 @@ impl std::fmt::Debug for Calendar {
 
 impl Calendar {
     /// Opens the month containing the initial date, clamped to the supplied bounds.
-    pub fn new(
+    pub(crate) fn new(
         date: Date,
         selection: Selection,
         bounds: DateBounds,
@@ -353,7 +353,7 @@ impl Calendar {
             first_month: month_index(focused_date),
             selectors: None,
             hovered: None,
-            options: Rc::new(CalendarOptions::default()),
+            options: Rc::new(DatePickerCalendarOptions::default()),
             field_disabled: false,
             locale: None,
             week_start_override: None,
@@ -376,7 +376,8 @@ impl Calendar {
 
     /// Intercepts month proposals. In controlled mode, apply the month with `set_month`.
     #[must_use]
-    pub fn with_month_change_handler(
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn with_month_change_handler(
         mut self,
         controlled: bool,
         handler: impl Fn(&Date, &mut ChangeDetails<ChangeReason>, &mut App) + 'static,
@@ -388,7 +389,8 @@ impl Calendar {
 
     /// Intercepts selection proposals. In controlled mode, apply the value with `set_selection`.
     #[must_use]
-    pub fn with_value_change_handler(
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn with_value_change_handler(
         mut self,
         controlled: bool,
         handler: impl Fn(&Selection, &mut ChangeDetails<ChangeReason>, &mut App) + 'static,
@@ -400,7 +402,8 @@ impl Calendar {
 
     /// Intercepts changes to the date targeted by keyboard navigation.
     #[must_use]
-    pub fn with_focused_change_handler(
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn with_focused_change_handler(
         mut self,
         handler: impl Fn(&Date, &mut ChangeDetails<ChangeReason>, &mut App) + 'static,
     ) -> Self {
@@ -410,7 +413,8 @@ impl Calendar {
 
     /// Intercepts changes to the start of a pending range.
     #[must_use]
-    pub fn with_anchor_change_handler(
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn with_anchor_change_handler(
         mut self,
         handler: impl Fn(&Option<Date>, &mut ChangeDetails<ChangeReason>, &mut App) + 'static,
     ) -> Self {
@@ -420,18 +424,23 @@ impl Calendar {
 
     /// Returns the current selection, including a pending range anchor.
     #[must_use]
-    pub fn selection(&self) -> Selection {
+    pub(crate) fn selection(&self) -> Selection {
         self.selection.clone()
     }
 
     /// Replaces calendar settings while keeping the focused date visible.
-    pub fn set_options(&mut self, options: CalendarOptions, cx: &mut Context<Self>) {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn set_options(
+        &mut self,
+        options: DatePickerCalendarOptions,
+        cx: &mut Context<Self>,
+    ) {
         self.set_shared_options(Rc::new(options), cx);
     }
 
     pub(crate) fn set_shared_options(
         &mut self,
-        options: Rc<CalendarOptions>,
+        options: Rc<DatePickerCalendarOptions>,
         cx: &mut Context<Self>,
     ) {
         self.selectors = None;
@@ -451,9 +460,9 @@ impl Calendar {
     }
 
     /// Localizes built-in calendar labels and the default start of the week.
-    /// A non-Sunday `CalendarOptions::week_start` takes precedence.
+    /// A non-Sunday `DatePickerCalendarOptions::week_start` takes precedence.
     /// Pass `None` to restore the original defaults and keep any custom formatters.
-    pub fn set_locale(&mut self, locale: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn set_locale(&mut self, locale: Option<&str>, cx: &mut Context<Self>) {
         if self.locale.as_deref() != locale {
             self.locale = locale.map(str::to_owned);
             if let Some(selectors) = &mut self.selectors {
@@ -465,7 +474,8 @@ impl Calendar {
 
     /// Overrides the first weekday, including Sunday in Monday-first locales.
     /// Passing None restores the configured calendar or locale default.
-    pub fn set_week_start(&mut self, day: Option<Weekday>, cx: &mut Context<Self>) {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn set_week_start(&mut self, day: Option<Weekday>, cx: &mut Context<Self>) {
         if self.week_start_override != day {
             self.week_start_override = day;
             cx.notify();
@@ -505,20 +515,15 @@ impl Calendar {
         month_range_label(first, last, formatter)
     }
 
-    /// Sets the calendar's accessible name and agent label.
-    pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.label = label.into();
-        cx.notify();
-    }
-
     /// Requires a completed selection for form submission.
-    pub fn set_required(&mut self, required: bool, cx: &mut Context<Self>) {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn set_required(&mut self, required: bool, cx: &mut Context<Self>) {
         self.required = required;
         cx.notify();
     }
 
     /// Replaces inclusive bounds and clamps the focused date and visible month.
-    pub fn set_bounds(&mut self, bounds: DateBounds, cx: &mut Context<Self>) {
+    pub(crate) fn set_bounds(&mut self, bounds: DateBounds, cx: &mut Context<Self>) {
         self.bounds = bounds;
         self.first_month = self.clamp_month(self.first_month);
         self.focused_date = bounds.clamp(self.focused_date);
@@ -530,7 +535,7 @@ impl Calendar {
     }
 
     /// Sets the selection silently, for controlled values and presets.
-    pub fn set_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
+    pub(crate) fn set_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.selection = selection;
         self.hovered = None;
         cx.notify();
@@ -538,7 +543,11 @@ impl Calendar {
 
     /// Commits a preset that satisfies the calendar rules and emits a change when it differs.
     /// Returns true for accepted presets, including an already selected value.
-    pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) -> bool {
+    #[cfg(all(
+        test,
+        any(not(sdk_focus), sdk_focus = "calendar_view", sdk_focus = "dates")
+    ))]
+    pub(crate) fn select(&mut self, selection: Selection, cx: &mut Context<Self>) -> bool {
         self.select_from(selection, ChangeSource::Programmatic, cx)
     }
 
@@ -629,18 +638,19 @@ impl Calendar {
 
     /// Returns the date currently targeted by keyboard navigation.
     #[must_use]
-    pub fn focused_date(&self) -> Date {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn focused_date(&self) -> Date {
         self.focused_date
     }
 
     /// Returns the first displayed month as its first day.
     #[must_use]
-    pub fn month(&self) -> Date {
+    pub(crate) fn month(&self) -> Date {
         date_in_month(self.first_month, 1)
     }
 
     /// Displays the requested month, clamped to the bounds.
-    pub fn set_month(&mut self, date: Date, cx: &mut Context<Self>) {
+    pub(crate) fn set_month(&mut self, date: Date, cx: &mut Context<Self>) {
         let month = self.clamp_month(month_index(date));
         if self.first_month != month {
             self.first_month = month;
@@ -662,7 +672,8 @@ impl Calendar {
     }
 
     /// Displays and focuses the requested date, clamped to the bounds.
-    pub fn focus_date(&mut self, date: Date, window: &mut Window, cx: &mut Context<Self>) {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn focus_date(&mut self, date: Date, window: &mut Window, cx: &mut Context<Self>) {
         if !self.disabled()
             && self.request_focus(
                 self.bounds.clamp(date),
@@ -717,7 +728,8 @@ impl Calendar {
     }
 
     /// Requests a month change through the same path as navigation.
-    pub fn navigate_to_month(&mut self, date: Date, cx: &mut Context<Self>) -> bool {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn navigate_to_month(&mut self, date: Date, cx: &mut Context<Self>) -> bool {
         self.request_month(
             date,
             ChangeReason::Imperative,
@@ -1105,12 +1117,13 @@ impl Calendar {
     }
 
     /// Observes changes to a particular day, including its visibility and roving tab stop.
-    pub fn observe_day(
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "calendar_view")))]
+    pub(crate) fn observe_day(
         calendar: &gpui::Entity<Self>,
         date: Date,
         cx: &mut App,
         mut on_change: impl FnMut(&CalendarDayState, &mut App) + 'static,
-    ) -> Subscription {
+    ) -> gpui::Subscription {
         let calendar_state = calendar.read(cx);
         let mut previous = calendar_state.day_state(date, calendar_state.displayed_range());
         cx.observe(calendar, move |calendar, cx| {
@@ -1537,7 +1550,7 @@ impl Control for Calendar {
 pub(crate) fn page_calendar_month(
     month: Date,
     bounds: DateBounds,
-    options: &CalendarOptions,
+    options: &DatePickerCalendarOptions,
     previous: bool,
 ) -> Option<Date> {
     let first = month_index(month);
@@ -1867,9 +1880,9 @@ mod tests {
                 field.update(cx, |field, cx| field.set_disabled(true, cx));
                 calendar.update(cx, |calendar, cx| {
                     calendar.set_options(
-                        CalendarOptions {
+                        DatePickerCalendarOptions {
                             disabled: owner_disabled,
-                            ..CalendarOptions::default()
+                            ..DatePickerCalendarOptions::default()
                         },
                         cx,
                     );
@@ -1891,7 +1904,7 @@ mod tests {
             let mut calendar =
                 Calendar::new(date, Selection::Single(None), DateBounds::default(), cx);
             calendar.set_options(
-                CalendarOptions {
+                DatePickerCalendarOptions {
                     today: Some(date),
                     ..Default::default()
                 },
@@ -1969,10 +1982,10 @@ mod tests {
                     "Freitag, 16. Oktober 2026"
                 );
                 calendar.set_options(
-                    CalendarOptions {
+                    DatePickerCalendarOptions {
                         date_label: |_| "Custom day".into(),
                         month_label: |_| "Custom month".into(),
-                        ..CalendarOptions::default()
+                        ..DatePickerCalendarOptions::default()
                     },
                     cx,
                 );
@@ -2077,7 +2090,7 @@ mod tests {
             )
             .with_value_change_handler(false, |_, _, _| panic!("unavailable date was proposed"));
             calendar.set_options(
-                CalendarOptions::default().with_unavailable_dates([
+                DatePickerCalendarOptions::default().with_unavailable_dates([
                     DateMatcher::Weekdays(vec![Weekday::Saturday, Weekday::Sunday]),
                     DateMatcher::Date(oct(5)),
                 ]),
@@ -2332,7 +2345,8 @@ mod tests {
                 cx,
             );
             calendar.set_options(
-                CalendarOptions::default().with_unavailable_dates([DateMatcher::Date(oct(24))]),
+                DatePickerCalendarOptions::default()
+                    .with_unavailable_dates([DateMatcher::Date(oct(24))]),
                 cx,
             );
             calendar
@@ -2396,7 +2410,7 @@ mod tests {
         calendar.update(cx, |c, cx| {
             c.set_month(first, cx);
             c.set_options(
-                CalendarOptions {
+                DatePickerCalendarOptions {
                     today: Some(date(2026, Month::October, 16)),
                     ..Default::default()
                 },
@@ -2492,7 +2506,7 @@ mod tests {
                 cx,
             );
             calendar.set_options(
-                CalendarOptions {
+                DatePickerCalendarOptions {
                     range_rules: RangeRules {
                         min_days: Some(3),
                         max_days: Some(5),
@@ -2543,7 +2557,7 @@ mod tests {
         for disabled in [true, false] {
             calendar.update(cx, |c, cx| {
                 c.set_options(
-                    CalendarOptions {
+                    DatePickerCalendarOptions {
                         disabled,
                         read_only: !disabled,
                         ..Default::default()
@@ -2616,7 +2630,7 @@ mod tests {
                 cx,
             );
             calendar.set_options(
-                CalendarOptions {
+                DatePickerCalendarOptions {
                     today: Some(oct(16)),
                     unavailable: Some(Box::new(move |date| date == nov(1))),
                     ..Default::default()
@@ -2651,7 +2665,7 @@ mod tests {
                 cx,
             );
             calendar.set_options(
-                CalendarOptions {
+                DatePickerCalendarOptions {
                     show_outside_days: true,
                     unavailable: Some(Box::new(move |date| date == sep(28))),
                     ..Default::default()
@@ -2785,7 +2799,7 @@ mod tests {
             calendar.update(cx, |calendar, cx| {
                 calendar.set_required(true, cx);
                 calendar.set_options(
-                    CalendarOptions {
+                    DatePickerCalendarOptions {
                         months: 2,
                         page_by_view: true,
                         unavailable: Some(Box::new(move |day| day == feb(3))),
@@ -2825,7 +2839,7 @@ mod tests {
                 cx,
             );
             calendar.set_options(
-                CalendarOptions {
+                DatePickerCalendarOptions {
                     month_year_selects: true,
                     ..Default::default()
                 },
@@ -2895,7 +2909,7 @@ mod tests {
                 cx,
             );
             calendar.set_options(
-                CalendarOptions {
+                DatePickerCalendarOptions {
                     month_year_selects: true,
                     ..Default::default()
                 },
@@ -2933,11 +2947,11 @@ mod tests {
                 cx,
             );
             calendar.set_options(
-                CalendarOptions {
+                DatePickerCalendarOptions {
                     months: 2,
                     page_by_view: true,
                     rtl: true,
-                    ..CalendarOptions::default()
+                    ..DatePickerCalendarOptions::default()
                 },
                 cx,
             );
@@ -2971,7 +2985,7 @@ mod tests {
                 cx,
             );
             calendar.set_options(
-                CalendarOptions {
+                DatePickerCalendarOptions {
                     unavailable: Some(Box::new(|date| {
                         matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
                     })),
@@ -2980,7 +2994,7 @@ mod tests {
                         max_days: Some(4),
                         allow_unavailable: true,
                     },
-                    ..CalendarOptions::default()
+                    ..DatePickerCalendarOptions::default()
                 },
                 cx,
             );

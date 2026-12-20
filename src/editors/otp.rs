@@ -69,6 +69,7 @@ pub struct OtpInput {
     composition: Option<Composition>,
     geometry: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     render_slot: Option<Box<SlotRenderer>>,
+    control_only: bool,
     shift_selection: Option<(usize, usize)>,
     deletion_caret: Option<usize>,
     on_change: Option<Box<OtpChangeHandler>>,
@@ -90,12 +91,9 @@ impl std::fmt::Debug for OtpInput {
             .field("required", &self.required)
             .field("rtl", &self.rtl)
             .field("pressed_slot", &self.pressed_slot)
-            .field("composition", &self.composition)
             .field("geometry", &self.geometry)
             .field("shift_selection", &self.shift_selection)
             .field("deletion_caret", &self.deletion_caret)
-            .field("undo", &self.undo)
-            .field("redo", &self.redo)
             .finish_non_exhaustive()
     }
 }
@@ -111,16 +109,7 @@ impl OtpInput {
     ) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         cx.on_focus(&focus, window, |this, _, cx| {
-            if this.disabled {
-                return;
-            }
-            this.focused = true;
-            this.deletion_caret = None;
-            this.model.focus();
-            if let Some(index) = this.pressed_slot.take() {
-                this.model.press_slot(index);
-            }
-            cx.notify();
+            this.capture_focus(cx);
         })
         .detach();
         cx.on_blur(&focus, window, |this, _, cx| {
@@ -146,12 +135,98 @@ impl OtpInput {
             composition: None,
             geometry: Default::default(),
             render_slot: None,
+            control_only: false,
             shift_selection: None,
             deletion_caret: None,
             on_change: None,
             undo: Vec::new(),
             redo: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub(crate) fn into_control(mut self) -> Self {
+        self.control_only = true;
+        self
+    }
+
+    pub(crate) fn configure_control(
+        &mut self,
+        options: crate::otp_input::NativeOptions<'_>,
+        cx: &mut Context<Self>,
+    ) {
+        let crate::otp_input::NativeOptions {
+            label,
+            value,
+            capacity,
+            pattern,
+            disabled,
+            read_only,
+            required,
+        } = options;
+        let changed = self.label != label
+            || self.owner_disabled != disabled
+            || self.read_only != read_only
+            || self.required != required
+            || self.value() != value
+            || self.model.slots().count() != capacity;
+        self.label = label;
+        self.owner_disabled = disabled;
+        self.disabled = disabled || self.form_disabled;
+        self.read_only = read_only;
+        self.required = required;
+        let previous = self.model.selection();
+        if self.model.slots().count() != capacity {
+            self.model = Model::new(capacity, pattern);
+            if self.focused {
+                self.model.focus();
+            }
+        } else {
+            self.model.set_pattern(pattern);
+        }
+        if self.value() != value {
+            self.model.set_value(value);
+            self.model.select(previous);
+            self.deletion_caret = None;
+            self.shift_selection = None;
+            self.composition = None;
+        }
+        if self.disabled && self.focused {
+            self.focused = false;
+            self.model.blur();
+            crate::text::blur_disabled_control(&self.focus, |control| control.disabled, cx);
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_slot_geometry(&self, slots: Vec<Bounds<Pixels>>) {
+        *self.geometry.borrow_mut() = slots;
+    }
+
+    pub(crate) fn focus_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.disabled {
+            self.focus.focus(window, cx);
+            self.capture_focus(cx);
+        }
+    }
+
+    fn capture_focus(&mut self, cx: &mut Context<Self>) {
+        if self.disabled || self.focused {
+            return;
+        }
+        self.focused = true;
+        self.deletion_caret = None;
+        self.model.focus();
+        if let Some(index) = self.pressed_slot.take() {
+            self.model.press_slot(index);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn has_focus(&self) -> bool {
+        self.focused
     }
 
     /// Supplies the initial code, also used by reset.
@@ -450,7 +525,7 @@ impl OtpInput {
         true
     }
 
-    fn press(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn press(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled {
             return;
         }
@@ -703,29 +778,33 @@ impl Focusable for OtpInput {
 
 impl Render for OtpInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
         let geometry = self.geometry.clone();
         let rtl = self.rtl;
         let mut slots: Vec<_> = self.slots().enumerate().collect();
-        if rtl {
+        if self.control_only {
+            slots.clear();
+        } else if rtl {
             slots.reverse();
         }
         let focus = self.focus.clone();
         let a11y = cx.weak_entity();
         let set_value = cx.weak_entity();
         div()
-            .on_children_prepainted(move |children, _, _| {
-                let mut bounds = geometry.borrow_mut();
-                bounds.clear();
-                bounds.extend(children.iter().skip(1).copied());
-                if rtl {
-                    bounds.reverse();
-                }
+            .when(!self.control_only, |div| {
+                div.on_children_prepainted(move |children, _, _| {
+                    let mut bounds = geometry.borrow_mut();
+                    bounds.clear();
+                    bounds.extend(children.iter().skip(1).copied());
+                    if rtl {
+                        bounds.reverse();
+                    }
+                })
             })
             .id("otp-input")
             .relative()
             .flex()
-            .gap_1()
+            .when(self.control_only, |div| div.size_full())
+            .when(!self.control_only, |div| div.gap_1())
             .when(!self.disabled, |div| div.track_focus(&focus).tab_stop(true))
             .role(Role::TextInput)
             .aria_label(self.label.clone())
@@ -779,14 +858,6 @@ impl Render for OtpInput {
                     .justify_center()
                     .w(px(38.))
                     .h(px(42.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(if slot.active {
-                        palette.accent
-                    } else {
-                        palette.border
-                    }))
-                    .when(slot.active, |div| div.bg(rgb(palette.highlight)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {

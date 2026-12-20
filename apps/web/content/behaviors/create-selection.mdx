@@ -6,37 +6,24 @@ description: Track chosen items apart from the highlight, in single or multiple 
 import Snippet from "@/components/Snippet";
 import Source from "@/components/Source";
 
-## Highlight is not choice
+## Highlight and choice
 
 Moving the highlight does not choose an item. In the [Select demo](/components/select/), the arrow keys move the highlight. The value changes only when you press Enter.
 
-You can use `Selection` on its own to track chosen items in a custom list.
+For a custom list, call `selection::create_selection(context, options)` during setup. Supply a reader for the selected keys in state, a callback that accepts or refuses changes, and the keys in display order.
 
-<Snippet file="src/navigation.rs" item="struct Selection" />
-
-The caller owns item ordering. Reset the selection and anchor when indices change identity after you reorder or replace the collection.
+<Snippet file="src/selection.rs" item="struct SelectionOptions" />
 
 ## Single and multiple mode
 
-<Snippet file="src/navigation.rs" item="enum SelectionMode" />
-
-In single mode, choosing a new item replaces the old one, and toggling the chosen item clears it. Disabled items are ignored. <Source file="src/navigation.rs" item="fn single_selection_replaces_or_clears_and_ignores_disabled_items">The test</Source> checks that a toggle on a disabled item changes nothing, a Shift range in single mode chooses only its end, toggle-all does nothing, and toggling the chosen item empties the selection.
+In single mode, `choose` replaces the previous choice. Calling `toggle` on the chosen item clears it. To allow more than one item, set `multiple` to a callback that returns true. Use `selectable` to skip disabled items.
 
 ## Shift ranges
 
-Multiple mode keeps an anchor. A Shift range selects the enabled items between the anchor and the target. An additive range keeps the selection from before the range and replaces only the previous range. <Source file="src/navigation.rs" item="fn multiple_selection_ranges_replace_the_previous_range_and_keep_the_base">The test</Source> walks a six-item list whose fourth item is disabled. Ranges skip the disabled item, shrink when the target moves back, and keep the base when additive.
+Call `set_anchor` when focus moves without changing the selection. In multiple mode, `extend` selects the enabled items from the anchor to the target. By default the range keeps the selection that existed when the anchor was set. Pass `Some(false)` for `additive` to replace it.
+
+<Source file="src/selection/tests.rs" item="fn controlled_selection_recognizes_reordered_requests">The controlled example</Source> returns the same keys in a different order. The anchor survives that update. A new selection from outside resets it.
 
 ## Select all
 
-<Source
-  file="src/navigation.rs"
-  item="fn select_all_toggles_enabled_items_and_preserves_selected_disabled_items"
->
-  This test
-</Source>
-checks that select all and toggle-all act on enabled items only. A disabled item that was already
-selected keeps its selection.
-
-## In your app
-
-Hold the `Selection` next to your item list. Call `choose` to select one item, `toggle` for Ctrl-click or Ctrl-Space and `extend` for a Shift range. Read `selected` for the chosen indices in selection order. The inventory maps UI SDK's `create-selection` to `navigation::Selection`. These tests cover the logic and not pointer or key routing in a list view. Check the control you use for that.
+In multiple mode, `toggle_all` selects every selectable key. Call it again to clear those keys. <Source file="src/selection/tests.rs" item="fn selection_chooses_toggles_and_preserves_disabled_keys">The test</Source> shows how a disabled item that was already selected keeps its selection.

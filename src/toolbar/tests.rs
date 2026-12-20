@@ -1,0 +1,437 @@
+use super::*;
+use gpui::{
+    AppContext as _, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, px,
+};
+use std::cell::Cell;
+
+struct Example {
+    controller: ToolbarController,
+    vertical: bool,
+    disabled: bool,
+    group_disabled: bool,
+    unavailable: bool,
+    field: Option<Entity<crate::text::Input>>,
+    presses: Rc<Cell<usize>>,
+}
+
+impl Example {
+    fn new(controller: ToolbarController) -> Self {
+        Self {
+            controller,
+            vertical: false,
+            disabled: false,
+            group_disabled: false,
+            unavailable: false,
+            field: None,
+            presses: Rc::default(),
+        }
+    }
+}
+
+impl Render for Example {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let orientation = if self.vertical {
+            ToolbarOrientation::Vertical
+        } else {
+            ToolbarOrientation::Horizontal
+        };
+        let presses = self.presses.clone();
+        let group = ToolbarGroup::new()
+            .disabled(self.group_disabled)
+            .child(
+                ToolbarButton::new()
+                    .key("bold")
+                    .disabled(self.unavailable)
+                    .focusable_when_disabled(false)
+                    .child("Bold")
+                    .on_press(move |_, _, _| presses.set(presses.get() + 1)),
+            )
+            .child(ToolbarLink::new().key("help").child("Help"));
+        let group = if let Some(input) = &self.field {
+            group.child(ToolbarInput::new().key("query").editor(input.clone()))
+        } else {
+            group
+        };
+        Toolbar::new()
+            .id("example-toolbar")
+            .aria_label("Editor commands")
+            .controller(self.controller.clone())
+            .orientation(orientation)
+            .disabled(self.disabled)
+            .flex()
+            .gap(px(5.))
+            .child(group)
+            .child(ToolbarSeparator::new())
+            .child(ToolbarButton::new().key("undo").child("Undo"))
+    }
+}
+
+fn state(controller: &ToolbarController) -> ToolbarStore {
+    controller.0.instance().unwrap().get()
+}
+
+fn handle(controller: &ToolbarController, slot: &'static str, key: &str) -> gpui::FocusHandle {
+    controller
+        .0
+        .instance()
+        .unwrap()
+        .context()
+        .parts()
+        .get(slot, key)
+        .unwrap()
+        .focus()
+        .clone()
+}
+
+#[gpui::test]
+fn toolbar_reports_roles_orientation_and_disabled_groups_follow_root(cx: &mut TestAppContext) {
+    let controller = create_toolbar_controller();
+    let (view, cx) = cx.add_window_view(|_, _| Example::new(controller.clone()));
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    assert_eq!(
+        state(&controller).root.orientation,
+        ToolbarOrientation::Horizontal
+    );
+    view.update(cx, |view, cx| {
+        view.vertical = true;
+        view.group_disabled = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        state(&controller).root.orientation,
+        ToolbarOrientation::Vertical
+    );
+    let members = state(&controller).members;
+    assert_eq!(
+        members.get("help"),
+        Some(&Rules {
+            disabled: true,
+            focusable: true
+        })
+    );
+    assert_eq!(
+        members.get("bold"),
+        Some(&Rules {
+            disabled: true,
+            focusable: false
+        })
+    );
+    assert!(!members["undo"].disabled);
+    cx.update(|window, _| {
+        let tree = window.debug_a11y_tree_json().unwrap();
+        let json: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = json["nodes"].as_object().unwrap();
+        assert!(
+            nodes.values().any(|node| node["aria"]["role"] == "Toolbar"
+                && node["aria"]["orientation"] == "Vertical"),
+            "{tree}"
+        );
+        assert!(
+            nodes.values().any(|node| node["aria"]["role"] == "Splitter"
+                && node["aria"]["orientation"] == "Horizontal"),
+            "{tree}"
+        );
+    });
+    view.update(cx, |view, cx| {
+        view.disabled = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(
+        state(&controller)
+            .members
+            .values()
+            .all(|rules| rules.disabled)
+    );
+}
+
+#[gpui::test]
+fn toolbar_moves_tab_stop_when_command_becomes_disabled(cx: &mut TestAppContext) {
+    let controller = create_toolbar_controller();
+    let (view, cx) = cx.add_window_view(|_, _| Example::new(controller.clone()));
+    cx.run_until_parked();
+    assert_eq!(state(&controller).stop.as_deref(), Some("bold"));
+    view.update(cx, |view, cx| {
+        view.unavailable = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(state(&controller).stop.as_deref(), Some("help"));
+    crate::testing::settle(cx);
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.update(|window, _| {
+        assert!(
+            handle(&controller, "link", "help").is_focused(window),
+            "tab"
+        )
+    });
+    cx.simulate_keystrokes("right");
+    cx.update(|window, _| {
+        assert!(
+            handle(&controller, "button", "undo").is_focused(window),
+            "first right"
+        )
+    });
+    cx.simulate_keystrokes("right");
+    cx.update(|window, _| {
+        assert!(
+            handle(&controller, "link", "help").is_focused(window),
+            "second right"
+        )
+    });
+}
+
+#[gpui::test]
+fn toolbar_keeps_disabled_controls_reachable_without_activating_them(cx: &mut TestAppContext) {
+    let controller = create_toolbar_controller();
+    let presses = Rc::new(Cell::new(0));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut view = Example::new(controller.clone());
+        view.presses = presses.clone();
+        view
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(
+            handle(&controller, "button", "bold").is_rendered(window),
+            "bold rendered"
+        );
+        controller.focus(window, cx);
+        assert!(
+            handle(&controller, "button", "bold").is_focused(window),
+            "bold focused"
+        );
+    });
+    crate::testing::settle(cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(presses.get(), 1);
+    view.update(cx, |view, cx| {
+        view.group_disabled = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| handle(&controller, "button", "undo").focus(window, cx));
+    crate::testing::settle(cx);
+    cx.simulate_keystrokes("left");
+    crate::testing::settle(cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    cx.update(|window, _| assert!(handle(&controller, "link", "help").is_focused(window)));
+    assert_eq!(presses.get(), 1);
+}
+
+#[gpui::test]
+fn toolbar_only_leaves_a_field_at_a_caret_boundary(cx: &mut TestAppContext) {
+    let controller = create_toolbar_controller();
+    let mut view = crate::testing::mount(cx, |window, cx| {
+        let mut view = Example::new(controller.clone());
+        view.field = Some(cx.new(|cx| crate::text::Input::new("Search", window, cx)));
+        view
+    });
+    view.keys("tab right right");
+    assert!(view.read(|fixture, window, cx| {
+        fixture
+            .field
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .focus()
+            .is_focused(window)
+    }));
+    view.type_text("ab");
+    assert_eq!(
+        view.read(|fixture, _, cx| fixture.field.as_ref().unwrap().read(cx).value().to_owned()),
+        "ab"
+    );
+    view.keys("left");
+    assert!(view.read(|fixture, window, cx| {
+        fixture
+            .field
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .focus()
+            .is_focused(window)
+    }));
+    view.keys("left");
+    assert!(view.read(|fixture, _, cx| fixture.field.as_ref().unwrap().read(cx).caret_at_start()));
+    view.keys("left");
+    assert!(view.read(|_, window, _| handle(&controller, "link", "help").is_focused(window)));
+}
+
+#[gpui::test]
+fn toolbar_agent_presses_buttons_by_text(cx: &mut TestAppContext) {
+    use crate::agent::{Access, Agent, Step};
+    use serde_json::json;
+
+    let controller = create_toolbar_controller();
+    let presses = Rc::new(Cell::new(0));
+    let (view, visual) = cx.add_window_view(|_, _| {
+        let mut view = Example::new(controller.clone());
+        view.presses = presses.clone();
+        view
+    });
+    crate::testing::settle(visual);
+    let owner = visual.update(|window, cx| {
+        cx.new(|_| ToolbarAgent::new("Editor commands", controller.clone(), window))
+    });
+    let agent = cx.update(|cx| cx.new(|_| Agent::new(16)));
+    let press = |text| Step {
+        target: "Editor commands".into(),
+        action: "press".into(),
+        args: vec![json!(text)],
+    };
+    agent.update(cx, |agent, cx| {
+        agent.track(&owner, Access::Interactive, cx);
+        let snapshot = agent.snapshot(cx);
+        assert_eq!(
+            snapshot[0].state.properties["buttons"],
+            json!(["Bold", "Undo"])
+        );
+        assert_eq!(snapshot[0].state.actions, ["press"]);
+        agent
+            .act(&[press("Bold")], cx)
+            .expect("press Bold by its text");
+        assert!(agent.act(&[press("help")], cx).is_err());
+    });
+    assert_eq!(presses.get(), 1);
+    view.update(cx, |view, cx| {
+        view.group_disabled = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    agent.update(cx, |agent, cx| {
+        assert!(agent.act(&[press("Bold")], cx).is_err())
+    });
+    assert_eq!(presses.get(), 1);
+}
+
+struct ToolPalette {
+    controller: ToolbarController,
+    checked: Rc<Cell<&'static str>>,
+    disabled: bool,
+}
+
+impl Render for ToolPalette {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui::{StatefulInteractiveElement as _, div};
+        let id = cx.entity_id();
+        let choices = ToolbarGroup::new().aria_label("Drawing mode").children(
+            ["select", "draw", "erase"].map(|mode| {
+                let checked = self.checked.clone();
+                let active = checked.get() == mode;
+                ToolbarButton::new()
+                    .key(mode)
+                    .aria_label(mode)
+                    .on_press(move |_, _, cx| {
+                        checked.set(mode);
+                        cx.notify(id);
+                    })
+                    .render(move |props, _, _, _| {
+                        props
+                            .apply(div().child(mode))
+                            .role(Role::RadioButton)
+                            .aria_toggled(active.into())
+                    })
+            }),
+        );
+        Toolbar::new()
+            .id("tools")
+            .controller(self.controller.clone())
+            .disabled(self.disabled)
+            .child(ToolbarButton::new().key("undo").child("Undo"))
+            .child(choices)
+            .child(ToolbarButton::new().key("redo").child("Redo"))
+    }
+}
+
+#[gpui::test]
+fn segmented_toolbar_arrows_roam_and_activation_checks(cx: &mut TestAppContext) {
+    let controller = create_toolbar_controller();
+    let checked = Rc::new(Cell::new("draw"));
+    let mut view = crate::testing::mount(cx, |_, _| ToolPalette {
+        controller: controller.clone(),
+        checked: checked.clone(),
+        disabled: false,
+    });
+    view.keys("tab");
+    assert!(view.read(|_, window, _| handle(&controller, "button", "undo").is_focused(window)));
+    view.keys("right");
+    assert!(view.read(|_, window, _| handle(&controller, "button", "select").is_focused(window)));
+    assert_eq!(checked.get(), "draw");
+    view.keys("space right right");
+    assert!(view.read(|_, window, _| handle(&controller, "button", "erase").is_focused(window)));
+    assert_eq!(checked.get(), "select");
+    view.keys("enter right left");
+    assert_eq!(checked.get(), "erase");
+    assert!(view.read(|_, window, _| handle(&controller, "button", "erase").is_focused(window)));
+    assert_eq!(state(&controller).stop.as_deref(), Some("erase"));
+}
+
+#[gpui::test]
+fn disabled_segmented_toolbar_allows_focus_without_activation(cx: &mut TestAppContext) {
+    let controller = create_toolbar_controller();
+    let checked = Rc::new(Cell::new("draw"));
+    let mut view = crate::testing::mount(cx, |_, _| ToolPalette {
+        controller: controller.clone(),
+        checked: checked.clone(),
+        disabled: true,
+    });
+    view.keys("tab right space enter");
+    assert!(view.read(|_, window, _| handle(&controller, "button", "select").is_focused(window)));
+    assert_eq!(checked.get(), "draw");
+    assert_eq!(state(&controller).stop.as_deref(), Some("select"));
+}
+
+#[gpui::test]
+fn toolbar_disabled_fields_are_read_only_or_removed_from_focus(cx: &mut TestAppContext) {
+    struct Fields {
+        controller: ToolbarController,
+        read_only: Entity<crate::text::Input>,
+        unavailable: Entity<crate::text::Input>,
+    }
+
+    impl Render for Fields {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Toolbar::new()
+                .id("fields")
+                .controller(self.controller.clone())
+                .child(ToolbarButton::new().key("first").child("First"))
+                .child(
+                    ToolbarInput::new()
+                        .key("read-only")
+                        .disabled(true)
+                        .editor(self.read_only.clone()),
+                )
+                .child(
+                    ToolbarInput::new()
+                        .key("unavailable")
+                        .disabled(true)
+                        .focusable_when_disabled(false)
+                        .editor(self.unavailable.clone()),
+                )
+                .child(ToolbarButton::new().key("last").child("Last"))
+        }
+    }
+
+    let controller = create_toolbar_controller();
+    let mut view = crate::testing::mount(cx, |window, cx| Fields {
+        controller: controller.clone(),
+        read_only: cx.new(|cx| crate::text::Input::new("Read only", window, cx)),
+        unavailable: cx.new(|cx| crate::text::Input::new("Unavailable", window, cx)),
+    });
+    view.keys("tab right");
+    assert!(view.read(|view, window, cx| view.read_only.read(cx).focus().is_focused(window)));
+    view.type_text("attempted edit");
+    assert!(view.read(|view, _, cx| view.read_only.read(cx).value().is_empty()));
+    assert!(!view.read(|view, window, cx| view.unavailable.read(cx).focus().is_rendered(window)));
+    view.keys("right");
+    assert!(view.read(|_, window, _| handle(&controller, "button", "last").is_focused(window)));
+}

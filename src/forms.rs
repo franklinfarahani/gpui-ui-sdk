@@ -43,7 +43,7 @@ pub use toggle::*;
 
 use gpui::{
     AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Role,
-    SharedString, Subscription, Window, div, prelude::*, px, rgb,
+    SharedString, Subscription, Window, div, prelude::*,
 };
 use std::{path::PathBuf, rc::Rc};
 
@@ -98,65 +98,6 @@ pub trait FormControl: Focusable + Sized + 'static {
 }
 
 type LabelAction = Rc<dyn Fn(&mut Window, &mut App)>;
-
-/// A visible label associated with a GPUI control.
-#[derive(IntoElement)]
-pub struct Label {
-    id: SharedString,
-    text: SharedString,
-    action: Option<LabelAction>,
-}
-
-impl std::fmt::Debug for Label {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Label")
-            .field("id", &self.id)
-            .field("text", &self.text)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Label {
-    /// Creates a label with a stable ID in its containing view.
-    pub fn new(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Self {
-        Self {
-            id: id.into(),
-            text: text.into(),
-            action: None,
-        }
-    }
-
-    /// Associates the label with a focus handle.
-    #[must_use]
-    pub fn for_control(mut self, target: FocusHandle) -> Self {
-        self.action = Some(Rc::new(move |window, cx| target.focus(window, cx)));
-        self
-    }
-
-    /// Associates the label with a control's activation behavior.
-    #[must_use]
-    pub fn for_entity<C: FormControl>(mut self, control: Entity<C>) -> Self {
-        self.action = Some(Rc::new(move |window, cx| {
-            control.update(cx, |control, cx| control.on_label_press(window, cx));
-        }));
-        self
-    }
-}
-
-impl RenderOnce for Label {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-            .id(self.id)
-            .role(Role::Label)
-            .aria_label(self.text.clone())
-            .child(self.text)
-            .when_some(self.action, |element, action| {
-                element
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| action(window, cx))
-            })
-    }
-}
 
 type ReadValues = Box<dyn Fn(&App) -> Vec<FormValue>>;
 type ReadViolations = Box<dyn Fn(&App) -> Vec<Violation>>;
@@ -390,7 +331,6 @@ impl Field {
 
 impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
         let mut messages = self.custom_errors(cx);
         let quiet = std::mem::take(&mut self.quiet_next_render);
         let announce = self
@@ -414,17 +354,19 @@ impl Render for Field {
             .map(SharedString::as_ref)
             .collect::<Vec<_>>()
             .join(" ");
-        let mut label = Label::new("field-label", self.label.clone());
-        if !self.disabled {
-            label.action = Some(self.label_press.clone());
-        }
+        let label = div()
+            .id("field-label")
+            .role(Role::Label)
+            .aria_label(self.label.clone())
+            .child(self.label.clone())
+            .when(!self.disabled, |label| {
+                let action = self.label_press.clone();
+                label.on_click(move |_, window, cx| action(window, cx))
+            });
         div()
             .id("field")
             .role(Role::Group)
             .aria_label(self.label.clone())
-            .flex()
-            .flex_col()
-            .gap(px(4.))
             .when(!description.is_empty(), |element| {
                 element.aria_description(description)
             })
@@ -439,7 +381,6 @@ impl Render for Field {
                         div()
                             .id(("error", index))
                             .when(announce, |element| element.role(Role::Alert))
-                            .text_color(rgb(palette.danger))
                             .child(message)
                     }),
             )
@@ -554,7 +495,7 @@ impl Form {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "forms")))]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualContext};
+    use gpui::{TestAppContext, px};
 
     #[gpui::test]
     fn form_reveals_errors_and_restores_default_values(cx: &mut TestAppContext) {
@@ -644,530 +585,6 @@ mod tests {
         });
     }
 
-    fn file(name: &str, mime: &str, size: u64) -> SelectedFile {
-        SelectedFile {
-            path: name.into(),
-            relative_path: None,
-            mime_type: mime.into(),
-            size,
-        }
-    }
-
-    #[gpui::test]
-    fn file_select_reports_rules_and_preserves_previous_single_value(cx: &mut TestAppContext) {
-        let (input, cx) = cx.add_window_view(|_, cx| {
-            FileInput::new(
-                "Select image",
-                FileInputOptions {
-                    accept: "image/*, .PDF".into(),
-                    max_size: Some(5),
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
-        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::<FileChanged>::new()));
-        let _subscription = cx.update(|_, cx| {
-            let changes = changes.clone();
-            cx.subscribe(&input, move |_, change: &FileChanged, _| {
-                changes.borrow_mut().push(change.clone())
-            })
-        });
-        let rejections = Rc::new(std::cell::RefCell::new(Vec::<FilesRejected>::new()));
-        let _rejections = cx.update(|_, cx| {
-            let rejections = rejections.clone();
-            cx.subscribe(&input, move |_, event: &FilesRejected, _| {
-                rejections.borrow_mut().push(event.clone());
-            })
-        });
-        cx.update(|_, cx| {
-            input.update(cx, |input, cx| {
-                assert!(input.receive_files(vec![file("ok.PDF", "", 5)], cx));
-                assert!(!input.receive_files(vec![file("bad.wav", "audio/wav", 6)], cx));
-                assert_eq!(input.value()[0].name(), "ok.PDF");
-                assert!(input.receive_files(
-                    vec![
-                        file("new.png", "image/png", 5),
-                        file("extra.png", "image/png", 5)
-                    ],
-                    cx
-                ));
-                assert_eq!(input.value()[0].name(), "new.png");
-            })
-        });
-        let changes = changes.borrow();
-        assert_eq!(
-            rejections.borrow()[0].rejected[0].reasons,
-            [
-                FileRejectionReason::FileType,
-                FileRejectionReason::FileTooLarge
-            ]
-        );
-        assert_eq!(changes.len(), 2);
-        assert_eq!(changes[1].removed[0].name(), "ok.PDF");
-        assert_eq!(
-            changes[1].rejected[0].reasons,
-            [FileRejectionReason::TooManyFiles]
-        );
-        assert_eq!(rejections.borrow()[0].reason, FileChangeReason::Imperative);
-    }
-
-    #[gpui::test]
-    fn keyboard_opens_native_prompt_and_cancellation_keeps_value(cx: &mut TestAppContext) {
-        let (input, visual) = cx.add_window_view(|_, cx| {
-            FileInput::new(
-                "Open",
-                FileInputOptions {
-                    default_value: vec![file("prior.txt", "text/plain", 1)],
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
-        visual.focus(&input);
-        visual.simulate_keystrokes("enter");
-        visual.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
-        assert!(cx.did_prompt_for_paths());
-        cx.simulate_path_prompt_response(|options| {
-            assert!(options.files);
-            assert!(!options.multiple);
-            None
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            input.read_with(cx, |input, _| input.value()[0].name().to_owned()),
-            "prior.txt"
-        );
-    }
-
-    #[gpui::test]
-    fn file_paste_validates_paths_and_ignores_plain_text(cx: &mut TestAppContext) {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let rejected = path.with_file_name("README.md");
-        let (input, cx) = cx.add_window_view(|_, cx| {
-            FileInput::new(
-                "Paste",
-                FileInputOptions {
-                    accept: ".toml".into(),
-                    multiple: true,
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
-        cx.focus(&input);
-        input.update(cx, |input, cx| {
-            assert!(!input.paste_files(&gpui::ClipboardItem::new_string("Cargo.toml".into()), cx))
-        });
-        cx.update(|_, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem {
-                entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
-                    [path.clone(), rejected].into_iter().collect(),
-                ))],
-            })
-        });
-        cx.simulate_keystrokes("ctrl-v");
-        cx.run_until_parked();
-        assert_eq!(
-            input.read_with(cx, |input, _| input.form_values()),
-            vec![FormValue::File(path)]
-        );
-    }
-
-    fn image(bytes: &[u8]) -> gpui::Image {
-        gpui::Image {
-            format: gpui::ImageFormat::Png,
-            bytes: bytes.into(),
-            id: 1,
-        }
-    }
-
-    #[gpui::test]
-    fn clipboard_images_follow_the_paste_target_and_submit_bytes(cx: &mut TestAppContext) {
-        mounted_paste_lifecycle(cx, None);
-    }
-
-    #[gpui::test]
-    fn clipboard_reset_restores_the_default_attachment(cx: &mut TestAppContext) {
-        mounted_paste_lifecycle(cx, Some(file("default.png", "image/png", 1)));
-    }
-
-    fn mounted_paste_lifecycle(cx: &mut TestAppContext, default: Option<SelectedFile>) {
-        use crate::text::TextInput;
-
-        struct Page {
-            text: Entity<TextInput>,
-            field: Entity<Field>,
-            target: FocusHandle,
-            input: Entity<FileInput>,
-        }
-        impl Render for Page {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div()
-                    .child(self.text.clone())
-                    .child(self.field.clone())
-                    .child(div().track_focus(&self.target))
-            }
-        }
-        let (page, visual) = cx.add_window_view(|window, cx| {
-            let text = cx.new(|cx| {
-                TextInput::new("Description", window, cx).with_default_value("keep these words")
-            });
-            let target = cx.focus_handle();
-            let input = cx.new(|cx| {
-                let mut input = FileInput::new(
-                    "Attachments",
-                    FileInputOptions {
-                        accept: ".png".into(),
-                        max_size: Some(4),
-                        required: true,
-                        default_value: default.clone().into_iter().collect(),
-                        ..Default::default()
-                    },
-                    cx,
-                );
-                let target = target.clone();
-                input.set_paste_target(move |_| Some(target.clone()), cx);
-                input
-            });
-            let field = cx.new(|cx| Field::new("attachments", "Attachments", input.clone(), cx));
-            Page {
-                text,
-                field,
-                target,
-                input,
-            }
-        });
-        let (field, input, text) = page.read_with(visual, |page, _| {
-            (page.field.clone(), page.input.clone(), page.text.clone())
-        });
-        let primary = if cfg!(target_os = "macos") {
-            "cmd"
-        } else {
-            "ctrl"
-        };
-        let paste = format!("{primary}-v");
-        visual.focus(&text);
-        visual.simulate_keystrokes("end shift-left shift-left shift-left shift-left shift-left");
-        let mut form = Form::new();
-        form.register(field);
-        visual.update(|window, cx| {
-            if default.is_none() {
-                assert!(form.submit(window, cx).is_err());
-            }
-            page.read(cx).target.clone().focus(window, cx);
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string("ordinary text".into()));
-        });
-        let changes = Rc::new(std::cell::RefCell::new(Vec::<FileChanged>::new()));
-        let _subscription = visual.update(|_, cx| {
-            let changes = changes.clone();
-            cx.subscribe(&input, move |_, change: &FileChanged, _| {
-                changes.borrow_mut().push(change.clone());
-            })
-        });
-        let rejections = Rc::new(std::cell::RefCell::new(Vec::<FilesRejected>::new()));
-        let _rejections = visual.update(|_, cx| {
-            let rejections = rejections.clone();
-            cx.subscribe(&input, move |_, event: &FilesRejected, _| {
-                rejections.borrow_mut().push(event.clone());
-            })
-        });
-        visual.simulate_keystrokes(&paste);
-        assert!(changes.borrow().is_empty());
-        visual.update(|_, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image(&[1, 2, 3, 4])));
-        });
-        visual.simulate_keystrokes(&paste);
-        assert_eq!(changes.borrow().len(), 1);
-        assert_eq!(changes.borrow()[0].reason, FileChangeReason::Paste);
-        assert_eq!(changes.borrow()[0].added[0].size, 4);
-        let first_submission = vec![(
-            "attachments".into(),
-            FormValue::FileBytes(InMemoryFile {
-                name: "image.png".into(),
-                mime_type: "image/png".into(),
-                bytes: [1, 2, 3, 4].into(),
-            }),
-        )];
-        visual.update(|window, cx| {
-            assert_eq!(form.submit(window, cx).unwrap(), first_submission);
-        });
-        visual.focus(&text);
-        visual.simulate_keystrokes(&format!("{primary}-c"));
-        visual.update(|window, cx| {
-            assert_eq!(text.read(cx).value(), "keep these words");
-            assert_eq!(
-                cx.read_from_clipboard()
-                    .and_then(|item| item.text())
-                    .as_deref(),
-                Some("words"),
-            );
-            page.read(cx).target.clone().focus(window, cx);
-        });
-        visual.update(|_, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image(&[1, 2, 3, 4, 5])));
-        });
-        visual.simulate_keystrokes(&paste);
-        assert_eq!(
-            rejections.borrow()[0].rejected[0].reasons,
-            [FileRejectionReason::FileTooLarge]
-        );
-        assert_eq!(changes.borrow().len(), 1);
-        visual.update(|window, cx| {
-            assert_eq!(form.submit(window, cx).unwrap(), first_submission);
-            let selected = input.read(cx).value()[0].clone();
-            form.reset(cx);
-            let expected = match default {
-                Some(file) => vec![("attachments".into(), FormValue::File(file.path))],
-                None => Vec::new(),
-            };
-            assert_eq!(form.values(cx), expected);
-            assert!(input.read(cx).in_memory_file(&selected).is_none());
-            assert!(!input.update(cx, |input, cx| input.set_value(vec![selected], cx)));
-            assert_eq!(form.values(cx), expected);
-        });
-        assert_eq!(changes.borrow()[1].reason, FileChangeReason::Reset);
-        visual.update(|window, cx| {
-            page.read(cx).target.clone().focus(window, cx);
-            cx.write_to_clipboard(gpui::ClipboardItem::new_image(&image(&[8, 7, 6])));
-        });
-        visual.simulate_keystrokes(&paste);
-        assert_eq!(changes.borrow().len(), 3);
-        assert_eq!(changes.borrow()[2].reason, FileChangeReason::Paste);
-        visual.update(|window, cx| {
-            assert_eq!(
-                form.submit(window, cx).unwrap(),
-                vec![(
-                    "attachments".into(),
-                    FormValue::FileBytes(InMemoryFile {
-                        name: "image.png".into(),
-                        mime_type: "image/png".into(),
-                        bytes: [8, 7, 6].into(),
-                    }),
-                )],
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn native_capture_uses_the_requested_camera_and_validates_the_result(cx: &mut TestAppContext) {
-        mounted_camera_lifecycle(cx, false);
-    }
-
-    #[gpui::test]
-    fn controlled_camera_reset_respects_the_owner(cx: &mut TestAppContext) {
-        mounted_camera_lifecycle(cx, true);
-    }
-
-    fn mounted_camera_lifecycle(cx: &mut TestAppContext, controlled: bool) {
-        let prior = file("prior.png", "image/png", 1);
-        let photo_bytes = [9, 4, 2];
-        let requests = Rc::new(std::cell::Cell::new(0));
-        let mut input = None;
-        let (field, visual) = cx.add_window_view(|_, cx| {
-            let requests = requests.clone();
-            let control = cx.new(|cx| {
-                let control = FileInput::new(
-                    "Camera",
-                    FileInputOptions {
-                        accept: "image/*".into(),
-                        required: true,
-                        default_value: vec![prior.clone()],
-                        ..Default::default()
-                    },
-                    cx,
-                )
-                .with_capture(FileCapture::Environment, move |camera, _| {
-                    assert_eq!(camera, FileCapture::Environment);
-                    requests.set(requests.get() + 1);
-                    gpui::Task::ready(Ok((requests.get() == 2).then(|| {
-                        vec![gpui::Image {
-                            format: gpui::ImageFormat::Jpeg,
-                            bytes: photo_bytes.into(),
-                            id: 2,
-                        }]
-                    })))
-                });
-                if controlled {
-                    control.controlled_value(vec![prior.clone()], cx)
-                } else {
-                    control
-                }
-            });
-            input = Some(control.clone());
-            Field::new("camera", "Camera", control, cx)
-        });
-        let input = input.unwrap();
-        let changes = Rc::new(std::cell::RefCell::new(Vec::<FileChanged>::new()));
-        let _subscription = visual.update(|_, cx| {
-            let changes = changes.clone();
-            cx.subscribe(&input, move |_, change: &FileChanged, _| {
-                changes.borrow_mut().push(change.clone());
-            })
-        });
-        let mut form = Form::new();
-        form.register(field);
-        let default_submission = vec![("camera".into(), FormValue::File(prior.path.clone()))];
-
-        visual.update(|window, cx| {
-            assert_eq!(form.submit(window, cx).unwrap(), default_submission);
-        });
-        visual.focus(&input);
-        let capture = |visual: &mut gpui::VisualTestContext| {
-            visual.simulate_keystrokes("enter");
-            visual.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse("enter").unwrap(),
-            });
-            visual.run_until_parked();
-        };
-        capture(visual);
-        assert_eq!(requests.get(), 1);
-        assert!(changes.borrow().is_empty());
-        visual.update(|window, cx| {
-            assert_eq!(input.read(cx).value(), std::slice::from_ref(&prior));
-            assert_eq!(form.submit(window, cx).unwrap(), default_submission);
-        });
-
-        capture(visual);
-        assert_eq!(requests.get(), 2);
-        let captured = {
-            let changes = changes.borrow();
-            assert_eq!(changes.len(), 1);
-            assert_eq!(changes[0].reason, FileChangeReason::Pick);
-            let [captured] = changes[0].value.as_slice() else {
-                panic!("expected one captured attachment");
-            };
-            captured.clone()
-        };
-        let photo_submission = vec![(
-            "camera".into(),
-            FormValue::FileBytes(InMemoryFile {
-                name: "image.jpg".into(),
-                mime_type: "image/jpeg".into(),
-                bytes: photo_bytes.into(),
-            }),
-        )];
-        visual.update(|window, cx| {
-            if controlled {
-                assert_eq!(form.submit(window, cx).unwrap(), default_submission);
-                assert!(input.update(cx, |input, cx| input.sync_value(vec![captured.clone()], cx)));
-            }
-            assert_eq!(input.read(cx).value(), std::slice::from_ref(&captured));
-            assert_eq!(form.submit(window, cx).unwrap(), photo_submission);
-            form.reset(cx);
-        });
-        {
-            let changes = changes.borrow();
-            assert_eq!(changes.len(), 2);
-            assert_eq!(changes[1].reason, FileChangeReason::Reset);
-            assert_eq!(changes[1].value.as_slice(), std::slice::from_ref(&prior));
-        }
-        visual.update(|window, cx| {
-            if controlled {
-                assert_eq!(form.submit(window, cx).unwrap(), photo_submission);
-                assert!(input.update(cx, |input, cx| input.sync_value(vec![prior.clone()], cx)));
-            }
-            assert_eq!(input.read(cx).value(), std::slice::from_ref(&prior));
-            assert_eq!(form.submit(window, cx).unwrap(), default_submission);
-            assert!(input.read(cx).in_memory_file(&captured).is_none());
-            assert!(!input.update(cx, |input, cx| input.set_value(vec![captured], cx)));
-            assert_eq!(form.submit(window, cx).unwrap(), default_submission);
-        });
-        assert!(!cx.did_prompt_for_paths());
-    }
-
-    #[gpui::test]
-    fn native_file_drop_reads_metadata_and_submits_the_path(cx: &mut TestAppContext) {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let (input, cx) = cx.add_window_view(|_, cx| {
-            FileInput::new(
-                "Drop a file",
-                FileInputOptions {
-                    accept: ".toml".into(),
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        let position = gpui::point(px(5.), px(5.));
-        cx.simulate_event(gpui::FileDropEvent::Entered {
-            position,
-            paths: gpui::ExternalPaths([path.clone()].into_iter().collect()),
-        });
-        cx.simulate_event(gpui::FileDropEvent::Submit { position });
-        cx.run_until_parked();
-        assert_eq!(
-            input.read_with(cx, |input, _| input.form_values()),
-            vec![FormValue::File(path)]
-        );
-    }
-
-    #[gpui::test]
-    fn controlled_file_form_validates_owner_value_and_proposes_reset_default(
-        cx: &mut TestAppContext,
-    ) {
-        let original = file("owner.txt", "text/plain", 1);
-        let mut input = None;
-        let (field, visual) = cx.add_window_view(|_, cx| {
-            let control = cx.new(|cx| {
-                FileInput::new(
-                    "Files",
-                    FileInputOptions {
-                        required: true,
-                        ..Default::default()
-                    },
-                    cx,
-                )
-                .controlled_value(vec![original.clone()], cx)
-            });
-            input = Some(control.clone());
-            Field::new("files", "Files", control, cx)
-        });
-        let input = input.unwrap();
-        let changes = Rc::new(std::cell::RefCell::new(Vec::<FileChanged>::new()));
-        let _subscription = visual.update(|_, cx| {
-            let changes = changes.clone();
-            cx.subscribe(&input, move |_, change: &FileChanged, _| {
-                changes.borrow_mut().push(change.clone())
-            })
-        });
-        let mut form = Form::new();
-        form.register(field.clone());
-        visual.update(|window, cx| {
-            form.reset(cx);
-            assert_eq!(input.read(cx).value(), std::slice::from_ref(&original));
-            assert!(changes.borrow().is_empty());
-            assert!(input.update(cx, |input, cx| input.remove(&original.path, cx)));
-            assert_eq!(input.read(cx).value(), std::slice::from_ref(&original));
-            assert_eq!(
-                form.submit(window, cx).unwrap()[0].1,
-                FormValue::File(original.path.clone())
-            );
-        });
-        assert_eq!(changes.borrow()[0].value, []);
-        visual.update(|window, cx| {
-            input.update(cx, |input, cx| {
-                assert!(input.sync_value(Vec::new(), cx));
-                input.set_default_value(vec![original.clone()]);
-            });
-            assert_eq!(
-                form.submit(window, cx).unwrap_err()[0].1[0].code,
-                "valueMissing"
-            );
-            assert!(field.read(cx).is_invalid(cx));
-            form.reset(cx);
-            assert!(input.read(cx).value().is_empty());
-            assert!(!field.read(cx).is_invalid(cx));
-            assert_eq!(form.validate(cx)[0].1[0].code, "valueMissing");
-        });
-        assert_eq!(changes.borrow().len(), 2);
-        assert_eq!(changes.borrow()[1].value, [original]);
-        assert_eq!(changes.borrow()[1].reason, FileChangeReason::Reset);
-    }
-
     #[gpui::test]
     fn field_label_follows_rebound_group_and_disabled_field_blocks_submission(
         cx: &mut TestAppContext,
@@ -1226,9 +643,10 @@ mod tests {
     fn field_override_and_custom_errors_follow_live_validation(cx: &mut TestAppContext) {
         let (field, visual) = cx.add_window_view(|_, cx| {
             let input = cx.new(|cx| {
-                FileInput::new(
+                CheckboxGroup::new(
                     "Files",
-                    FileInputOptions {
+                    vec![CheckboxOption::new("yes", "Attachment received")],
+                    CheckboxGroupOptions {
                         required: true,
                         ..Default::default()
                     },

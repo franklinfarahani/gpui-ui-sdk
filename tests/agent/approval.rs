@@ -2,7 +2,7 @@ use super::*;
 use gpui::{Context, Entity, IntoElement, Render, VisualTestContext, Window, div, prelude::*};
 use gpui_ui_sdk::{
     agent::{Change, Observation, observe},
-    checks::Switch,
+    checks::AgentSwitch,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-struct Saves([Entity<Switch>; 2]);
+struct Saves([Entity<AgentSwitch>; 2]);
 
 impl Render for Saves {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -18,9 +18,9 @@ impl Render for Saves {
     }
 }
 
-fn save(writes: &Rc<Cell<usize>>, cx: &mut Context<Switch>) -> Switch {
+fn save(writes: &Rc<Cell<usize>>, cx: &mut Context<AgentSwitch>) -> AgentSwitch {
     let writes = writes.clone();
-    Switch::new("Save", Default::default(), cx).on_checked_change(move |_| {
+    AgentSwitch::new("Save", Default::default(), cx).on_checked_change(move |_| {
         writes.set(writes.get() + 1);
         true
     })
@@ -255,13 +255,13 @@ async fn duplicate_labels_require_an_explicit_approval_for_each_attempt(app: &mu
 #[gpui::test]
 fn bare_press_does_not_choose_between_independent_controls_named_save(app: &mut TestAppContext) {
     use gpui_ui_sdk::{
-        basic::{Button, Pressed},
+        button::{AgentButton, Pressed},
         overlays::{OverlayHost, PopupControl},
     };
     let (host, cx) = app.add_window_view(OverlayHost::empty);
-    let button = cx.new(|cx| Button::new("Save", cx));
+    let button = cx.new(|cx| AgentButton::new("Save", cx));
     let popup = cx.new(|_| PopupControl::new("Save", &host, || panic!("opened the wrong control")));
-    let switch = cx.new(|cx| Switch::new("Save", Default::default(), cx));
+    let switch = cx.new(|cx| AgentSwitch::new("Save", Default::default(), cx));
     let writes = Rc::new(Cell::new(0));
     let count = writes.clone();
     let agent = cx.new(|cx| {

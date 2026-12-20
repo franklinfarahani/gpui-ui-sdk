@@ -164,7 +164,7 @@ impl Palette {
     ) -> Stateful<Div> {
         let range = range.bounded();
         let (min, max) = range.bounds();
-        let fraction = range.gauge_fraction(Some(value)).unwrap_or_default();
+        let fraction = crate::gauge::fraction_between(value.max(min).min(max), min, max);
         div()
             .id(id)
             .role(Role::ProgressIndicator)

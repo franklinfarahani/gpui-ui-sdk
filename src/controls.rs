@@ -98,21 +98,6 @@ impl CheckState {
     }
 }
 
-/// Open state of a standalone disclosure.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Disclosure {
-    /// Whether the panel is open.
-    pub open: bool,
-}
-
-impl Disclosure {
-    /// Flips the panel's open state and returns the new state.
-    pub fn toggle(&mut self) -> bool {
-        self.open = !self.open;
-        self.open
-    }
-}
-
 /// Policy for opening and closing accordion panels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccordionMode {
@@ -211,13 +196,10 @@ mod tests {
     }
 
     #[test]
-    fn checking_and_disclosure() {
+    fn checking_does_not_leave_the_control_mixed() {
         assert_eq!(CheckState::Mixed.toggled(), CheckState::Checked);
         assert_eq!(CheckState::Checked.toggled(), CheckState::Unchecked);
         assert_eq!(CheckState::Unchecked.toggled(), CheckState::Checked);
-        let mut disclosure = Disclosure::default();
-        assert!(disclosure.toggle());
-        assert!(!disclosure.toggle());
     }
 
     #[test]

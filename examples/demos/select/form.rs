@@ -108,14 +108,14 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
             row()
                 .child(
                     Button::new()
-                        .kind(ButtonType::Submit)
+                        .r#type(ButtonType::Submit)
                         .form("select-newsletter")
                         .map(|button| styles::button(button, true))
                         .child("Save"),
                 )
                 .child(
                     Button::new()
-                        .kind(ButtonType::Reset)
+                        .r#type(ButtonType::Reset)
                         .form("select-newsletter")
                         .map(|button| styles::button(button, false))
                         .child("Reset"),

@@ -1959,10 +1959,10 @@ mod tests {
 
     #[gpui::test]
     fn checkbox_checker_ignores_hidden_form_control(cx: &mut TestAppContext) {
-        use crate::checks::{CheckState, Checkbox, ToggleOptions};
+        use crate::checks::{AgentCheckbox, CheckState, ToggleOptions};
 
         let mut view = mount(cx, |_, cx| {
-            Checkbox::new(
+            AgentCheckbox::new(
                 "Cheese",
                 ToggleOptions {
                     default_checked: Some(CheckState::Checked),
