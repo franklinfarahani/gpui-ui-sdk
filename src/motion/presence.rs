@@ -138,6 +138,8 @@ impl Presence {
     ) {
         if visible
             && self.target_visible
+            && !motion.duration.is_zero()
+            && !cx.reduce_motion()
             && let Some(transition) = &mut self.transition
         {
             transition.done = done;
@@ -206,7 +208,11 @@ impl Presence {
                     cx.notify();
                     done
                 });
-                if let Ok(Some(done)) = done {
+                if let Ok(Some(done)) = done
+                    && weak
+                        .upgrade()
+                        .is_some_and(|state| state.read(cx).revision == revision)
+                {
                     done(window, cx);
                 }
             });
@@ -287,6 +293,7 @@ impl std::fmt::Debug for PanelOptions {
 #[derive(Debug)]
 pub struct PanelBinding {
     options: PanelOptions,
+    opening: PanelOpening,
     focus: FocusHandle,
     presence: Entity<Presence>,
     size: Rc<Cell<Option<Size<Pixels>>>>,
@@ -299,6 +306,7 @@ pub fn bind_panel(open: bool, options: PanelOptions, cx: &mut App) -> Entity<Pan
     let presence = cx.new(|_| Presence::new(open));
     cx.new(|cx| PanelBinding {
         options,
+        opening: PanelOpening::Mount,
         focus: cx.focus_handle(),
         size: Rc::default(),
         _subscription: cx.observe(&presence, |_, _, cx| cx.notify()),
@@ -320,8 +328,60 @@ impl PanelBinding {
 
     /// Most recently measured natural content size.
     #[must_use]
-    pub fn measured_size(&self) -> Option<Size<Pixels>> {
+    pub fn size(&self) -> Option<Size<Pixels>> {
         self.size.get()
+    }
+
+    /// Whether the panel is targeted to open.
+    #[doc(alias = "isOpen")]
+    pub fn is_open(&self, cx: &App) -> bool {
+        self.presence.read(cx).target_visible
+    }
+
+    /// Whether the panel is still present for its exit animation.
+    #[doc(alias = "isExiting")]
+    pub fn is_exiting(&self, cx: &App) -> bool {
+        self.phase(cx) == PresencePhase::Exiting
+    }
+
+    /// Whether application search can request that this panel open.
+    #[must_use]
+    #[doc(alias = "isFindable")]
+    pub fn is_findable(&self) -> bool {
+        self.options.on_reveal.is_some()
+    }
+
+    /// The opening mode of the current panel transition.
+    #[must_use]
+    pub fn opening(&self) -> PanelOpening {
+        self.opening
+    }
+
+    /// The focus return target for a closing panel.
+    #[must_use]
+    pub fn trigger(&self) -> Option<&FocusHandle> {
+        self.options.trigger.as_ref()
+    }
+
+    /// Observes panel changes until the returned subscription is dropped.
+    pub fn subscribe(
+        panel: &Entity<Self>,
+        listener: impl FnMut(Entity<Self>, &mut App) + 'static,
+        cx: &mut App,
+    ) -> gpui::Subscription {
+        cx.observe(panel, listener)
+    }
+
+    /// The callback invoked when a transition settles.
+    #[must_use]
+    pub fn settled(&self) -> Option<&Settled> {
+        self.options.on_settled.as_ref()
+    }
+
+    /// The callback invoked when exit finishes and content can be removed.
+    #[must_use]
+    pub fn exited(&self) -> Option<&PanelCallback> {
+        self.options.on_exited.as_ref()
     }
 
     /// Opens or closes the panel, returning focus to its trigger when appropriate.
@@ -336,6 +396,9 @@ impl PanelBinding {
         if current.target_visible == open && how != PanelOpening::Mount {
             return;
         }
+        if open {
+            self.opening = how;
+        }
         if !open
             && self.focus.contains_focused(window, cx)
             && let Some(trigger) = &self.options.trigger
@@ -346,8 +409,8 @@ impl PanelBinding {
         if how != PanelOpening::Animate {
             motion.duration = Duration::ZERO;
         }
-        let settled = self.options.on_settled.clone();
-        let exited = self.options.on_exited.clone();
+        let settled = self.settled().cloned();
+        let exited = self.exited().cloned();
         let done: Option<Completion> = (how != PanelOpening::Mount).then(|| {
             Box::new(move |window: &mut Window, cx: &mut App| {
                 if !open && let Some(exited) = &exited {
@@ -367,7 +430,7 @@ impl PanelBinding {
 
     /// Asks the owner to reveal a closed panel found by application search.
     pub fn reveal(&self, window: &mut Window, cx: &mut App) -> bool {
-        if self.presence.read(cx).target_visible {
+        if self.phase(cx) != PresencePhase::Hidden {
             return false;
         }
         if let Some(reveal) = &self.options.on_reveal {
@@ -415,4 +478,14 @@ impl PanelBinding {
         }
         Some(panel.into_any_element())
     }
+}
+
+/// Whether native find-in-page can reveal hidden elements.
+///
+/// GPUI has no browser find-in-page. A panel may expose an application search
+/// callback through [`PanelOptions::on_reveal`].
+#[must_use]
+#[doc(alias = "supportsHiddenUntilFound")]
+pub const fn supports_hidden_until_found() -> bool {
+    false
 }

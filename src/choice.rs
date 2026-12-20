@@ -1,5 +1,5 @@
 use crate::kernel::{Cause, ChangeDetails, ChangeReason, ChangeSource, EventDetails, dispatch};
-use crate::navigation::{Item, NavigationKey, Orientation, RovingFocus};
+use crate::navigation::{Item, NavigationKey, Orientation, RovingNavigation};
 use crate::theme::Palette;
 use gpui::{
     AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Role,
@@ -56,7 +56,7 @@ pub struct ChoiceGroup {
     style: ChoiceStyle,
     focus: FocusHandle,
     current: Option<usize>,
-    navigation: RovingFocus,
+    navigation: RovingNavigation,
     manual: bool,
     blur: Option<gpui::Subscription>,
 }
@@ -105,7 +105,7 @@ impl ChoiceGroup {
         cx: &mut Context<Self>,
     ) -> Self {
         let selected =
-            RovingFocus::tab_stop(&items, None, Some(initial)).filter(|&i| !items[i].disabled);
+            RovingNavigation::tab_stop(&items, None, Some(initial)).filter(|&i| !items[i].disabled);
         Self {
             item_focus: items.iter().map(|_| cx.focus_handle()).collect(),
             panels: items.iter().map(|_| None).collect(),
@@ -122,7 +122,7 @@ impl ChoiceGroup {
             items,
             manual: false,
             blur: None,
-            navigation: RovingFocus {
+            navigation: RovingNavigation {
                 orientation: if style == ChoiceStyle::Radio {
                     Orientation::Both
                 } else {
@@ -138,7 +138,7 @@ impl ChoiceGroup {
 
     /// Configure wrapping, arrow direction and orientation.
     #[must_use]
-    pub fn navigation(mut self, navigation: RovingFocus) -> Self {
+    pub fn navigation(mut self, navigation: RovingNavigation) -> Self {
         self.navigation = navigation;
         self
     }
@@ -151,7 +151,7 @@ impl ChoiceGroup {
     }
 
     /// Changes the direction and orientation of a mounted group.
-    pub fn set_navigation(&mut self, navigation: RovingFocus, cx: &mut Context<Self>) {
+    pub fn set_navigation(&mut self, navigation: RovingNavigation, cx: &mut Context<Self>) {
         self.navigation = navigation;
         cx.notify();
     }
@@ -329,7 +329,7 @@ impl ChoiceGroup {
         if self.is_disabled() {
             return None;
         }
-        RovingFocus::tab_stop_where(&self.items, None, self.selected, |item| {
+        RovingNavigation::tab_stop_where(&self.items, None, self.selected, |item| {
             self.style == ChoiceStyle::Tabs || !item.disabled
         })
     }
@@ -457,7 +457,7 @@ impl ChoiceGroup {
         } else if matches!(key, NavigationKey::Home | NavigationKey::End) {
             None
         } else {
-            RovingFocus {
+            RovingNavigation {
                 orientation: Orientation::Both,
                 ..self.navigation
             }
@@ -770,7 +770,7 @@ mod tests {
                 cx,
             )
             .manual(true)
-            .navigation(RovingFocus {
+            .navigation(RovingNavigation {
                 orientation: Orientation::Horizontal,
                 wrap: false,
                 rtl: true,
@@ -1272,7 +1272,7 @@ mod tests {
         cx.update(|window, cx| {
             tabs.update(cx, |tabs, cx| {
                 tabs.set_navigation(
-                    RovingFocus {
+                    RovingNavigation {
                         orientation: Orientation::Vertical,
                         wrap: true,
                         rtl: true,
@@ -1361,7 +1361,7 @@ mod tests {
         assert!(tree.contains("Horizontal"));
         group.update(cx, |group, cx| {
             group.set_navigation(
-                RovingFocus {
+                RovingNavigation {
                     orientation: Orientation::Vertical,
                     wrap: true,
                     rtl: false,

@@ -1,7 +1,7 @@
 use unicode_normalization::UnicodeNormalization;
 
 /// Appearance of a formatted number.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum NumberStyle {
     /// Plain decimal.
     #[default]
@@ -60,8 +60,8 @@ impl NumberPart {
 }
 
 /// A locale profile for decimal, percent, currency and unit values.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NumberFormat {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct NumberFormatOptions {
     /// BCP 47 language tag.
     pub locale: String,
     /// Number style.
@@ -76,7 +76,7 @@ pub struct NumberFormat {
     pub accounting: bool,
 }
 
-impl Default for NumberFormat {
+impl Default for NumberFormatOptions {
     fn default() -> Self {
         Self {
             locale: "en-US".into(),
@@ -98,7 +98,7 @@ struct Symbols {
     indian: bool,
 }
 
-impl NumberFormat {
+impl NumberFormatOptions {
     /// Constructs a decimal formatter for a language tag.
     pub fn new(locale: impl Into<String>) -> Self {
         Self {
@@ -714,28 +714,36 @@ fn digit(ch: char) -> Option<char> {
         .and_then(|index| char::from_digit(index as u32, 10))
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "numeric")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
 mod tests {
     use super::*;
 
-    use crate::numeric::{
-        format_number_range_with, format_number_to_parts_with, format_number_with,
-    };
+    use crate::number::{NumberFormat, format_number, format_number_range, format_number_to_parts};
 
     #[test]
     fn format_number_locale_and_custom() {
-        assert_eq!(NumberFormat::default().format(Some(1234.5)), "1,234.5");
-        assert_eq!(NumberFormat::new("de-DE").format(Some(1234.5)), "1.234,5");
         assert_eq!(
-            format_number_with(Some(3.0), |n| format!("{n} items")),
+            NumberFormatOptions::default().format(Some(1234.5)),
+            "1,234.5"
+        );
+        assert_eq!(
+            NumberFormatOptions::new("de-DE").format(Some(1234.5)),
+            "1.234,5"
+        );
+        assert_eq!(
+            format_number(
+                Some(3.0),
+                None,
+                Some(NumberFormat::Custom(&|n| format!("{n} items")))
+            ),
             "3 items"
         );
-        assert_eq!(NumberFormat::default().format(None), "");
+        assert_eq!(NumberFormatOptions::default().format(None), "");
     }
 
     #[test]
     fn display_precision_follows_step_and_currency_defaults() {
-        let decimal = NumberFormat::default();
+        let decimal = NumberFormatOptions::default();
         assert_eq!(
             decimal
                 .clone()
@@ -750,7 +758,7 @@ mod tests {
                 .format(Some(1.23456)),
             "1.235"
         );
-        let percent = NumberFormat {
+        let percent = NumberFormatOptions {
             style: NumberStyle::Percent,
             ..decimal.clone()
         };
@@ -758,7 +766,7 @@ mod tests {
             percent.with_step_precision(0.001).format(Some(0.125)),
             "12.5%"
         );
-        let usd = NumberFormat {
+        let usd = NumberFormatOptions {
             style: NumberStyle::Currency("USD".into()),
             ..decimal.clone()
         };
@@ -770,7 +778,7 @@ mod tests {
             usd.with_step_precision(0.001).format(Some(1.2345)),
             "$1.235"
         );
-        let jpy = NumberFormat {
+        let jpy = NumberFormatOptions {
             style: NumberStyle::Currency("JPY".into()),
             ..decimal
         };
@@ -779,7 +787,7 @@ mod tests {
 
     #[test]
     fn parse_plain_grouped_and_partial_edits() {
-        let en = NumberFormat::default();
+        let en = NumberFormatOptions::default();
         for (text, value) in [
             ("1234.5", Some(1234.5)),
             ("1,234.5", Some(1234.5)),
@@ -801,9 +809,12 @@ mod tests {
             assert_eq!(en.is_partial(text), valid, "{text}");
         }
         assert!(!en.is_partial_with_sign("-1", false));
-        assert_eq!(NumberFormat::new("de-DE").parse("1,5.3"), None);
-        assert_eq!(NumberFormat::new("fr-FR").parse("1 234,5"), Some(1234.5));
-        assert_eq!(NumberFormat::new("fr-FR").parse("12.5"), Some(12.5));
+        assert_eq!(NumberFormatOptions::new("de-DE").parse("1,5.3"), None);
+        assert_eq!(
+            NumberFormatOptions::new("fr-FR").parse("1 234,5"),
+            Some(1234.5)
+        );
+        assert_eq!(NumberFormatOptions::new("fr-FR").parse("12.5"), Some(12.5));
     }
 
     #[test]
@@ -819,7 +830,11 @@ mod tests {
             ("fa-IR", "\u{200e}−۱۲", -12.0),
             ("en-US", "12–", -12.0),
         ] {
-            assert_eq!(NumberFormat::new(locale).parse(text), Some(value), "{text}");
+            assert_eq!(
+                NumberFormatOptions::new(locale).parse(text),
+                Some(value),
+                "{text}"
+            );
         }
         for (locale, style, text, value) in [
             ("ja-JP", NumberStyle::Currency("JPY".into()), "￥１２", 12.0),
@@ -840,29 +855,34 @@ mod tests {
             ("en-US", NumberStyle::Percent, "12.5", 0.125),
             ("en-US", NumberStyle::Unit("kilometer".into()), "5 km", 5.0),
         ] {
-            let format = NumberFormat {
+            let format = NumberFormatOptions {
                 style,
-                ..NumberFormat::new(locale)
+                ..NumberFormatOptions::new(locale)
             };
             assert_eq!(format.parse(text), Some(value), "{text}");
         }
-        let usd = NumberFormat {
+        let usd = NumberFormatOptions {
             style: NumberStyle::Currency("USD".into()),
-            ..NumberFormat::default()
+            ..NumberFormatOptions::default()
         };
         assert!(usd.is_partial("$1,2"));
     }
 
     #[test]
     fn formats_shared_range_affixes_and_custom_text() {
-        let usd = NumberFormat {
+        let usd = NumberFormatOptions {
             style: NumberStyle::Currency("USD".into()),
             maximum_fraction_digits: Some(0),
-            ..NumberFormat::default()
+            ..NumberFormatOptions::default()
         };
         assert_eq!(usd.format_range(5.0, 10.0), "$5–10");
         assert_eq!(
-            format_number_range_with(1.0, 3.0, |n| format!("{n} km")),
+            format_number_range(
+                1.0,
+                3.0,
+                None,
+                Some(NumberFormat::Custom(&|n| format!("{n} km")))
+            ),
             "1 km – 3 km"
         );
         assert_eq!(usd.format_range(1.0, f64::NAN), "");
@@ -893,18 +913,18 @@ mod tests {
                 ][..],
             ),
         ] {
-            let format = NumberFormat {
+            let format = NumberFormatOptions {
                 style: NumberStyle::UnitLong("kilometer".into()),
-                ..NumberFormat::new(locale)
+                ..NumberFormatOptions::new(locale)
             };
             for &(value, text) in cases {
                 assert_eq!(format.format(Some(value)), text);
                 assert_eq!(format.parse(text), Some(value));
             }
         }
-        let euro = NumberFormat {
+        let euro = NumberFormatOptions {
             style: NumberStyle::CurrencyName("EUR".into()),
-            ..NumberFormat::new("lt")
+            ..NumberFormatOptions::new("lt")
         };
         assert_eq!(euro.format(Some(2.0)), "2,00 eurai");
         assert_eq!(euro.parse(&euro.format(Some(2.0))), Some(2.0));
@@ -914,9 +934,9 @@ mod tests {
     #[test]
     fn standalone_unit_words_round_trip_with_signs() {
         for (locale, word) in [("ar", "يومان"), ("he", "יומיים")] {
-            let mut days = NumberFormat {
+            let mut days = NumberFormatOptions {
                 style: NumberStyle::UnitLong("day".into()),
-                ..NumberFormat::new(locale)
+                ..NumberFormatOptions::new(locale)
             };
             assert_eq!(days.format(Some(2.0)), word);
             assert_eq!(days.format_range(2.0, 2.0), format!("{word}–{word}"));
@@ -930,7 +950,7 @@ mod tests {
             days.maximum_fraction_digits = Some(0);
             assert_eq!(days.parse(&days.format(Some(2.0))), Some(2.0));
         }
-        let hanidec = NumberFormat::new("zh-u-nu-hanidec");
+        let hanidec = NumberFormatOptions::new("zh-u-nu-hanidec");
         assert_eq!(hanidec.format(Some(-2.0)), "-二");
         assert_eq!(hanidec.parse("-二"), Some(-2.0));
     }
@@ -938,9 +958,9 @@ mod tests {
     #[test]
     fn format_number_parts_preserves_display_order() {
         use NumberPartKind::*;
-        let usd = NumberFormat {
+        let usd = NumberFormatOptions {
             style: NumberStyle::Currency("USD".into()),
-            ..NumberFormat::default()
+            ..NumberFormatOptions::default()
         };
         let parts = usd.format_to_parts(Some(1234.5));
         assert_eq!(
@@ -952,7 +972,11 @@ mod tests {
             "$1,234.50"
         );
         assert_eq!(
-            format_number_to_parts_with(Some(2.0), |n| format!("{n}×")),
+            format_number_to_parts(
+                Some(2.0),
+                None,
+                Some(NumberFormat::Custom(&|n| format!("{n}×")))
+            ),
             [NumberPart::new(Literal, "2×")]
         );
         assert!(usd.format_to_parts(None).is_empty());
@@ -960,15 +984,24 @@ mod tests {
 
     #[test]
     fn localized_editing_and_step_precision() {
-        let de = NumberFormat::new("de-DE");
+        let de = NumberFormatOptions::new("de-DE");
         assert_eq!(de.format(Some(1234.5)), "1.234,5");
         assert_eq!(de.parse("1.234,5"), Some(1234.5));
         assert_eq!(de.parse("1,5.3"), None);
-        assert_eq!(NumberFormat::new("fr-FR").parse("1 234,5"), Some(1234.5));
-        assert_eq!(NumberFormat::new("de-CH").parse("1’234.5"), Some(1234.5));
-        assert_eq!(NumberFormat::new("ja-JP").parse("－１２．５"), Some(-12.5));
-        assert_eq!(NumberFormat::new("ar-EG").parse("١٢٣"), Some(123.0));
-        let percent = NumberFormat {
+        assert_eq!(
+            NumberFormatOptions::new("fr-FR").parse("1 234,5"),
+            Some(1234.5)
+        );
+        assert_eq!(
+            NumberFormatOptions::new("de-CH").parse("1’234.5"),
+            Some(1234.5)
+        );
+        assert_eq!(
+            NumberFormatOptions::new("ja-JP").parse("－１２．５"),
+            Some(-12.5)
+        );
+        assert_eq!(NumberFormatOptions::new("ar-EG").parse("١٢٣"), Some(123.0));
+        let percent = NumberFormatOptions {
             style: NumberStyle::Percent,
             ..de
         }
@@ -979,27 +1012,27 @@ mod tests {
 
     #[test]
     fn percent_parsing_keeps_decimal_precision() {
-        let percent = NumberFormat {
+        let percent = NumberFormatOptions {
             style: NumberStyle::Percent,
-            ..NumberFormat::new("de-DE")
+            ..NumberFormatOptions::new("de-DE")
         };
         assert_eq!(percent.parse("12,5 %"), Some(0.125));
         assert_eq!(percent.parse("14,2"), Some(0.142));
         assert_eq!(percent.parse("0,29 %"), Some(0.0029));
         assert_eq!(percent.parse("%"), None);
         assert_eq!(
-            NumberFormat {
+            NumberFormatOptions {
                 grouping: false,
                 maximum_fraction_digits: Some(0),
-                ..NumberFormat::new("de-DE")
+                ..NumberFormatOptions::new("de-DE")
             }
             .parse("1,5"),
             Some(1.5)
         );
         assert_eq!(
-            NumberFormat {
+            NumberFormatOptions {
                 style: NumberStyle::Percent,
-                ..NumberFormat::default()
+                ..NumberFormatOptions::default()
             }
             .format_range(-0.05, -0.02),
             "-5% – -2%"
@@ -1008,18 +1041,18 @@ mod tests {
 
     #[test]
     fn accounting_and_currency() {
-        let usd = NumberFormat {
+        let usd = NumberFormatOptions {
             style: NumberStyle::Currency("USD".into()),
             accounting: true,
-            ..NumberFormat::default()
+            ..NumberFormatOptions::default()
         };
         assert_eq!(usd.format(Some(-1234.56)), "($1,234.56)");
         assert_eq!(usd.parse("($1,234.56)"), Some(-1234.56));
         assert!(usd.is_partial("($1"));
         assert_eq!(usd.parse("($1"), None);
-        let jpy = NumberFormat {
+        let jpy = NumberFormatOptions {
             style: NumberStyle::Currency("JPY".into()),
-            ..NumberFormat::default()
+            ..NumberFormatOptions::default()
         };
         assert_eq!(jpy.format(Some(1234.5)), "¥1,235");
     }

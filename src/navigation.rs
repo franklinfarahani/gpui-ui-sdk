@@ -1,7 +1,5 @@
 //! Keyboard navigation and selection over ordered, zero-based item slices.
 
-use std::time::Duration;
-
 /// An item in a list or row-major grid.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Item {
@@ -9,6 +7,12 @@ pub struct Item {
     pub label: String,
     /// Whether the item is unavailable for selection or grid focus.
     pub disabled: bool,
+}
+
+impl AsRef<str> for Item {
+    fn as_ref(&self) -> &str {
+        &self.label
+    }
 }
 
 /// A key with a navigation meaning.
@@ -46,7 +50,7 @@ pub enum Orientation {
 
 /// Settings for moving a roving tab stop.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct RovingFocus {
+pub struct RovingNavigation {
     /// Which arrow keys move focus.
     pub orientation: Orientation,
     /// Whether movement wraps at the ends.
@@ -65,7 +69,7 @@ impl Item {
     }
 }
 
-impl RovingFocus {
+impl RovingNavigation {
     /// Returns the remembered stop, the enabled preferred item, the first enabled
     /// item, or the first item, in that order.
     #[must_use]
@@ -131,9 +135,18 @@ impl RovingFocus {
     /// focus. A bounded move at either end returns the current index.
     #[must_use]
     pub fn navigate(self, items: &[Item], current: usize, key: NavigationKey) -> Option<usize> {
+        self.destination(items.len(), current, key)
+    }
+
+    pub(crate) fn destination(
+        self,
+        len: usize,
+        current: usize,
+        key: NavigationKey,
+    ) -> Option<usize> {
         use NavigationKey::*;
 
-        let last = items.len().checked_sub(1)?;
+        let last = len.checked_sub(1)?;
         if current > last {
             return None;
         }
@@ -155,7 +168,7 @@ impl RovingFocus {
 
 /// Focus navigation for a row-major grid with an optional partial final row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GridFocus {
+pub struct GridNavigation {
     /// Number of columns. Zero columns make the grid empty.
     pub columns: usize,
     /// Number of rows moved by Page Up and Page Down.
@@ -164,7 +177,7 @@ pub struct GridFocus {
     pub rtl: bool,
 }
 
-impl GridFocus {
+impl GridNavigation {
     /// Creates a left-to-right grid with a page size of ten rows.
     #[must_use]
     pub const fn new(columns: usize) -> Self {
@@ -199,197 +212,21 @@ impl GridFocus {
         key: NavigationKey,
         control: bool,
     ) -> Option<usize> {
-        use NavigationKey::*;
-
-        if self.columns == 0 {
-            return None;
-        }
         let current = current
             .filter(|&index| index < items.len())
             .or_else(|| self.tab_stop(items, None))?;
-        let columns = self.columns;
-        let row = current / columns;
-        let col = current % columns;
-        let last = items.len() - 1;
-        let last_row = last / columns;
-        let row_start = current - col;
-        let row_end = row_start.saturating_add(columns - 1).min(last);
-        let stay = enabled(items, current).then_some(current);
-
-        let vertical = |target_row: usize| {
-            target_row
-                .checked_mul(columns)?
-                .checked_add(col)
-                .filter(|&index| enabled(items, index))
-        };
-
-        match key {
-            Home if control => items.iter().position(|item| !item.disabled),
-            End if control => items.iter().rposition(|item| !item.disabled),
-            Home => (row_start..=row_end).find(|&index| enabled(items, index)),
-            End => (row_start..=row_end).rfind(|&index| enabled(items, index)),
-            PageUp => (0..=row.saturating_sub(self.page_size))
-                .rev()
-                .find_map(vertical),
-            PageDown => {
-                (row.saturating_add(self.page_size).min(last_row)..=last_row).find_map(vertical)
-            }
-            Up if !control => (0..row).rev().find_map(vertical).or(stay),
-            Down if !control => (row + 1..=last_row).find_map(vertical).or(stay),
-            Left | Right if !control => {
-                if (key == Right) ^ self.rtl {
-                    (current + 1..=row_end)
-                        .find(|&index| enabled(items, index))
-                        .or(stay)
-                } else {
-                    (row_start..current)
-                        .rfind(|&index| enabled(items, index))
-                        .or(stay)
-                }
-            }
-            _ => None,
-        }
-    }
-}
-
-/// A typeahead buffer driven by timestamps supplied by the caller.
-#[derive(Clone, Debug)]
-pub struct Typeahead {
-    timeout: Duration,
-    last_input: Option<Duration>,
-    query: String,
-    last_key: String,
-    cycling: bool,
-}
-
-impl Default for Typeahead {
-    fn default() -> Self {
-        Self::new(Duration::from_millis(500))
-    }
-}
-
-impl Typeahead {
-    /// Creates an empty buffer with the given idle timeout.
-    #[must_use]
-    pub fn new(timeout: Duration) -> Self {
-        Self {
-            timeout,
-            last_input: None,
-            query: String::new(),
-            last_key: String::new(),
-            cycling: false,
-        }
-    }
-
-    /// Clears the current query.
-    pub fn reset(&mut self) {
-        self.last_input = None;
-        self.query.clear();
-        self.last_key.clear();
-        self.cycling = false;
-    }
-
-    /// Reports whether the query is still active at a timestamp from the same clock.
-    #[must_use]
-    pub fn active(&self, now: Duration) -> bool {
-        self.last_input
-            .and_then(|last| now.checked_sub(last))
-            .is_some_and(|elapsed| elapsed < self.timeout)
-    }
-
-    /// Adds a printable character and returns the next matching item, wrapping
-    /// in list order. Call with keyboard shortcuts already filtered out. Space
-    /// continues an active query. Matching ignores case and combining marks and trims
-    /// surrounding label whitespace. Disabled items can match.
-    ///
-    /// Repeated keys prefer a full prefix match (such as "ll" for "Llama"),
-    /// then cycle through matches for the repeated character.
-    pub fn search(
-        &mut self,
-        items: &[Item],
-        current: Option<usize>,
-        key: char,
-        now: Duration,
-    ) -> Option<usize> {
-        self.search_where(items, current, key, now, |_| true)
-    }
-
-    /// Searches only enabled items, as in a native select.
-    pub fn search_enabled(
-        &mut self,
-        items: &[Item],
-        current: Option<usize>,
-        key: char,
-        now: Duration,
-    ) -> Option<usize> {
-        self.search_where(items, current, key, now, |item| !item.disabled)
-    }
-
-    fn search_where(
-        &mut self,
-        items: &[Item],
-        current: Option<usize>,
-        key: char,
-        now: Duration,
-        accepts: impl Fn(&Item) -> bool,
-    ) -> Option<usize> {
-        if !self.active(now) {
-            self.reset();
-        }
-        if key.is_control() || (key == ' ' && self.query.is_empty()) {
+        let cols = self.columns;
+        if cols == 0 {
             return None;
         }
-
-        let mut folded = crate::fold(&key.to_string());
-        if folded.is_empty() {
-            folded.push(key);
-        }
-        self.cycling = folded == self.last_key && (self.cycling || self.query.chars().count() == 1);
-        self.query.push_str(&folded);
-        self.last_key = folded;
-        self.last_input = Some(now);
-
-        let current = current.filter(|&index| index < items.len());
-        let at_current = current.unwrap_or(0);
-        let after_current = current.map_or(0, |index| index + 1);
-        let scan = |prefix: &str, start| {
-            let (before, after) = items.split_at(start);
-            after
-                .iter()
-                .chain(before)
-                .position(|item| {
-                    if !accepts(item) {
-                        return false;
-                    }
-                    let label = crate::fold(item.label.trim());
-                    let words = label.split_whitespace().collect::<Vec<_>>().join(" ");
-                    words.starts_with(prefix)
-                })
-                .map(|offset| {
-                    if offset < after.len() {
-                        start + offset
-                    } else {
-                        offset - after.len()
-                    }
-                })
-        };
-        if self.cycling {
-            scan(&self.query, at_current).or_else(|| {
-                let start = if self.last_key.chars().count() == 1 {
-                    after_current
-                } else {
-                    at_current
-                };
-                scan(&self.last_key, start)
-            })
-        } else {
-            let start = if self.query.chars().count() == 1 {
-                after_current
-            } else {
-                at_current
-            };
-            scan(&self.query, start)
-        }
+        let from = crate::focus::GridCell::new(current / cols, current % cols);
+        self.destination(items.len().div_ceil(cols), from, key, control, |cell| {
+            cell.row
+                .checked_mul(cols)
+                .and_then(|row| row.checked_add(cell.col))
+                .is_some_and(|index| enabled(items, index))
+        })
+        .map(|cell| cell.row * cols + cell.col)
     }
 }
 
@@ -612,21 +449,21 @@ mod tests {
     #[test]
     fn roving_prefers_enabled_but_can_focus_disabled() {
         let list = items(&["One", "Two", "Three"], &[0, 2]);
-        let focus = RovingFocus::default();
-        assert_eq!(RovingFocus::tab_stop(&list, None, Some(2)), Some(1));
-        assert_eq!(RovingFocus::tab_stop(&list, Some(2), None), Some(2));
-        assert_eq!(RovingFocus::tab_stop(&list[..1], None, None), Some(0));
+        let focus = RovingNavigation::default();
+        assert_eq!(RovingNavigation::tab_stop(&list, None, Some(2)), Some(1));
+        assert_eq!(RovingNavigation::tab_stop(&list, Some(2), None), Some(2));
+        assert_eq!(RovingNavigation::tab_stop(&list[..1], None, None), Some(0));
         let enabled_only = |item: &Item| !item.disabled;
         assert_eq!(
-            RovingFocus::tab_stop_where(&list, Some(2), None, enabled_only),
+            RovingNavigation::tab_stop_where(&list, Some(2), None, enabled_only),
             Some(1)
         );
         assert_eq!(
-            RovingFocus::tab_stop_where(&list[..1], None, None, enabled_only),
+            RovingNavigation::tab_stop_where(&list[..1], None, None, enabled_only),
             None
         );
-        assert_eq!(RovingFocus::tab_stop(&list, None, Some(1)), Some(1));
-        assert_eq!(RovingFocus::tab_stop(&list, Some(99), None), Some(1));
+        assert_eq!(RovingNavigation::tab_stop(&list, None, Some(1)), Some(1));
+        assert_eq!(RovingNavigation::tab_stop(&list, Some(99), None), Some(1));
         assert_eq!(focus.navigate(&list, 1, Down), Some(2));
         assert_eq!(focus.navigate(&list, 2, Down), Some(2));
         assert_eq!(focus.navigate(&list, 1, Home), Some(0));
@@ -638,7 +475,7 @@ mod tests {
     #[test]
     fn roving_wraps_in_both_directions_and_mirrors_horizontal_keys() {
         let list = items(&["One", "Two", "Three"], &[]);
-        let focus = RovingFocus {
+        let focus = RovingNavigation {
             orientation: Orientation::Both,
             wrap: true,
             rtl: true,
@@ -651,7 +488,7 @@ mod tests {
     #[test]
     fn grid_skips_disabled_cells_on_axis_and_handles_row_and_grid_bounds() {
         let list = items(&["0", "1", "2", "3", "4", "5", "6"], &[1, 3]);
-        let grid = GridFocus::new(3);
+        let grid = GridNavigation::new(3);
         assert_eq!(grid.tab_stop(&list, Some(1)), Some(0));
         assert_eq!(grid.navigate(&list, Some(0), Right, false), Some(2));
         assert_eq!(grid.navigate(&list, Some(0), Down, false), Some(6));
@@ -661,13 +498,16 @@ mod tests {
         assert_eq!(grid.navigate(&list, Some(5), Home, true), Some(0));
         assert_eq!(grid.navigate(&list, Some(4), End, true), Some(6));
         assert_eq!(grid.navigate(&list, Some(4), Down, false), Some(4));
-        assert_eq!(GridFocus::new(0).navigate(&list, None, Home, false), None);
+        assert_eq!(
+            GridNavigation::new(0).navigate(&list, None, Home, false),
+            None
+        );
     }
 
     #[test]
     fn grid_control_ends_skip_empty_edges() {
         let list = items(&["0", "1", "2", "3", "4", "5", "6"], &[0, 1]);
-        let grid = GridFocus::new(3);
+        let grid = GridNavigation::new(3);
         assert_eq!(grid.navigate(&list, Some(4), Home, true), Some(2));
         assert_eq!(grid.navigate(&list, Some(4), End, true), Some(6));
 
@@ -679,7 +519,7 @@ mod tests {
     #[test]
     fn grid_page_keys_seek_from_target_row_and_horizontal_keys_mirror() {
         let list = items(&["0", "1", "2", "3", "4", "5", "6", "7"], &[2]);
-        let grid = GridFocus {
+        let grid = GridNavigation {
             columns: 2,
             page_size: 1,
             rtl: true,
@@ -688,89 +528,6 @@ mod tests {
         assert_eq!(grid.navigate(&list, Some(4), PageUp, false), Some(0));
         assert_eq!(grid.navigate(&list, Some(4), Left, false), Some(5));
         assert_eq!(grid.navigate(&list, Some(4), Left, true), None);
-    }
-
-    #[test]
-    fn typeahead_matches_decomposed_and_precomposed_accents() {
-        let list = items(&["Éditer", "E\u{301}toile"], &[]);
-        let mut search = Typeahead::default();
-        assert_eq!(search.search(&list, None, 'e', Duration::ZERO), Some(0));
-        assert_eq!(search.search(&list, Some(0), 'é', Duration::ZERO), Some(1));
-    }
-
-    #[test]
-    fn typeahead_cycles_case_insensitively_and_expires() {
-        let list = items(&["  Apple ", "Banana", "Apricot"], &[]);
-        let mut search = Typeahead::default();
-        let at = Duration::from_millis;
-        assert_eq!(search.search(&list, None, ' ', at(0)), None);
-        assert_eq!(search.search(&list, None, 'A', at(0)), Some(0));
-        assert_eq!(search.search(&list, Some(0), 'a', at(100)), Some(2));
-        assert_eq!(search.search(&list, Some(2), 'a', at(200)), Some(0));
-        assert!(search.active(at(699)));
-        assert!(!search.active(at(700)));
-        assert_eq!(search.search(&list, Some(0), 'b', at(700)), Some(1));
-        search.reset();
-        assert!(!search.active(at(700)));
-    }
-
-    #[test]
-    fn typeahead_prefers_full_repeated_prefix_and_continues_at_current() {
-        let list = items(&["Lime", "Llama", "Long Lake"], &[]);
-        let mut search = Typeahead::default();
-        let now = Duration::ZERO;
-        assert_eq!(search.search(&list, None, 'l', now), Some(0));
-        assert_eq!(search.search(&list, Some(0), 'l', now), Some(1));
-        assert_eq!(search.search(&list, Some(1), 'a', now), Some(1));
-        search.reset();
-        assert_eq!(search.search(&list, Some(1), 'l', now), Some(2));
-        for key in "ong ".chars() {
-            assert_eq!(search.search(&list, Some(2), key, now), Some(2));
-        }
-    }
-
-    #[test]
-    fn typeahead_searches_from_the_first_item_without_a_highlight() {
-        let list = items(&["Bar", "Car", "Bat"], &[]);
-        let mut search = Typeahead::default();
-        assert_eq!(search.search(&list, None, 'b', Duration::ZERO), Some(0));
-        assert_eq!(search.search(&list, None, 'a', Duration::ZERO), Some(0));
-    }
-
-    #[test]
-    fn typeahead_enabled_search_skips_disabled_matches() {
-        let list = items(&["Apple", "Banana", "Cherry", "Blueberry"], &[2]);
-        let mut search = Typeahead::default();
-        assert_eq!(
-            search.search_enabled(&list, None, 'c', Duration::ZERO),
-            None
-        );
-        search.reset();
-        assert_eq!(
-            search.search_enabled(&list, Some(1), 'b', Duration::ZERO),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn typeahead_enabled_search_starts_after_disabled_current() {
-        let list = items(&["Apple", "Avocado", "Banana", "Apricot"], &[1]);
-        let mut search = Typeahead::default();
-        assert_eq!(
-            search.search_enabled(&list, Some(1), 'a', Duration::ZERO),
-            Some(3)
-        );
-    }
-
-    #[test]
-    fn typeahead_matches_non_latin_and_collapses_visible_whitespace() {
-        let list = items(&["Каталог", "Журнал", "Open    file"], &[]);
-        let mut search = Typeahead::default();
-        assert_eq!(search.search(&list, None, 'ж', Duration::ZERO), Some(1));
-        search.reset();
-        for key in "open f".chars() {
-            assert_eq!(search.search(&list, Some(2), key, Duration::ZERO), Some(2));
-        }
     }
 
     #[test]

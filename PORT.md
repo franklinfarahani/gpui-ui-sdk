@@ -13,7 +13,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `accordion` | [`basic::Accordion`] |
 | `alert-dialog` | [`overlays::AlertDialog`] |
 | `autocomplete` | [`search::Autocomplete`] |
-| `avatar` | [`forms::Avatar`] |
+| `avatar` | [`avatar::Avatar`] |
 | `button` | [`basic::Button`] |
 | `calendar` | [`Calendar`] |
 | `carousel` | [`panes::Carousel`] |
@@ -39,10 +39,10 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `navigation-menu` | [`menus::NavigationMenu`] |
 | `number-input` | [`numeric::NumberInput`] |
 | `otp-input` | [`editors::OtpInput`] |
-| `pagination` | [`basic::Pagination`] |
+| `pagination` | [`pagination::Pagination`] |
 | `password-input` | [`text::PasswordInput`] |
 | `popover` | [`overlays::Popover`] |
-| `preferences` | [`platform::Preference`] |
+| `preferences` | [`preferences::Preference`] |
 | `progress` | [`checks::Progress`] |
 | `radio` | [`ChoiceStyle::Radio`] |
 | `rating` | [`numeric::Rating`] |
@@ -50,7 +50,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `scroll-area` | [`panes::ScrollArea`] |
 | `segmented-control` | [`ChoiceStyle::Segmented`] |
 | `select` | [`Select`] |
-| `separator` | [`basic::Separator`] |
+| `separator` | [`separator::Separator`] |
 | `slider` | [`Slider`] |
 | `switch` | [`checks::Switch`] |
 | `tabs` | [`ChoiceStyle::Tabs`] |
@@ -70,13 +70,13 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 
 | Upstream | Rust API |
 | --- | --- |
-| `create-roving-focus` | [`navigation::RovingFocus`] |
-| `spatial-move` | [`grid::spatial_move`] |
-| `create-grid-focus` | [`navigation::GridFocus`] |
-| `create-typeahead` | [`navigation::Typeahead`] |
-| `create-focus-recovery` | [`grid::FocusRecovery`] |
-| `keep-focus` | [`grid::keep_focus`] |
-| `input-hints` | [`platform::input_hints`] |
+| `create-roving-focus` | [`focus::create_roving_focus`] |
+| `spatial-move` | [`focus::spatial_move`] |
+| `create-grid-focus` | [`focus::create_grid_focus`] |
+| `create-typeahead` | [`text::create_typeahead`] |
+| `create-focus-recovery` | [`focus::create_focus_recovery`] |
+| `keep-focus` | [`focus::keep_focus`] |
+| `input-hints` | [`forms::input_hints`] |
 | `shortcuts` | [`platform::Shortcuts`] |
 | `create-selection` | [`navigation::Selection`] |
 | `create-lasso` | [`manipulation::create_lasso`] |
@@ -107,8 +107,8 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `create-popup` | [`overlays::Popup`] |
 | `position` | [`platform::position`] |
 | `bind-layer` | [`platform::bind_layer`] |
-| `create-preference` | [`platform::Preference`] |
-| `create-color-scheme` | [`platform::ColorScheme`] |
+| `create-preference` | [`preferences::Preference`] |
+| `create-color-scheme` | [`preferences::ColorScheme`] |
 | `create-viewport` | [`layout::create_viewport`] |
 | `create-connect` | [`manipulation::create_connect`] |
 
@@ -123,12 +123,12 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `gesture` | [`motion::gesture`] |
 | `history` | [`agent::Agent::seek`] |
 | `image` | [`image::crop_image`] |
-| `number` | [`numeric::NumberFormat`] |
+| `number` | [`number::NumberFormat`] |
 | `observe` | [`agent::observe`] |
 | `overlays` | [`overlays::OverlayHost`] |
 | `primitive` | [`kernel::Primitive`] |
 | `testing` | [`testing::mount`](#testing-support) |
-| `text-match` | [`search::match_ranges`] |
+| `text-match` | [`text::match_ranges`] |
 
 ### Known differences
 

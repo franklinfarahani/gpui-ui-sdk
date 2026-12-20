@@ -51,7 +51,7 @@ fn trigger_menu_inserts_a_pending_token_then_applies_the_patch(cx: &mut TestAppC
         };
         assert_eq!(editor.offset_text(), "é \u{fffc} ");
         assert_eq!(
-            (&*token.kind, &*token.value, &*token.label),
+            (&*token.r#type, &*token.value, &*token.label),
             ("person", "bob", "Bob")
         );
         assert!(editor.is_token_pending(&token.id));

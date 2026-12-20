@@ -249,82 +249,6 @@ fn live_changes_reach_selectors_without_invalidating_full_render() {
 }
 
 #[test]
-fn history_keeps_keyed_edits_and_the_typing_draft() {
-    let mut history = InputHistory::default();
-    let entries = [(1, "first"), (2, "second")];
-    history.follow(&entries, |entry| entry.0);
-    assert!(!history.step(HistoryDirection::Up, (0, "draft"), |_| false));
-    assert!(
-        history.step(HistoryDirection::Up, (0, "draft"), |entry| *entry
-            == (2, "second"))
-    );
-    assert!(
-        history.step(HistoryDirection::Up, (2, "edited"), |entry| *entry
-            == (1, "first"))
-    );
-    history.follow(&[(1, "first"), (2, "different"), (3, "new")], |entry| {
-        entry.0
-    });
-    assert!(
-        history.step(HistoryDirection::Down, (1, "first"), |entry| *entry
-            == (2, "edited"))
-    );
-    assert!(
-        history.step(HistoryDirection::Down, (2, "edited"), |entry| *entry
-            == (3, "new"))
-    );
-    assert!(
-        history.step(HistoryDirection::Down, (3, "new"), |entry| *entry
-            == (0, "draft"))
-    );
-}
-
-#[test]
-fn history_consumes_only_accepted_arrows_and_restores_the_typing_draft() {
-    let mut history = InputHistory::default();
-    let entries = ["first", "second"];
-    history.sync(&entries);
-    let keydown = |key| KeyDownEvent {
-        keystroke: Keystroke::parse(key).unwrap(),
-        is_held: false,
-        prefer_character_input: false,
-    };
-    let up = keydown("up");
-    let down = keydown("down");
-    let mut displayed = "draft";
-    assert!(!history.keydown(
-        &up,
-        displayed,
-        |_| true,
-        |value, event| {
-            assert_eq!(*value, "second");
-            assert_eq!(event.keystroke.key, "up");
-            false
-        }
-    ));
-    assert_eq!(displayed, "draft");
-
-    for (event, expected) in [
-        (&up, "second"),
-        (&up, "first"),
-        (&down, "second"),
-        (&down, "draft"),
-    ] {
-        assert!(history.keydown(
-            event,
-            displayed,
-            |_| true,
-            |value, _| {
-                displayed = *value;
-                true
-            }
-        ));
-        assert_eq!(displayed, expected);
-    }
-    assert!(!history.keydown(&down, displayed, |_| true, |_, _| panic!("past the draft")));
-}
-
-#[test]
 fn draft_waits_through_an_earlier_reply_and_expires_at_deadline() {
     let mut draft = DraftSettlement::default();
     draft.settle(2, 1, &1, Duration::ZERO);
@@ -898,17 +822,6 @@ fn unsubscribe_drops_callbacks_that_own_other_subscriptions() {
     });
     drop(outer);
     assert_eq!(retained.each_ref().map(Rc::strong_count), [1, 1, 1]);
-}
-
-#[test]
-fn input_history_sync_sees_entries_appended_to_the_same_list() {
-    let mut entries = vec!["one"];
-    let mut history = InputHistory::default();
-    history.sync(&entries);
-    assert!(history.step(HistoryDirection::Up, "", |value| *value == "one"));
-    entries.push("two");
-    history.sync(&entries);
-    assert!(history.step(HistoryDirection::Up, "", |value| *value == "two"));
 }
 
 #[test]

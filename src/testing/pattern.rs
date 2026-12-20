@@ -1751,7 +1751,7 @@ fn check_slider<V: Render>(
 mod tests {
     use super::*;
     use crate::{
-        controls::{Number, TrackDirection},
+        number::{StepRange, TrackDirection},
         slider::Slider,
         testing::mount,
     };
@@ -1829,7 +1829,7 @@ mod tests {
             (Direction::Rtl, TrackDirection::RightToLeft),
         ] {
             let mut view = mount(cx, |_, cx| {
-                Slider::new("Volume", Number::new(0., 10., 1.).unwrap(), 5., cx)
+                Slider::new("Volume", StepRange::new(0., 10., 1.).unwrap(), 5., cx)
                     .with_direction(track)
             });
             check_pattern(&mut view, Pattern::Slider, |slider, _, app| {

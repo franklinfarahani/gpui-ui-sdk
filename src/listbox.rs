@@ -17,12 +17,13 @@
 
 use crate::forms::{FormControl, FormValue, Violation};
 use crate::kernel::{ChangeDetails, ChangeReason, ChangeSource};
-use crate::navigation::{GridFocus, Item, NavigationKey, Selection, SelectionMode, Typeahead};
+use crate::navigation::{GridNavigation, Item, NavigationKey, Selection, SelectionMode};
 use crate::styled_select::{
     OptionFocus, OptionGroup, OptionMetadata, PickerChangeHandler, PickerFilter, PickerInput,
     PickerInteraction, RestoredKeys, Select, approved, click_source, interaction, list_arrow,
     list_destination, separator_before, valid_groups,
 };
+use crate::text::Typeahead;
 use gpui::{
     AccessibleAction, App, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Modifiers,
     Role, ScrollHandle, SharedString, Window, div, prelude::*, px, rgb,
@@ -119,7 +120,7 @@ impl ListBox {
         mode: SelectionMode,
         cx: &mut Context<Self>,
     ) -> Self {
-        let current = GridFocus::new(1).tab_stop(&items, None);
+        let current = GridNavigation::new(1).tab_stop(&items, None);
         Self {
             label: label.into(),
             listing: (0..items.len()).collect(),
@@ -164,7 +165,8 @@ impl ListBox {
         }
         self.has_default_value = true;
         self.initial = Select::selection_identity(&self.items, &self.metadata, self.selected());
-        self.current = GridFocus::new(1).tab_stop(&self.items, self.selected().first().copied());
+        self.current =
+            GridNavigation::new(1).tab_stop(&self.items, self.selected().first().copied());
         self
     }
 

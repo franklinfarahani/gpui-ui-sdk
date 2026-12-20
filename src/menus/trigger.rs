@@ -1,10 +1,10 @@
 //! Suggestions attached to the caret of an external editor.
 
 use super::step;
+use crate::text::{Token, TokenPatch};
 use crate::{
-    editors::{TokenChanged, TokenEdit, TokenInput, TokenPatch},
+    editors::{TokenChanged, TokenEdit, TokenInput},
     fold,
-    inputs::Token,
     search::AsyncOptionsStatus,
 };
 use gpui::{
@@ -1307,9 +1307,10 @@ impl TriggerMenu {
                     .join(" ");
                 let token = Token {
                     id: String::new(),
-                    kind: kind.to_owned(),
+                    r#type: kind.to_owned(),
                     value: item.value.to_string(),
                     label,
+                    ..Token::default()
                 };
                 if let Some(pending) = details.pending {
                     editor.complete_pending(range, token, pending, cx);

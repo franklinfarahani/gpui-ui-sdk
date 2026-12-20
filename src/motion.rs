@@ -5,18 +5,29 @@
 //! let shown = rubber_band(120.0, 400.0);
 //! ```
 //!
-//! Gesture physics and native GPUI interaction bindings.
+//! GPUI reads animation progress during rendering and schedules transition
+//! completion on its executor. There are no DOM attributes or browser
+//! find-in-page events.
 
 pub mod gesture;
 mod presence;
 mod press;
 mod sheet;
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the drawer consumes resolved snap points when its native parts land"
+    )
+)]
+pub(crate) mod snap_points;
 mod swipe;
 
 pub use gesture::*;
 pub use presence::*;
 pub use press::*;
 pub use sheet::*;
+pub use snap_points::SnapPoint;
 pub use swipe::*;
 
 use gpui::{

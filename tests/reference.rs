@@ -4,13 +4,13 @@ use gpui::{AppContext, TestAppContext};
 use gpui_ui_sdk::{
     checks::{CheckState, Checkbox, CheckedChangeReason, ToggleOptions},
     color::{color_distance, contrast_ratio, parse_color},
-    controls::Number,
     date::{
         DateTimeFormatOptions, MonthFormat, NameWidth, NumericFormat, ParseDateOptions,
         WeekdayWidth, add_days, add_months, add_years, end_of_week, format_date, format_date_range,
         month_names, parse_date, start_of_week, weekday, weekday_names,
     },
     motion::gesture,
+    number::StepRange,
 };
 use serde_json::{Value, json};
 
@@ -156,7 +156,7 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
                     && json!(weekday(date)) == case[8]
             }
             "scale" => {
-                use gpui_ui_sdk::controls::{NumberScale, wrap};
+                use gpui_ui_sdk::number::{NumberScale, wrap};
                 let scale = match string(1) {
                     "linear" => NumberScale::Linear,
                     "log" => NumberScale::Log,
@@ -166,14 +166,29 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
                     },
                     _ => panic!("Unknown scale"),
                 };
-                let domain = Number::new(number(2), number(3), 0.).unwrap();
-                close(domain.fraction_of(number(4), scale), number(6))
-                    && close(domain.value_at(number(5), scale), number(7))
-                    && close(wrap(number(4), number(2), number(3)), number(8))
+                let domain = StepRange {
+                    min: number(2),
+                    max: number(3),
+                    step: 0.,
+                };
+                close(
+                    gpui_ui_sdk::number::fraction_of(number(4), domain, scale),
+                    number(6),
+                ) && close(
+                    gpui_ui_sdk::number::value_at(number(5), domain, scale),
+                    number(7),
+                ) && close(wrap(number(4), number(2), number(3)), number(8))
             }
             "scrub" => {
-                use gpui_ui_sdk::controls::{NumberKey, NumberKeys, NumberSnap};
-                let range = Number::new(0., 60., 0.1).unwrap();
+                use gpui_ui_sdk::number::{
+                    NumberMove::*, NumberRange, NumberSnap, NumberStepSize::*, ScrubEase, scrub_to,
+                    step_by,
+                };
+                let range = StepRange {
+                    min: 0.,
+                    max: 60.,
+                    step: 0.1,
+                };
                 let points = case[1]
                     .as_array()
                     .unwrap()
@@ -193,33 +208,47 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
                 .into_iter()
                 .enumerate()
                 .all(|(i, ease)| {
-                    let result = range.scrub_to(value, snap, ease);
+                    let result = scrub_to(
+                        value,
+                        NumberRange {
+                            snap,
+                            ..range.into()
+                        },
+                        true,
+                        ease.map_or(ScrubEase::Off, ScrubEase::Curve),
+                    );
                     (result.value - case[4][i][0].as_f64().unwrap()).abs() < 1e-10
                         && result.point == case[4][i][1].as_f64()
                 });
-                let options = NumberKeys {
+                let options = NumberRange {
+                    snap,
                     large_step: Some(5.),
-                    ..Default::default()
+                    ..range.into()
                 };
                 let keys = [
-                    NumberKey::Down,
-                    NumberKey::PageDown,
-                    NumberKey::Up,
-                    NumberKey::PageUp,
+                    Decrease(Step),
+                    Decrease(Large),
+                    Increase(Step),
+                    Increase(Large),
                 ];
                 preview
                     && keys.into_iter().enumerate().all(|(i, key)| {
-                        range.key_target_with_snap(value, key, options, snap) == case[5][i].as_f64()
+                        Some(step_by(value, key, options, true)) == case[5][i].as_f64()
                     })
             }
             "step" => {
-                let range = Number::new(number(1), number(2), number(3)).unwrap();
+                let range = StepRange {
+                    min: number(1),
+                    max: number(2),
+                    step: number(3),
+                };
                 let value = number(4);
                 [
-                    range.max_on_grid(),
-                    range.snap(value),
-                    range.step_by(value, -1),
-                    range.step_by(value, 1),
+                    gpui_ui_sdk::number::max_on_grid(range),
+                    gpui_ui_sdk::number::scrub_to(value, range.into(), false, Default::default())
+                        .value,
+                    gpui_ui_sdk::number::step_value(value, -1., range),
+                    gpui_ui_sdk::number::step_value(value, 1., range),
                 ]
                 .iter()
                 .enumerate()
@@ -232,7 +261,7 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
                 json!(parse_date(string(2), Some(string(1)), options)) == case[3]
             }
             "match" => {
-                use gpui_ui_sdk::search::{MatchMode, fuzzy_score, match_ranges};
+                use gpui_ui_sdk::text::{MatchMode, fuzzy_score, match_ranges};
                 let text = string(1);
                 let query = string(2);
                 let ranges =
@@ -267,18 +296,23 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
                 })
             }
             "pages" => {
-                use gpui_ui_sdk::controls::{Pagination, PaginationItem};
+                use gpui_ui_sdk::pagination::{
+                    PaginationRangeItem, PaginationRangeOptions, pagination_range,
+                };
                 let argument = |i: usize| case[i].as_u64().unwrap() as usize;
-                let pages = Pagination::new(argument(2), argument(1));
-                let items = pages
-                    .items(argument(3), argument(4))
-                    .into_iter()
-                    .map(|item| match item {
-                        PaginationItem::Page(i) => json!(i),
-                        PaginationItem::GapStart => json!("ellipsis-start"),
-                        PaginationItem::GapEnd => json!("ellipsis-end"),
-                    })
-                    .collect::<Vec<_>>();
+                let items = pagination_range(PaginationRangeOptions {
+                    page: argument(2),
+                    page_count: argument(1),
+                    siblings: argument(3),
+                    boundaries: argument(4),
+                })
+                .into_iter()
+                .map(|item| match item {
+                    PaginationRangeItem::Page(i) => json!(i),
+                    PaginationRangeItem::EllipsisStart => json!("ellipsis-start"),
+                    PaginationRangeItem::EllipsisEnd => json!("ellipsis-end"),
+                })
+                .collect::<Vec<_>>();
                 Value::Array(items) == case[5]
             }
             "toggle" | "collapsible" => binary_trace(cx, string(0), &case[1], string(2), &case[3]),

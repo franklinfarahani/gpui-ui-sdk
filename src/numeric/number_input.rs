@@ -13,12 +13,13 @@ use gpui::{
 
 use serde_json::{Value, json};
 
-use super::{NumberFormat, NumberStyle, number_key};
+use super::number_key;
+use crate::number::{NumberFormatOptions, NumberStyle};
 use crate::{
     agent::{Control, State},
-    controls::{Number, NumberKey},
     forms::{FormControl, FormValue, Violation},
     motion::{BindRepeatOptions, HoldInput, PressBinding, bind_repeat},
+    number::{NumberKey, StepRange},
     text::{TextChanged, TextInput},
 };
 
@@ -36,7 +37,7 @@ pub struct NumberInputOptions {
     /// Alt step. Defaults to a tenth of the normal step.
     pub small_step: Option<f64>,
     /// Format used to display and parse text.
-    pub format: NumberFormat,
+    pub format: NumberFormatOptions,
     /// Permit wheel stepping when the editor has focus.
     pub wheel: bool,
     /// Disable the increment button independently of the editor.
@@ -130,7 +131,7 @@ pub struct NumberInput {
     label: SharedString,
     options: NumberInputOptions,
     field_disabled: bool,
-    format: NumberFormat,
+    format: NumberFormatOptions,
     step: f64,
     small_step: f64,
     large_step: f64,
@@ -423,7 +424,7 @@ impl NumberInput {
     }
 
     /// Replaces the displayed number format while retaining the current value.
-    pub fn set_format(&mut self, format: NumberFormat, cx: &mut Context<Self>) {
+    pub fn set_format(&mut self, format: NumberFormatOptions, cx: &mut Context<Self>) {
         self.format = format
             .with_step_precision(self.step)
             .with_step_precision(self.small_step);
@@ -578,7 +579,7 @@ impl NumberInput {
         cx.notify();
     }
 
-    fn grid(&self, at: f64, step: f64) -> Option<(Number, f64)> {
+    fn grid(&self, at: f64, step: f64) -> Option<(StepRange, f64)> {
         let (origin, sign) = self
             .options
             .min
@@ -586,7 +587,7 @@ impl NumberInput {
         let upper = if sign == 1.0 { self.options.max } else { None };
         let extent = at.abs().max(step) * 2.0;
         let end = upper.unwrap_or_else(|| origin + extent.max(origin.abs() * 2.0));
-        Number::new(origin, end.max(origin), step).map(|grid| (grid, sign))
+        StepRange::new(origin, end.max(origin), step).map(|grid| (grid, sign))
     }
 
     fn snap(&self, value: f64) -> f64 {
@@ -1390,9 +1391,9 @@ mod tests {
                 "Amount",
                 Some(1234.5),
                 NumberInputOptions {
-                    format: NumberFormat {
+                    format: NumberFormatOptions {
                         style: NumberStyle::Currency("USD".into()),
-                        ..NumberFormat::new("en-US")
+                        ..NumberFormatOptions::new("en-US")
                     },
                     ..Default::default()
                 },
@@ -1403,7 +1404,7 @@ mod tests {
         view.update(cx, |view, cx| {
             assert_eq!(view.editor.read(cx).value(), "$1,234.50");
             assert_eq!(view.form_values(), [FormValue::Text("1234.5".into())]);
-            view.set_format(NumberFormat::new("en-US"), cx);
+            view.set_format(NumberFormatOptions::new("en-US"), cx);
             assert_eq!(view.editor.read(cx).value(), "1,234.5");
         });
         let (view, cx) = cx.add_window_view(|window, cx| {
@@ -1418,9 +1419,9 @@ mod tests {
         view.update(cx, |view, cx| {
             assert_eq!(view.editor.read(cx).value(), "19.99");
             view.set_format(
-                NumberFormat {
+                NumberFormatOptions {
                     style: NumberStyle::Currency("USD".into()),
-                    ..NumberFormat::new("en-US")
+                    ..NumberFormatOptions::new("en-US")
                 },
                 cx,
             );
@@ -1481,10 +1482,10 @@ mod tests {
                     "Share",
                     None,
                     NumberInputOptions {
-                        format: NumberFormat {
+                        format: NumberFormatOptions {
                             style: NumberStyle::Percent,
                             minimum_fraction_digits: digits,
-                            ..NumberFormat::new("en-US")
+                            ..NumberFormatOptions::new("en-US")
                         },
                         ..Default::default()
                     },
@@ -1890,7 +1891,7 @@ mod tests {
             }]
         );
         view.update(cx, |input, cx| {
-            input.set_format(NumberFormat::new("de"), cx)
+            input.set_format(NumberFormatOptions::new("de"), cx)
         });
         while clock.tick() {}
         clock.advance_clock(Duration::from_millis(300));
@@ -2313,9 +2314,9 @@ mod tests {
                 Some(1.5),
                 NumberInputOptions {
                     step: Some(0.01),
-                    format: NumberFormat {
+                    format: NumberFormatOptions {
                         style: NumberStyle::CurrencyName("JPY".into()),
-                        ..NumberFormat::new("ru")
+                        ..NumberFormatOptions::new("ru")
                     },
                     ..Default::default()
                 },
@@ -2341,7 +2342,7 @@ mod tests {
                 "Rate",
                 Some(0.12),
                 NumberInputOptions {
-                    format: NumberFormat {
+                    format: NumberFormatOptions {
                         style: NumberStyle::Percent,
                         ..Default::default()
                     },

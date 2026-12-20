@@ -5,9 +5,9 @@
 //!
 //! ```
 //! # use gpui::AppContext as _;
-//! # use gpui_ui_sdk::{Slider, controls::Number};
+//! # use gpui_ui_sdk::{Slider, number::StepRange};
 //! # let mut cx = gpui::TestAppContext::single();
-//! # let range = Number::new(0.0, 100.0, 1.0).unwrap();
+//! # let range = StepRange { min: 0.0, max: 100.0, step: 1.0 };
 //! let volume = cx.new(|cx| Slider::new("Volume", range, 50.0, cx));
 //! ```
 //!
@@ -27,7 +27,7 @@ use gpui::{
     canvas, div, fill, point, px, rgb, size,
 };
 
-use crate::controls::{Number, NumberKey, NumberKeys, NumberScale, TrackDirection};
+use crate::number::{NumberKey, NumberKeys, NumberScale, StepRange, TrackDirection};
 use crate::{
     agent::{Observation, RequestedChange},
     kernel::{ChangeReason, ChangeSource},
@@ -51,7 +51,7 @@ struct Drag {
 #[derive(Debug)]
 pub struct Slider {
     label: SharedString,
-    range: Number,
+    range: StepRange,
     scale: NumberScale,
     direction: TrackDirection,
     value: f64,
@@ -67,7 +67,7 @@ impl Slider {
     /// Creates a slider with its initial value snapped to the range.
     pub fn new(
         label: impl Into<SharedString>,
-        range: Number,
+        range: StepRange,
         value: f64,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -675,7 +675,16 @@ mod tests {
         }
 
         let (slider, cx) = cx.add_window_view(|_, cx| {
-            Slider::new("Volume", Number::new(0.0, 100.0, 1.0).unwrap(), 0.0, cx)
+            Slider::new(
+                "Volume",
+                StepRange {
+                    min: 0.0,
+                    max: 100.0,
+                    step: 1.0,
+                },
+                0.0,
+                cx,
+            )
         });
         let commits = Rc::new(RefCell::new(Vec::new()));
         let observed = commits.clone();
@@ -705,8 +714,17 @@ mod tests {
     ) {
         for direction in [TrackDirection::RightToLeft, TrackDirection::BottomToTop] {
             let (slider, cx) = cx.add_window_view(|_, cx| {
-                Slider::new("Gain", Number::new(0., 100., 1.).unwrap(), 0., cx)
-                    .with_direction(direction)
+                Slider::new(
+                    "Gain",
+                    StepRange {
+                        min: 0.,
+                        max: 100.,
+                        step: 1.,
+                    },
+                    0.,
+                    cx,
+                )
+                .with_direction(direction)
             });
             let track = cx.debug_bounds("slider-track").unwrap();
             let vertical = direction == TrackDirection::BottomToTop;
@@ -726,7 +744,11 @@ mod tests {
     #[gpui::test]
     #[cfg(debug_assertions)]
     fn replacement_slider_press_commits_each_pointer_session_once(cx: &mut TestAppContext) {
-        let range = Number::new(0.0, 100.0, 1.0).unwrap();
+        let range = StepRange {
+            min: 0.0,
+            max: 100.0,
+            step: 1.0,
+        };
         let (slider, cx) = cx.add_window_view(|_, cx| Slider::new("Volume", range, 0.0, cx));
         let commits = Rc::new(RefCell::new(Vec::new()));
         let observed = commits.clone();
@@ -754,7 +776,11 @@ mod tests {
     #[cfg(debug_assertions)]
     fn slider_touch_ignores_a_second_finger_and_commits_on_cancel(cx: &mut TestAppContext) {
         use gpui::{TouchEvent, TouchId};
-        let range = Number::new(0.0, 100.0, 1.0).unwrap();
+        let range = StepRange {
+            min: 0.0,
+            max: 100.0,
+            step: 1.0,
+        };
         let (slider, cx) = cx.add_window_view(|_, cx| Slider::new("Volume", range, 0.0, cx));
         let commits = Rc::new(RefCell::new(Vec::new()));
         let observed = commits.clone();
@@ -799,7 +825,11 @@ mod tests {
     #[gpui::test]
     #[cfg(debug_assertions)]
     fn logarithmic_pointer_midpoint_uses_the_geometric_mean(cx: &mut TestAppContext) {
-        let range = Number::new(1., 10000., 1.).unwrap();
+        let range = StepRange {
+            min: 1.,
+            max: 10000.,
+            step: 1.,
+        };
         let (slider, cx) = cx.add_window_view(|_, cx| {
             Slider::new("Frequency", range, 1., cx).with_scale(NumberScale::Log)
         });
@@ -812,7 +842,11 @@ mod tests {
     #[gpui::test]
     #[cfg(debug_assertions)]
     fn press_drag_outside_and_release(cx: &mut TestAppContext) {
-        let range = Number::new(0.0, 100.0, 10.0).unwrap();
+        let range = StepRange {
+            min: 0.0,
+            max: 100.0,
+            step: 10.0,
+        };
         let (slider, cx) = cx.add_window_view(|_, cx| Slider::new("Volume", range, 0.0, cx));
         let track = cx
             .debug_bounds("slider-track")
@@ -835,7 +869,11 @@ mod tests {
 
     #[gpui::test]
     fn keyboard_respects_focus_range_and_shortcuts(cx: &mut TestAppContext) {
-        let range = Number::new(0.0, 39.0, 2.0).unwrap();
+        let range = StepRange {
+            min: 0.0,
+            max: 39.0,
+            step: 2.0,
+        };
         let (slider, cx) = cx.add_window_view(|_, cx| Slider::new("Volume", range, 4.0, cx));
         cx.update(|window, cx| slider.read(cx).focus_handle(cx).focus(window, cx));
 
@@ -853,7 +891,11 @@ mod tests {
 
     #[gpui::test]
     fn publishes_slider_range_and_value_to_accesskit(cx: &mut TestAppContext) {
-        let range = Number::new(2.0, 19.0, 2.0).unwrap();
+        let range = StepRange {
+            min: 2.0,
+            max: 19.0,
+            step: 2.0,
+        };
         let (slider, cx) = cx.add_window_view(|_, cx| Slider::new("Volume", range, 4.0, cx));
         cx.simulate_accessibility_activation();
         slider.update(cx, |slider, cx| slider.set_value(8.0, cx));
@@ -871,7 +913,11 @@ mod tests {
 
     #[gpui::test]
     fn emits_once_per_snapped_value_change(cx: &mut TestAppContext) {
-        let range = Number::new(0.0, 10.0, 2.0).unwrap();
+        let range = StepRange {
+            min: 0.0,
+            max: 10.0,
+            step: 2.0,
+        };
         let (slider, cx) = cx.add_window_view(|_, cx| Slider::new("Volume", range, 3.0, cx));
         assert_eq!(slider.read_with(cx, |slider, _| slider.value()), 4.0);
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -895,7 +941,16 @@ mod tests {
             forms::{FormControl, FormValue},
         };
         let (control, cx) = cx.add_window_view(|_, cx| {
-            Slider::new("Volume", Number::new(0.0, 10.0, 1.0).unwrap(), 3.0, cx)
+            Slider::new(
+                "Volume",
+                StepRange {
+                    min: 0.0,
+                    max: 10.0,
+                    step: 1.0,
+                },
+                3.0,
+                cx,
+            )
         });
         cx.update(|window, cx| {
             control.update(cx, |control, cx| control.on_label_press(window, cx))
@@ -926,7 +981,11 @@ mod tests {
         use crate::forms::{Field, Form};
         use gpui::AppContext;
 
-        let range = Number::new(0.0, 100.0, 10.0).unwrap();
+        let range = StepRange {
+            min: 0.0,
+            max: 100.0,
+            step: 10.0,
+        };
         let (slider, cx) = cx.add_window_view(|_, cx| Slider::new("Volume", range, 0.0, cx));
         let field =
             cx.update(|_, cx| cx.new(|cx| Field::new("volume", "Volume", slider.clone(), cx)));

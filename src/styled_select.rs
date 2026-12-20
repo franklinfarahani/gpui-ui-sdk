@@ -7,9 +7,10 @@ pub use options::{PickerFilter, PickerOption, ValuedPickerOption};
 
 use crate::forms::{FormControl, FormValue, Violation};
 use crate::kernel::{ChangeDetails, ChangeReason, ChangeSource, EventDetails, dispatch};
-use crate::navigation::{GridFocus, Item, NavigationKey, Selection, SelectionMode, Typeahead};
+use crate::navigation::{GridNavigation, Item, NavigationKey, Selection, SelectionMode};
 use crate::overlays::{DialogPanels, PanelOwner};
 use crate::text::TextInput;
+use crate::text::Typeahead;
 use crate::theme::Palette;
 use gpui::{
     Anchor, App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
@@ -1063,7 +1064,7 @@ impl Select {
 
     fn reconcile_highlight(&mut self, cx: &mut Context<Self>) {
         if self.open {
-            let next = GridFocus::new(1).tab_stop(
+            let next = GridNavigation::new(1).tab_stop(
                 &self.navigation_items(self.skip_disabled),
                 self.navigation_position(self.highlighted.or(self.selected())),
             );

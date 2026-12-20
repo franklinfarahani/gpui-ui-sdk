@@ -1,7 +1,8 @@
 //! The list engine behind a select's and a combobox's options: what they are,
 //! how keys and typing move through them, and how values compare.
 
-use crate::navigation::{Item, Typeahead};
+use crate::navigation::Item;
+use crate::text::Typeahead;
 use gpui::{Modifiers, SharedString};
 use std::{any::Any, cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 

@@ -16,7 +16,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::kernel::{ChangeDetails, InputEvent};
 use crate::text::{
-    FormSubmission, InputHistory, TextChangeHandler, TextChangeReason, allows_text_change,
+    FieldRecall, FormSubmission, HistoryDirection, TextChangeHandler, TextChangeReason,
+    allows_text_change,
 };
 
 /// Which key submits a textarea with a configured submit callback.
@@ -205,10 +206,11 @@ pub struct Textarea {
     document: Document,
     composition: Option<Composition>,
     controlled: bool,
+    editor_edit: (u64, bool),
     value_change: Option<TextChangeHandler>,
     undo: Vec<Document>,
     redo: Vec<Document>,
-    recall: InputHistory,
+    recall: FieldRecall,
     layout: Option<EditorLayout>,
     scroll: Pixels,
     preferred_x: Option<Pixels>,
@@ -262,10 +264,11 @@ impl Textarea {
             },
             composition: None,
             controlled: false,
+            editor_edit: (0, false),
             value_change: None,
             undo: Vec::new(),
             redo: Vec::new(),
-            recall: InputHistory::default(),
+            recall: FieldRecall::default(),
             layout: None,
             scroll: px(0.),
             preferred_x: None,
@@ -370,7 +373,7 @@ impl Textarea {
             && (value != self.value() || self.composition.is_some())
         {
             let previous = self.replace_document(0..self.value().len(), &value);
-            self.record(previous, window, cx);
+            self.record(previous, false, window, cx);
         }
     }
 
@@ -430,7 +433,8 @@ impl Textarea {
         }
     }
 
-    fn changed(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn changed(&mut self, user: bool, window: &Window, cx: &mut Context<Self>) {
+        self.editor_edit = (self.editor_edit.0.wrapping_add(1), user);
         self.refresh(window, cx);
         self.emit_change(cx);
     }
@@ -441,9 +445,9 @@ impl Textarea {
         });
     }
 
-    fn record(&mut self, previous: Document, window: &Window, cx: &mut Context<Self>) {
+    fn record(&mut self, previous: Document, user: bool, window: &Window, cx: &mut Context<Self>) {
         if self.record_edit(previous) {
-            self.changed(window, cx);
+            self.changed(user, window, cx);
         } else {
             self.refresh(window, cx);
         }
@@ -492,6 +496,7 @@ impl Textarea {
             self.refresh_from_context(cx);
         }
         if changed {
+            self.editor_edit = (self.editor_edit.0.wrapping_add(1), true);
             self.emit_change(cx);
         }
     }
@@ -500,6 +505,7 @@ impl Textarea {
         &mut self,
         range: Range<usize>,
         text: &str,
+        user: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -513,7 +519,7 @@ impl Textarea {
             return;
         }
         let previous = self.replace_document(range, text);
-        self.record(previous, window, cx);
+        self.record(previous, user, window, cx);
     }
 
     fn replace_document(&mut self, range: Range<usize>, text: &str) -> Document {
@@ -544,7 +550,7 @@ impl Textarea {
             let document = from.pop().unwrap();
             to.push(std::mem::replace(&mut self.document, document));
             self.preferred_x = None;
-            self.changed(window, cx);
+            self.changed(true, window, cx);
         }
     }
 
@@ -583,21 +589,21 @@ impl Textarea {
         self.recall.suspend(suspended);
     }
 
-    fn at_history_edge(&self, direction: isize) -> bool {
+    fn at_history_edge(&self, direction: HistoryDirection) -> bool {
         let caret = self.document.caret;
         if caret != self.document.anchor {
             return false;
         }
         if let Some(layout) = &self.layout {
             let row = layout.caret_row(caret, self.upstream_caret);
-            return if direction < 0 {
+            return if direction == HistoryDirection::Up {
                 row == 0
             } else {
                 row + 1 == layout.rows.len()
             };
         }
         let text = self.value();
-        let between = if direction < 0 {
+        let between = if direction == HistoryDirection::Up {
             &text[..caret]
         } else {
             &text[caret..]
@@ -631,11 +637,11 @@ impl Textarea {
         let selection = self.document.selection();
         let caret = self.document.caret;
         let name = key.key.as_str();
-        if self.recall.is_suspended() && InputHistory::direction(key).is_some() {
+        if self.recall.is_suspended() && FieldRecall::direction(key).is_some() {
             return;
         }
         if self.editable()
-            && let Some(direction) = InputHistory::direction(key)
+            && let Some(direction) = FieldRecall::direction(key)
             && self.at_history_edge(direction)
         {
             match self.recall.step(
@@ -647,7 +653,7 @@ impl Textarea {
                 Ok(Some(value)) => {
                     if !self.controlled {
                         let previous = self.replace_document(0..self.value().len(), &value);
-                        self.record(previous, window, cx);
+                        self.record(previous, true, window, cx);
                     }
                     window.prevent_default();
                     cx.stop_propagation();
@@ -669,7 +675,7 @@ impl Textarea {
                         self.value()[selection.clone()].to_owned(),
                     ));
                     if name == "x" && self.editable() {
-                        self.replace(selection, "", window, cx);
+                        self.replace(selection, "", true, window, cx);
                     }
                 }
             }
@@ -677,7 +683,7 @@ impl Textarea {
                 if self.editable()
                     && let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
                 {
-                    self.replace(selection, &text, window, cx);
+                    self.replace(selection, &text, true, window, cx);
                 }
             }
             "z" if command => self.history(extend, window, cx),
@@ -695,7 +701,7 @@ impl Textarea {
                     } else {
                         selection
                     };
-                    self.replace(range, "", window, cx);
+                    self.replace(range, "", true, window, cx);
                 }
             }
             "enter" => {
@@ -722,7 +728,7 @@ impl Textarea {
                     if !self.editable() {
                         return;
                     }
-                    self.replace(selection, "\n", window, cx);
+                    self.replace(selection, "\n", true, window, cx);
                 }
             }
             "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
@@ -1376,6 +1382,62 @@ impl Render for Textarea {
     }
 }
 
+impl crate::text::NativeEditor for Textarea {
+    fn editor_focus(&self) -> &FocusHandle {
+        &self.focus
+    }
+
+    fn editor_text(&self) -> &str {
+        self.value()
+    }
+
+    fn editor_selection(&self) -> Range<usize> {
+        self.document.selection()
+    }
+
+    fn editor_bounds(&self, offset: usize) -> Option<Bounds<Pixels>> {
+        let layout = self
+            .layout
+            .as_ref()
+            .filter(|layout| layout.value == self.value())?;
+        layout
+            .selection_rects(offset..offset, self.upstream_caret)
+            .into_iter()
+            .next()
+    }
+
+    fn editor_replace(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.editable() {
+            self.replace(range, text, false, window, cx);
+        }
+    }
+
+    fn editor_snapshot(&self) -> crate::text::EditorSnapshot {
+        crate::text::EditorSnapshot {
+            text: self.committed_value().to_owned(),
+            selection: self.document.selection(),
+            composing: self.composition.is_some(),
+            edit: self.editor_edit,
+        }
+    }
+
+    fn editor_composing(&self) -> bool {
+        self.composition.is_some()
+    }
+
+    fn editor_submit(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = &self.form {
+            form.request(window, cx);
+        }
+    }
+}
+
 impl EntityInputHandler for Textarea {
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
         self.editable()
@@ -1442,7 +1504,7 @@ impl EntityInputHandler for Textarea {
     ) {
         if self.editable() && !(self.composition.is_some() && matches!(text, "\n" | "\r" | "\r\n"))
         {
-            self.replace(self.replacement_range(range), text, window, cx);
+            self.replace(self.replacement_range(range), text, true, window, cx);
         }
     }
 

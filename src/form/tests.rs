@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
     button::{Button, ButtonType},
-    checkbox::{Checkbox, CheckboxGroup, CheckboxIndicator, CheckedState},
+    checkbox::{Checkbox, CheckboxGroup, CheckboxIndicator},
     field::{Field, FieldDescription, FieldError, FieldLabel, FieldLegend, FieldSet},
+    forms::CheckedState,
     input::{Input, InputClear, InputGroup, InputType},
     label::Label,
     select::{Select, SelectContent, SelectController, SelectItem, SelectTrigger, SelectValue},

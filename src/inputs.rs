@@ -1,5 +1,6 @@
 //! Editing models for OTP and token inputs. Text offsets count Unicode scalar values.
 
+use crate::text::Token;
 use std::ops::Range;
 use unicode_normalization::UnicodeNormalization;
 
@@ -289,19 +290,6 @@ fn deletion_range(range: Range<usize>, len: usize, backward: bool) -> Range<usiz
     }
 }
 
-/// An atomic token. The caller supplies its identity and display metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Token {
-    /// Stable identity for rendering and removal.
-    pub id: String,
-    /// Application-defined token kind.
-    pub kind: String,
-    /// The value submitted for the token.
-    pub value: String,
-    /// Display text.
-    pub label: String,
-}
-
 /// A run of text or one atomic token.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenSegment {
@@ -550,9 +538,10 @@ mod tests {
     fn token(value: &str) -> Token {
         Token {
             id: value.into(),
-            kind: "tag".into(),
+            r#type: "tag".into(),
             value: value.into(),
             label: value.into(),
+            ..Token::default()
         }
     }
 

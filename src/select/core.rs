@@ -13,10 +13,8 @@ use crate::{
         InputEvent, PartHandle, Press, Primitive, PrimitiveContext, PrimitiveInstance,
         create_change,
     },
-    navigation::Typeahead,
     platform::{PopupGeometry, PositionProps, compute_arrow},
-    search::{MatchMode, match_ranges, match_segments},
-    text::TextInput,
+    text::{MatchMode, TextInput, Typeahead, match_ranges, match_segments},
 };
 use futures_channel::oneshot::{Receiver, Sender, channel};
 use gpui::{
@@ -637,8 +635,12 @@ impl SelectApi {
         let query = query.trim();
         match &self.options().filter {
             SelectFilter::Off => true,
-            SelectFilter::Contains => crate::fold(label).contains(&crate::fold(query)),
-            SelectFilter::StartsWith => crate::fold(label).starts_with(&crate::fold(query)),
+            SelectFilter::Contains => {
+                crate::text::fold_text(label).contains(&crate::text::fold_text(query))
+            }
+            SelectFilter::StartsWith => {
+                crate::text::fold_text(label).starts_with(&crate::text::fold_text(query))
+            }
             SelectFilter::Custom(matches) => matches(label, query),
         }
     }
@@ -673,7 +675,7 @@ impl SelectApi {
         let ranges = match_ranges(&label, self.query().trim(), MatchMode::Contains);
         match_segments(&label, &ranges)
             .into_iter()
-            .map(|segment| (SharedString::from(segment.text.to_owned()), segment.matched))
+            .map(|segment| (SharedString::from(segment.text.to_owned()), segment.r#match))
             .collect()
     }
 

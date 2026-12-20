@@ -1,12 +1,9 @@
 //! Native search fields, command palettes, async loading, and match highlighting.
 
 mod async_options;
-mod matching;
 
+use crate::text::{MatchMode, fuzzy_score, match_ranges, match_segments};
 pub use async_options::{AsyncOptions, AsyncOptionsConfig, AsyncOptionsStatus, OptionsPage};
-pub use matching::{
-    MatchMode, MatchRange, MatchSegment, fuzzy_score, match_ranges, match_segments,
-};
 
 use crate::{
     agent::{Control, State},
@@ -2773,7 +2770,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
                                     match_segments(&item.label, &ranges).into_iter().map(
                                         |segment| {
                                             div()
-                                                .when(segment.matched, |text| {
+                                                .when(segment.r#match, |text| {
                                                     text.font_weight(FontWeight::BOLD)
                                                 })
                                                 .child(segment.text.to_owned())

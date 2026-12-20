@@ -1,5 +1,6 @@
 use crate::agent::{Control, State};
-use crate::navigation::{Item, Typeahead};
+use crate::navigation::Item;
+use crate::text::Typeahead;
 use gpui::accesskit::{Action, ActionData, Role};
 use gpui::{
     Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,

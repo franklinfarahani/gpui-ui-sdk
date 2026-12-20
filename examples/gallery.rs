@@ -8,8 +8,9 @@ use gpui_ui_sdk::{
     Calendar, ChoiceGroup, ChoiceStyle, Select, Slider,
     agent::{Access, Agent, Source, Step},
     calendar::{DateBounds, Selection},
-    controls::{CheckState, Disclosure, Number},
+    controls::{CheckState, Disclosure},
     navigation::Item,
+    number::StepRange,
     theme::Palette,
     time::{Date, Month},
 };
@@ -62,7 +63,11 @@ impl Gallery {
         let duration = cx.new(|cx| {
             Slider::new(
                 "Duration in minutes",
-                Number::new(15., 120., 15.).unwrap(),
+                StepRange {
+                    min: 15.,
+                    max: 120.,
+                    step: 15.,
+                },
                 45.,
                 cx,
             )

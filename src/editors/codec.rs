@@ -1,4 +1,5 @@
-use crate::inputs::{Token, TokenSegment};
+use crate::inputs::TokenSegment;
+use crate::text::Token;
 
 /// Converts an editor value to clipboard text and back.
 #[derive(Debug, Clone, Copy)]
@@ -60,7 +61,7 @@ fn format(token: &Token) -> String {
     format!(
         "[@{}]({}:{})",
         escaped(&token.label, &['[', ']']),
-        token.kind,
+        token.r#type,
         escaped(&token.value, &['(', ')'])
     )
 }
@@ -114,9 +115,10 @@ fn read_token(input: &str) -> Option<(Token, &str)> {
     Some((
         Token {
             id: String::new(),
-            kind: kind.into(),
+            r#type: kind.into(),
             value,
             label,
+            ..Token::default()
         },
         rest,
     ))
@@ -167,9 +169,10 @@ mod tests {
             TokenSegment::Text(format!("{}x[@", "\\".repeat(200_000))),
             TokenSegment::Token(Token {
                 id: String::new(),
-                kind: "mention".into(),
+                r#type: "mention".into(),
                 value: "alice".into(),
                 label: "Alice".into(),
+                ..Token::default()
             }),
         ];
         let codec = TokenCodec::default();
@@ -182,9 +185,10 @@ mod tests {
             TokenSegment::Text(r"Literal \[@caption](kind:value)\".into()),
             TokenSegment::Token(Token {
                 id: String::new(),
-                kind: "mention".into(),
+                r#type: "mention".into(),
                 value: r"å\(one)".into(),
                 label: r"新[しい]".into(),
+                ..Token::default()
             }),
             TokenSegment::Text(r" trailing\".into()),
         ];

@@ -1035,7 +1035,7 @@ mod tests {
     fn native_tabs_restore_selection_with_direction_and_manual_activation(cx: &mut TestAppContext) {
         use crate::{
             choice::{ChoiceChanged, ChoiceGroup, ChoiceStyle},
-            navigation::{Item, Orientation as Axis, RovingFocus},
+            navigation::{Item, Orientation as Axis, RovingNavigation},
         };
         for (rtl, native_rtl, manual, start) in [
             (false, false, false, 0),
@@ -1055,7 +1055,7 @@ mod tests {
                     cx,
                 )
                 .manual(manual)
-                .navigation(RovingFocus {
+                .navigation(RovingNavigation {
                     orientation: if manual {
                         Axis::Vertical
                     } else {
@@ -1126,11 +1126,11 @@ mod tests {
     #[gpui::test]
     fn reports_slider_value_change_on_read_only_arrow(cx: &mut TestAppContext) {
         use crate::{
-            controls::Number,
+            number::StepRange,
             slider::{Slider, ValueChanged},
         };
         let mut view = mount(cx, |_, cx| {
-            Slider::new("Volume", Number::new(0., 100., 1.).unwrap(), 30., cx)
+            Slider::new("Volume", StepRange::new(0., 100., 1.).unwrap(), 30., cx)
         });
         let events = view.record::<ValueChanged>();
         let error = check_pattern(&mut view, Pattern::Slider, |slider, _, app| {
@@ -1156,11 +1156,11 @@ mod tests {
 
     fn check_slider_range(cx: &mut TestAppContext, max: f64, step: f64, start: f64) {
         use crate::{
-            controls::Number,
+            number::StepRange,
             slider::{Slider, ValueChanged},
         };
 
-        let range = Number::new(0., max, step).unwrap();
+        let range = StepRange::new(0., max, step).unwrap();
         let mut view = mount(cx, |_, cx| Slider::new("Volume", range, start, cx));
         let events = view.record::<ValueChanged>();
         assert!(events.events().is_empty());
@@ -1207,9 +1207,9 @@ mod tests {
 
     #[gpui::test]
     fn native_slider_stops_at_last_reachable_step(cx: &mut TestAppContext) {
-        use crate::{controls::Number, slider::Slider};
+        use crate::{number::StepRange, slider::Slider};
 
-        let range = Number::new(0., 10., 3.).unwrap();
+        let range = StepRange::new(0., 10., 3.).unwrap();
         let mut view = mount(cx, |_, cx| Slider::new("Volume", range, 6., cx));
         view.keys("tab right right");
         assert_eq!(view.read(|slider, _, _| slider.value()), 9.);
@@ -1427,7 +1427,7 @@ mod tests {
     fn checks_native_toolbar_roving_focus_and_direction(cx: &mut TestAppContext) {
         use crate::{
             basic::{GroupItem, Toolbar},
-            navigation::RovingFocus,
+            navigation::RovingNavigation,
         };
 
         let labels = ["Bold", "Italic", "Underline"];
@@ -1483,10 +1483,10 @@ mod tests {
                     cx,
                 );
                 toolbar.set_navigation(
-                    RovingFocus {
+                    RovingNavigation {
                         rtl: direction == Direction::Rtl,
                         orientation: crate::navigation::Orientation::Horizontal,
-                        ..RovingFocus::default()
+                        ..RovingNavigation::default()
                     },
                     cx,
                 );

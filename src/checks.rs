@@ -1,7 +1,7 @@
 //! Stateful checkbox, switch, and progress views.
 
 pub use crate::controls::CheckState;
-use crate::numeric::{NumberFormat, NumberStyle};
+use crate::number::{NumberFormatOptions, NumberStyle};
 use gpui::{
     App, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, KeyboardButton, Render,
     Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, relative, rgb,
@@ -597,7 +597,7 @@ pub struct ProgressLabelDetails {
 }
 
 enum ProgressFormatter {
-    Number(NumberFormat),
+    Number(NumberFormatOptions),
     Custom(Box<dyn Fn(f64) -> SharedString>),
 }
 
@@ -641,9 +641,9 @@ impl Progress {
             value: value.map(|n| finite_or(n, 0.)),
             min: 0.,
             max: 100.,
-            format: ProgressFormatter::Number(NumberFormat {
+            format: ProgressFormatter::Number(NumberFormatOptions {
                 style: NumberStyle::Percent,
-                ..NumberFormat::default()
+                ..NumberFormatOptions::default()
             }),
             value_label: None,
         }
@@ -667,7 +667,7 @@ impl Progress {
     /// Formats progress with a locale and number style. Percent style uses
     /// the share of the range. Other styles use the raw reading.
     #[must_use]
-    pub fn with_number_format(mut self, format: NumberFormat) -> Self {
+    pub fn with_number_format(mut self, format: NumberFormatOptions) -> Self {
         self.format = ProgressFormatter::Number(format);
         self
     }
@@ -1287,9 +1287,9 @@ mod tests {
         assert_eq!((progress.min, progress.max), (10., 10.));
         let progress = Progress::new("Upload", Some(0.5))
             .with_range(0., 1.)
-            .with_number_format(NumberFormat {
+            .with_number_format(NumberFormatOptions {
                 style: NumberStyle::Percent,
-                ..NumberFormat::new("de-DE")
+                ..NumberFormatOptions::new("de-DE")
             });
         let text = progress.value_text();
         let whitespace = text.strip_prefix("50").unwrap().strip_suffix('%').unwrap();
@@ -1297,9 +1297,9 @@ mod tests {
         assert!(whitespace.chars().all(char::is_whitespace));
         let progress = Progress::new("Upload", Some(128.))
             .with_range(0., 512.)
-            .with_number_format(NumberFormat {
+            .with_number_format(NumberFormatOptions {
                 style: NumberStyle::Unit("gigabyte".into()),
-                ..NumberFormat::default()
+                ..NumberFormatOptions::default()
             });
         assert_eq!(progress.value_text().as_ref(), "128 GB");
         let progress =

@@ -4,7 +4,11 @@ use gpui::{
     Modifiers, MouseButton, ParentElement, Render, Styled, Subscription, TestAppContext,
     TouchEvent, TouchId, TouchPhase, Window, div, point, px,
 };
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 struct PressView {
     binding: Entity<PressBinding>,
@@ -1310,4 +1314,44 @@ fn hold_keyboard_release_after_delay_never_clicks_and_blurring_step_stops_repeat
         *endings.borrow(),
         [(true, false), (true, true), (true, false)]
     );
+}
+
+#[gpui::test]
+fn findable_panel_shows_again_before_the_next_render(cx: &mut TestAppContext) {
+    let reveals = Rc::new(Cell::new(0));
+    let reveal_count = reveals.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let panel = bind_panel(
+            true,
+            PanelOptions {
+                on_reveal: Some(Rc::new(move |_, _| {
+                    reveal_count.set(reveal_count.get() + 1)
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        let observe = PanelBinding::subscribe(&panel, |_, _| {}, cx);
+        PanelView {
+            panel,
+            _observe: observe,
+        }
+    });
+    cx.update(|window, cx| {
+        let panel = view.read(cx).panel.clone();
+        panel.update(cx, |panel, cx| {
+            assert!(panel.is_open(cx));
+            assert_eq!(panel.opening(), PanelOpening::Mount);
+            assert!(panel.is_findable());
+            assert!(!supports_hidden_until_found());
+            panel.set_open(false, PanelOpening::Instant, window, cx);
+            assert_eq!(panel.phase(cx), PresencePhase::Hidden);
+            assert!(panel.reveal(window, cx));
+            panel.set_open(true, PanelOpening::Instant, window, cx);
+            assert_eq!(panel.opening(), PanelOpening::Instant);
+            assert_eq!(panel.phase(cx), PresencePhase::Shown);
+            assert!(!panel.reveal(window, cx));
+        });
+    });
+    assert_eq!(reveals.get(), 1);
 }

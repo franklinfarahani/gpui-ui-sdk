@@ -1,24 +1,34 @@
 //! Upstream: `text` in `@ui-sdk/core`, `packages/core/src/foundation/text/index.ts`.
 //!
-//! Not ported yet. Upstream `text` holds text utilities: matching, typeahead,
-//! fuzzy filtering, input history and locale. This module holds instead the
-//! older [`TextInput`] and [`PasswordInput`] fields. Some upstream names sit
-//! elsewhere for now: `matchRanges` and `matchSegments` in
-//! [`search`](crate::search), `fuzzyScore` in [`collections`](crate::collections).
-//!
-//! The fields:
+//! Search, typeahead, editing and input history.
 //!
 //! ```
-//! # use gpui::AppContext as _;
-//! # use gpui_ui_sdk::text::*;
-//! # let mut cx = gpui::TestAppContext::single();
-//! # cx.add_empty_window().update(|window, cx| {
-//! let name = cx.new(|cx| TextInput::new("Name", window, cx));
-//! # });
+//! use gpui_ui_sdk::text::{MatchMode, match_ranges};
+//! let matches = match_ranges("Éditer", "e", MatchMode::StartsWith);
+//! assert_eq!(matches[0].end, "É".len());
 //! ```
 //!
-//! Single-line text and password fields backed by the native input method.
-//! GPUI has no text field, so this crate draws them.
+//! Native fields own editing and input method state. Offsets are UTF-8 byte
+//! indices, and native anchor rectangles use GPUI viewport coordinates.
+mod editor;
+mod folding;
+mod fuzzy;
+mod history;
+mod locale;
+mod matching;
+mod typeahead;
+
+pub use editor::*;
+pub(crate) use editor::{NativeEditor, Snapshot as EditorSnapshot, text_diff};
+pub(crate) use folding::fold_text;
+pub use fuzzy::fuzzy_score;
+pub(crate) use fuzzy::score_folded;
+pub(crate) use history::FieldRecall;
+pub use history::{HistoryDirection, InputHistory, InputHistoryOptions, create_input_history};
+pub use locale::*;
+pub use matching::{MatchMode, MatchRange, MatchSegment, match_ranges, match_segments};
+pub use typeahead::{Typeahead, create_typeahead, is_typeahead_key, label_of};
+
 use crate::kernel::{Cause, ChangeDetails, ChangeReason, EventDetails, InputEvent, dispatch};
 use std::ops::Range;
 
@@ -30,6 +40,11 @@ use gpui::{
     div, fill, point, prelude::*, px, relative, rgb,
 };
 use unicode_segmentation::UnicodeSegmentation;
+
+/// Folds case and accents for a label comparison and trims surrounding space.
+pub(crate) fn normalize(text: &str) -> String {
+    fold_text(text).trim().to_owned()
+}
 
 /// An editable single-line text field.
 pub type TextInput = TextField<false>;
@@ -167,101 +182,6 @@ struct Composition {
     range: Range<usize>,
 }
 
-type RecallFilter = Box<dyn Fn(&str, &gpui::Keystroke) -> bool>;
-
-#[derive(Default)]
-pub(crate) struct InputHistory {
-    entries: Vec<String>,
-    edits: Vec<Option<String>>,
-    at: usize,
-    suspended: bool,
-    filter: Option<RecallFilter>,
-}
-
-impl std::fmt::Debug for InputHistory {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("InputHistory")
-            .field("entries", &self.entries)
-            .field("edits", &self.edits)
-            .field("at", &self.at)
-            .field("suspended", &self.suspended)
-            .finish_non_exhaustive()
-    }
-}
-
-impl InputHistory {
-    pub(crate) fn set_entries(&mut self, entries: Vec<String>) {
-        if self.entries != entries {
-            self.entries = entries;
-            self.reset();
-        }
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.at = self.entries.len();
-        self.edits = vec![None; self.at + 1];
-    }
-
-    pub(crate) fn suspend(&mut self, suspended: bool) {
-        self.suspended = suspended;
-    }
-
-    pub(crate) fn is_suspended(&self) -> bool {
-        self.suspended
-    }
-
-    pub(crate) fn set_filter(&mut self, filter: impl Fn(&str, &gpui::Keystroke) -> bool + 'static) {
-        self.filter = Some(Box::new(filter));
-    }
-
-    pub(crate) fn direction(key: &gpui::Keystroke) -> Option<isize> {
-        let modifiers = key.modifiers;
-        if modifiers.alt || modifiers.control || modifiers.platform || modifiers.shift {
-            return None;
-        }
-        match key.key.as_str() {
-            "up" => Some(-1),
-            "down" => Some(1),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn step(
-        &mut self,
-        direction: isize,
-        current: &str,
-        event: &KeyDownEvent,
-        change: Option<&TextChangeHandler>,
-    ) -> Result<Option<String>, ()> {
-        let Some(next) = self.at.checked_add_signed(direction) else {
-            return Ok(None);
-        };
-        if self.suspended || next > self.entries.len() {
-            return Ok(None);
-        }
-        let value = self.edits[next]
-            .as_ref()
-            .unwrap_or_else(|| &self.entries[next]);
-        if self
-            .filter
-            .as_ref()
-            .is_some_and(|filter| !filter(value, &event.keystroke))
-            || !allows_text_change(
-                change,
-                value,
-                TextChangeReason::HistoryKey,
-                Some(InputEvent::Key(event.clone())),
-            )
-        {
-            return Err(());
-        }
-        let value = value.clone();
-        self.edits[self.at] = Some(current.to_owned());
-        self.at = next;
-        Ok(Some(value))
-    }
-}
-
 type Validator = Box<dyn Fn(&str) -> Result<(), SharedString>>;
 
 /// The shared editor behind [Input] and [`PasswordInput`].
@@ -275,9 +195,10 @@ pub struct TextField<const PASSWORD: bool> {
     composition: Option<Composition>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
-    recall: InputHistory,
+    recall: FieldRecall,
     form: Option<FormSubmission>,
     geometry: Option<Geometry>,
+    editor_edit: (u64, bool),
     scroll: Pixels,
     _blur: gpui::Subscription,
     dragging: bool,
@@ -366,9 +287,10 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             composition: None,
             undo: Vec::new(),
             redo: Vec::new(),
-            recall: InputHistory::default(),
+            recall: FieldRecall::default(),
             form: None,
             geometry: None,
+            editor_edit: (0, false),
             scroll: px(0.),
             _blur: blur,
             dragging: false,
@@ -518,7 +440,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                 .unwrap_or_else(|| self.edit.clone());
             self.edit = Edit::default();
             self.push_undo(before);
-            self.changed(cx);
+            self.changed(true, cx);
             window.notify_text_input_changed(&self.focus);
         }
         self.focus.focus(window, cx);
@@ -560,7 +482,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         }
         if !self.controlled {
             self.install_value(value.to_owned());
-            self.changed(cx);
+            self.changed(false, cx);
         }
         true
     }
@@ -597,7 +519,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             if self.accepts_input(&self.edit.text) {
                 self.push_undo(original);
                 self.edit.collapse(self.edit.text.len());
-                self.changed(cx);
+                self.changed(true, cx);
             } else {
                 self.edit = original;
                 self.geometry = None;
@@ -664,11 +586,16 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         };
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    fn changed(&mut self, user: bool, cx: &mut Context<Self>) {
+        self.note_editor_edit(user);
         self.geometry = None;
         self.validate();
         cx.emit(TextChanged(self.edit.text.clone()));
         cx.notify();
+    }
+
+    fn note_editor_edit(&mut self, user: bool) {
+        self.editor_edit = (self.editor_edit.0.wrapping_add(1), user);
     }
 
     fn disabled(&self) -> bool {
@@ -707,8 +634,9 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         {
             if self.accepts_input(&self.edit.text) {
                 self.push_undo(composition.before);
+                self.note_editor_edit(true);
                 if self.value_change.is_some() {
-                    self.changed(cx);
+                    self.changed(true, cx);
                 }
             } else {
                 self.edit = composition.before;
@@ -724,6 +652,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         range: Range<usize>,
         text: &str,
         marked_selection: Option<Range<usize>>,
+        user: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -750,6 +679,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             .unwrap_or_else(|| self.edit.clone());
         let composition = self.composition.take();
         self.edit.text.replace_range(range.clone(), &text);
+        self.note_editor_edit(user);
         let changed = if self.value_change.is_some() {
             composition
                 .as_ref()
@@ -778,7 +708,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         if changed
             && (self.composition.is_none() || (!self.controlled && self.value_change.is_none()))
         {
-            self.changed(cx);
+            self.changed(user, cx);
         } else {
             self.geometry = None;
             cx.notify();
@@ -795,7 +725,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         if let Some(original) = self.inline_original.take() {
             if self.accepts_input(&self.edit.text) {
                 self.push_undo(original);
-                self.changed(cx);
+                self.changed(true, cx);
             } else {
                 self.edit = original;
                 self.geometry = None;
@@ -912,7 +842,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                         .as_ref()
                         .is_some_and(|form| form.request(window, cx)) => {}
             ("up" | "down", _) if !PASSWORD && self.editable() => {
-                let Some(direction) = InputHistory::direction(stroke) else {
+                let Some(direction) = FieldRecall::direction(stroke) else {
                     return;
                 };
                 let current = self.inline_original.as_ref().unwrap_or(&self.edit);
@@ -932,7 +862,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                     self.edit.collapse(self.edit.text.len());
                     if previous.text != self.edit.text {
                         self.push_undo(previous);
-                        self.changed(cx);
+                        self.changed(true, cx);
                     }
                     window.notify_text_input_changed(&self.focus);
                     self.selection_changed(window, cx);
@@ -948,7 +878,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                         self.value()[selection.clone()].to_owned(),
                     ));
                     if stroke.key == "x" {
-                        self.replace(selection, "", None, window, cx);
+                        self.replace(selection, "", None, true, window, cx);
                     }
                 }
             }
@@ -972,7 +902,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                         let previous = from.pop().unwrap();
                         to.push(std::mem::replace(&mut self.edit, previous));
                         window.notify_text_input_changed(&self.focus);
-                        self.changed(cx);
+                        self.changed(true, cx);
                     }
                 }
             }
@@ -1001,7 +931,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                         selection
                     };
                     if !range.is_empty() {
-                        self.replace(range, "", None, window, cx);
+                        self.replace(range, "", None, true, window, cx);
                     }
                 }
             }
@@ -1250,7 +1180,7 @@ impl<const PASSWORD: bool> EntityInputHandler for TextField<PASSWORD> {
         cx: &mut Context<Self>,
     ) {
         if !matches!(text, "\r" | "\n" | "\r\n") {
-            self.replace(self.replacement_range(range), text, None, window, cx);
+            self.replace(self.replacement_range(range), text, None, true, window, cx);
         }
     }
 
@@ -1267,6 +1197,7 @@ impl<const PASSWORD: bool> EntityInputHandler for TextField<PASSWORD> {
             self.replacement_range(range),
             text,
             Some(selected.unwrap_or(end..end)),
+            true,
             window,
             cx,
         );

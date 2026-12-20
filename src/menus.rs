@@ -2,9 +2,10 @@
 
 use crate::agent::{Control, State, item_index};
 use crate::motion::{BindHoldOptions, HoldInput, PressBinding, bind_hold};
-use crate::navigation::{Item, Orientation, Typeahead};
+use crate::navigation::{Item, Orientation};
 use crate::overlays::{DialogPanels, PanelOwner};
 use crate::platform::{ShortcutId, ShortcutOptions, ShortcutPlatform, Shortcuts, shortcut_of};
+use crate::text::Typeahead;
 use gpui::{
     AccessibleAction, Anchor, Animation, AnimationExt, AnyWindowHandle, App, Bounds, ClickEvent,
     Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels,

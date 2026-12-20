@@ -16,6 +16,7 @@
 const _: &str = env!("GPUI_SDK_TEST_MODULES");
 
 pub mod agent;
+pub mod avatar;
 pub mod basic;
 pub mod button;
 pub mod calendar;
@@ -32,6 +33,7 @@ pub mod dnd;
 pub mod editors;
 pub mod feedback;
 pub mod field;
+pub mod focus;
 pub mod form;
 pub mod forms;
 pub mod grid;
@@ -46,14 +48,18 @@ pub mod menus;
 pub mod motion;
 pub mod multiline;
 pub mod navigation;
+pub mod number;
 pub mod numeric;
 pub mod overlays;
+pub mod pagination;
 pub mod panes;
 pub mod parts;
 pub mod platform;
+pub mod preferences;
 pub mod scroll;
 pub mod search;
 pub mod select;
+pub mod separator;
 pub mod storage;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

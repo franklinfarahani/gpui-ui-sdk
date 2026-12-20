@@ -402,6 +402,8 @@ impl Parts {
 pub struct Attrs {
     /// The declared accessibility role.
     pub role: Option<Role>,
+    /// Native accessibility axis for oriented parts.
+    pub orientation: Option<gpui::Orientation>,
     /// The upstream data-slot name, independent of the part key.
     pub slot: Option<SharedString>,
     /// The accessible name.
@@ -1085,6 +1087,9 @@ impl PartProps {
         }
         let mut element = self.handlers.apply(element);
         let attrs = self.attrs;
+        if let Some(axis) = attrs.orientation {
+            element = element.aria_orientation(axis);
+        }
         if let Some(label) = attrs.label {
             element = element.aria_label(label);
         }

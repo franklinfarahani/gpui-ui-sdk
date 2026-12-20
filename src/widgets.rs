@@ -3,7 +3,7 @@
 //! The free functions use [`Palette::LIGHT`]. To follow an application theme, call the
 //! corresponding method on [`Palette::get(cx)`](Palette::get) while rendering.
 
-use crate::controls::{CheckState, Number};
+use crate::{controls::CheckState, number::StepRange};
 use gpui::{
     App, ClickEvent, Div, ElementId, Role, SharedString, Stateful, Toggled, Window, div,
     prelude::*, px, relative, rgb,
@@ -69,7 +69,7 @@ pub fn disclosure(
 pub fn progress(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
-    range: Number,
+    range: StepRange,
     value: f64,
 ) -> Stateful<Div> {
     Palette::LIGHT.progress(id, label, range, value)
@@ -159,7 +159,7 @@ impl Palette {
         self,
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
-        range: Number,
+        range: StepRange,
         value: f64,
     ) -> Stateful<Div> {
         let (min, max) = range.bounds();

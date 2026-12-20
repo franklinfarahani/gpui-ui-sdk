@@ -1,5 +1,5 @@
 use super::*;
-use crate::controls::Number;
+use crate::number::StepRange;
 
 /// A point in the area's value units.
 pub type AreaValue = Point;
@@ -51,7 +51,7 @@ impl AreaAxis {
     }
 
     fn snap(&self, value: f64) -> f64 {
-        Number::new(self.min, self.max, self.step.max(0.0)).map_or_else(
+        StepRange::new(self.min, self.max, self.step.max(0.0)).map_or_else(
             || value.max(self.min).min(self.max),
             |range| range.snap(value),
         )

@@ -1232,16 +1232,18 @@ mod tests {
                     .track_focus(handle)
                     .child(key.clone())
                     .on_key_down(cx.listener(move |this, event, window, cx| {
-                        use crate::navigation::{Item, NavigationKey, RovingFocus};
+                        use crate::navigation::{Item, NavigationKey, RovingNavigation};
 
                         let result = this.reorder.key_down(event, &key, false, 1);
                         if result == MoveKeyResult::Unhandled && event.keystroke.key == "down" {
                             let order = this.reorder.order();
                             let items: Vec<_> = order.iter().cloned().map(Item::new).collect();
                             let index = order.iter().position(|item| item == &key).unwrap();
-                            if let Some(next) =
-                                RovingFocus::default().navigate(&items, index, NavigationKey::Down)
-                            {
+                            if let Some(next) = RovingNavigation::default().navigate(
+                                &items,
+                                index,
+                                NavigationKey::Down,
+                            ) {
                                 let handle = &this
                                     .rows
                                     .iter()

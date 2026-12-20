@@ -24,7 +24,8 @@ pub struct SheetPhysics {
     #[doc(alias = "skipSnapPoints")]
     pub skip_snap_points: bool,
     /// Strength of the sheet’s elastic overshoot.
-    pub rubber_band_coefficient: f64,
+    #[doc(alias = "rubberBand")]
+    pub rubber_band: f64,
     /// Maximum elastic travel, or the container dimension.
     #[doc(alias = "rubberBandDimension")]
     pub rubber_band_dimension: Option<f64>,
@@ -34,22 +35,42 @@ pub struct SheetPhysics {
     /// Movement required to start a mouse drag.
     #[doc(alias = "mouseSlop")]
     pub mouse_slop: f64,
+    /// Opacity of the theme color dimming layer.
+    pub dim: f64,
+    /// Release velocity sampling horizon in milliseconds.
+    #[doc(alias = "velocityHorizon")]
+    pub velocity_horizon: f64,
 }
+
+/// Sheet motion presets.
+#[derive(Clone, Copy, Debug)]
+pub struct SheetPhysicsPresets {
+    /// Physics measured from iOS system sheets.
+    pub ios: SheetPhysics,
+}
+
+/// Motion presets shared by sheets and their drivers.
+#[doc(alias = "sheetPhysics")]
+pub const SHEET_PHYSICS: SheetPhysicsPresets = SheetPhysicsPresets {
+    ios: SheetPhysics {
+        response: 0.34,
+        damping_ratio: 1.0,
+        momentum_damping_ratio: 0.88,
+        projection_rate: 0.99,
+        min_fling_velocity: 0.5,
+        skip_snap_points: true,
+        rubber_band: 1.9,
+        rubber_band_dimension: Some(24.0),
+        touch_slop: 8.0,
+        mouse_slop: 4.0,
+        dim: 0.2,
+        velocity_horizon: 70.0,
+    },
+};
 
 impl Default for SheetPhysics {
     fn default() -> Self {
-        Self {
-            response: 0.34,
-            damping_ratio: 1.0,
-            momentum_damping_ratio: 0.88,
-            projection_rate: 0.99,
-            min_fling_velocity: 0.5,
-            skip_snap_points: true,
-            rubber_band_coefficient: 1.9,
-            rubber_band_dimension: Some(24.0),
-            touch_slop: 8.0,
-            mouse_slop: 4.0,
-        }
+        SHEET_PHYSICS.ios
     }
 }
 
@@ -572,7 +593,7 @@ impl SheetMachine {
     fn band(&self) -> (f64, f64) {
         (
             self.physics.rubber_band_dimension.unwrap_or(self.dimension),
-            self.physics.rubber_band_coefficient,
+            self.physics.rubber_band,
         )
     }
 
@@ -632,7 +653,7 @@ mod tests {
             momentum_damping_ratio: 0.85,
             projection_rate: 0.998,
             min_fling_velocity: 0.3,
-            rubber_band_coefficient: 0.55,
+            rubber_band: 0.55,
             rubber_band_dimension: None,
             ..SheetPhysics::default()
         }

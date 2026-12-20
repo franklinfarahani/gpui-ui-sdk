@@ -64155,7 +64155,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no ElementInternals or custom element lifecycle. Form membership, validity, disabled state and reset use native control bindings."
   },
   {
    "id": "forms::bindElementInternals",
@@ -64170,7 +64171,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no ElementInternals or custom element lifecycle. Form membership, validity, disabled state and reset use native control bindings."
   },
   {
    "id": "forms::CheckboxChangeOptions",
@@ -64487,7 +64489,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI rebuilds the tree and associates each control with the current field and form during layout. There is no persistent DOM node to move."
   },
   {
    "id": "forms::EnterKeyHint",
@@ -65079,7 +65082,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no ElementInternals or custom element lifecycle. Form membership, validity, disabled state and reset use native control bindings."
   },
   {
    "id": "forms::InputHintKind",
@@ -65703,7 +65707,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no script-driven HTML input setter to intercept. Native field writes and user edits already have distinct entry points."
   },
   {
    "id": "gauge",
@@ -93801,7 +93806,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no hidden attributes, beforematch event or browser find-in-page. Native panel presence controls rendering."
   },
   {
    "id": "motion::bindPanel",
@@ -93846,7 +93852,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no hidden attributes, beforematch event or browser find-in-page. Native panel presence controls rendering."
   },
   {
    "id": "motion::PanelBinding",
@@ -114494,7 +114501,8 @@
     "owners": [
      "PointerKindOptions"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI exposes no window media queries for pointer capabilities. PointerKind::bind listens on the rendered surface of the target window."
   },
   {
    "id": "preferences::PointerKindState",
@@ -115334,7 +115342,8 @@
     "kinds": [
      "function"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no server HTML or scripts. Native preference creation reads storage before rendering."
   },
   {
    "id": "preferences::PreferenceStore",

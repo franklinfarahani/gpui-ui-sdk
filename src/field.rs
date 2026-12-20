@@ -327,7 +327,7 @@ impl Owner for PrimitiveInstance<FieldApi> {
                 .store()
                 .update(vec![()], false, |store| store.revealed = true)
         {
-            self.context.notify(cx);
+            crate::forms::validity_changed(self, cx);
         }
     }
 
@@ -337,7 +337,7 @@ impl Owner for PrimitiveInstance<FieldApi> {
             .store()
             .update(vec![()], false, |store| store.revealed = false)
         {
-            self.context.notify(cx);
+            crate::forms::validity_changed(self, cx);
         }
     }
 }

@@ -11,7 +11,8 @@ use crate::agent::{Control, State};
 use crate::collections::{CheckStrategy, Tree as TreeModel, TreeDirection, TreeNavigation};
 use crate::controls::CheckState;
 use crate::forms::{FormControl, FormValue, Violation};
-use crate::navigation::{Item, SelectionMode, Typeahead};
+use crate::navigation::{Item, SelectionMode};
+use crate::text::Typeahead;
 use gpui::{
     AccessibleAction, App, ClickEvent, Context, DragMoveEvent, EventEmitter, FocusHandle,
     Focusable, KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels, Render, Role, ScrollHandle,

@@ -491,7 +491,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         use crate::{
-            controls::Number,
+            number::StepRange,
             slider::{Slider, ValueCommitted},
         };
         use gpui::{Modifiers, MouseButton, point};
@@ -501,7 +501,7 @@ mod tests {
         let native_commits = Rc::new(RefCell::new(Vec::new()));
         let heard = native_commits.clone();
         let (slider, cx) = cx.add_window_view(|_, cx| {
-            Slider::new("Volume", Number::new(0.0, 100.0, 1.0).unwrap(), 0.0, cx)
+            Slider::new("Volume", StepRange::new(0.0, 100.0, 1.0).unwrap(), 0.0, cx)
         });
         let (_agent, _committed, _live, _native) = cx.update(|_, cx| {
             let agent = cx.new(|_| Agent::default());

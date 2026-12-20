@@ -31,28 +31,10 @@ use std::{
     rc::{Rc, Weak},
 };
 
-/// Whether a checkbox is checked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CheckedState {
-    /// Not checked.
-    #[default]
-    Unchecked,
-    /// Checked.
-    Checked,
-    /// Partly checked, like a parent of a group where only some are. A press
-    /// makes it checked.
-    Indeterminate,
-}
+pub use crate::forms::CheckedState;
 
-impl From<bool> for CheckedState {
-    fn from(checked: bool) -> Self {
-        if checked {
-            Self::Checked
-        } else {
-            Self::Unchecked
-        }
-    }
-}
+/// Shared form state exposed by the root and indicator.
+pub type CheckboxState = crate::forms::CheckboxState;
 
 /// The details a checkbox's or group's change handler receives: why, and the
 /// event behind it. `cancel` stops it.
@@ -120,22 +102,6 @@ impl CheckboxOptions {
 pub struct CheckboxStore {
     checked: CheckedState,
     initial: CheckedState,
-}
-
-/// What a checkbox and its indicator show.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CheckboxState {
-    /// Whether it's checked. False while indeterminate.
-    pub checked: bool,
-    /// Whether it's indeterminate, for a partly checked group.
-    pub indeterminate: bool,
-    /// Whether it's disabled, by itself, its group or a field.
-    pub disabled: bool,
-    /// Whether it stays focusable and submitted, but presses don't change it.
-    #[doc(alias = "readOnly")]
-    pub read_only: bool,
-    /// Whether a form won't submit until it's checked.
-    pub required: bool,
 }
 
 /// The checkbox's API, which its parts and controller call.

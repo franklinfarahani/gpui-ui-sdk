@@ -15,13 +15,31 @@
 //!
 //! Native form controls and explicit form coordination.
 
-mod avatar;
+/// Identifier used when associating an external label with its field's control.
+#[must_use]
+#[doc(alias = "fieldControlId")]
+pub fn field_control_id(field_id: &str) -> String {
+    format!("{field_id}-control")
+}
+
+/// Refresh field parts after a native control reports new validity.
+#[doc(alias = "validityChanged")]
+pub fn validity_changed(
+    field: &crate::kernel::PrimitiveInstance<crate::field::FieldApi>,
+    cx: &mut gpui::App,
+) {
+    field.context().notify(cx);
+}
+
 mod checkbox;
 mod files;
+mod hints;
+mod toggle;
 
-pub use avatar::*;
 pub use checkbox::*;
 pub use files::*;
+pub use hints::*;
+pub use toggle::*;
 
 use gpui::{
     AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Role,
@@ -1088,32 +1106,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn avatar_reports_failed_load_and_clears_to_idle(cx: &mut TestAppContext) {
-        let (avatar, cx) = cx.add_window_view(|_, cx| {
-            Avatar::new(
-                "User",
-                "US",
-                Some(gpui::Resource::Embedded("missing-avatar.png".into())),
-                std::time::Duration::ZERO,
-                cx,
-            )
-        });
-        cx.run_until_parked();
-        cx.update(|window, _| window.refresh());
-        cx.run_until_parked();
-        assert_eq!(
-            avatar.read_with(cx, |avatar, _| avatar.status()),
-            AvatarStatus::Error
-        );
-        cx.update(|_, cx| avatar.update(cx, |avatar, cx| avatar.set_source(None, cx)));
-        cx.run_until_parked();
-        assert_eq!(
-            avatar.read_with(cx, |avatar, _| avatar.status()),
-            AvatarStatus::Idle
-        );
-    }
-
-    #[gpui::test]
     fn controlled_file_form_validates_owner_value_and_proposes_reset_default(
         cx: &mut TestAppContext,
     ) {
@@ -1297,81 +1289,5 @@ mod tests {
         });
         visual.run_until_parked();
         assert_eq!(announcements.borrow().len(), 1);
-    }
-
-    #[gpui::test]
-    fn avatar_delayed_fallback_starts_when_mounted(cx: &mut TestAppContext) {
-        use std::time::Duration;
-        let clock = cx.executor().clone();
-        let (avatar, visual) = cx.add_window_view(|_, cx| {
-            let delay = Duration::from_millis(600);
-            let avatar = Avatar::new("Ada", "AL", None, delay, cx);
-            assert!(!avatar.shows_fallback());
-            avatar
-        });
-        visual.run_until_parked();
-        clock.advance_clock(Duration::from_millis(599));
-        assert!(!avatar.read_with(visual, |avatar, _| avatar.shows_fallback()));
-        clock.advance_clock(Duration::from_millis(1));
-        visual.run_until_parked();
-        assert!(avatar.read_with(visual, |avatar, _| avatar.shows_fallback()));
-    }
-
-    #[gpui::test]
-    fn avatar_reads_asset_completion_and_preserves_image_during_source_change(
-        cx: &mut TestAppContext,
-    ) {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("gpui-avatar-{}-{stamp}.png", std::process::id()));
-        let pixel = [
-            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 80,
-            224, 240, 31, 0, 6, 148, 2, 160, 93, 149, 114, 192, 0, 0, 0, 0, 73, 69, 78, 68, 174,
-            66, 96, 130,
-        ];
-        std::fs::write(&path, pixel).unwrap();
-
-        let (avatar, visual) = cx.add_window_view(|_, cx| {
-            let avatar = Avatar::new(
-                "Ada",
-                "AL",
-                Some(path.clone().into()),
-                std::time::Duration::ZERO,
-                cx,
-            );
-            assert!(avatar.shows_fallback());
-            avatar
-        });
-        visual.run_until_parked();
-        visual.update(|window, _| window.refresh());
-        visual.run_until_parked();
-        let load = avatar.read_with(visual, |avatar, _| {
-            (avatar.status(), avatar.shows_fallback())
-        });
-        std::fs::remove_file(path).unwrap();
-        assert_eq!(load, (AvatarStatus::Loaded, false));
-
-        visual.update(|_, cx| {
-            avatar.update(cx, |avatar, cx| {
-                avatar.set_source(
-                    Some(gpui::Resource::Embedded("missing-replacement.png".into())),
-                    cx,
-                );
-                assert_eq!(avatar.status(), AvatarStatus::Loaded);
-                assert!(!avatar.shows_fallback());
-            })
-        });
-        visual.run_until_parked();
-        visual.update(|window, _| window.refresh());
-        visual.run_until_parked();
-        assert_eq!(
-            avatar.read_with(visual, |avatar, _| avatar.status()),
-            AvatarStatus::Error
-        );
-        assert!(avatar.read_with(visual, |avatar, _| avatar.shows_fallback()));
     }
 }

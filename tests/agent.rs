@@ -4,8 +4,8 @@ use gpui::{AppContext, TestAppContext};
 use gpui_ui_sdk::{
     Select, Slider,
     agent::{Access, Agent, Query, Source, State, Step},
-    controls::Number,
     navigation::Item,
+    number::StepRange,
 };
 use serde_json::{Value, json};
 
@@ -24,7 +24,18 @@ fn native_steps_validate_stop_and_restore(cx: &mut TestAppContext) {
         items[1].disabled = true;
         Select::new("Host", items.into(), Some(0), window, cx)
     });
-    let slider = cx.new(|cx| Slider::new("Volume", Number::new(0., 10., 1.).unwrap(), 2., cx));
+    let slider = cx.new(|cx| {
+        Slider::new(
+            "Volume",
+            StepRange {
+                min: 0.,
+                max: 10.,
+                step: 1.,
+            },
+            2.,
+            cx,
+        )
+    });
     let registry = cx.new(|cx| {
         let mut agent = Agent::new(8);
         agent.track(&select, Access::Interactive, cx);
@@ -97,7 +108,18 @@ fn disabled_controls_explain_unavailable_actions(cx: &mut TestAppContext) {
 #[gpui::test]
 fn privacy_confirmation_and_expiry(cx: &mut TestAppContext) {
     let private = cx.new(|_| ());
-    let slider = cx.new(|cx| Slider::new("Volume", Number::new(0., 10., 1.).unwrap(), 2., cx));
+    let slider = cx.new(|cx| {
+        Slider::new(
+            "Volume",
+            StepRange {
+                min: 0.,
+                max: 10.,
+                step: 1.,
+            },
+            2.,
+            cx,
+        )
+    });
     let registry = cx.new(|cx| {
         let mut agent = Agent::new(8);
         agent.bind(
@@ -184,7 +206,18 @@ fn drafts_coalesce_and_query_pages_are_scoped(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn selective_undo_keeps_later_user_edits_across_seeks(cx: &mut TestAppContext) {
-    let slider = cx.new(|cx| Slider::new("Volume", Number::new(0., 10., 1.).unwrap(), 2., cx));
+    let slider = cx.new(|cx| {
+        Slider::new(
+            "Volume",
+            StepRange {
+                min: 0.,
+                max: 10.,
+                step: 1.,
+            },
+            2.,
+            cx,
+        )
+    });
     let registry = cx.new(|cx| {
         let mut agent = Agent::new(3);
         agent.track(&slider, Access::Interactive, cx);
@@ -482,10 +515,20 @@ fn query_pages_keep_original_keys_and_snapshot_hides_long_lists(cx: &mut TestApp
 #[gpui::test]
 fn actions_reveal_registered_sections_and_report_page_changes(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
-        basic::{Collapsible, Pagination},
+        basic::Collapsible,
         checks::Switch,
+        kernel::define_primitive,
+        pagination::{PaginationApi, PaginationOptions},
     };
-    let pages = cx.new(|cx| Pagination::new(1, 3, cx));
+    let pages = cx.new(|_| {
+        define_primitive::<PaginationApi>().create(
+            "Pagination",
+            PaginationOptions {
+                page_count: Some(3),
+                ..Default::default()
+            },
+        )
+    });
     let more = cx.new(|cx| Collapsible::new("Extras", false, |_, _| gpui::div(), cx));
     let order = cx.new(|cx| Switch::new("Order 3", Default::default(), cx));
     let gift = cx.new(|cx| Switch::new("Gift wrap", Default::default(), cx));
@@ -516,11 +559,11 @@ fn actions_reveal_registered_sections_and_report_page_changes(cx: &mut TestAppCo
                 .len(),
             4
         );
-        assert_eq!(pages.read(cx).page(), 1);
+        assert_eq!(pages.read(cx).get_page(), 1);
         let input = json!({"steps":[{"ref":"Order 3","action":"setChecked","args":[true]}]});
         let result = a.call_with("act", &input, |info, _| info.component != "pagination", cx);
         assert_eq!(result["ok"], false);
-        assert_eq!(pages.read(cx).page(), 1);
+        assert_eq!(pages.read(cx).get_page(), 1);
         assert!(!order.read(cx).checked());
         let result = a.call("act", &input, cx);
         assert_eq!(result["ok"], true);
@@ -529,9 +572,9 @@ fn actions_reveal_registered_sections_and_report_page_changes(cx: &mut TestAppCo
         assert_eq!(result["steps"][0]["changes"][1]["key"], "checked");
         assert_eq!(result["appeared"].as_array().unwrap().len(), 2);
         assert!(order.read(cx).checked());
-        assert_eq!(pages.read(cx).page(), 3);
+        assert_eq!(pages.read(cx).get_page(), 3);
         a.seek(0, cx).unwrap();
-        assert_eq!(pages.read(cx).page(), 1);
+        assert_eq!(pages.read(cx).get_page(), 1);
         let changes = a
             .act(&[step("Gift wrap", "setChecked", json!(true))], cx)
             .unwrap();
@@ -541,7 +584,7 @@ fn actions_reveal_registered_sections_and_report_page_changes(cx: &mut TestAppCo
         a.seek(0, cx).unwrap();
         assert!(!gift.read(cx).checked());
         assert!(!more.read(cx).is_open());
-        assert_eq!(pages.read(cx).page(), 1);
+        assert_eq!(pages.read(cx).get_page(), 1);
         a.remove("@1", cx);
         assert!(a.snapshot(cx).is_empty());
         assert!(
@@ -663,7 +706,18 @@ async fn ignored_owner_writes_and_rounded_steps_prevent_later_actions(cx: &mut T
         field.set_controlled_value(Some("Original"), cx);
         field
     });
-    let slider = cx.new(|cx| Slider::new("Volume", Number::new(0., 10., 1.).unwrap(), 2., cx));
+    let slider = cx.new(|cx| {
+        Slider::new(
+            "Volume",
+            StepRange {
+                min: 0.,
+                max: 10.,
+                step: 1.,
+            },
+            2.,
+            cx,
+        )
+    });
     let flag = cx.new(|cx| Switch::new("Save", Default::default(), cx));
     let registry = cx.new(|cx| {
         let mut agent = Agent::new(10);
@@ -794,7 +848,11 @@ fn clear_requires_acknowledgment_and_slider_goals_are_sorted(cx: &mut TestAppCon
     let slider = cx.new(|cx| {
         RangeSlider::new(
             "Range",
-            Number::new(0., 10., 1.).unwrap(),
+            StepRange {
+                min: 0.,
+                max: 10.,
+                step: 1.,
+            },
             [1., 4.],
             Default::default(),
             cx,
@@ -1130,8 +1188,18 @@ async fn unanswered_or_canceled_approval_releases_the_next_call(cx: &mut TestApp
 #[gpui::test]
 fn tool_coercion_and_word_targets_respect_native_types(cx: &mut TestAppContext) {
     let input = cx.new(|_| String::new());
-    let volume =
-        cx.new(|cx| Slider::new("Audio volume", Number::new(0., 10., 1.).unwrap(), 2., cx));
+    let volume = cx.new(|cx| {
+        Slider::new(
+            "Audio volume",
+            StepRange {
+                min: 0.,
+                max: 10.,
+                step: 1.,
+            },
+            2.,
+            cx,
+        )
+    });
     let registry = cx.new(|cx| {
         let mut a = Agent::new(8);
         a.bind(

@@ -140,10 +140,10 @@ Use `with_layout_filter` to reject a resize before the view changes.
 ### Sliders and custom rendering
 
 For frequency or zoom, give `Slider` or `numeric::RangeSlider` a positive range
-and call `with_scale(controls::NumberScale::Log)`. Keyboard steps stay in value
+and call `with_scale(number::NumberScale::Log)`. Keyboard steps stay in value
 units. Use `Slider::with_direction` for right-to-left or bottom-to-top movement.
-On a custom track, `Number::scrub_to` with `NumberSnap` previews nearby targets.
-`Number::key_target_with_snap` lets the arrow keys reach the same targets.
+On a custom track, `number::scrub_to` with `NumberSnap` previews nearby targets.
+Use `number::step_from_key` and `number::step_by` to reach those targets with the keyboard.
 
 For a custom canvas, combine `kernel` controllers with the models.
 `layout::Viewport` converts coordinates and `manipulation` handles drag gestures.
@@ -284,7 +284,9 @@ cargo test --locked --all-features --all-targets > target/tests.log
 python3 tools/check_catalog.py "$UI"
 bun tools/reference.ts "$UI" | diff - tests/reference.jsonl
 bun tools/date-lexicon.ts | diff - src/dates/lexicon.json
-bun tools/date-labels.ts | diff - src/dates/labels.json
+bun tools/date-intl.ts | cmp - src/date/intl.json
+bun tools/files-intl.ts | cmp - src/forms/files/intl.json
+bun tools/text-fold.ts | cmp - src/text/folding.json
 python3 tools/check_behavior.py "$UI" target/tests.log --unmapped > target/unmapped.tsv
 ```
 

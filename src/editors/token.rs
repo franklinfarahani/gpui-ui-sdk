@@ -1,6 +1,7 @@
 use super::*;
+use crate::text::{Token, TokenPatch};
 use crate::{
-    inputs::{Token, TokenDeletion, TokenInput as Model, TokenSegment},
+    inputs::{TokenDeletion, TokenInput as Model, TokenSegment},
     kernel::{Cause, ChangeSource},
 };
 use std::{
@@ -67,17 +68,6 @@ pub enum TokenSubmitShortcut {
     Enter,
     /// Submit on Command+Enter or Ctrl+Enter.
     ModEnter,
-}
-
-/// Metadata supplied by a successful token resolution. Missing fields are retained.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TokenPatch {
-    /// Replacement token kind.
-    pub kind: Option<String>,
-    /// Replacement token value.
-    pub value: Option<String>,
-    /// Replacement display label.
-    pub label: Option<String>,
 }
 
 const TOKEN_CLIPBOARD_PREFIX: &str = "gpui-ui-sdk/token-input:";
@@ -229,7 +219,7 @@ impl TokenInput {
             completion_open: false,
             deletion: TokenDeletion::Whole,
             revert_prefix: Box::new(|_| String::new()),
-            describe: Box::new(|token| token.kind.clone()),
+            describe: Box::new(|token| token.r#type.clone()),
             announcement: None,
             render_token: None,
             codec: TokenCodec::default(),
@@ -536,14 +526,20 @@ impl TokenInput {
         let rewrite = |model: &mut Model| match &result {
             Ok(patch) => {
                 patch_token(model, id, |token| {
-                    if let Some(kind) = &patch.kind {
-                        token.kind.clone_from(kind);
+                    if let Some(kind) = &patch.r#type {
+                        token.r#type.clone_from(kind);
                     }
                     if let Some(value) = &patch.value {
                         token.value.clone_from(value);
                     }
                     if let Some(label) = &patch.label {
                         token.label.clone_from(label);
+                    }
+                    if let Some(status) = patch.status {
+                        token.status = Some(status);
+                    }
+                    if let Some(data) = &patch.data {
+                        token.data = Some(data.clone());
                     }
                 });
             }
@@ -1793,9 +1789,10 @@ fn agent_segment(value: &serde_json::Value) -> Option<TokenSegment> {
             Some(id) => id.as_str()?.into(),
             None => String::new(),
         },
-        kind: token.get("type")?.as_str()?.into(),
+        r#type: token.get("type")?.as_str()?.into(),
         value: token.get("value")?.as_str()?.into(),
         label: token.get("label")?.as_str()?.into(),
+        ..Token::default()
     }))
 }
 
@@ -1955,9 +1952,10 @@ mod tests {
     fn ada() -> Token {
         Token {
             id: "ada".into(),
-            kind: "mention".into(),
+            r#type: "mention".into(),
             value: "ada".into(),
             label: "Ada".into(),
+            ..Token::default()
         }
     }
 
@@ -2000,7 +1998,7 @@ mod tests {
             let value = editor.read(cx).value();
             assert!(matches!(value.as_slice(), [
                 TokenSegment::Text(text), TokenSegment::Token(token)
-            ] if text == "Ask " && token.kind == "mention" && token.label == "Ada" && token.value == "ada"));
+            ] if text == "Ask " && token.r#type == "mention" && token.label == "Ada" && token.value == "ada"));
         });
     }
 

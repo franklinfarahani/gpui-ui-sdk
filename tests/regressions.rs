@@ -6,13 +6,13 @@ use gpui::{
 };
 use gpui_ui_sdk::{
     ChoiceGroup, ChoiceStyle,
-    controls::Number,
     forms::{Field, Form, FormValue},
     image::{CropImageOptions, ImageCrop, ImageSource, crop_image},
     layout::{Point, ResizeBox, ResizeHandle, ResizeLimits, create_resize},
     motion::{Presence, PresenceMotion, PresencePhase, animate_in},
     multiline::{Textarea, TextareaOptions},
     navigation::Item,
+    number::StepRange,
     numeric::{RangeSlider, RangeSliderCommitted, RangeSliderOptions},
     text::PasswordInput,
     timeline::{Span, SpanTrack, SpansOptions, create_spans},
@@ -174,7 +174,11 @@ fn range_slider_preserves_gaps_and_commits_once_per_gesture(cx: &mut TestAppCont
     let (view, cx) = cx.add_window_view(|_, cx| {
         RangeSlider::new(
             "Cost",
-            Number::new(0., 100., 1.).unwrap(),
+            StepRange {
+                min: 0.,
+                max: 100.,
+                step: 1.,
+            },
             [50., 51.],
             RangeSliderOptions {
                 minimum_gap: 4.1,

@@ -1,24 +1,22 @@
-//! Native pressable controls, disclosures, and pagination.
+//! Native pressable controls and disclosures.
 
 use crate::{
     agent::{Control, State, item_index},
-    controls::{
-        Accordion as AccordionModel, AccordionMode, Disclosure, Pagination as PageModel,
-        PaginationItem,
-    },
-    navigation::{Item, NavigationKey, Orientation, RovingFocus},
+    controls::{Accordion as AccordionModel, AccordionMode, Disclosure},
+    navigation::{Item, NavigationKey, Orientation, RovingNavigation},
+    separator::{Separator, SeparatorOrientation},
 };
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, IntoElement, KeyDownEvent, KeyboardButton, Render, Role, SharedString,
-    Stateful, Toggled, Window, div, prelude::*, px, rgb,
+    Stateful, Toggled, Window, div, prelude::*, rgb,
 };
 
 use serde_json::{Value, json};
 
 type Panel = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
-use std::{future::Future, pin::Pin, rc::Rc};
+use std::{future::Future, pin::Pin};
 
 type Activation = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type SyncAction = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) -> Result<(), SharedString>>;
@@ -113,8 +111,6 @@ impl<T> ChangeRequest<'_, T> {
         !request.canceled
     }
 }
-
-type PageHref = Box<dyn Fn(usize) -> SharedString>;
 
 type ChangeHandler<T> = Box<dyn Fn(&mut ChangeRequest<'_, T>, &mut App)>;
 
@@ -767,7 +763,7 @@ impl GroupItem {
 struct Group {
     items: Vec<GroupItem>,
     handles: Vec<FocusHandle>,
-    navigation: RovingFocus,
+    navigation: RovingNavigation,
     remembered: Option<usize>,
     disabled: bool,
 }
@@ -780,7 +776,7 @@ impl Group {
             handles,
             remembered: None,
             disabled: false,
-            navigation: RovingFocus {
+            navigation: RovingNavigation {
                 orientation: Orientation::Horizontal,
                 wrap: true,
                 rtl: false,
@@ -811,7 +807,7 @@ impl Group {
                 disabled: self.disabled(index),
             })
             .collect();
-        RovingFocus::tab_stop(
+        RovingNavigation::tab_stop(
             &items,
             self.remembered.as_ref().and_then(position),
             preferred.as_ref().and_then(position),
@@ -949,7 +945,7 @@ impl ToggleGroup {
     }
 
     /// Sets arrow-key orientation, wrapping, and horizontal direction.
-    pub fn set_navigation(&mut self, navigation: RovingFocus, cx: &mut Context<Self>) {
+    pub fn set_navigation(&mut self, navigation: RovingNavigation, cx: &mut Context<Self>) {
         self.group.navigation = navigation;
         cx.notify();
     }
@@ -1332,7 +1328,7 @@ impl Toolbar {
     }
 
     /// Sets arrow-key orientation, wrapping, and horizontal direction.
-    pub fn set_navigation(&mut self, navigation: RovingFocus, cx: &mut Context<Self>) {
+    pub fn set_navigation(&mut self, navigation: RovingNavigation, cx: &mut Context<Self>) {
         self.group.navigation = navigation;
         cx.notify();
     }
@@ -1378,11 +1374,11 @@ impl Toolbar {
 
     fn separator(&self, id: impl Into<ElementId>) -> Separator {
         let orientation = if self.group.navigation.orientation == Orientation::Vertical {
-            gpui::Orientation::Horizontal
+            SeparatorOrientation::Horizontal
         } else {
-            gpui::Orientation::Vertical
+            SeparatorOrientation::Vertical
         };
-        Separator::new(id, orientation)
+        Separator::new().id(id).orientation(orientation)
     }
 
     fn render_nodes(
@@ -1694,50 +1690,6 @@ impl Render for Toolbar {
             })
             .tab_group()
             .children(self.render_nodes(&self.nodes, &candidates, stop, window, cx))
-    }
-}
-
-/// A nonfocusable line with optional separator semantics.
-#[derive(Debug, IntoElement)]
-pub struct Separator {
-    id: ElementId,
-    orientation: gpui::Orientation,
-    decorative: bool,
-}
-
-impl Separator {
-    /// Creates a structural separator with the given orientation.
-    pub fn new(id: impl Into<ElementId>, orientation: gpui::Orientation) -> Self {
-        Self {
-            id: id.into(),
-            orientation,
-            decorative: false,
-        }
-    }
-
-    /// Hides the separator from assistive technology.
-    #[must_use]
-    pub fn decorative(mut self) -> Self {
-        self.decorative = true;
-        self
-    }
-}
-
-impl gpui::RenderOnce for Separator {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
-        let element = div().id(self.id).bg(rgb(palette.border));
-        let element = match self.orientation {
-            gpui::Orientation::Horizontal => element.h(px(1.)).w_full(),
-            gpui::Orientation::Vertical => element.w(px(1.)).self_stretch(),
-        };
-        if self.decorative {
-            element
-        } else {
-            element
-                .role(Role::Splitter)
-                .aria_orientation(self.orientation)
-        }
     }
 }
 
@@ -2354,381 +2306,6 @@ impl Render for Accordion {
     }
 }
 
-/// What caused a page change.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PageChangeSource {
-    /// A numbered page was pressed.
-    Page,
-    /// The Previous command was pressed.
-    Previous,
-    /// The Next command was pressed.
-    Next,
-    /// The First command was pressed.
-    First,
-    /// The Last command was pressed.
-    Last,
-    /// A caller set the page.
-    Programmatic,
-}
-
-/// The displayed page changed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PageChanged {
-    /// The new one-based page.
-    pub page: usize,
-    /// The command that changed the page.
-    pub source: PageChangeSource,
-}
-
-/// A native navigation strip for bounded one-based pagination.
-pub struct Pagination {
-    model: PageModel,
-    items: Rc<[PaginationItem]>,
-    page_count: usize,
-    siblings: usize,
-    boundaries: usize,
-    disabled: bool,
-    show_endpoints: bool,
-    label: SharedString,
-    previous_focus: FocusHandle,
-    on_change: Option<ChangeHandler<PageChanged>>,
-    controlled: bool,
-    page_href: Option<PageHref>,
-}
-
-impl std::fmt::Debug for Pagination {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pagination")
-            .field("model", &self.model)
-            .field("items", &self.items)
-            .field("page_count", &self.page_count)
-            .field("siblings", &self.siblings)
-            .field("boundaries", &self.boundaries)
-            .field("disabled", &self.disabled)
-            .field("show_endpoints", &self.show_endpoints)
-            .field("label", &self.label)
-            .field("previous_focus", &self.previous_focus)
-            .field("controlled", &self.controlled)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Pagination {
-    /// Creates pagination with one sibling and one boundary on either side.
-    pub fn new(page: usize, page_count: usize, cx: &mut Context<Self>) -> Self {
-        let model = PageModel::new(page, page_count);
-        Self {
-            model,
-            items: model.items(1, 1).into(),
-            page_count,
-            siblings: 1,
-            boundaries: 1,
-            disabled: false,
-            show_endpoints: false,
-            label: "Pagination".into(),
-            previous_focus: cx.focus_handle().tab_stop(true),
-            on_change: None,
-            controlled: false,
-            page_href: None,
-        }
-    }
-
-    /// Creates pagination from an item count and a page size.
-    pub fn from_total(page: usize, total: usize, page_size: usize, cx: &mut Context<Self>) -> Self {
-        Self::new(page, PageModel::page_count_for(total, page_size), cx)
-    }
-
-    /// Returns the rendered range. It shares storage until the range changes.
-    #[must_use]
-    pub fn items(&self) -> Rc<[PaginationItem]> {
-        self.items.clone()
-    }
-
-    fn refresh_items(&mut self) {
-        let items = self.model.items(self.siblings, self.boundaries);
-        if self.items.as_ref() != items {
-            self.items = items.into();
-        }
-    }
-
-    /// Intercepts requested changes. In controlled mode, the owner applies the new value.
-    #[must_use]
-    pub fn with_change_handler(
-        mut self,
-        controlled: bool,
-        handler: impl Fn(&mut ChangeRequest<'_, PageChanged>, &mut App) + 'static,
-    ) -> Self {
-        self.controlled = controlled;
-        self.on_change = Some(Box::new(handler));
-        self
-    }
-
-    /// Gives enabled page controls link semantics and opens their URL on accepted activation.
-    #[must_use]
-    pub fn with_page_links(mut self, href: impl Fn(usize) -> SharedString + 'static) -> Self {
-        self.page_href = Some(Box::new(href));
-        self
-    }
-
-    /// Returns the current one-based page.
-    #[must_use]
-    pub fn page(&self) -> usize {
-        self.model.page()
-    }
-
-    /// Returns the number of available pages.
-    #[must_use]
-    pub fn page_count(&self) -> usize {
-        self.page_count
-    }
-
-    /// Replaces the page count and clamps the current page.
-    pub fn set_page_count(&mut self, count: usize, cx: &mut Context<Self>) {
-        let old_page = self.page();
-        self.page_count = count;
-        self.model = PageModel::new(old_page, count);
-        self.refresh_items();
-        if self.page() != old_page {
-            cx.emit(PageChanged {
-                page: self.page(),
-                source: PageChangeSource::Programmatic,
-            });
-        }
-        cx.notify();
-    }
-
-    /// Goes to a page, clamping it to the available range.
-    pub fn set_page(&mut self, page: usize, cx: &mut Context<Self>) -> bool {
-        let previous = self.page();
-        self.go_to(page, PageChangeSource::Programmatic, None, true, cx);
-        self.page() != previous
-    }
-
-    /// Requests the next page.
-    pub fn next_page(&mut self, cx: &mut Context<Self>) -> bool {
-        self.request_page(self.model.next_page(), cx)
-    }
-
-    /// Requests the previous page.
-    pub fn previous_page(&mut self, cx: &mut Context<Self>) -> bool {
-        self.request_page(self.model.previous(), cx)
-    }
-
-    /// Requests the first page.
-    pub fn first_page(&mut self, cx: &mut Context<Self>) -> bool {
-        self.request_page(self.model.previous().map(|_| 1), cx)
-    }
-
-    /// Requests the last page.
-    pub fn last_page(&mut self, cx: &mut Context<Self>) -> bool {
-        self.request_page(self.model.next_page().map(|_| self.page_count), cx)
-    }
-
-    fn request_page(&mut self, page: Option<usize>, cx: &mut Context<Self>) -> bool {
-        page.is_some_and(|page| self.go_to(page, PageChangeSource::Programmatic, None, false, cx))
-    }
-
-    /// Configures the range and optional First and Last commands.
-    pub fn set_range(
-        &mut self,
-        siblings: usize,
-        boundaries: usize,
-        show_endpoints: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.siblings = siblings;
-        self.boundaries = boundaries;
-        self.show_endpoints = show_endpoints;
-        self.refresh_items();
-        cx.notify();
-    }
-
-    /// Sets the accessible name of the navigation landmark.
-    pub fn set_label(&mut self, label: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.label = label.into();
-        cx.notify();
-    }
-
-    /// Disables user activation of every page and step.
-    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
-        self.disabled = disabled;
-        cx.notify();
-    }
-
-    fn go_to(
-        &mut self,
-        page: usize,
-        source: PageChangeSource,
-        input: Option<&ClickEvent>,
-        owner_write: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let mut model = self.model;
-        if !model.set_page(page) {
-            return true;
-        }
-        let change = PageChanged {
-            page: model.page(),
-            source,
-        };
-        if (!owner_write || !self.controlled)
-            && !ChangeRequest::allows(self.on_change.as_ref(), &change, input, cx)
-        {
-            return false;
-        }
-        if !self.controlled || owner_write {
-            self.model = model;
-            self.refresh_items();
-            cx.emit(change);
-            cx.notify();
-        }
-        true
-    }
-
-    fn link(
-        &self,
-        id: impl Into<ElementId>,
-        text: SharedString,
-        target: Option<usize>,
-        source: PageChangeSource,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let palette = crate::theme::Palette::get(cx);
-        let numbered = source == PageChangeSource::Page;
-        let name = if numbered {
-            format!("Page {text}").into()
-        } else {
-            text.clone()
-        };
-        let is_current = numbered && target == Some(self.page());
-        let focus = (source == PageChangeSource::Previous).then_some(&self.previous_focus);
-        let disabled = self.disabled || target.is_none();
-        let element = pressable(cx, id, name, focus, disabled)
-            .focusable()
-            .tab_index(0)
-            .child(text);
-        let element = if is_current {
-            element
-                .aria_description("Current page")
-                .a11y_synthetic_children(move |tree| {
-                    let node = tree.parent_node();
-                    node.set_aria_current(gpui::accesskit::AriaCurrent::Page);
-                    if disabled {
-                        mark_disabled(node);
-                    }
-                })
-                .bg(rgb(palette.highlight))
-        } else {
-            element
-        };
-        let element = if self.page_href.is_some() {
-            element.role(Role::Link)
-        } else {
-            element
-        };
-        element.on_click(cx.listener(move |this, event, window, cx| {
-            if window.default_prevented() {
-                return;
-            }
-            cx.stop_propagation();
-            let page = match source {
-                PageChangeSource::First => this.model.previous().map(|_| 1),
-                PageChangeSource::Previous => this.model.previous(),
-                PageChangeSource::Next => this.model.next_page(),
-                PageChangeSource::Last => this.model.next_page().map(|_| this.page_count),
-                PageChangeSource::Page => target.filter(|&page| page <= this.page_count),
-                PageChangeSource::Programmatic => None,
-            };
-            let Some(page) = page.filter(|_| !this.disabled) else {
-                window.prevent_default();
-                return;
-            };
-            if this.page_href.is_some() && link_ignores(event) {
-                return;
-            }
-            if this.go_to(page, source, Some(event), false, cx) {
-                if let Some(href) = &this.page_href {
-                    cx.open_url(&href(page));
-                }
-            } else {
-                window.prevent_default();
-            }
-        }))
-    }
-}
-
-impl EventEmitter<PageChanged> for Pagination {}
-
-impl Focusable for Pagination {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.previous_focus.clone()
-    }
-}
-
-impl Render for Pagination {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use PageChangeSource::{First, Last, Next, Page, Previous};
-
-        div()
-            .id("pagination")
-            .role(Role::Navigation)
-            .aria_label(self.label.clone())
-            .a11y_synthetic_children({
-                let disabled = self.disabled;
-                move |tree| {
-                    if disabled {
-                        tree.parent_node().set_disabled();
-                    }
-                }
-            })
-            .flex()
-            .items_center()
-            .gap_1()
-            .children(self.show_endpoints.then(|| {
-                self.link(
-                    "first",
-                    "First".into(),
-                    self.model.previous().map(|_| 1),
-                    First,
-                    cx,
-                )
-            }))
-            .child(self.link(
-                "previous",
-                "Previous".into(),
-                self.model.previous(),
-                Previous,
-                cx,
-            ))
-            .children(self.items.iter().copied().map(|item| {
-                match item {
-                    PaginationItem::Page(page) => self
-                        .link(
-                            ("page", page),
-                            page.to_string().into(),
-                            Some(page),
-                            Page,
-                            cx,
-                        )
-                        .into_any_element(),
-                    PaginationItem::GapStart | PaginationItem::GapEnd => {
-                        div().child("…").into_any_element()
-                    }
-                }
-            }))
-            .child(self.link("next", "Next".into(), self.model.next_page(), Next, cx))
-            .children(self.show_endpoints.then(|| {
-                self.link(
-                    "last",
-                    "Last".into(),
-                    self.model.next_page().map(|_| self.page_count),
-                    Last,
-                    cx,
-                )
-            }))
-    }
-}
-
 fn agent_state(value: Value, disabled: bool, actions: &[&'static str]) -> State {
     let mut state = State {
         value,
@@ -3113,46 +2690,6 @@ impl Control for Accordion {
     }
 }
 
-impl Control for Pagination {
-    fn name(&self) -> (&str, &str) {
-        ("pagination", &self.label)
-    }
-
-    fn inspect(&self) -> State {
-        let mut state = agent_state(self.page().into(), self.disabled, &["setPage"]);
-        state.properties.insert("page".into(), self.page().into());
-        state
-            .properties
-            .insert("pageCount".into(), self.page_count.into());
-        if self.page_count == 0 {
-            state.actions.clear();
-        }
-        state
-    }
-
-    fn apply(
-        &mut self,
-        action: &str,
-        args: &[Value],
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if self.disabled {
-            return Err("Pagination is disabled".into());
-        }
-        let ("setPage", [value]) = (action, args) else {
-            return Err("Expected setPage with one page number".into());
-        };
-        let page = value
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .filter(|&page| (1..=self.page_count).contains(&page))
-            .ok_or("Expected a page number in range")?;
-        self.go_to(page, PageChangeSource::Programmatic, None, false, cx)
-            .then_some(())
-            .ok_or_else(|| "Page change was canceled".into())
-    }
-}
-
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "basic")))]
 mod tests {
     use super::*;
@@ -3161,25 +2698,6 @@ mod tests {
 
     mod parity_tests {
         include!("basic/parity_tests.rs");
-    }
-
-    #[gpui::test]
-    fn agent_pagination_respects_veto_and_controlled_owner(cx: &mut TestAppContext) {
-        let (pagination, cx) = cx.add_window_view(|_, cx| {
-            Pagination::new(1, 5, cx).with_change_handler(true, |change, _| {
-                if change.next.page == 2 {
-                    change.cancel();
-                }
-            })
-        });
-        pagination.update(cx, |pagination, cx| {
-            assert!(pagination.apply("setPage", &[json!(2)], cx).is_err());
-            assert!(pagination.apply("setPage", &[json!(3)], cx).is_ok());
-            assert_eq!(pagination.page(), 1);
-            pagination.set_disabled(true, cx);
-            assert!(pagination.inspect().actions.is_empty());
-            assert!(pagination.apply("setPage", &[json!(3)], cx).is_err());
-        });
     }
 
     fn keys(cx: &mut VisualTestContext, sequence: &'static str) {
@@ -3478,27 +2996,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn canceling_a_page_change_stops_link_navigation(cx: &mut TestAppContext) {
-        let app = cx.clone();
-        let (pagination, visual) = cx.add_window_view(|_, cx| {
-            Pagination::new(2, 5, cx)
-                .with_page_links(|page| format!("https://example.com/{page}").into())
-                .with_change_handler(false, |request, _| {
-                    assert_eq!(request.next.page, 1);
-                    assert!(request.source.is_some());
-                    request.cancel();
-                })
-        });
-        visual.focus(&pagination);
-        keys(visual, "enter");
-        assert_eq!(
-            pagination.read_with(visual, |pagination, _| pagination.page()),
-            2
-        );
-        assert!(app.opened_url().is_none());
-    }
-
-    #[gpui::test]
     fn controlled_toggle_requests_a_change_and_waits_for_owner(cx: &mut TestAppContext) {
         let requests = Rc::new(RefCell::new(Vec::new()));
         let (toggle, visual) = cx.add_window_view(|_, cx| {
@@ -3758,57 +3255,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn pagination_keyboard_stops_at_the_boundary(cx: &mut TestAppContext) {
-        let (pagination, cx) = cx.add_window_view(|_, cx| Pagination::new(2, 10, cx));
-        cx.focus(&pagination);
-        keys(cx, "enter enter");
-        assert_eq!(
-            pagination.read_with(cx, |pagination, _| pagination.page()),
-            1
-        );
-        pagination.update(cx, |pagination, cx| {
-            assert!(pagination.set_page(usize::MAX, cx));
-            assert_eq!(pagination.page(), 10);
-            pagination.set_page_count(3, cx);
-            assert_eq!(pagination.page(), 3);
-        });
-    }
-
-    #[gpui::test]
-    fn disabled_pagination_still_accepts_controller_changes(cx: &mut TestAppContext) {
-        let requests = Rc::new(RefCell::new(Vec::new()));
-        let (pagination, cx) = cx.add_window_view(|_, cx| {
-            Pagination::new(2, 5, cx)
-                .with_page_links(|page| format!("https://example.com/{page}").into())
-                .with_change_handler(false, {
-                    let requests = requests.clone();
-                    move |change, _| requests.borrow_mut().push(*change.next)
-                })
-        });
-        cx.focus(&pagination);
-        pagination.update(cx, |view, cx| view.set_disabled(true, cx));
-        keys(cx, "enter tab enter tab enter");
-        assert_eq!(pagination.read_with(cx, |view, _| view.page()), 2);
-        assert!(requests.borrow().is_empty());
-        pagination.update(cx, |view, cx| assert!(view.set_page(3, cx)));
-        assert_eq!(pagination.read_with(cx, |view, _| view.page()), 3);
-        assert_eq!(
-            *requests.borrow(),
-            [PageChanged {
-                page: 3,
-                source: PageChangeSource::Programmatic,
-            }]
-        );
-    }
-
-    #[gpui::test]
     fn separator_has_no_keyboard_stop(cx: &mut TestAppContext) {
         struct Separators(FocusHandle);
         impl Render for Separators {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 div()
-                    .child(Separator::new("visible", gpui::Orientation::Horizontal))
-                    .child(Separator::new("decorative", gpui::Orientation::Vertical).decorative())
+                    .child(Separator::new().id("visible"))
+                    .child(
+                        Separator::new()
+                            .id("decorative")
+                            .orientation(SeparatorOrientation::Vertical)
+                            .decorative(true),
+                    )
                     .child(div().id("after").track_focus(&self.0))
             }
         }

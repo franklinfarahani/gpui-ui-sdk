@@ -1,204 +1,15 @@
 use super::*;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid")))]
+use crate::focus::{
+    FocusRecovery, create_focus_recovery, focus_lost, focus_spatial_move, keep_focus,
+};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, Focusable, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Point, Render, Role, ScrollHandle, StatefulInteractiveElement,
-    Styled, Subscription, div, px, rgb,
+    App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, Role,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div, px, rgb,
 };
 use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
-
-/// A removed focus part, including its last bound properties.
-#[derive(Debug)]
-pub struct LostFocus<P> {
-    /// Stable part key.
-    pub key: String,
-    /// The last properties supplied when binding the part.
-    pub props: P,
-    /// Focus handle for the removed subtree.
-    pub handle: FocusHandle,
-}
-
-type FocusFallback<P> = dyn Fn(&LostFocus<P>, &Window, &App) -> Option<FocusHandle>;
-
-struct RecoveryState<P> {
-    parts: Vec<(LostFocus<P>, [Subscription; 2])>,
-    holder: Option<FocusHandle>,
-    fallback: Box<FocusFallback<P>>,
-}
-
-impl<P> std::fmt::Debug for RecoveryState<P> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RecoveryState")
-            .field("holder", &self.holder)
-            .finish_non_exhaustive()
-    }
-}
-
-/// Tracks focus ownership across removal and rebinding of native parts.
-#[derive(Debug)]
-pub struct FocusRecovery<P>(Rc<RefCell<RecoveryState<P>>>);
-
-/// Creates a recovery group with a caller-supplied fallback resolver.
-pub fn create_focus_recovery<P: 'static>(
-    fallback: impl Fn(&LostFocus<P>, &Window, &App) -> Option<FocusHandle> + 'static,
-) -> FocusRecovery<P> {
-    FocusRecovery(Rc::new(RefCell::new(RecoveryState {
-        parts: Vec::new(),
-        holder: None,
-        fallback: Box::new(fallback),
-    })))
-}
-
-impl<P: 'static> FocusRecovery<P> {
-    /// Registers a part or replaces its last properties.
-    pub fn bind(
-        &self,
-        key: impl Into<String>,
-        props: P,
-        handle: FocusHandle,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let focused = Rc::downgrade(&self.0);
-        let blurred = focused.clone();
-        let on_focus = window.on_focus_in(&handle, cx, move |window, cx| {
-            if let Some(state) = focused.upgrade() {
-                FocusRecovery(state).record_focus(window, cx);
-            }
-        });
-        let on_blur = window.on_focus_out(&handle, cx, move |_, window, cx| {
-            if !focus_lost(window, cx)
-                && let Some(state) = blurred.upgrade()
-            {
-                FocusRecovery(state).record_focus(window, cx);
-            }
-        });
-        let mut state = self.0.borrow_mut();
-        state.parts.retain(|(part, _)| part.handle != handle);
-        state.parts.push((
-            LostFocus {
-                key: key.into(),
-                props,
-                handle,
-            },
-            [on_focus, on_blur],
-        ));
-        drop(state);
-        if !focus_lost(window, cx) {
-            self.record_focus(window, cx);
-        }
-    }
-
-    /// Samples the innermost bound focus owner. Call on focus transitions
-    /// while the parts are still rendered.
-    pub fn record_focus(&self, window: &Window, cx: &App) {
-        let mut state = self.0.borrow_mut();
-        let mut innermost: Option<FocusHandle> = None;
-        for (part, _) in &state.parts {
-            if part.handle.contains_focused(window, cx)
-                && innermost
-                    .as_ref()
-                    .is_none_or(|parent| parent.contains(&part.handle, window))
-            {
-                innermost = Some(part.handle.clone());
-            }
-        }
-        state.holder = innermost;
-    }
-
-    /// Removes a part and defers recovery. Rebinding the handle, or moving
-    /// focus to another rendered item, takes precedence over the fallback.
-    pub fn unbind(&self, handle: &FocusHandle, window: &Window, cx: &mut App) {
-        let lost = {
-            let mut state = self.0.borrow_mut();
-            let Some(index) = state
-                .parts
-                .iter()
-                .position(|(part, _)| &part.handle == handle)
-            else {
-                return;
-            };
-            let held = if focus_lost(window, cx) {
-                state.holder.as_ref() == Some(handle)
-            } else {
-                handle.contains_focused(window, cx)
-                    && state
-                        .holder
-                        .as_ref()
-                        .is_none_or(|holder| holder == handle || !handle.contains(holder, window))
-            };
-            if state.holder.as_ref() == Some(handle) {
-                state.holder = None;
-            }
-            let (lost, _) = state.parts.remove(index);
-            if !held {
-                return;
-            }
-            lost
-        };
-        let state = self.0.clone();
-        after_redraw(window, move |window, cx| {
-            let mut state = state.borrow_mut();
-            let active = window.focused(cx);
-            if state
-                .parts
-                .iter()
-                .any(|(part, _)| part.handle == lost.handle)
-                && lost.handle.contains_focused(window, cx)
-            {
-                state.holder = Some(lost.handle);
-                return;
-            }
-            if active.is_some_and(|active| {
-                active.is_rendered(window) && !lost.handle.contains(&active, window)
-            }) {
-                return;
-            }
-            let target = (state.fallback)(&lost, window, cx);
-            drop(state);
-            if let Some(target) = target.filter(|handle| handle.is_rendered(window)) {
-                target.focus(window, cx);
-            }
-        });
-    }
-}
-
-/// Reports whether GPUI focus has fallen off the rendered tree.
-pub fn focus_lost(window: &Window, cx: &App) -> bool {
-    window
-        .focused(cx)
-        .is_none_or(|handle| !handle.is_rendered(window))
-}
-
-/// Restores a resolved handle after the current update and after the next frame
-/// if focus is missing or rests on an ancestor of the target.
-pub fn keep_focus(
-    target: impl Fn(&Window, &App) -> Option<FocusHandle> + 'static,
-    window: &Window,
-    cx: &mut App,
-) {
-    let restore = move |window: &mut Window, cx: &mut App| {
-        let Some(target) = target(window, cx).filter(|handle| handle.is_rendered(window)) else {
-            return;
-        };
-        if !target.is_focused(window)
-            && (focus_lost(window, cx)
-                || window
-                    .focused(cx)
-                    .is_some_and(|active| active.contains(&target, window)))
-        {
-            target.focus(window, cx);
-        }
-    };
-    let restore = Rc::new(restore);
-    let deferred = restore.clone();
-    window.defer(cx, move |window, cx| deferred(window, cx));
-    after_redraw(window, move |window, cx| restore(window, cx));
-}
-
-fn after_redraw(window: &Window, callback: impl FnOnce(&mut Window, &mut App) + 'static) {
-    window.on_next_frame(move |window, _| window.on_next_frame(callback));
-}
 
 /// Events emitted by the native range grid.
 #[derive(Debug)]
@@ -254,7 +65,7 @@ pub struct CellRangeGrid {
 
 impl CellRangeGrid {
     /// Creates a row-major grid. The last row may be partial.
-    pub fn new(grid: GridFocus, items: Vec<Item>, cx: &mut Context<Self>) -> Self {
+    pub fn new(grid: GridNavigation, items: Vec<Item>, cx: &mut Context<Self>) -> Self {
         let rows = if grid.columns == 0 {
             0
         } else {
@@ -911,7 +722,7 @@ mod tests {
     fn virtual_grid_lands_after_mount_and_arrows_advance_while_waiting(cx: &mut TestAppContext) {
         let (grid, cx) = cx.add_window_view(|_, cx| {
             CellRangeGrid::new(
-                GridFocus::new(1),
+                GridNavigation::new(1),
                 (0..10).map(|i| Item::new(i.to_string())).collect(),
                 cx,
             )
@@ -977,8 +788,11 @@ mod tests {
             let source = cx.focus_handle();
             let target = cx.focus_handle();
             let grid = cx.new(|cx| {
-                let mut grid =
-                    CellRangeGrid::new(GridFocus::new(1), ["a", "b"].map(Item::new).into(), cx);
+                let mut grid = CellRangeGrid::new(
+                    GridNavigation::new(1),
+                    ["a", "b"].map(Item::new).into(),
+                    cx,
+                );
                 grid.set_rendered_rows(0..1, cx);
                 assert!(grid.bind_cell_handle(GridCell::new(0, 0), source.clone(), cx));
                 assert!(grid.bind_cell_handle(GridCell::new(1, 0), target.clone(), cx));
@@ -1023,7 +837,7 @@ mod tests {
     fn virtual_grid_new_rendered_move_supersedes_a_wait(cx: &mut TestAppContext) {
         let (grid, cx) = cx.add_window_view(|_, cx| {
             CellRangeGrid::new(
-                GridFocus::new(1),
+                GridNavigation::new(1),
                 (0..3).map(|i| Item::new(i.to_string())).collect(),
                 cx,
             )
@@ -1068,7 +882,7 @@ mod tests {
         let (host, cx) = cx.add_window_view(|_, cx| VirtualGridHost {
             grid: cx.new(|cx| {
                 let mut grid = CellRangeGrid::new(
-                    GridFocus::new(1),
+                    GridNavigation::new(1),
                     (0..10).map(|row| Item::new(row.to_string())).collect(),
                     cx,
                 );
@@ -1104,7 +918,7 @@ mod tests {
         let (host, cx) = cx.add_window_view(|_, cx| VirtualGridHost {
             grid: cx.new(|cx| {
                 let mut grid =
-                    CellRangeGrid::new(GridFocus::new(3), vec![Item::new("cell"); 6], cx);
+                    CellRangeGrid::new(GridNavigation::new(3), vec![Item::new("cell"); 6], cx);
                 grid.set_rendered_rows(0..1, cx);
                 grid
             }),
@@ -1149,7 +963,7 @@ mod tests {
     fn virtual_grid_external_focus_cancels_wait_and_restores_tab_stop(cx: &mut TestAppContext) {
         let (host, cx) = cx.add_window_view(|_, cx| VirtualGridHost {
             grid: cx.new(|cx| {
-                CellRangeGrid::new(GridFocus::new(1), ["a", "b"].map(Item::new).into(), cx)
+                CellRangeGrid::new(GridNavigation::new(1), ["a", "b"].map(Item::new).into(), cx)
             }),
             other: cx.focus_handle(),
         });
@@ -1183,7 +997,7 @@ mod tests {
     #[gpui::test]
     fn native_grid_last_cell_handle_assignment_wins(cx: &mut TestAppContext) {
         let (grid, cx) = cx.add_window_view(|_, cx| {
-            CellRangeGrid::new(GridFocus::new(1), ["a", "b"].map(Item::new).into(), cx)
+            CellRangeGrid::new(GridNavigation::new(1), ["a", "b"].map(Item::new).into(), cx)
         });
         let cell = GridCell::new(1, 0);
         let newest = cx.update(|_, cx| {
@@ -1211,7 +1025,11 @@ mod tests {
     ) {
         let (host, cx) = cx.add_window_view(|_, cx| VirtualGridHost {
             grid: cx.new(|cx| {
-                CellRangeGrid::new(GridFocus::new(1), ["a", "b", "c"].map(Item::new).into(), cx)
+                CellRangeGrid::new(
+                    GridNavigation::new(1),
+                    ["a", "b", "c"].map(Item::new).into(),
+                    cx,
+                )
             }),
             other: cx.focus_handle(),
         });
@@ -1257,7 +1075,11 @@ mod tests {
     #[gpui::test]
     fn native_arrow_navigation_follows_reordered_cell_handles(cx: &mut TestAppContext) {
         let (grid, cx) = cx.add_window_view(|_, cx| {
-            CellRangeGrid::new(GridFocus::new(1), ["a", "b", "c"].map(Item::new).into(), cx)
+            CellRangeGrid::new(
+                GridNavigation::new(1),
+                ["a", "b", "c"].map(Item::new).into(),
+                cx,
+            )
         });
         render_grid_frame(cx);
         let handles = cx.update(|window, cx| {
@@ -1285,7 +1107,7 @@ mod tests {
     fn native_pointer_paints_across_cells(cx: &mut TestAppContext) {
         let (grid, cx) = cx.add_window_view(|_, cx| {
             CellRangeGrid::new(
-                GridFocus::new(3),
+                GridNavigation::new(3),
                 (0..9).map(|index| Item::new(index.to_string())).collect(),
                 cx,
             )
@@ -1360,7 +1182,7 @@ mod tests {
                     item
                 })
                 .collect();
-            CellRangeGrid::new(GridFocus::new(3), items, cx)
+            CellRangeGrid::new(GridNavigation::new(3), items, cx)
         });
         cx.focus(&grid);
         for &(key, index) in keys {
@@ -1381,7 +1203,7 @@ mod tests {
         let (grid, cx) = cx.add_window_view(|_, cx| {
             let mut items = ["disabled", "first", "next"].map(Item::new);
             items[0].disabled = true;
-            CellRangeGrid::new(GridFocus::new(3), items.into(), cx)
+            CellRangeGrid::new(GridNavigation::new(3), items.into(), cx)
         });
         render_grid_frame(cx);
         cx.update(|window, cx| {
@@ -1470,7 +1292,7 @@ mod tests {
         for rows in [10, 500, 2000] {
             let (grid, cx) = cx.add_window_view(|_, cx| {
                 let items = (0..rows * 10).map(|_| Item::new("cell")).collect();
-                let mut grid = CellRangeGrid::new(GridFocus::new(10), items, cx);
+                let mut grid = CellRangeGrid::new(GridNavigation::new(10), items, cx);
                 grid.set_rendered_rows(0..4, cx);
                 grid
             });
@@ -1509,7 +1331,7 @@ mod tests {
         for rows in [10, 500, 2000] {
             let (grid, cx) = cx.add_window_view(|_, cx| {
                 let items = (0..rows * 10).map(|_| Item::new("cell")).collect();
-                let mut grid = CellRangeGrid::new(GridFocus::new(10), items, cx);
+                let mut grid = CellRangeGrid::new(GridNavigation::new(10), items, cx);
                 grid.set_rendered_rows(0..4, cx);
                 grid
             });
@@ -1579,7 +1401,8 @@ mod tests {
     fn native_grid_announces_an_accepted_select_all(cx: &mut TestAppContext) {
         use gpui::VisualContext;
         let (grid, cx) = cx.add_window_view(|_, cx| {
-            let mut grid = CellRangeGrid::new(GridFocus::new(4), vec![Item::new("cell"); 20], cx);
+            let mut grid =
+                CellRangeGrid::new(GridNavigation::new(4), vec![Item::new("cell"); 20], cx);
             grid.selection.on_change(|_, _| true);
             grid
         });
@@ -1605,7 +1428,7 @@ mod tests {
                 .into_iter()
                 .map(Item::new)
                 .collect();
-            CellRangeGrid::new(GridFocus::new(2), items, cx)
+            CellRangeGrid::new(GridNavigation::new(2), items, cx)
         });
         let observed = Rc::new(RefCell::new(Vec::new()));
         let events = observed.clone();

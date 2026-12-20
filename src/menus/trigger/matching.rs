@@ -150,20 +150,8 @@ impl Dismissed {
 }
 
 pub(super) fn snapshot_edit(old: &str, new: &str) -> (Range<usize>, usize) {
-    let prefix = old
-        .chars()
-        .zip(new.chars())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum::<usize>();
-    let suffix = old[prefix..]
-        .chars()
-        .rev()
-        .zip(new[prefix..].chars().rev())
-        .take_while(|(a, b)| a == b)
-        .map(|(ch, _)| ch.len_utf8())
-        .sum::<usize>();
-    (prefix..old.len() - suffix, new.len() - suffix - prefix)
+    let (range, inserted) = crate::text::text_diff(old, new);
+    (range, inserted.len())
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]

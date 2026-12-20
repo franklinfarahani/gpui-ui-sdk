@@ -1,0 +1,413 @@
+//! Upstream `components/avatar/avatar.ts`. Compose `Avatar::new()` with
+//! `AvatarImage::new(resource)` and `AvatarFallback::new().child("AL")`.
+//! The GPUI asset loader supplies completion in place of browser load events.
+//! Unloaded images remain registered without drawing or taking layout space.
+use crate::{
+    kernel::{
+        Cause, ChangeDetails, ChangeReason, EventDetails, PartContext, Primitive, PrimitiveContext,
+        PrimitiveInstance, PropKind, PropSchema, Scope, SlotDefinition, SlotFactory, dispatch,
+    },
+    parts::{Mount, PartElement, PartSpec, Root, RootPart},
+};
+use gpui::{
+    AnyElement, App, Empty, ImageAssetLoader, IntoElement, RenderImage, Resource, SharedString,
+    Task, Window, img,
+};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+/// Status of the current image.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AvatarLoadingStatus {
+    /// No image is mounted.
+    #[default]
+    #[doc(alias = "idle")]
+    Idle,
+    /// The initial image is pending.
+    #[doc(alias = "loading")]
+    Loading,
+    /// An image is available.
+    #[doc(alias = "loaded")]
+    Loaded,
+    /// Loading failed.
+    #[doc(alias = "error")]
+    Error,
+}
+/// Origin of a status transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AvatarLoadingStatusChangeReason {
+    /// Image became available.
+    #[doc(alias = "image-load")]
+    ImageLoad,
+    /// Image failed or lacked a source.
+    #[doc(alias = "image-error")]
+    ImageError,
+    /// Started loading or removed the image.
+    #[doc(alias = "src-change")]
+    SrcChange,
+}
+/// State shared by all avatar parts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AvatarState {
+    /// Status of the image.
+    #[doc(alias = "loadingStatus")]
+    pub loading_status: AvatarLoadingStatus,
+}
+/// State of the image.
+pub type AvatarImageState = AvatarState;
+/// State of the fallback.
+pub type AvatarFallbackState = AvatarState;
+/// Fallback timing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AvatarFallbackProps {
+    /// Time from mount until fallback content may appear.
+    pub delay: Duration,
+}
+type Listener =
+    Rc<dyn Fn(AvatarLoadingStatus, &mut ChangeDetails<AvatarLoadingStatusChangeReason>)>;
+/// Root settings.
+#[derive(Clone, Default)]
+pub struct AvatarOptions {
+    /// Cancellable status change.
+    #[doc(alias = "onLoadingStatusChange")]
+    pub on_loading_status_change: Option<Listener>,
+    /// Enable diagnostics.
+    pub debug: bool,
+}
+impl std::fmt::Debug for AvatarOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AvatarOptions")
+            .field("debug", &self.debug)
+            .finish_non_exhaustive()
+    }
+}
+/// State retained between frames.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct AvatarStore {
+    state: AvatarState,
+    elapsed: bool,
+}
+/// Core avatar definition.
+#[derive(Debug)]
+pub struct AvatarPrimitive {
+    context: PrimitiveContext<Self>,
+    image: RefCell<Option<Arc<RenderImage>>>,
+    timer: RefCell<Option<Task<()>>>,
+}
+impl AvatarPrimitive {
+    /// The primitive's option schema.
+    #[must_use]
+    pub fn options() -> PropSchema {
+        PropSchema::default()
+            .with("onLoadingStatusChange", PropKind::Callback)
+            .with("fallbackDelay", PropKind::Number)
+    }
+    /// Slot definitions for this primitive.
+    #[must_use]
+    pub fn slots() -> SlotFactory<Self> {
+        SlotFactory::default()
+            .slot(Self::slot())
+            .slot(AvatarImagePart::slot())
+            .slot(AvatarFallbackPart::slot())
+    }
+}
+impl Primitive for AvatarPrimitive {
+    const NAME: &'static str = "avatar";
+    type Options = AvatarOptions;
+    type State = AvatarStore;
+    type Key = ();
+    fn options() -> PropSchema {
+        Self::options()
+    }
+    fn slots() -> SlotFactory<Self> {
+        Self::slots()
+    }
+    fn state(_: &AvatarOptions) -> AvatarStore {
+        Default::default()
+    }
+    fn setup(c: &PrimitiveContext<Self>) -> Self {
+        Self {
+            context: c.clone(),
+            image: Default::default(),
+            timer: Default::default(),
+        }
+    }
+}
+impl AvatarPrimitive {
+    fn report(&self, status: AvatarLoadingStatus, cx: &mut App) {
+        use AvatarLoadingStatus::*;
+        use AvatarLoadingStatusChangeReason::*;
+        let current = self.context.store().get().state.loading_status;
+        if current == status || current == Loaded && status == Loading {
+            return;
+        }
+        let (reason, source) = match status {
+            Loaded => (ImageLoad, ChangeReason::ImageLoad),
+            Error => (ImageError, ChangeReason::ImageError),
+            _ => (SrcChange, ChangeReason::SrcChange),
+        };
+        let details = EventDetails {
+            reason,
+            event: None,
+            source: source.source(None, Cause::current()),
+        };
+        if !dispatch(&status, details, |s, d| {
+            if let Some(cb) = &self.context.options().on_loading_status_change {
+                cb(*s, d)
+            }
+        }) {
+            self.context
+                .store()
+                .update(vec![()], false, |s| s.state.loading_status = status);
+            self.context.notify(cx);
+        }
+    }
+}
+impl PartSpec for AvatarPrimitive {
+    type Primitive = Self;
+    type Props = ();
+    type State = AvatarState;
+    fn slot() -> SlotDefinition<Self, (), AvatarState> {
+        SlotDefinition::<Self, (), _>::new("root", |s, _| s.state)
+    }
+}
+impl RootPart for AvatarPrimitive {
+    fn rendered(instance: &Rc<PrimitiveInstance<Self>>, _: &Scope, _: &mut Window, cx: &mut App) {
+        if instance.get().state.loading_status != AvatarLoadingStatus::Idle {
+            let instance = Rc::downgrade(instance);
+            cx.defer(move |cx| {
+                if let Some(i) = instance.upgrade()
+                    && !i.is_destroyed()
+                    && i.context().parts().get("image", "").is_none()
+                {
+                    i.image.take();
+                    i.report(AvatarLoadingStatus::Idle, cx)
+                }
+            });
+        }
+    }
+}
+/// The avatar root.
+pub type Avatar = Root<AvatarPrimitive>;
+impl Avatar {
+    /// Creates the avatar.
+    #[must_use]
+    #[track_caller]
+    #[expect(clippy::new_without_default, reason = "the caller identifies the root")]
+    pub fn new() -> Self {
+        Self::make(Default::default())
+    }
+    /// Enables diagnostics for this root.
+    #[must_use]
+    pub fn debug(self, debug: bool) -> Self {
+        self.set(|o| o.debug = debug)
+    }
+
+    /// Observe or cancel status changes.
+    #[must_use]
+    #[doc(alias = "onLoadingStatusChange")]
+    pub fn on_loading_status_change(
+        self,
+        f: impl Fn(AvatarLoadingStatus, &mut ChangeDetails<AvatarLoadingStatusChangeReason>) + 'static,
+    ) -> Self {
+        self.set(|o| o.on_loading_status_change = Some(Rc::new(f)))
+    }
+}
+/// Image part definition.
+#[derive(Debug)]
+pub struct AvatarImagePart;
+impl PartSpec for AvatarImagePart {
+    type Primitive = AvatarPrimitive;
+    type Props = Option<Resource>;
+    type State = AvatarImageState;
+    fn slot() -> SlotDefinition<AvatarPrimitive, Self::Props, AvatarImageState> {
+        SlotDefinition::<AvatarPrimitive, _, _>::new("image", |s, _| s.state)
+    }
+    fn bind(
+        p: &PartContext<AvatarPrimitive, Self::Props>,
+        _: SharedString,
+        w: &mut Window,
+        cx: &mut App,
+    ) {
+        let api = &p.instance;
+        let status = match p
+            .props
+            .as_ref()
+            .as_ref()
+            .map(|src| w.use_asset::<ImageAssetLoader>(src, cx))
+        {
+            Some(Some(Ok(image))) => {
+                api.image.replace(Some(image));
+                AvatarLoadingStatus::Loaded
+            }
+            Some(None) => AvatarLoadingStatus::Loading,
+            _ => {
+                api.image.take();
+                AvatarLoadingStatus::Error
+            }
+        };
+        api.report(status, cx);
+    }
+    fn children(
+        p: &PartContext<AvatarPrimitive, Self::Props>,
+        _: &AvatarState,
+    ) -> Option<AnyElement> {
+        p.instance
+            .image
+            .borrow()
+            .clone()
+            .map(|image| img(image).into_any_element())
+    }
+    fn place(m: Mount<Self>, w: &mut Window, c: &mut App) -> AnyElement {
+        if m.context().instance.get().state.loading_status == AvatarLoadingStatus::Loaded {
+            m.build(w, c)
+        } else {
+            Empty.into_any_element()
+        }
+    }
+}
+/// Image backed by a GPUI resource.
+pub type AvatarImage = PartElement<AvatarImagePart>;
+impl AvatarImage {
+    /// Loads a path, URI or embedded asset.
+    #[must_use]
+    pub fn new(source: impl Into<Resource>) -> Self {
+        Self::with_props(Some(source.into()))
+    }
+}
+/// Fallback part definition.
+#[derive(Debug)]
+pub struct AvatarFallbackPart;
+impl PartSpec for AvatarFallbackPart {
+    type Primitive = AvatarPrimitive;
+    type Props = AvatarFallbackProps;
+    type State = AvatarFallbackState;
+    fn slot() -> SlotDefinition<AvatarPrimitive, Self::Props, AvatarState> {
+        SlotDefinition::<AvatarPrimitive, AvatarFallbackProps, _>::new("fallback", |s, _| s.state)
+            .props(PropSchema::default().with("delay", PropKind::Number))
+            .present(|s, p| {
+                s.state.loading_status != AvatarLoadingStatus::Loaded
+                    && (p.props.delay.is_zero() || s.elapsed)
+            })
+    }
+    fn bind(
+        p: &PartContext<AvatarPrimitive, Self::Props>,
+        _: SharedString,
+        _: &mut Window,
+        cx: &mut App,
+    ) {
+        let delay = p.props.delay;
+        if delay.is_zero() || p.instance.timer.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(&p.instance);
+        p.instance.timer.replace(Some(cx.spawn(async move |cx| {
+            cx.background_executor().timer(delay).await;
+            cx.update(|cx| {
+                if let Some(instance) = weak.upgrade()
+                    && !instance.is_destroyed()
+                {
+                    instance
+                        .store()
+                        .update(vec![()], false, |s| s.elapsed = true);
+                    instance.context().notify(cx)
+                }
+            });
+        })));
+    }
+}
+/// Content shown until the image loads.
+pub type AvatarFallback = PartElement<AvatarFallbackPart>;
+impl AvatarFallback {
+    /// Shows fallback content immediately.
+    #[must_use]
+    #[expect(clippy::new_without_default, reason = "a part is always a child")]
+    pub fn new() -> Self {
+        Self::with_props(Default::default())
+    }
+    /// Wait before showing the fallback.
+    #[must_use]
+    pub fn delay(self, delay: Duration) -> Self {
+        self.map_props(|p| p.delay = delay)
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "avatar")))]
+mod tests {
+    use super::*;
+    use AvatarLoadingStatus::{Error, Idle, Loaded};
+    use gpui::{Context, Render, TestAppContext, prelude::*};
+    struct Profile {
+        src: Option<Resource>,
+        delay: Duration,
+        events: Rc<RefCell<Vec<AvatarLoadingStatus>>>,
+    }
+    impl Render for Profile {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let events = self.events.clone();
+            Avatar::new()
+                .on_loading_status_change(move |status, _| events.borrow_mut().push(status))
+                .when_some(self.src.clone(), |a, src| a.child(AvatarImage::new(src)))
+                .child(AvatarFallback::new().delay(self.delay).child("AL"))
+        }
+    }
+    #[gpui::test]
+    fn avatar_delayed_fallback_starts_when_mounted(cx: &mut TestAppContext) {
+        let clock = cx.executor().clone();
+        let (_, cx) = cx.add_window_view(|_, _| Profile {
+            src: None,
+            delay: Duration::from_millis(600),
+            events: Default::default(),
+        });
+        cx.run_until_parked();
+        clock.advance_clock(Duration::from_millis(599));
+        assert!(cx.debug_bounds("avatar-fallback").is_none());
+        clock.advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("avatar-fallback").is_some());
+    }
+    #[gpui::test]
+    fn avatar_reads_asset_completion_and_preserves_image_during_source_change(
+        cx: &mut TestAppContext,
+    ) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("gpui-avatar-{}-{stamp}.png", std::process::id()));
+        let pixel = [
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 80,
+            224, 240, 31, 0, 6, 148, 2, 160, 93, 149, 114, 192, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+            66, 96, 130,
+        ];
+        std::fs::write(&path, pixel).unwrap();
+
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|_, _| Profile {
+            src: Some(path.clone().into()),
+            delay: Duration::ZERO,
+            events: events.clone(),
+        });
+        cx.run_until_parked();
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(events.borrow().last(), Some(&Loaded));
+        assert!(cx.debug_bounds("avatar-fallback").is_none());
+        view.update(cx, |p, cx| {
+            p.src = Some(Resource::Embedded("missing-replacement.png".into()));
+            cx.notify()
+        });
+        cx.run_until_parked();
+        cx.update(|w, _| w.refresh());
+        cx.run_until_parked();
+        assert!(events.borrow().ends_with(&[Loaded, Error]), "{events:?}");
+        assert!(cx.debug_bounds("avatar-fallback").is_some());
+        view.update(cx, |p, cx| {
+            p.src = None;
+            cx.notify()
+        });
+        cx.run_until_parked();
+        assert_eq!(events.borrow().last(), Some(&Idle));
+    }
+}

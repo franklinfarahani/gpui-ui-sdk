@@ -5,11 +5,12 @@ use gpui::{
 
 use serde_json::{Value, json};
 
-use super::{NumberFormat, NumberStyle};
+use crate::number::{NumberFormatOptions, NumberStyle};
 use crate::{
     agent::{Control, State},
-    controls::{Number, Rating as RatingValue},
+    controls::Rating as RatingValue,
     forms::{FormControl, FormValue, Violation},
+    number::StepRange,
 };
 
 type MeterLabel = Box<dyn Fn(f64, f64, &str) -> String>;
@@ -17,9 +18,9 @@ type MeterLabel = Box<dyn Fn(f64, f64, &str) -> String>;
 /// Bounded measurement with a visual indicator and accessible value text.
 pub struct Meter {
     label: SharedString,
-    range: Number,
+    range: StepRange,
     value: f64,
-    format: NumberFormat,
+    format: NumberFormatOptions,
     value_label: Option<MeterLabel>,
 }
 
@@ -36,13 +37,13 @@ impl std::fmt::Debug for Meter {
 
 impl Meter {
     /// Builds a meter. The step on the supplied range does not affect measurements.
-    pub fn new(label: impl Into<SharedString>, range: Number, value: f64) -> Self {
+    pub fn new(label: impl Into<SharedString>, range: StepRange, value: f64) -> Self {
         let (min, max) = range.bounds();
         Self {
             label: label.into(),
             range,
             value: value.max(min).min(max),
-            format: NumberFormat {
+            format: NumberFormatOptions {
                 style: NumberStyle::Percent,
                 ..Default::default()
             },
@@ -52,7 +53,7 @@ impl Meter {
 
     /// Uses a custom locale or number style for the meter's value label.
     #[must_use]
-    pub fn with_format(mut self, format: NumberFormat) -> Self {
+    pub fn with_format(mut self, format: NumberFormatOptions) -> Self {
         self.format = format;
         self
     }
@@ -590,7 +591,7 @@ mod tests {
     #[gpui::test]
     fn meter_exposes_measurement_and_range_without_progress_status(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| {
-            Meter::new("Requests", Number::new(0., 100., 1.).unwrap(), 40.)
+            Meter::new("Requests", StepRange::new(0., 100., 1.).unwrap(), 40.)
         });
         cx.simulate_accessibility_activation();
         let tree = cx
@@ -608,7 +609,7 @@ mod tests {
         }
         assert!(!tree.contains("ProgressIndicator"));
         assert_eq!(view.read_with(cx, |view, _| view.fraction()), 0.4);
-        let meter = Meter::new("Priority", Number::new(1., 5., 1.).unwrap(), 3.);
+        let meter = Meter::new("Priority", StepRange::new(1., 5., 1.).unwrap(), 3.);
         assert_eq!(meter.value(), 3.);
         assert_eq!(meter.fraction(), 0.5);
         assert_eq!(meter.value_text(), "50%");
@@ -651,12 +652,11 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (meter, cx) = cx.add_window_view(|_, _| {
-            Meter::new("Requests", Number::new(0.0, 1000.0, 1.0).unwrap(), 750.0).with_value_label(
-                |value, percent, formatted| {
+            Meter::new("Requests", StepRange::new(0.0, 1000.0, 1.0).unwrap(), 750.0)
+                .with_value_label(|value, percent, formatted| {
                     assert_eq!(formatted, format!("{percent}%"));
                     format!("{value} of 1000 requests ({percent}%)")
-                },
-            )
+                })
         });
         meter.read_with(cx, |meter, _| {
             assert_eq!(meter.value_text(), "750 of 1000 requests (75%)");
@@ -678,7 +678,7 @@ mod tests {
         }
         let meter = Meter::new(
             "Temperature",
-            Number::new(10.0, 20.0, 1.0).unwrap(),
+            StepRange::new(10.0, 20.0, 1.0).unwrap(),
             f64::NAN,
         );
         assert_eq!(meter.value(), 10.0);
@@ -739,9 +739,9 @@ mod tests {
 
     #[gpui::test]
     fn publishes_meter_text_and_unstepped_measurement(cx: &mut TestAppContext) {
-        let range = Number::new(0.0, 512.0, 10.0).unwrap();
+        let range = StepRange::new(0.0, 512.0, 10.0).unwrap();
         let (meter, cx) = cx.add_window_view(|_, _| {
-            Meter::new("Disk", range, 128.0).with_format(NumberFormat {
+            Meter::new("Disk", range, 128.0).with_format(NumberFormatOptions {
                 style: NumberStyle::Unit("GB".into()),
                 ..Default::default()
             })

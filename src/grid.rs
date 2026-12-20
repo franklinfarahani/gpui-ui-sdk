@@ -1,27 +1,13 @@
 //! Rectangular grid selection, clipboard text, and focus helpers.
 
-use crate::navigation::{GridFocus, Item, NavigationKey};
-use gpui::{App, Bounds, ClipboardItem, FocusHandle, Keystroke, Pixels, Window};
+use crate::focus::{GridCell, navigation_key};
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid")))]
+use crate::focus::{SpatialRect, nearest_in_direction, spatial_key};
+use crate::navigation::{GridNavigation, Item, NavigationKey};
+use gpui::{App, ClipboardItem, Keystroke};
 
 mod native;
 pub use native::*;
-
-/// A zero-based grid location.
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub struct GridCell {
-    /// Row index.
-    pub row: usize,
-    /// Column index.
-    pub col: usize,
-}
-
-impl GridCell {
-    /// Creates a zero-based location.
-    #[must_use]
-    pub const fn new(row: usize, col: usize) -> Self {
-        Self { row, col }
-    }
-}
 
 /// Selection endpoints in gesture order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -249,7 +235,7 @@ type RangeChange = dyn FnMut(Option<CellRange>, CellRangeReason) -> bool;
 
 /// Rectangle selection and active cell for a row-major grid.
 pub struct CellRangeSelection {
-    grid: GridFocus,
+    grid: GridNavigation,
     rows: usize,
     active: Option<GridCell>,
     range: Option<CellRange>,
@@ -271,7 +257,7 @@ impl std::fmt::Debug for CellRangeSelection {
 }
 
 /// Creates a selection model with the supplied grid navigation and row count.
-pub fn create_cell_range(grid: GridFocus, rows: usize) -> CellRangeSelection {
+pub fn create_cell_range(grid: GridNavigation, rows: usize) -> CellRangeSelection {
     CellRangeSelection {
         grid,
         rows,
@@ -593,116 +579,6 @@ impl CellRangeSelection {
     }
 }
 
-fn navigation_key(key: &str) -> Option<NavigationKey> {
-    use NavigationKey::*;
-    Some(match key {
-        "up" => Up,
-        "down" => Down,
-        "left" => Left,
-        "right" => Right,
-        "home" => Home,
-        "end" => End,
-        "pageup" => PageUp,
-        "pagedown" => PageDown,
-        _ => return None,
-    })
-}
-
-/// Physical bounds for spatial navigation.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SpatialRect {
-    /// Left edge.
-    pub left: f64,
-    /// Top edge.
-    pub top: f64,
-    /// Right edge.
-    pub right: f64,
-    /// Bottom edge.
-    pub bottom: f64,
-}
-
-impl From<Bounds<Pixels>> for SpatialRect {
-    fn from(bounds: Bounds<Pixels>) -> Self {
-        Self {
-            left: f32::from(bounds.left()).into(),
-            top: f32::from(bounds.top()).into(),
-            right: f32::from(bounds.right()).into(),
-            bottom: f32::from(bounds.bottom()).into(),
-        }
-    }
-}
-
-/// Finds the nearest candidate in the given direction vector, preferring the
-/// 45-degree cone and then forward distance plus twice the sideways distance.
-pub fn nearest_in_direction<K>(
-    from: SpatialRect,
-    candidates: impl IntoIterator<Item = (K, SpatialRect)>,
-    [dx, dy]: [f64; 2],
-) -> Option<K> {
-    let cx = (from.left + from.right) / 2.;
-    let cy = (from.top + from.bottom) / 2.;
-    let mut best = None;
-    for (key, rect) in candidates {
-        let x = (rect.left + rect.right) / 2. - cx;
-        let y = (rect.top + rect.bottom) / 2. - cy;
-        let ahead = x * dx + y * dy;
-        if ahead <= 0. {
-            continue;
-        }
-        let aside = if dx != 0. { y.abs() } else { x.abs() };
-        let rank = (aside > ahead, ahead + 2. * aside);
-        if best.as_ref().is_none_or(|(_, score)| rank < *score) {
-            best = Some((key, rank));
-        }
-    }
-    best.map(|(key, _)| key)
-}
-
-/// Resolves a GPUI keystroke against items in document order using physical bounds.
-pub fn spatial_move<'a, K: PartialEq>(
-    key: &Keystroke,
-    from: &K,
-    items: &'a [(K, SpatialRect)],
-) -> Option<&'a K> {
-    let modifiers = key.modifiers;
-    if modifiers.alt || modifiers.control || modifiers.platform {
-        return None;
-    }
-    let direction = match navigation_key(&key.key)? {
-        NavigationKey::Home => return items.first().map(|(key, _)| key),
-        NavigationKey::End => return items.last().map(|(key, _)| key),
-        NavigationKey::Left => [-1., 0.],
-        NavigationKey::Right => [1., 0.],
-        NavigationKey::Up => [0., -1.],
-        NavigationKey::Down => [0., 1.],
-        _ => return None,
-    };
-    let rect = items.iter().find(|(key, _)| key == from)?.1;
-    nearest_in_direction(
-        rect,
-        items
-            .iter()
-            .filter(|(key, _)| key != from)
-            .map(|(key, rect)| (key, *rect)),
-        direction,
-    )
-}
-
-/// Focuses the nearest registered handle for a spatial keystroke.
-pub fn focus_spatial_move(
-    key: &Keystroke,
-    from: &FocusHandle,
-    items: &[(FocusHandle, SpatialRect)],
-    window: &mut Window,
-    cx: &mut App,
-) -> bool {
-    let Some(handle) = spatial_move(key, from, items) else {
-        return false;
-    };
-    handle.focus(window, cx);
-    true
-}
-
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid")))]
 mod tests {
     use super::*;
@@ -716,7 +592,7 @@ mod tests {
     }
 
     fn setup() -> (CellRangeSelection, Vec<Item>) {
-        let mut selection = create_cell_range(GridFocus::new(4), 5);
+        let mut selection = create_cell_range(GridNavigation::new(4), 5);
         selection.set_active(Some(cell(1, 1)));
         (
             selection,
@@ -888,25 +764,31 @@ mod tests {
             bottom: y,
         };
         let items = [
-            ("start", rect(0., 0.)),
-            ("side", rect(1., 3.)),
-            ("right", rect(10., 0.)),
-            ("tie", rect(10., 0.)),
+            ("start", Some(rect(0., 0.))),
+            ("side", Some(rect(1., 3.))),
+            ("right", Some(rect(10., 0.))),
+            ("tie", Some(rect(10., 0.))),
         ];
         assert_eq!(
-            nearest_in_direction(items[0].1, items, [1., 0.]),
+            nearest_in_direction(
+                rect(0., 0.),
+                items
+                    .into_iter()
+                    .filter_map(|(key, rect)| Some((key, rect?))),
+                [1., 0.]
+            ),
             Some("right")
         );
         assert_eq!(
-            spatial_move(&Keystroke::parse("ctrl-right").unwrap(), &"start", &items),
+            spatial_key(&Keystroke::parse("ctrl-right").unwrap(), &"start", &items),
             None
         );
         assert_eq!(
-            spatial_move(&Keystroke::parse("end").unwrap(), &"start", &items),
+            spatial_key(&Keystroke::parse("end").unwrap(), &"start", &items),
             Some(&"tie")
         );
         assert_eq!(
-            spatial_move(&Keystroke::parse("up").unwrap(), &"start", &items),
+            spatial_key(&Keystroke::parse("up").unwrap(), &"start", &items),
             None
         );
     }
@@ -916,7 +798,7 @@ mod tests {
         use gpui::VisualContext;
         let (view, cx) = cx.add_window_view(|_, cx| {
             CellRangeGrid::new(
-                GridFocus::new(3),
+                GridNavigation::new(3),
                 (0..9).map(|index| Item::new(index.to_string())).collect(),
                 cx,
             )

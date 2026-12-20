@@ -1,0 +1,231 @@
+use super::*;
+
+fn range(min: f64, max: f64, step: f64) -> StepRange {
+    StepRange { min, max, step }
+}
+
+#[test]
+fn grid_rounding_and_unbounded_steps_follow_number_tests() {
+    for (value, decimals) in [(1.0, 0), (0.25, 2), (1e-7, 7), (1.5e-7, 8)] {
+        assert_eq!(decimals_of(value), decimals);
+    }
+    assert_eq!(round_to(2.5, 0), 3.0);
+    assert_eq!(round_to(-2.5, 0), -3.0);
+    for (value, grid, expected) in [
+        (0.30000000000000004, range(0.0, 1.0, 0.1), 0.3),
+        (7.0, range(1.0, 100.0, 5.0), 6.0),
+        (-3.4, range(-10.0, 10.0, 0.5), -3.5),
+        (100.0, range(0.0, 100.0, 3.0), 99.0),
+        (12.37, range(f64::NEG_INFINITY, f64::INFINITY, 1.0), 12.0),
+        (12.37, range(f64::NEG_INFINITY, f64::INFINITY, 0.25), 12.25),
+    ] {
+        assert_eq!(
+            scrub_to(value, grid.into(), true, ScrubEase::Off).value,
+            expected
+        );
+    }
+    let grid = range(0.0, 10.0, 1.0);
+    for (value, steps, expected) in [(1.5, 1., 2.), (1.5, -1., 1.), (2., 1., 3.), (10., 1., 10.)] {
+        assert_eq!(step_value(value, steps, grid), expected);
+    }
+    let grid = range(0., 1., 0.1);
+    assert_eq!((0..3).fold(0., |value, _| step_value(value, 1., grid)), 0.3);
+    assert_eq!(step_value(0., 1., range(0., 1., 1e-7)), 1e-7);
+    let cents = range(f64::NEG_INFINITY, f64::INFINITY, 0.01);
+    assert_eq!(
+        scrub_to(98_765_432_101.23, cents.into(), true, ScrubEase::Off).value,
+        98_765_432_101.23
+    );
+    assert_eq!(step_value(98_765_432_101.23, 1., cents), 98_765_432_101.24);
+}
+
+#[test]
+fn values_and_fractions_follow_linear_logarithmic_and_custom_scales() {
+    let linear = NumberScale::Linear;
+    assert_eq!(fraction_of(50., range(0., 200., 0.), linear), 0.25);
+    assert_eq!(value_at(0.25, range(0., 200., 0.), linear), 50.);
+    assert_eq!(fraction_of(-5., range(0., 10., 0.), linear), 0.);
+    assert_eq!(fraction_of(15., range(0., 10., 0.), linear), 1.);
+    assert_eq!(fraction_of(5., range(3., 3., 0.), linear), 0.);
+    let log = NumberScale::Log;
+    let spans = range(20., 20_000., 0.);
+    assert!((fraction_of(200., range(2., 2000., 0.), log) - 2. / 3.).abs() < 1e-10);
+    assert!((value_at(0.5, spans, log) - 400_000.0_f64.sqrt()).abs() < 1e-10);
+    assert!((value_at(fraction_of(1234., spans, log), spans, log) - 1234.).abs() < 1e-10);
+    let squared = NumberScale::Custom {
+        to: f64::sqrt,
+        from: |position| position * position,
+    };
+    assert_eq!(fraction_of(25., range(0., 100., 0.), squared), 0.5);
+    assert_eq!(value_at(0.5, range(0., 100., 0.), squared), 25.);
+}
+
+#[test]
+fn key_moves_respect_modifiers_direction_arrow_filter_and_composition() {
+    use NumberMove::{Decrease, Increase};
+    use NumberStepSize::{Large, Small, Step};
+    let key = |name| gpui::Keystroke::parse(name).unwrap();
+    let defaults = NumberKeyOptions::default();
+    for (name, movement) in [
+        ("up", Some(Increase(Step))),
+        ("right", Some(Increase(Step))),
+        ("shift-left", Some(Decrease(Large))),
+        ("alt-down", Some(Decrease(Small))),
+        ("pageup", Some(Increase(Large))),
+        ("pagedown", Some(Decrease(Large))),
+        ("home", Some(NumberMove::Min)),
+        ("end", Some(NumberMove::Max)),
+        ("a", None),
+    ] {
+        assert_eq!(step_from_key(&key(name), defaults, false), movement);
+    }
+    assert_eq!(step_from_key(&key("down"), defaults, true), None);
+    let rtl = NumberKeyOptions {
+        dir: NumberDirection::Rtl,
+        ..defaults
+    };
+    assert_eq!(
+        step_from_key(&key("right"), rtl, false),
+        Some(Decrease(Step))
+    );
+    let vertical = NumberKeyOptions {
+        orientation: NumberOrientation::Vertical,
+        ..rtl
+    };
+    assert_eq!(
+        step_from_key(&key("right"), vertical, false),
+        Some(Increase(Step))
+    );
+    let field = NumberKeyOptions {
+        arrows: NumberArrows::Vertical,
+        ..defaults
+    };
+    assert_eq!(step_from_key(&key("left"), field, false), None);
+    let horizontal = NumberKeyOptions {
+        arrows: NumberArrows::Horizontal,
+        ..rtl
+    };
+    assert_eq!(step_from_key(&key("up"), horizontal, false), None);
+    assert_eq!(
+        step_from_key(&key("right"), horizontal, false),
+        Some(Decrease(Step))
+    );
+    let grid = NumberRange {
+        large_step: Some(20.),
+        ..range(0., 100., 5.).into()
+    };
+    assert_eq!(
+        step_by(
+            50.,
+            step_from_key(&key("shift-right"), defaults, false).unwrap(),
+            grid,
+            true
+        ),
+        70.
+    );
+}
+
+#[test]
+fn scrub_and_step_use_the_grid_and_snap_points() {
+    use NumberMove::{Decrease, Increase};
+    use NumberStepSize::{Large, Small, Step};
+    let timeline = NumberRange {
+        large_step: Some(5.),
+        small_step: Some(0.01),
+        snap: Some(NumberSnap {
+            points: &[0., 9.5, 24., 38.5, 52.],
+            threshold: 1.5,
+        }),
+        ..range(0., 60., 0.1).into()
+    };
+    for (pointer, expected, point) in [
+        (23., 24., Some(24.)),
+        (25.4, 24., Some(24.)),
+        (25.6, 25.6, None),
+        (30.04, 30., None),
+    ] {
+        assert_eq!(
+            scrub_to(pointer, timeline, true, ScrubEase::Off),
+            NumberScrub {
+                value: expected,
+                point
+            }
+        );
+    }
+    assert_eq!(
+        scrub_to(23.456, timeline, false, ScrubEase::Off).value,
+        23.5
+    );
+    assert_eq!(
+        scrub_to(
+            23.456,
+            NumberRange {
+                step: 0.,
+                ..timeline
+            },
+            false,
+            ScrubEase::Off
+        )
+        .value,
+        23.456
+    );
+    assert_eq!(
+        scrub_to(22.5, timeline, true, ScrubEase::Linear).value,
+        22.5
+    );
+    assert_eq!(
+        scrub_to(23.25, timeline, true, ScrubEase::Linear).value,
+        23.625
+    );
+    assert_eq!(
+        scrub_to(23.25, timeline, true, ScrubEase::Curve(|t| t * t)).value,
+        23.4375
+    );
+    assert_eq!(step_by(22.4, Increase(Step), timeline, true), 24.);
+    assert_eq!(step_by(22.3, Increase(Step), timeline, true), 22.4);
+    assert_eq!(step_by(24., Increase(Step), timeline, true), 24.1);
+    assert_eq!(step_by(24.1, Decrease(Step), timeline, true), 24.);
+    assert_eq!(step_by(36., Increase(Large), timeline, true), 38.5);
+    assert_eq!(step_by(36., Increase(Large), timeline, false), 41.);
+    assert_eq!(step_by(36., Increase(Small), timeline, false), 36.01);
+    assert_eq!(step_by(36., NumberMove::Min, timeline, true), 0.);
+    assert_eq!(
+        step_by(36., NumberMove::Max, range(0., 100., 3.).into(), true),
+        99.
+    );
+}
+
+#[test]
+fn locale_facade_reuses_formatters_and_reads_input() {
+    let locale = Some("de-DE");
+    assert!(Rc::ptr_eq(
+        &number_formatter(locale, None),
+        &number_formatter(locale, None)
+    ));
+    assert_eq!(format_number(Some(1234.5), locale, None), "1.234,5");
+    assert_eq!(parse_number("1.234,5", locale, None), Some(1234.5));
+    assert!(is_partial_number("-", locale, None, true));
+    assert!(!is_partial_number("-", locale, None, false));
+    assert_eq!(parse_range("1 / 3.5"), Some(vec![1., 3.5]));
+    assert_eq!(parse_range("0x10/0b10/0o10"), Some(vec![16., 2., 8.]));
+    assert_eq!(parse_range("1 /"), None);
+}
+
+#[test]
+fn bounded_controls_recognize_their_written_values_after_origin_subtraction() {
+    let grid = range(10., 11., 0.1);
+    let terminal = range(10., 10.1, 0.1);
+    // These are the pinned results using a 15-significant-digit count.
+    assert_eq!(step_value(10.1, 1., grid), 10.1);
+    assert_eq!(step_value(10.2, 1., grid), 10.2);
+    assert_eq!(max_on_grid(terminal), 10.);
+
+    assert_eq!(grid.step_by(10.1, 1), 10.2);
+    assert_eq!(grid.step_by(10.3, -1), 10.2);
+    assert_eq!(grid.step_by(10.099, 1), 10.1);
+    assert_eq!(terminal.max_on_grid(), 10.1);
+    assert_eq!(
+        grid.key_target(10.1, super::domain::NumberKey::Up, Default::default()),
+        Some(10.2)
+    );
+}

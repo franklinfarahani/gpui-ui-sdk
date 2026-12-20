@@ -12,11 +12,12 @@ use gpui::{
 
 use serde_json::{Value, json};
 
-use super::{NumberFormat, number_key};
+use super::number_key;
+use crate::number::{NumberFormatOptions, parse_range};
 use crate::{
     agent::{Control, State},
-    controls::{Number, NumberKey, NumberKeys, NumberScale, TrackDirection},
     forms::{FormControl, FormValue, Violation},
+    number::{NumberKey, NumberKeys, NumberScale, StepRange, TrackDirection},
 };
 
 /// Presentation and interaction options for a multi-thumb range slider.
@@ -31,7 +32,7 @@ pub struct RangeSliderOptions {
     /// Keep the thumb edges inside the track at the endpoints.
     pub edge_aligned: bool,
     /// Number format for thumb values.
-    pub format: NumberFormat,
+    pub format: NumberFormatOptions,
     /// Disable all interaction.
     pub disabled: bool,
     /// Keep thumbs focusable while preventing changes.
@@ -67,7 +68,7 @@ struct Drag {
 #[derive(Debug)]
 pub struct RangeSlider {
     label: SharedString,
-    range: Number,
+    range: StepRange,
     scale: NumberScale,
     values: Vec<f64>,
     initial: Vec<f64>,
@@ -86,7 +87,7 @@ impl RangeSlider {
     /// Builds an ordered range slider. Each value is clamped and snapped to the supplied grid.
     pub fn new(
         label: impl Into<SharedString>,
-        range: Number,
+        range: StepRange,
         values: impl IntoIterator<Item = f64>,
         options: RangeSliderOptions,
         cx: &mut Context<Self>,
@@ -134,7 +135,7 @@ impl RangeSlider {
     }
 
     /// Updates the numeric range, keeping thumb values inside the new bounds.
-    pub fn set_range(&mut self, range: Number, cx: &mut Context<Self>) {
+    pub fn set_range(&mut self, range: StepRange, cx: &mut Context<Self>) {
         self.range = range;
         let values = normalize(range, self.values.iter().copied(), self.options.minimum_gap);
         self.drag = None;
@@ -323,7 +324,7 @@ impl RangeSlider {
         };
         let inset = self.inset().min(length / 2.0);
         let (min, max) = self.range.bounds();
-        let continuous = Number::new(min, max, 0.0).unwrap_or(self.range);
+        let continuous = StepRange::new(min, max, 0.0).unwrap_or(self.range);
         continuous.scaled_pointer_target(
             f64::from(offset - inset),
             f64::from(length - inset * 2.0),
@@ -426,7 +427,7 @@ impl RangeSlider {
     }
 }
 
-fn effective_gap(range: Number, count: usize, requested: f64) -> f64 {
+fn effective_gap(range: StepRange, count: usize, requested: f64) -> f64 {
     if count < 2 || !requested.is_finite() {
         return 0.;
     }
@@ -444,7 +445,7 @@ fn effective_gap(range: Number, count: usize, requested: f64) -> f64 {
     needed.min((max / step + 1e-10).floor()) * step
 }
 
-fn normalize(range: Number, values: impl IntoIterator<Item = f64>, requested: f64) -> Vec<f64> {
+fn normalize(range: StepRange, values: impl IntoIterator<Item = f64>, requested: f64) -> Vec<f64> {
     let mut values = values
         .into_iter()
         .map(|value| range.snap(value))
@@ -478,19 +479,6 @@ fn thumb_for_press(values: &[f64], target: f64) -> Option<Press> {
     } else {
         Press::Stack { first, last, value }
     })
-}
-
-/// Parses the unlocalized slash-separated values used in slider form state.
-#[must_use]
-pub fn parse_range(text: &str) -> Option<Vec<f64>> {
-    text.split('/')
-        .map(|part| {
-            part.trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|value| value.is_finite())
-        })
-        .collect()
 }
 
 impl FormControl for RangeSlider {
@@ -907,7 +895,7 @@ mod tests {
         let (slider, cx) = cx.add_window_view(|_, cx| {
             RangeSlider::new(
                 "Price",
-                Number::new(0.0, 100.0, 1.0).unwrap(),
+                StepRange::new(0.0, 100.0, 1.0).unwrap(),
                 [10.0, 20.0],
                 RangeSliderOptions::default(),
                 cx,
@@ -918,7 +906,7 @@ mod tests {
                 assert!(slider.set_values([120.0, 90.4], cx));
                 assert_eq!(slider.values(), [90.0, 100.0]);
                 slider.set_values([20.0, 80.0], cx);
-                slider.set_range(Number::new(30.0, 60.0, 1.0).unwrap(), cx);
+                slider.set_range(StepRange::new(30.0, 60.0, 1.0).unwrap(), cx);
                 assert_eq!(slider.values(), [30.0, 60.0]);
                 slider.set_disabled(true, cx);
                 assert!(!slider.set_values([50.0, 60.0], cx));
@@ -934,26 +922,26 @@ mod tests {
     fn thumb_accessible_value_text_preserves_small_steps_and_locale(cx: &mut TestAppContext) {
         for (range, value, format, expected) in [
             (
-                Number::new(0.0, 0.01, 0.0001).unwrap(),
+                StepRange::new(0.0, 0.01, 0.0001).unwrap(),
                 0.0004,
-                NumberFormat::new("en-US"),
+                NumberFormatOptions::new("en-US"),
                 "0.0004",
             ),
             (
-                Number::new(0.0, 1.0, 0.001).unwrap(),
+                StepRange::new(0.0, 1.0, 0.001).unwrap(),
                 0.005,
-                NumberFormat {
-                    style: super::super::NumberStyle::Percent,
-                    ..NumberFormat::new("en-US")
+                NumberFormatOptions {
+                    style: crate::number::NumberStyle::Percent,
+                    ..NumberFormatOptions::new("en-US")
                 },
                 "0.5%",
             ),
             (
-                Number::new(0.0, 5000.0, 1.0).unwrap(),
+                StepRange::new(0.0, 5000.0, 1.0).unwrap(),
                 1500.0,
-                NumberFormat {
-                    style: super::super::NumberStyle::Currency("EUR".into()),
-                    ..NumberFormat::new("de-DE")
+                NumberFormatOptions {
+                    style: crate::number::NumberStyle::Currency("EUR".into()),
+                    ..NumberFormatOptions::new("de-DE")
                 },
                 "1.500,00 €",
             ),
@@ -984,7 +972,7 @@ mod tests {
         let (slider, cx) = cx.add_window_view(|_, cx| {
             RangeSlider::new(
                 "Volume",
-                Number::new(0.0, 100.0, 1.0).unwrap(),
+                StepRange::new(0.0, 100.0, 1.0).unwrap(),
                 [0.0],
                 RangeSliderOptions::default(),
                 cx,
@@ -1019,7 +1007,7 @@ mod tests {
         let (slider, cx) = cx.add_window_view(|_, cx| {
             RangeSlider::new(
                 "Volume",
-                Number::new(0.0, 100.0, 1.0).unwrap(),
+                StepRange::new(0.0, 100.0, 1.0).unwrap(),
                 [0.0],
                 RangeSliderOptions::default(),
                 cx,
@@ -1052,7 +1040,7 @@ mod tests {
         let (slider, cx) = cx.add_window_view(|_, cx| {
             RangeSlider::new(
                 "Price",
-                Number::new(0.0, 100.0, 1.0).unwrap(),
+                StepRange::new(0.0, 100.0, 1.0).unwrap(),
                 [20.0, 80.0],
                 RangeSliderOptions {
                     disabled: true,
@@ -1105,7 +1093,7 @@ mod tests {
         let (slider, cx) = cx.add_window_view(|_, cx| {
             RangeSlider::new(
                 "Price",
-                Number::new(0.0, 100.0, 1.0).unwrap(),
+                StepRange::new(0.0, 100.0, 1.0).unwrap(),
                 [10.0, 90.0],
                 RangeSliderOptions::default(),
                 cx,
@@ -1115,7 +1103,7 @@ mod tests {
             assert!(slider.apply("setValue", &[json!([20, "bad"])], cx).is_err());
             assert_eq!(slider.inspect().value, json!([10.0, 90.0]));
             assert!(slider.apply("setValue", &[json!([40])], cx).is_ok());
-            slider.set_range(Number::new(20.0, 80.0, 5.0).unwrap(), cx);
+            slider.set_range(StepRange::new(20.0, 80.0, 5.0).unwrap(), cx);
             slider.reset(cx);
             assert_eq!(slider.inspect().value, json!([20.0, 80.0]));
             assert_eq!(slider.form_values(), vec![FormValue::Text("20/80".into())]);
@@ -1124,7 +1112,7 @@ mod tests {
 
     #[gpui::test]
     fn neighboring_bounds_limit_keyboard_and_are_accessible(cx: &mut TestAppContext) {
-        let range = Number::new(0.0, 100.0, 1.0).unwrap();
+        let range = StepRange::new(0.0, 100.0, 1.0).unwrap();
         let (slider, cx) = cx.add_window_view(|_, cx| {
             RangeSlider::new(
                 "Price",
@@ -1157,7 +1145,7 @@ mod tests {
     #[gpui::test]
     #[cfg(debug_assertions)]
     fn an_exact_stack_press_waits_for_drag_direction(cx: &mut TestAppContext) {
-        let range = Number::new(0.0, 100.0, 1.0).unwrap();
+        let range = StepRange::new(0.0, 100.0, 1.0).unwrap();
         let (slider, cx) = cx.add_window_view(|_, cx| {
             RangeSlider::new(
                 "Price",
@@ -1188,7 +1176,7 @@ mod tests {
         let (control, cx) = cx.add_window_view(|_, cx| {
             RangeSlider::new(
                 "Range",
-                Number::new(0.0, 10.0, 1.0).unwrap(),
+                StepRange::new(0.0, 10.0, 1.0).unwrap(),
                 [3.0],
                 RangeSliderOptions::default(),
                 cx,

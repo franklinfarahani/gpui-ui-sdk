@@ -224,6 +224,60 @@
         "id": "storage::ValueStorage.script"
       },
       "reason": "design.md forced adaptations: GPUI renders no HTML and runs no scripts, and the first frame already reads the saved value"
+    },
+    {
+      "match": {
+        "id": "forms::attachFormInternals"
+      },
+      "reason": "design.md forced adaptations: GPUI has no ElementInternals or custom element lifecycle. Form membership, validity, disabled state and reset use native control bindings."
+    },
+    {
+      "match": {
+        "id": "forms::bindElementInternals"
+      },
+      "reason": "design.md forced adaptations: GPUI has no ElementInternals or custom element lifecycle. Form membership, validity, disabled state and reset use native control bindings."
+    },
+    {
+      "match": {
+        "id": "forms::formCallback"
+      },
+      "reason": "design.md forced adaptations: GPUI has no ElementInternals or custom element lifecycle. Form membership, validity, disabled state and reset use native control bindings."
+    },
+    {
+      "match": {
+        "id": "forms::elementMoved"
+      },
+      "reason": "design.md forced adaptations: GPUI rebuilds the tree and associates each control with the current field and form during layout. There is no persistent DOM node to move."
+    },
+    {
+      "match": {
+        "id": "forms::writeFromScript"
+      },
+      "reason": "design.md forced adaptations: GPUI has no script-driven HTML input setter to intercept. Native field writes and user edits already have distinct entry points."
+    },
+    {
+      "match": {
+        "id": "motion::hiddenAttrs"
+      },
+      "reason": "design.md forced adaptations: GPUI has no hidden attributes, beforematch event or browser find-in-page. Native panel presence controls rendering."
+    },
+    {
+      "match": {
+        "id": "motion::bindFindable"
+      },
+      "reason": "design.md forced adaptations: GPUI has no hidden attributes, beforematch event or browser find-in-page. Native panel presence controls rendering."
+    },
+    {
+      "match": {
+        "id": "preferences::preferencesScript"
+      },
+      "reason": "design.md forced adaptations: GPUI has no server HTML or scripts. Native preference creation reads storage before rendering."
+    },
+    {
+      "match": {
+        "id": "preferences::PointerKindOptions.view"
+      },
+      "reason": "design.md forced adaptations: GPUI exposes no window media queries for pointer capabilities. PointerKind::bind listens on the rendered surface of the target window."
     }
   ],
   "additions": [
@@ -622,6 +676,270 @@
     {
       "path": "storage::set_storage_file",
       "reason": "design.md forced adaptations: Rust has no per-origin localStorage or cookie jar; a per-app file in the platform's data folder stands in for them, and this moves it"
+    },
+    {
+      "path": "avatar::AvatarStore",
+      "reason": "design.md forced adaptations: Primitive::State needs a public Rust type for internal fields distinct from the state supplied to a slot"
+    },
+    {
+      "path": "pagination::PaginationStore",
+      "reason": "design.md forced adaptations: Primitive::State needs a public Rust type for internal fields distinct from the state supplied to a slot"
+    },
+    {
+      "path": "kernel::Attrs::orientation",
+      "reason": "design.md forced adaptations: a native splitter needs an AccessKit orientation in place of aria-orientation"
+    },
+    {
+      "path": "focus::ByCell",
+      "reason": "design.md forced adaptations: typed keys, move requests and projections replace dynamic object properties and inline records"
+    },
+    {
+      "path": "focus::GridFocusKey",
+      "reason": "design.md forced adaptations: typed keys, move requests and projections replace dynamic object properties and inline records"
+    },
+    {
+      "path": "focus::GridFocusMove",
+      "reason": "design.md forced adaptations: typed keys, move requests and projections replace dynamic object properties and inline records"
+    },
+    {
+      "path": "focus::RovingFocusKey",
+      "reason": "design.md forced adaptations: typed keys, move requests and projections replace dynamic object properties and inline records"
+    },
+    {
+      "path": "focus::RovingFocusMove",
+      "reason": "design.md forced adaptations: typed keys, move requests and projections replace dynamic object properties and inline records"
+    },
+    {
+      "path": "focus::RovingMember",
+      "reason": "design.md forced adaptations: typed keys, move requests and projections replace dynamic object properties and inline records"
+    },
+    {
+      "path": "focus::GridFocus::pointer_down",
+      "reason": "design.md forced adaptations: GPUI registers pointer listeners for one painted frame, so the adapter forwards presses that interrupt pending focus"
+    },
+    {
+      "path": "focus::RovingFocus::pointer_down",
+      "reason": "design.md forced adaptations: GPUI registers pointer listeners for one painted frame, so the adapter forwards presses that interrupt pending focus"
+    },
+    {
+      "path": "focus::FocusRecovery::record_focus",
+      "reason": "design.md forced adaptations: GPUI needs explicit native handles and binding lifecycle to track and recover focus across frames"
+    },
+    {
+      "path": "focus::FocusRecovery::unbind",
+      "reason": "design.md forced adaptations: GPUI needs explicit native handles and binding lifecycle to track and recover focus across frames"
+    },
+    {
+      "path": "focus::RovingFocusItem::el",
+      "reason": "design.md forced adaptations: GPUI needs explicit native handles and binding lifecycle to track and recover focus across frames"
+    },
+    {
+      "path": "focus::RovingScope::group",
+      "reason": "design.md forced adaptations: GPUI needs explicit native handles and binding lifecycle to track and recover focus across frames"
+    },
+    {
+      "path": "forms::AutoCapitalize",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "forms::InputMode",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "forms::FileAccept",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "number::NumberArrows",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "number::NumberDirection",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "number::NumberOrientation",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "number::NumberStepSize",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "number::ScrubEase",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "text::HistoryDirection",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "text::TokenStatus",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "text::MatchMode",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "text::EditorContent",
+      "reason": "design.md forced adaptations: a Rust argument or field needs a named type for this inline union"
+    },
+    {
+      "path": "forms::FileLike::directory_path",
+      "reason": "design.md forced adaptations: native directory selection provides a path rather than webkitRelativePath or a browser File identity"
+    },
+    {
+      "path": "motion::SheetPhysicsPresets",
+      "reason": "design.md forced adaptations: Rust needs a type for the object containing the ios preset"
+    },
+    {
+      "path": "number::NumberFormatOptions",
+      "reason": "design.md forced adaptations: Rust has no built-in Intl.NumberFormat options, part discriminants or style objects"
+    },
+    {
+      "path": "number::NumberPartKind",
+      "reason": "design.md forced adaptations: Rust has no built-in Intl.NumberFormat options, part discriminants or style objects"
+    },
+    {
+      "path": "number::NumberStyle",
+      "reason": "design.md forced adaptations: Rust has no built-in Intl.NumberFormat options, part discriminants or style objects"
+    },
+    {
+      "path": "preferences::PointerKind::bind",
+      "reason": "design.md forced adaptations: the GPUI adapter attaches pointer observers to rendered surfaces"
+    },
+    {
+      "path": "preferences::PreferenceLike::Value",
+      "reason": "design.md forced adaptations: Rust uses an associated choice type and a typed cancellable change callback"
+    },
+    {
+      "path": "preferences::PreferenceCallback",
+      "reason": "design.md forced adaptations: Rust uses an associated choice type and a typed cancellable change callback"
+    },
+    {
+      "path": "text::TextFieldAdapterTarget",
+      "reason": "design.md forced adaptations: Rust needs named contracts for editor targets, partial token updates and stateful factory results"
+    },
+    {
+      "path": "text::TokenPatch",
+      "reason": "design.md forced adaptations: Rust needs named contracts for editor targets, partial token updates and stateful factory results"
+    },
+    {
+      "path": "text::Typeahead",
+      "reason": "design.md forced adaptations: Rust needs named contracts for editor targets, partial token updates and stateful factory results"
+    },
+    {
+      "path": "text::InputHistory",
+      "reason": "design.md forced adaptations: Rust needs named contracts for editor targets, partial token updates and stateful factory results"
+    },
+    {
+      "path": "forms::CheckedState::Checked",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "forms::CheckedState::Unchecked",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "forms::CheckedState::Indeterminate",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "motion::SnapPoint::Content",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "motion::SnapPoint::Number",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "motion::SnapPoint::Percent",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "motion::SnapPoint::Px",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "motion::SnapPoint::Rem",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "number::NumberFormat::Custom",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "number::NumberFormat::Options",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "number::NumberMove::Increase",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "number::NumberMove::Decrease",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "number::NumberMove::Max",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "number::NumberMove::Min",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "number::NumberScale::Linear",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "number::NumberScale::Log",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "number::NumberScale::Custom",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "pagination::PaginationRangeItem::Page",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "pagination::PaginationRangeItem::EllipsisStart",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "pagination::PaginationRangeItem::EllipsisEnd",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "text::EditorChange::Input",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "text::EditorChange::CompositionStart",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "text::EditorChange::CompositionEnd",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "text::EditorChange::Selection",
+      "reason": "design.md forced adaptations: Rust enum variant for a union with non-string alternatives or payloads"
+    },
+    {
+      "path": "focus::SpatialRectReader",
+      "reason": "design.md forced adaptations: a typed closure supplies the optional item rectangle instead of a DOM measurement"
+    },
+    {
+      "path": "focus::RovingFocusOptions::new",
+      "reason": "design.md forced adaptations: required slot and state accessors cannot be inferred by Default"
+    },
+    {
+      "path": "forms::FileRules::validate_files",
+      "reason": "design.md forced adaptations: Rust associates the exported files.ts validator with the rules that own its generic callback"
     }
   ]
 }

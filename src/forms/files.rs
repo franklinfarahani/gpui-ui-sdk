@@ -1,8 +1,12 @@
+mod rules;
+
 use super::{FormControl, FormValue, Violation};
 use gpui::{
     App, Context, EventEmitter, ExternalPaths, FocusHandle, Focusable, PathPromptOptions, Role,
     SharedString, Window, div, prelude::*, px, rgb,
 };
+pub use rules::{FileAccept, FileLike, FileRules, format_file_size, relative_path};
+use rules::{FileValidator, accepts, rejection_reasons, tokens};
 use std::{
     collections::HashMap,
     fmt,
@@ -73,14 +77,20 @@ impl SelectedFile {
             .and_then(|name| name.to_str())
             .unwrap_or_default()
     }
+}
 
-    /// Returns the path within a picked directory, or the bare file name.
-    #[must_use]
-    pub fn relative_path(&self) -> &Path {
-        self.relative_path
-            .as_deref()
-            .or_else(|| self.path.file_name().map(Path::new))
-            .unwrap_or_else(|| Path::new(""))
+impl FileLike for SelectedFile {
+    fn name(&self) -> &str {
+        SelectedFile::name(self)
+    }
+    fn r#type(&self) -> &str {
+        &self.mime_type
+    }
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn directory_path(&self) -> Option<&Path> {
+        self.relative_path.as_deref()
     }
 }
 
@@ -109,15 +119,13 @@ pub enum FileRejectionReason {
 
 /// A file rejected during selection.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FileRejection {
-    /// The rejected path.
-    pub path: PathBuf,
+pub struct FileRejection<F: FileLike = SelectedFile> {
+    /// The rejected file.
+    pub file: F,
     /// Every reason, in the order they're checked: type, size, `validate`,
     /// then the count.
     pub reasons: Vec<FileRejectionReason>,
 }
-
-type FileValidator = Box<dyn Fn(&SelectedFile, &[SelectedFile]) -> Option<SharedString>>;
 
 /// Rules for file selection and validation.
 #[derive(Default)]
@@ -137,7 +145,7 @@ pub struct FileInputOptions {
     /// Minimum file size in bytes.
     pub min_size: Option<u64>,
     /// An additional rejection check, given the files already accepted in the batch.
-    pub validate: Option<FileValidator>,
+    pub validate: Option<FileValidator<SelectedFile>>,
     /// Requires a file for submission.
     pub required: bool,
     /// Prevents interaction, validation, and submission.
@@ -659,7 +667,7 @@ impl FileInput {
         let limit = self.remaining_capacity();
         let mut accepted = Vec::new();
         let mut rejected = Vec::new();
-        let tokens = accept_tokens(&self.options.accept);
+        let tokens = tokens(self.options.accept.split(','));
         for file in files {
             let file = match file {
                 Ok(file) => file,
@@ -677,36 +685,19 @@ impl FileInput {
             {
                 continue;
             }
-            let mut reasons = Vec::new();
-            if !tokens.is_empty() && !accepts(&file, &tokens) {
-                reasons.push(FileRejectionReason::FileType);
-            }
-            if self.options.max_size.is_some_and(|max| file.size > max) {
-                reasons.push(FileRejectionReason::FileTooLarge);
-            }
-            if self.options.min_size.is_some_and(|min| file.size < min) {
-                reasons.push(FileRejectionReason::FileTooSmall);
-            }
-            if reasons.is_empty()
-                && let Some(reason) = self
-                    .options
-                    .validate
-                    .as_ref()
-                    .and_then(|validate| validate(&file, &accepted))
-                && !reason.is_empty()
-            {
-                reasons.push(FileRejectionReason::Other(reason));
-            }
-            if reasons.is_empty() && accepted.len() >= limit {
-                reasons.push(FileRejectionReason::TooManyFiles);
-            }
+            let reasons = rejection_reasons(
+                &file,
+                &accepted,
+                &tokens,
+                limit,
+                self.options.min_size,
+                self.options.max_size,
+                self.options.validate.as_ref(),
+            );
             if reasons.is_empty() {
                 accepted.push(file);
             } else {
-                rejected.push(FileRejection {
-                    path: file.path,
-                    reasons,
-                });
+                rejected.push(FileRejection { file, reasons });
             }
         }
         let mut value = if multiple || accepted.is_empty() {
@@ -840,14 +831,6 @@ fn is_file_paste(key: &gpui::Keystroke) -> bool {
         && !modifiers.shift
 }
 
-fn accept_tokens(accept: &str) -> Vec<String> {
-    accept
-        .split(',')
-        .map(|token| token.trim().to_ascii_lowercase())
-        .filter(|token| !token.is_empty())
-        .collect()
-}
-
 fn drag_rejected(paths: &[PathBuf], capacity: usize, directory: bool, tokens: &[String]) -> bool {
     capacity == 0
         || paths.len() > capacity
@@ -856,28 +839,6 @@ fn drag_rejected(paths: &[PathBuf], capacity: usize, directory: bool, tokens: &[
             && paths
                 .iter()
                 .any(|path| !accepts(&file_metadata(path.clone(), None, 0), tokens)))
-}
-
-fn accepts(file: &SelectedFile, tokens: &[String]) -> bool {
-    let name = file.name().to_ascii_lowercase();
-    let mime = file
-        .mime_type
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_lowercase();
-    tokens.iter().any(|token| {
-        if token.starts_with('.') {
-            name.ends_with(token)
-        } else if token == "*" || token == "*/*" {
-            true
-        } else if let Some(prefix) = token.strip_suffix('*') {
-            prefix.ends_with('/') && mime.starts_with(prefix)
-        } else {
-            mime == *token
-        }
-    })
 }
 
 fn collect_paths(paths: Vec<PathBuf>, directory: bool) -> Vec<Result<SelectedFile, FileRejection>> {
@@ -918,7 +879,7 @@ fn collect_paths(paths: Vec<PathBuf>, directory: bool) -> Vec<Result<SelectedFil
 
 fn inaccessible(path: PathBuf) -> FileRejection {
     FileRejection {
-        path,
+        file: file_metadata(path, None, 0),
         reasons: vec![FileRejectionReason::Other("file-unreadable".into())],
     }
 }
@@ -1037,7 +998,7 @@ impl Render for FileInput {
         let focus = self.focus.clone();
         let capacity = self.remaining_capacity();
         let directory = self.options.directory;
-        let accept = accept_tokens(&self.options.accept);
+        let accept = tokens(self.options.accept.split(','));
         div()
             .id("file-input")
             .role(Role::Group)
@@ -1248,7 +1209,7 @@ mod tests {
         assert_eq!(
             changes[0].rejected,
             [FileRejection {
-                path: c.path,
+                file: c,
                 reasons: vec![FileRejectionReason::TooManyFiles],
             }]
         );
