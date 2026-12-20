@@ -9,7 +9,7 @@ use gpui::{
     App, ClipboardItem, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Subscription,
     Window,
 };
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 /// Selection endpoints in gesture order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -294,6 +294,7 @@ pub struct CellRangeSelection {
     pub(crate) grid: GridNavigation,
     pub(crate) rows: usize,
     active: Option<GridCell>,
+    focus: RefCell<Option<GridFocus>>,
     range: Option<CellRange>,
     key: Option<CellRangeKey>,
     drag: Option<(GridCell, MouseDownEvent)>,
@@ -307,7 +308,7 @@ impl std::fmt::Debug for CellRangeSelection {
         f.debug_struct("CellRangeSelection")
             .field("grid", &self.grid)
             .field("rows", &self.rows)
-            .field("active", &self.active)
+            .field("active", &self.active())
             .field("range", &self.range)
             .field("drag", &self.drag)
             .finish_non_exhaustive()
@@ -369,6 +370,7 @@ pub fn create_cell_range(options: CellRangeOptions) -> CellRangeSelection {
         },
         rows: options.rows,
         active: None,
+        focus: RefCell::default(),
         range: None,
         key: options.key,
         drag: None,
@@ -385,6 +387,7 @@ impl CellRangeSelection {
     ///
     /// Keep the returned subscription until the cell unmounts. The adapter
     /// forwards pointer hits to the range using the same cell coordinates.
+    /// Bind every cell of a selection to the same grid, which owns its active cell.
     pub fn bind(
         &self,
         grid: &GridFocus,
@@ -392,6 +395,7 @@ impl CellRangeSelection {
         cell: GridCell,
         window: &mut Window,
     ) -> Subscription {
+        self.focus.replace(Some(grid.clone()));
         grid.bind(handle, cell, window)
     }
 
@@ -428,21 +432,34 @@ impl CellRangeSelection {
     /// Returns the active cell.
     #[must_use]
     pub fn active(&self) -> Option<GridCell> {
-        self.active
+        let cell = match self.focus.borrow().as_ref() {
+            Some(grid) => grid.active(),
+            None => self.active,
+        };
+        cell.filter(|&cell| self.clamp(cell) == Some(cell))
     }
 
     /// Updates the active cell without changing the range.
     pub fn set_active(&mut self, cell: Option<GridCell>) {
-        self.active = cell.filter(|&cell| self.clamp(cell) == Some(cell));
+        let cell = cell.filter(|&cell| self.clamp(cell) == Some(cell));
+        if let Some(grid) = self.focus.get_mut() {
+            grid.set_active(cell);
+        } else {
+            self.active = cell;
+        }
     }
 
     /// Updates the dimensions, clipping selections and clearing a removed active cell.
     pub fn resize(&mut self, rows: usize, columns: usize) {
+        if self.rows == rows && self.grid.columns == columns {
+            return;
+        }
+        let active = self.active();
         self.rows = rows;
         self.grid.columns = columns;
-        self.set_active(self.active);
-        self.write_range(self.range().and_then(|range| self.clamp_range(range)));
+        self.set_active(active);
         self.drag = None;
+        self.select(self.range(), CellRangeReason::Imperative);
     }
 
     fn last(&self) -> Option<GridCell> {
@@ -470,7 +487,7 @@ impl CellRangeSelection {
     fn bounds_for(&self, range: Option<CellRange>) -> Option<CellBounds> {
         range
             .or_else(|| {
-                self.active.map(|cell| CellRange {
+                self.active().map(|cell| CellRange {
                     anchor: cell,
                     end: cell,
                 })
@@ -602,7 +619,7 @@ impl CellRangeSelection {
         let Some(last) = self.last().filter(|_| !key.modifiers.alt) else {
             return CellRangeKeyResult::default();
         };
-        let active = self.active.unwrap_or_default();
+        let active = self.active().unwrap_or_default();
         let range = self.range().unwrap_or(CellRange {
             anchor: active,
             end: active,
@@ -643,7 +660,7 @@ impl CellRangeSelection {
                         end,
                     })
                 } else {
-                    let active = self.active.and_then(|cell| {
+                    let active = self.active().and_then(|cell| {
                         cell.row
                             .checked_mul(self.grid.columns)?
                             .checked_add(cell.col)
@@ -658,7 +675,7 @@ impl CellRangeSelection {
                         index % self.grid.columns,
                     )));
                     self.select(None, details());
-                    result.reveal = self.active;
+                    result.reveal = self.active();
                     return result;
                 }
             }
@@ -703,12 +720,12 @@ impl CellRangeSelection {
             event: Some(InputEvent::MouseDown(event.clone())),
         };
         let Some(cell) = self.clamp(cell) else { return };
-        if let Some(active) = self.active.filter(|_| event.modifiers.shift) {
+        if let Some(active) = self.active().filter(|_| event.modifiers.shift) {
             let anchor = self.range().map_or(active, |range| range.anchor);
             self.select(Some(CellRange { anchor, end: cell }), details);
             return;
         }
-        self.active = Some(cell);
+        self.set_active(Some(cell));
         self.select(None, details);
         self.drag = Some((cell, event.clone()));
     }
@@ -820,6 +837,66 @@ mod tests {
         selection.on_change(|_, _| true);
         assert!(selection.select(None, CellRangeReason::Imperative));
         assert_eq!(selection.range(), Some(second));
+    }
+
+    #[test]
+    fn resize_proposes_clipping_without_overwriting_a_rejected_bound_range() {
+        use std::cell::Cell;
+
+        let original = range(cell(0, 0), cell(3, 3));
+        let proposals = Rc::new(Cell::new(0));
+        let calls = proposals.clone();
+        let mut options = CellRangeOptions::new(GridNavigation::new(4), 5);
+        options.key = Some(CellRangeKey {
+            get: Rc::new(move || Some(original)),
+            set: Rc::new(|_| panic!("resize bypassed the owner")),
+        });
+        options.set = Some(Box::new(move |next, _| {
+            calls.set(calls.get() + 1);
+            assert_eq!(next, Some(range(cell(0, 0), cell(1, 1))));
+            false
+        }));
+        let mut selection = create_cell_range(options);
+        selection.resize(5, 4);
+        assert_eq!(proposals.get(), 0);
+        selection.resize(2, 2);
+        assert_eq!(proposals.get(), 1);
+        assert_eq!(selection.range(), Some(original));
+        selection.resize(2, 2);
+        assert_eq!(proposals.get(), 1);
+    }
+
+    #[gpui::test]
+    fn bound_range_uses_the_grids_current_active_cell(cx: &mut gpui::TestAppContext) {
+        use crate::focus::{GridFocusKey, GridFocusOptions, create_grid_focus};
+        use std::cell::Cell;
+
+        let active = Rc::new(Cell::new(None));
+        let get = active.clone();
+        let set = active.clone();
+        let grid = create_grid_focus(GridFocusOptions {
+            key: GridFocusKey {
+                get: Rc::new(move || get.get()),
+                set: Rc::new(move |cell| set.set(cell)),
+            },
+            rows: Rc::new(|| 5),
+            cols: Rc::new(|| 4),
+            disabled: None,
+            page_size: None,
+            reveal: None,
+            on_move: None,
+        });
+        let (_, cx) = cx.add_window_view(|_, _| gpui::EmptyView);
+        cx.update(|window, cx| {
+            let (mut selection, items) = setup();
+            let _binding = selection.bind(&grid, cx.focus_handle(), cell(2, 2), window);
+            assert!(grid.focus(cell(2, 2), Default::default(), window, cx));
+            selection.keydown(&key("shift-right"), &items);
+            assert_eq!(selection.range(), Some(range(cell(2, 2), cell(2, 3))));
+            assert_eq!(grid.active(), Some(cell(2, 2)));
+            selection.set_active(Some(cell(1, 1)));
+            assert_eq!(grid.active(), Some(cell(1, 1)));
+        });
     }
 
     #[test]

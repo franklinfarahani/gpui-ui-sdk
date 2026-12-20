@@ -552,7 +552,11 @@ impl<T: 'static, M: 'static> ParentElement for Select<T, M> {
 impl<T: 'static, M: 'static> RenderOnce for Select<T, M> {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scope = Scope::current();
-        let around = Around::find(&scope, self.options.form.as_ref(), Some(&self.id));
+        let around = Around::find(
+            &scope,
+            self.options.form.as_ref(),
+            crate::parts::NamedRoot::from_id(window, &self.id),
+        );
         self.options.field = around.props();
         let (select, id) = use_instance::<SelectApi>(self.id, self.options, window, cx);
         begin_frame(&select, window, cx);

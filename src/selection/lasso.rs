@@ -24,6 +24,17 @@ pub struct LassoDraft {
     pub keys: Vec<String>,
 }
 
+impl LassoDraft {
+    pub(crate) fn rect(&self) -> Rect {
+        Rect {
+            left: self.left,
+            top: self.top,
+            right: self.right,
+            bottom: self.bottom,
+        }
+    }
+}
+
 /// Reads and writes the rectangle state field for a primitive.
 #[derive(Clone)]
 pub struct LassoDraftKey {
@@ -133,22 +144,24 @@ impl Lasso {
         }
     }
 
+    fn read_draft<T>(&self, read: impl FnOnce(&LassoDraft) -> T) -> Option<T> {
+        match &self.options.draft {
+            Some(field) => (field.get)().as_ref().map(read),
+            None => self.draft.as_ref().map(read),
+        }
+    }
+
     /// Whether a key is included in the proposed selection.
     #[must_use]
     pub fn touches(&self, key: &str) -> bool {
-        self.draft()
-            .is_some_and(|draft| draft.keys.iter().any(|item| item == key))
+        self.read_draft(|draft| draft.keys.iter().any(|item| item == key))
+            .unwrap_or(false)
     }
 
     /// Visible rectangle geometry for the lasso part.
     #[must_use]
     pub fn style(&self) -> Option<Rect> {
-        self.draft().map(|draft| Rect {
-            left: draft.left,
-            top: draft.top,
-            right: draft.right,
-            bottom: draft.bottom,
-        })
+        self.read_draft(LassoDraft::rect)
     }
 
     /// Starts a gesture using the connected parts of the configured slot.

@@ -4,7 +4,7 @@
 //! the platform path chooser instead of a browser file input.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     path::PathBuf,
     rc::{Rc, Weak},
@@ -14,7 +14,7 @@ use gpui::{App, ClickEvent, PathPromptOptions, Role, SharedString, Task, Window}
 
 pub use crate::forms::{FileCapture, InMemoryFile, SelectedFile, format_file_size, relative_path};
 use crate::{
-    field::Around,
+    field::{Around, FieldProps},
     form::FormData,
     forms::{FileAccept, FileRejection, FileRules},
     foundation::forms::{Control, Missing, Validity},
@@ -274,9 +274,11 @@ pub struct FileInputApi {
     value: Change<FileInputStore, &'static str, Vec<SelectedFile>>,
     own: RefCell<Weak<PrimitiveInstance<Self>>>,
     pending: RefCell<Option<Task<()>>>,
+    load_generation: Cell<u64>,
     document_paths: RefCell<HashMap<SharedString, Vec<PathBuf>>>,
     memory: RefCell<HashMap<PathBuf, InMemoryFile>>,
-    scope_disabled: RefCell<bool>,
+    pending_memory: RefCell<Vec<PathBuf>>,
+    field: RefCell<FieldProps>,
 }
 
 /// Core file input definition.
@@ -434,6 +436,9 @@ impl FileInputApi {
         how: FileInputChangeOptions,
         cx: &mut App,
     ) -> bool {
+        if self.disabled() {
+            return false;
+        }
         let mut value = self.get_value();
         let Some(index) = value.iter().position(|item| item == file) else {
             return false;
@@ -453,6 +458,7 @@ impl FileInputApi {
             return false;
         }
         let opts = self.context.options();
+        let generation = self.begin_load();
         let weak = self.own.borrow().clone();
         if !opts.directory
             && let (Some(camera), Some(capture)) = (opts.capture, &opts.capture_with)
@@ -463,7 +469,9 @@ impl FileInputApi {
                 cx.update(|cx| {
                     if let Some(i) = weak.upgrade() {
                         i.pending.take();
-                        if let Ok(Some(images)) = result {
+                        if i.load_generation.get() == generation
+                            && let Ok(Some(images)) = result
+                        {
                             i.receive_images(images, FileInputValueChangeReason::Picker, cx);
                         }
                     }
@@ -490,7 +498,9 @@ impl FileInputApi {
             cx.update(|cx| {
                 if let Some(i) = weak.upgrade() {
                     i.pending.take();
-                    if let Some(files) = result {
+                    if i.load_generation.get() == generation
+                        && let Some(files) = result
+                    {
                         i.receive(files, why(FileInputValueChangeReason::Picker), cx);
                     }
                 }
@@ -522,7 +532,7 @@ impl FileInputApi {
     }
 
     fn disabled(&self) -> bool {
-        self.context.options().disabled || *self.scope_disabled.borrow()
+        self.context.options().disabled || self.field.borrow().disabled
     }
 
     fn root_state(&self, s: &FileInputStore) -> FileInputState {
@@ -642,6 +652,26 @@ impl FileInputApi {
         if changed && !accepted {
             return false;
         }
+        if changed {
+            if !options.multiple && !options.directory {
+                self.invalidate_loads();
+            }
+            if options.value.is_some() {
+                // Only the latest accepted proposal can still be delivered.
+                let memory = self.memory.borrow();
+                self.pending_memory.replace(
+                    change
+                        .added
+                        .iter()
+                        .filter(|file| memory.contains_key(&file.path))
+                        .map(|file| file.path.clone())
+                        .collect(),
+                );
+            } else {
+                self.reconcile_active();
+            }
+            self.prune_memory();
+        }
         let message = match &options.announcement {
             Some(announce) => announce(&change),
             None => summarize(&change),
@@ -652,11 +682,60 @@ impl FileInputApi {
         accepted
     }
 
+    fn reconcile_active(&self) {
+        let state = self.context.store().get();
+        let Some(key) = state.active else { return };
+        let active_exists = self
+            .context
+            .parts()
+            .get("item", key.as_ref())
+            .is_some_and(|item| {
+                item.props::<FileInputItemProps>()
+                    .and_then(|props| props.file.clone())
+                    .is_some_and(|file| state.public.value.contains(&file))
+            });
+        if !active_exists {
+            self.context
+                .store()
+                .update(vec!["active"], false, |s| s.active = None);
+        }
+    }
+
+    fn prune_memory(&self) {
+        if self.memory.borrow().is_empty() {
+            return;
+        }
+        let state = self.context.store().get();
+        let pending = self.pending_memory.borrow();
+        self.memory.borrow_mut().retain(|path, _| {
+            state
+                .initial
+                .iter()
+                .chain(&state.public.value)
+                .any(|file| &file.path == path)
+                || pending.contains(path)
+        });
+    }
+
+    fn invalidate_loads(&self) {
+        self.load_generation
+            .set(self.load_generation.get().wrapping_add(1));
+    }
+
+    fn begin_load(&self) -> u64 {
+        let options = self.context.options();
+        if !options.multiple && !options.directory {
+            self.invalidate_loads();
+        }
+        self.load_generation.get()
+    }
+
     fn load_paths(&self, paths: Vec<PathBuf>, reason: FileInputValueChangeReason, cx: &mut App) {
         if self.disabled() || paths.is_empty() {
             return;
         }
         let directory = self.context.options().directory;
+        let generation = self.begin_load();
         let weak = self.own.borrow().clone();
         cx.spawn(async move |cx| {
             let batch = cx
@@ -664,7 +743,9 @@ impl FileInputApi {
                 .spawn(async move { crate::forms::collect_paths(paths, directory) })
                 .await;
             cx.update(|cx| {
-                if let Some(i) = weak.upgrade() {
+                if let Some(i) = weak.upgrade()
+                    && i.load_generation.get() == generation
+                {
                     i.receive(batch, why(reason), cx);
                 }
             });
@@ -688,15 +769,7 @@ impl FileInputApi {
                 .map(|(file, bytes)| (file.path.clone(), bytes.clone())),
         );
         self.receive(pairs.into_iter().map(|(file, _)| Ok(file)), why(reason), cx);
-        let state = self.context.store().get();
-        self.memory.borrow_mut().retain(|path, _| {
-            state
-                .initial
-                .iter()
-                .chain(&state.public.value)
-                .any(|file| &file.path == path)
-                || self.context.options().value.is_some()
-        });
+        self.prune_memory();
     }
 
     fn paste(&self, cx: &mut App) -> bool {
@@ -820,13 +893,24 @@ impl Primitive for FileInputApi {
             value,
             own: RefCell::default(),
             pending: RefCell::default(),
+            load_generation: Cell::default(),
             document_paths: RefCell::default(),
             memory: RefCell::default(),
-            scope_disabled: RefCell::default(),
+            pending_memory: RefCell::default(),
+            field: RefCell::default(),
         }
     }
-    fn sync(&self, _: &FileInputOptions, c: &PrimitiveContext<Self>) {
-        self.value.sync(c.options().value.clone());
+    fn sync(&self, previous: &FileInputOptions, c: &PrimitiveContext<Self>) {
+        let options = c.options();
+        self.value.sync(options.value.clone());
+        if previous.value != options.value {
+            self.reconcile_active();
+            self.pending_memory.borrow_mut().clear();
+            if !options.multiple && !options.directory {
+                self.invalidate_loads();
+            }
+        }
+        self.prune_memory();
     }
 }
 
@@ -848,7 +932,7 @@ impl RootPart for FileInputApi {
     ) {
         instance.own.replace(Rc::downgrade(instance));
         let around = Around::find(scope, instance.options().form.as_ref(), None);
-        instance.scope_disabled.replace(around.props().disabled);
+        instance.field.replace(around.props());
         if !cx.has_active_drag() {
             instance.document_paths.borrow_mut().clear();
             instance
@@ -877,7 +961,12 @@ impl Control for PrimitiveInstance<FileInputApi> {
         }
     }
     fn entries(&self, data: &mut FormData) {
-        if let Some(name) = self.options().name.clone() {
+        if let Some(name) = self
+            .options()
+            .name
+            .clone()
+            .or_else(|| self.field.borrow().name.clone())
+        {
             for file in self.api().get_value() {
                 data.append(name.clone(), file.path.to_string_lossy().into_owned());
             }
@@ -894,6 +983,9 @@ impl Control for PrimitiveInstance<FileInputApi> {
     }
     fn reset(&self, _: &mut Window, cx: &mut App) {
         self.pending.take();
+        self.invalidate_loads();
+        self.pending_memory.borrow_mut().clear();
+        self.prune_memory();
         let options = self.options();
         if options.value.is_none() || options.default_value.is_some() {
             self.set_value(
@@ -1164,12 +1256,12 @@ impl PartSpec for DropzonePart {
             })
         })
         .external_files(|p, paths, window, cx| {
-            if p.instance.disabled() {
-                return;
-            }
             let id = window.window_handle().window_id();
             schedule_drop(cx, id, |drop| drop.claimed = true);
             clear_drag(p);
+            if p.instance.disabled() {
+                return;
+            }
             p.instance
                 .load_paths(paths.paths().to_vec(), FileInputValueChangeReason::Drop, cx);
         })

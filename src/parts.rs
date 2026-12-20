@@ -670,6 +670,19 @@ impl<S: RootPart> InteractiveElement for Root<S> {
 
 impl<S: RootPart> StatefulInteractiveElement for Root<S> {}
 
+/// GPUI element names are local to their window.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub(crate) struct NamedRoot(pub gpui::WindowId, pub SharedString);
+
+impl NamedRoot {
+    pub(crate) fn from_id(window: &Window, id: &ElementId) -> Option<Self> {
+        match id {
+            ElementId::Name(name) => Some(Self(window.window_handle().window_id(), name.clone())),
+            _ => None,
+        }
+    }
+}
+
 impl<S: RootPart> RenderOnce for Root<S> {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scope = Scope::current();
@@ -677,12 +690,11 @@ impl<S: RootPart> RenderOnce for Root<S> {
         let (instance, id) = use_instance::<S::Primitive>(self.id, self.options, window, cx);
         // A sibling label can refer to the root by its explicit GPUI name.
         // Keep the id local to this hook so descendants never inherit it.
-        S::rendered(
-            &instance,
-            &scope.clone().with(Rc::new(id.clone())),
-            window,
-            cx,
-        );
+        if let Some(target) = NamedRoot::from_id(window, &id) {
+            S::rendered(&instance, &scope.clone().with(Rc::new(target)), window, cx);
+        } else {
+            S::rendered(&instance, &scope, window, cx);
+        }
         let part = self.part.id(id).children(S::extra(&instance));
         scope.with(instance).wrap(part)
     }

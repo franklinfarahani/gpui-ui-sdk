@@ -3,7 +3,7 @@ use super::{
     box_handle_offset,
 };
 use crate::manipulation::{Connect, ConnectRole, PartBounds, Pointer, Rect};
-use crate::selection::Lasso;
+use crate::selection::{Lasso, LassoDraft};
 use gpui::{
     Bounds, Context, CursorStyle, Div, FocusHandle, InteractiveElement, Keystroke, MouseButton,
     Pixels, Stateful, StatefulInteractiveElement, Styled, Window, accesskit::Role, div, point, px,
@@ -62,7 +62,7 @@ impl CanvasManipulation {
         &self,
         viewport: Viewport,
         surface: ResizeBox,
-    ) -> (Option<Rect>, Option<(Point, Point)>) {
+    ) -> (Option<LassoDraft>, Option<(Point, Point)>) {
         let line = self.connect.as_ref().and_then(|connect| {
             let draft = connect.draft()?;
             let center = |key| {
@@ -85,7 +85,7 @@ impl CanvasManipulation {
                 }),
             ))
         });
-        (self.lasso.as_ref().and_then(Lasso::style), line)
+        (self.lasso.as_ref().and_then(Lasso::draft), line)
     }
 }
 
@@ -786,6 +786,54 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[gpui::test]
+    fn canvas_reads_one_controlled_lasso_snapshot_for_all_items(cx: &mut TestAppContext) {
+        let reads = Rc::new(std::cell::Cell::new(0));
+        let count = reads.clone();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let mut view = CanvasView::new(
+                viewport(),
+                create_resize([
+                    ("a".into(), rect(40., 40., 30., 30.)),
+                    ("b".into(), rect(80., 40., 30., 30.)),
+                ]),
+                CanvasResizeOptions::default(),
+                window,
+                cx,
+            );
+            let draft = crate::selection::LassoDraftKey {
+                get: Rc::new(move || {
+                    count.set(count.get() + 1);
+                    Some(LassoDraft {
+                        left: 0.,
+                        top: 0.,
+                        right: 75.,
+                        bottom: 75.,
+                        keys: vec!["a".into()],
+                    })
+                }),
+                set: Rc::new(|_| {}),
+            };
+            view.set_lasso(
+                Some(create_lasso(
+                    vec![],
+                    LassoOptions {
+                        draft: Some(draft),
+                        ..Default::default()
+                    },
+                )),
+                cx,
+            );
+            view
+        });
+        cx.update(|window, cx| {
+            reads.set(0);
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(reads.get(), 1);
+        });
     }
 
     #[gpui::test]

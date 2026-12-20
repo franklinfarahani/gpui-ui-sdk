@@ -28,8 +28,8 @@ use crate::{
         Attrs, PartContext, PartHandle, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
         SlotDefinition,
     },
-    label::{LabelApi, html_id, labels_of},
-    parts::{PartElement, PartSpec, Provide, use_instance},
+    label::{LabelApi, labels_of},
+    parts::{NamedRoot, PartElement, PartSpec, Provide, use_instance},
 };
 use gpui::{
     AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
@@ -890,16 +890,14 @@ pub(crate) struct Around {
     field: Option<Rc<PrimitiveInstance<FieldApi>>>,
     form: Option<Rc<PrimitiveInstance<FormApi>>>,
     labels: Vec<Rc<PrimitiveInstance<LabelApi>>>,
-    id: Option<SharedString>,
+    id: Option<NamedRoot>,
     set_disabled: bool,
 }
 
 impl Around {
     /// Finds them. `form` is the control's own `form` option, `id` its id.
-    pub(crate) fn find(scope: &Scope, form: Option<&SharedString>, id: Option<&ElementId>) -> Self {
-        let id = id
-            .or(scope.find::<ElementId>().as_deref())
-            .and_then(html_id);
+    pub(crate) fn find(scope: &Scope, form: Option<&SharedString>, id: Option<NamedRoot>) -> Self {
+        let id = id.or_else(|| scope.find::<NamedRoot>().as_deref().cloned());
         Self {
             field: field_around(scope),
             form: form_of(form, scope),

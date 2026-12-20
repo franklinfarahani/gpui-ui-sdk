@@ -1661,8 +1661,8 @@ impl gpui::Render for CanvasView {
             .draft()
             .map(|draft| draft.guides.clone())
             .unwrap_or_default();
-        let (lasso_preview, connection_preview) =
-            self.manipulation.previews(transform, self.surface.get());
+        let (draft, connection_preview) = self.manipulation.previews(transform, self.surface.get());
+        let lasso_preview = draft.as_ref().map(|draft| draft.rect());
         let input_layer = canvas(
             move |bounds, window, _| {
                 surface.set(ResizeBox {
@@ -1867,6 +1867,13 @@ impl gpui::Render for CanvasView {
             keys.push(draft.key.clone());
         }
         self.handles.retain(|(key, _), _| keys.contains(key));
+        // A controlled draft is an owned snapshot. Read and index it once per frame.
+        let draft_keys = draft.map(|draft| {
+            draft
+                .keys
+                .into_iter()
+                .collect::<std::collections::HashSet<_>>()
+        });
         for key in keys {
             let Some(rect) = self.resize.displayed(&key) else {
                 continue;
@@ -1889,11 +1896,13 @@ impl gpui::Render for CanvasView {
                     gpui::IntoElement::into_any_element(div().child((self.options.label)(&key)))
                 }
             });
-            let selected = self.manipulation.lasso.as_ref().is_some_and(|lasso| {
-                lasso
-                    .draft()
-                    .map_or_else(|| lasso.selection().contains(&key), |_| lasso.touches(&key))
-            });
+            let selected = draft_keys.as_ref().map_or_else(
+                || {
+                    self.lasso()
+                        .is_some_and(|lasso| lasso.selection().contains(&key))
+                },
+                |draft| draft.contains(&key),
+            );
             let mut item = div()
                 .absolute()
                 .left(px(left.x as f32))

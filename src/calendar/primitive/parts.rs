@@ -689,7 +689,7 @@ fn bind_day(
                 window,
                 cx,
             ) {
-                instance.land(previous, window, cx);
+                instance.land(previous, None, window, cx);
             }
         } else {
             instance
@@ -701,7 +701,26 @@ fn bind_day(
             instance.context.notify(cx);
         }
     });
-    if p.instance.pending.borrow().as_ref() == Some(&p.props.value)
+    let instance = Rc::downgrade(&p.instance);
+    let origin = handle.clone();
+    let blur = window.on_focus_out(&handle, cx, move |_, _, _| {
+        if let Some(instance) = instance.upgrade() {
+            let mut pending = instance.pending.borrow_mut();
+            if pending
+                .as_ref()
+                .and_then(|request| request.keyboard_origin.as_ref())
+                == Some(&origin)
+            {
+                pending.take();
+            }
+        }
+    });
+    if p.instance
+        .pending
+        .borrow()
+        .as_ref()
+        .map(|request| &request.date)
+        == Some(&p.props.value)
         && month_of(&p.props.value)
             == month_add(&p.instance.get().root.month, p.props.offset as i64)
     {
@@ -709,28 +728,26 @@ fn bind_day(
         let date = p.props.value.clone();
         window.defer(cx, move |window, cx| {
             if let Some(instance) = instance.upgrade() {
-                let wanted = instance.pending.borrow().as_ref() == Some(&date);
-                if !wanted {
+                let Some(request) = instance.take_pending_day(&date, window) else {
                     return;
-                }
+                };
                 if handle.is_rendered(window) {
-                    instance.pending.borrow_mut().take();
                     handle.focus(window, cx);
                 } else {
+                    *instance.pending.borrow_mut() = Some(request);
                     let instance = Rc::downgrade(&instance);
                     window.on_next_frame(move |window, cx| {
-                        if let Some(instance) = instance.upgrade() {
-                            let wanted = instance.pending.borrow().as_ref() == Some(&date);
-                            if wanted {
-                                instance.land(&date, window, cx);
-                            }
+                        if let Some(instance) = instance.upgrade()
+                            && let Some(request) = instance.take_pending_day(&date, window)
+                        {
+                            instance.land(&date, request.keyboard_origin, window, cx);
                         }
                     });
                 }
             }
         });
     }
-    Subscription::new(move || drop(subscription))
+    Subscription::new(move || drop((subscription, blur)))
 }
 
 fn key_down(
@@ -752,10 +769,12 @@ fn key_down(
     let input = Some(InputEvent::Key(event.clone()));
     let navigation = match key.key.as_str() {
         "escape" if s.root.anchor.is_some() => {
-            p.instance
-                .set_anchor(None, input, CalendarAnchorChangeReason::EscapeKey, cx);
-            window.prevent_default();
-            cx.stop_propagation();
+            if p.instance
+                .set_anchor(None, input, CalendarAnchorChangeReason::EscapeKey, cx)
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+            }
             return;
         }
         "enter" | "space" | " " => {

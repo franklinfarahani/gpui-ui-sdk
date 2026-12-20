@@ -300,7 +300,9 @@ impl RootPart for TextareaPart {
                           w: &mut Window,
                           c: &mut gpui::Context<editor::Textarea>| {
                         if let Some(form) = weak.upgrade() {
-                            form.submit_implicitly(w, c);
+                            // Validation can focus this editor. Let its key listener
+                            // release the entity before the form reads it again.
+                            w.defer(c, move |w, c| form.request_submit(w, c));
                         }
                     },
                 ) as editor::Submit

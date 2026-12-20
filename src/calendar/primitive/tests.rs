@@ -1,5 +1,8 @@
 use super::*;
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, TestAppContext, div, px};
+use gpui::{
+    Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, div,
+    px,
+};
 
 fn opts() -> CalendarOptions {
     CalendarOptions {
@@ -92,6 +95,27 @@ fn calendar_primitive_waits_for_controlled_month_and_value(cx: &mut TestAppConte
         instance.set_options(o);
         assert_eq!(controller.get_month().as_deref(), Some("2026-11"));
         assert_eq!(controller.get_value(), Some(picked));
+    });
+}
+
+#[gpui::test]
+fn calendar_normalizes_uncontrolled_selection_when_mode_changes(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let mut options = opts();
+        let instance =
+            crate::kernel::define_primitive::<CalendarApi>().create("cal", options.clone());
+        instance.pick("2026-10-16", None, cx);
+        options.mode = CalendarMode::Range;
+        instance.set_options(options.clone());
+        assert_eq!(instance.get_value(), CalendarValue::Range(None));
+        instance.pick("2026-10-18", None, cx);
+        assert_eq!(instance.get().root.anchor.as_deref(), Some("2026-10-18"));
+        instance.hover(Some("2026-10-20".into()), cx);
+        options.mode = CalendarMode::Multiple;
+        instance.set_options(options);
+        assert_eq!(instance.get_value(), CalendarValue::Multiple(Vec::new()));
+        assert!(instance.get().root.anchor.is_none());
+        assert!(instance.get().hover.is_none());
     });
 }
 
@@ -208,11 +232,13 @@ fn calendar_primitive_selectors_and_pages_follow_native_month_limits(cx: &mut Te
 
 struct MountedCalendar {
     controller: CalendarController,
+    month: Option<ISOMonth>,
+    escapes: Option<Rc<std::cell::Cell<usize>>>,
 }
 
 impl Render for MountedCalendar {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Calendar::new()
+        let calendar = Calendar::new()
             .default_month("2026-10")
             .today("2026-10-16")
             .mode(CalendarMode::Multiple)
@@ -229,7 +255,32 @@ impl Render for MountedCalendar {
                         }
                     }))
                 }))
-            }))
+            }));
+        let calendar = if let Some(month) = &self.month {
+            calendar.month(month.clone())
+        } else {
+            calendar
+        };
+        if let Some(escapes) = &self.escapes {
+            let escapes = escapes.clone();
+            div()
+                .on_key_down(move |event, _, _| {
+                    if event.keystroke.key == "escape" {
+                        escapes.set(escapes.get() + 1);
+                    }
+                })
+                .child(
+                    calendar
+                        .mode(CalendarMode::Range)
+                        .on_anchor_change(|value, details| {
+                            if value.is_none() {
+                                details.cancel();
+                            }
+                        }),
+                )
+        } else {
+            div().child(calendar)
+        }
     }
 }
 
@@ -238,6 +289,8 @@ fn calendar_parts_focus_native_days_and_select_with_the_keyboard(cx: &mut TestAp
     let controller = create_calendar_controller();
     let (_, cx) = cx.add_window_view(|_, _| MountedCalendar {
         controller: controller.clone(),
+        month: None,
+        escapes: None,
     });
     cx.run_until_parked();
     cx.update(|window, cx| controller.focus(None, window, cx));
@@ -265,5 +318,74 @@ fn calendar_parts_focus_native_days_and_select_with_the_keyboard(cx: &mut TestAp
             "2026-10-16".into(),
             "2026-11-01".into()
         ]))
+    );
+}
+
+#[gpui::test]
+fn calendar_keyboard_navigation_leaves_focus_alone_after_blur(cx: &mut TestAppContext) {
+    let controller = create_calendar_controller();
+    let (view, cx) = cx.add_window_view(|_, _| MountedCalendar {
+        controller: controller.clone(),
+        month: Some("2026-10".into()),
+        escapes: None,
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.activate_window();
+        controller.focus(Some("2026-10-31"), window, cx);
+    });
+    cx.simulate_keystrokes("right");
+    assert_eq!(controller.get_month().as_deref(), Some("2026-10"));
+    cx.update(|window, cx| window.blur(cx));
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.month = Some("2026-11".into());
+            cx.notify();
+        });
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    assert_eq!(controller.get_month().as_deref(), Some("2026-11"));
+    cx.update(|window, cx| assert!(window.focused(cx).is_none()));
+
+    // Navigation still lands when the user stays on the originating day.
+    cx.update(|window, cx| controller.focus(Some("2026-11-01"), window, cx));
+    cx.simulate_keystrokes("left");
+    view.update(cx, |view, cx| {
+        view.month = Some("2026-10".into());
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space");
+    assert_eq!(
+        controller.get_value(),
+        Some(CalendarValue::Multiple(vec!["2026-10-31".into()]))
+    );
+}
+
+#[gpui::test]
+fn calendar_rejected_anchor_cancellation_bubbles_escape(cx: &mut TestAppContext) {
+    let controller = create_calendar_controller();
+    let escapes = Rc::new(std::cell::Cell::new(0));
+    let (_, cx) = cx.add_window_view(|_, _| MountedCalendar {
+        controller: controller.clone(),
+        month: None,
+        escapes: Some(escapes.clone()),
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| controller.focus(None, window, cx));
+    cx.simulate_keystrokes("space escape");
+    assert_eq!(escapes.get(), 1);
+    assert_eq!(
+        controller
+            .0
+            .instance()
+            .unwrap()
+            .get()
+            .root
+            .anchor
+            .as_deref(),
+        Some("2026-10-16")
     );
 }

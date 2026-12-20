@@ -152,6 +152,12 @@ impl GridFocus {
         (self.options.key.get)()
     }
 
+    pub(crate) fn set_active(&self, cell: Option<GridCell>) {
+        if self.active() != cell {
+            (self.options.key.set)(cell);
+        }
+    }
+
     /// Whether this is the active cell.
     #[must_use]
     #[doc(alias = "isActive")]

@@ -536,7 +536,11 @@ impl PartSpec for GroupPart {
 }
 impl RootPart for GroupPart {
     fn prepare(options: &mut RadioGroupOptions, scope: &Scope) {
-        options.field_disabled = crate::field::set_disables(scope);
+        let field = Around::find(scope, options.form.as_ref(), None).props();
+        options.field_disabled = field.disabled;
+        if options.name.is_none() {
+            options.name = field.name;
+        }
     }
     fn rendered(
         group: &Rc<PrimitiveInstance<RadioGroupApi>>,

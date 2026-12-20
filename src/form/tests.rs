@@ -475,6 +475,52 @@ fn textarea_controller_and_submit_shortcut_share_the_current_editor(cx: &mut Tes
 }
 
 #[gpui::test]
+fn textarea_shortcut_validates_after_the_editor_releases_its_lease(cx: &mut TestAppContext) {
+    use crate::input::{Textarea, TextareaController, TextareaShortcut};
+    let handle = TextareaController::default();
+    let controller = handle.clone();
+    let (cx, log) = mount(cx, move |log| {
+        Form::new().on_submit(submitted(log)).child(
+            Textarea::new()
+                .name("message")
+                .controller(&controller)
+                .required(true)
+                .submit_shortcut(TextareaShortcut::Enter),
+        )
+    });
+    cx.update(|w, c| handle.focus(w, c));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(log.borrow().is_empty());
+    cx.simulate_input("hello");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), ["submitted message=hello"]);
+}
+
+#[gpui::test]
+fn textarea_shortcut_submits_even_with_two_single_line_fields(cx: &mut TestAppContext) {
+    use crate::input::{Textarea, TextareaController, TextareaShortcut};
+    let handle = TextareaController::default();
+    let controller = handle.clone();
+    let (cx, log) = mount(cx, move |log| {
+        Form::new()
+            .on_submit(submitted(log))
+            .child(Input::new().name("a"))
+            .child(Input::new().name("b"))
+            .child(
+                Textarea::new()
+                    .controller(&controller)
+                    .submit_shortcut(TextareaShortcut::ModEnter),
+            )
+    });
+    cx.update(|w, c| handle.focus(w, c));
+    cx.simulate_keystrokes("ctrl-enter");
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), ["submitted a=&b="]);
+}
+
+#[gpui::test]
 fn input_controller_observes_cancellation_and_controlled_values(cx: &mut TestAppContext) {
     let handle = crate::input::create_input_controller();
     let controller = handle.clone();
@@ -517,6 +563,33 @@ fn sibling_label_activates_the_control_with_its_explicit_id(cx: &mut TestAppCont
     cx.simulate_input("A");
     cx.run_until_parked();
     assert_eq!(*log.borrow(), ["A"]);
+}
+
+#[gpui::test]
+fn sibling_labels_resolve_reused_ids_in_their_own_window(cx: &mut TestAppContext) {
+    let page = |log: &Log| {
+        let log = log.clone();
+        div()
+            .child(tagged(
+                "terms-label",
+                Label::new().html_for("terms").child("Terms"),
+            ))
+            .child(
+                Checkbox::new()
+                    .id("terms")
+                    .size(px(20.))
+                    .on_checked_change(move |_, _, _, _| log.borrow_mut().push("changed".into())),
+            )
+    };
+    let mut other = cx.clone();
+    let (first, a) = mount(cx, page);
+    let (second, b) = mount(&mut other, page);
+    click(first, "terms-label");
+    assert_eq!(*a.borrow(), ["changed"]);
+    assert!(b.borrow().is_empty());
+    click(second, "terms-label");
+    assert_eq!(*b.borrow(), ["changed"]);
+    assert_eq!(a.borrow().len(), 1);
 }
 
 #[gpui::test]
@@ -635,6 +708,57 @@ fn a_field_supplies_live_names_only_to_unnamed_controls(cx: &mut TestAppContext)
     assert_eq!(
         *log.borrow(),
         ["submitted first=A&first=B", "submitted second=A&first=B"]
+    );
+}
+
+#[gpui::test]
+fn radio_group_inherits_live_field_name_and_disabled_state(cx: &mut TestAppContext) {
+    use crate::radio::{Radio, RadioGroup, create_radio_group_controller};
+    let group = create_radio_group_controller();
+    let radio = group.clone();
+    let disabled = Rc::new(std::cell::Cell::new(true));
+    let current = disabled.clone();
+    let form = FormController::new();
+    let target = form.clone();
+    let (cx, log) = mount(cx, move |log| {
+        Form::new()
+            .controller(&target)
+            .on_submit(submitted(log))
+            .child(
+                Field::new().name("plan").disabled(current.get()).child(
+                    RadioGroup::new()
+                        .controller(&radio)
+                        .default_value("basic")
+                        .child(Radio::new("basic").child("Basic"))
+                        .child(tagged("pro", Radio::new("pro").size(px(30.)).child("Pro"))),
+                ),
+            )
+            .child(
+                Field::new().name("ignored").child(
+                    RadioGroup::new()
+                        .name("own")
+                        .default_value("a")
+                        .child(Radio::new("a")),
+                ),
+            )
+    });
+    click(cx, "pro");
+    cx.update(|w, c| form.submit(w, c));
+    disabled.set(false);
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    cx.update(|w, c| form.submit(w, c));
+    cx.update(|w, c| group.focus(w, c));
+    cx.simulate_keystrokes("right");
+    assert_eq!(group.get_value().as_deref(), Some("pro"));
+    cx.update(|w, c| form.submit(w, c));
+    assert_eq!(
+        *log.borrow(),
+        [
+            "submitted own=a",
+            "submitted plan=basic&own=a",
+            "submitted plan=pro&own=a"
+        ]
     );
 }
 

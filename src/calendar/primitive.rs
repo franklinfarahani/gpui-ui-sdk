@@ -11,7 +11,7 @@ use crate::{
     },
     parts::{PartElement, PartSpec, Root, RootPart},
 };
-use gpui::{App, Role, Window};
+use gpui::{App, FocusHandle, Role, Window};
 use std::{cell::RefCell, rc::Rc};
 use time::{Date, Month, Weekday};
 
@@ -435,7 +435,13 @@ pub struct CalendarApi {
     context: PrimitiveContext<Self>,
     value: Change<CalendarStore, &'static str, CalendarValue>,
     month: Change<CalendarStore, &'static str, ISOMonth>,
-    pending: RefCell<Option<ISODate>>,
+    pending: RefCell<Option<PendingDayFocus>>,
+}
+
+#[derive(Debug)]
+struct PendingDayFocus {
+    date: ISODate,
+    keyboard_origin: Option<FocusHandle>,
 }
 
 /// Core definition of the Calendar primitive.
@@ -567,14 +573,26 @@ impl Primitive for CalendarApi {
             today: o.today.clone().filter(|d| date::is_iso_date(d.as_str())),
         }
     }
-    fn project(o: &CalendarOptions, _: &CalendarStore) -> StatePatch<CalendarStore, Self::Key> {
+    fn project(
+        o: &CalendarOptions,
+        current: &CalendarStore,
+    ) -> StatePatch<CalendarStore, Self::Key> {
         let mut patch = StatePatch::default();
-        if let Some(value) = &o.value {
+        let mode_changed = current.root.mode != o.mode;
+        if let Some(value) = o
+            .value
+            .as_ref()
+            .or(mode_changed.then_some(&current.root.value))
+        {
             patch.set(
                 "value",
                 |s: &mut CalendarStore| &mut s.root.value,
                 value.normalize(o.mode),
             );
+        }
+        if mode_changed {
+            patch.set("anchor", |s| &mut s.root.anchor, None);
+            patch.set("hover", |s| &mut s.hover, None);
         }
         if let Some(month) = configured_month(o.month.as_ref()) {
             patch.set("month", |s| &mut s.root.month, month);
@@ -620,11 +638,6 @@ impl Primitive for CalendarApi {
             vec!["options", "mode", "disabled", "readOnly"],
             false,
             |s| {
-                if s.root.mode != o.mode {
-                    s.root.value = s.root.value.normalize(o.mode);
-                    s.root.anchor = None;
-                    s.hover = None;
-                }
                 s.root.mode = o.mode;
                 s.root.disabled = o.disabled;
                 s.root.read_only = o.read_only;
@@ -929,13 +942,35 @@ impl CalendarApi {
             }
             _ => CalendarMonthChangeReason::Imperative,
         };
+        let keyboard_origin = (why == CalendarFocusedChangeReason::ListNavigation)
+            .then(|| window.focused(cx))
+            .flatten();
         self.reveal(&day, month_reason, event, cx);
-        self.land(&day, window, cx);
+        self.land(&day, keyboard_origin, window, cx);
         self.context.notify(cx);
         true
     }
 
-    fn land(&self, day: &str, window: &mut Window, cx: &mut App) {
+    fn take_pending_day(&self, day: &str, window: &Window) -> Option<PendingDayFocus> {
+        let mut pending = self.pending.borrow_mut();
+        if pending.as_ref()?.date != day {
+            return None;
+        }
+        pending.take().filter(|request| {
+            request
+                .keyboard_origin
+                .as_ref()
+                .is_none_or(|origin| origin.is_focused(window))
+        })
+    }
+
+    fn land(
+        &self,
+        day: &str,
+        keyboard_origin: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         if let Some(part) = self.context.parts().get("day", day)
             && part.focus().is_rendered(window)
             && part
@@ -945,7 +980,10 @@ impl CalendarApi {
             self.pending.borrow_mut().take();
             part.focus().focus(window, cx);
         } else {
-            *self.pending.borrow_mut() = Some(day.to_owned());
+            *self.pending.borrow_mut() = Some(PendingDayFocus {
+                date: day.to_owned(),
+                keyboard_origin,
+            });
         }
     }
 
@@ -970,7 +1008,7 @@ impl CalendarApi {
             }
         } else {
             let day = s.tab_stop();
-            self.land(&day, window, cx);
+            self.land(&day, None, window, cx);
         }
     }
 }

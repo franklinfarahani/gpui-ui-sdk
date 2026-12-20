@@ -14,9 +14,9 @@
 use crate::{
     foundation::forms::{Control, Members},
     kernel::{PartContext, Primitive, PrimitiveContext, PrimitiveInstance, SlotDefinition},
-    parts::{PartSpec, Root, RootPart},
+    parts::{NamedRoot, PartSpec, Root, RootPart},
 };
-use gpui::{App, ElementId, SharedString, Window, accesskit::Role};
+use gpui::{App, SharedString, Window, accesskit::Role};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -85,16 +85,8 @@ impl Primitive for LabelApi {
 }
 
 thread_local! {
-    static BY_ID: RefCell<HashMap<SharedString, Weak<dyn Control>>> = RefCell::default();
-    static LABELS: RefCell<HashMap<SharedString, Weak<PrimitiveInstance<LabelApi>>>> = RefCell::default();
-}
-
-/// The id a label's `html_for` finds a control by.
-pub(crate) fn html_id(id: &ElementId) -> Option<SharedString> {
-    match id {
-        ElementId::Name(name) => Some(name.clone()),
-        _ => None,
-    }
+    static BY_ID: RefCell<HashMap<NamedRoot, Weak<dyn Control>>> = RefCell::default();
+    static LABELS: RefCell<HashMap<NamedRoot, Weak<PrimitiveInstance<LabelApi>>>> = RefCell::default();
 }
 
 impl LabelApi {
@@ -103,9 +95,12 @@ impl LabelApi {
         self.context.store().get()
     }
 
-    fn control(&self) -> Option<Rc<dyn Control>> {
+    fn control(&self, window: &Window) -> Option<Rc<dyn Control>> {
         match &self.context.options().html_for {
-            Some(id) => BY_ID.with(|controls| controls.borrow().get(id).and_then(Weak::upgrade)),
+            Some(id) => {
+                let target = NamedRoot(window.window_handle().window_id(), id.clone());
+                BY_ID.with(|controls| controls.borrow().get(&target).and_then(Weak::upgrade))
+            }
             None => self.inside.live().into_iter().next(),
         }
     }
@@ -115,7 +110,7 @@ impl LabelApi {
 /// elsewhere, and those whose `html_for` is its id.
 pub(crate) fn labels_of(
     around: Option<Rc<PrimitiveInstance<LabelApi>>>,
-    id: Option<&SharedString>,
+    id: Option<&NamedRoot>,
 ) -> Vec<Rc<PrimitiveInstance<LabelApi>>> {
     let mut labels: Vec<_> = around
         .filter(|label| label.options().html_for.is_none())
@@ -133,16 +128,23 @@ pub(crate) fn labels_of(
 pub(crate) fn join(
     labels: &[Rc<PrimitiveInstance<LabelApi>>],
     control: &Rc<dyn Control>,
-    id: Option<&SharedString>,
+    id: Option<&NamedRoot>,
 ) {
     for label in labels {
         label.inside.join(control);
     }
     if let Some(id) = id {
         BY_ID.with(|controls| {
-            controls
-                .borrow_mut()
-                .insert(id.clone(), Rc::downgrade(control))
+            let mut controls = controls.borrow_mut();
+            let weak = Rc::downgrade(control);
+            if controls
+                .get(id)
+                .is_some_and(|existing| existing.ptr_eq(&weak))
+            {
+                return;
+            }
+            controls.retain(|_, existing| existing.strong_count() > 0 && !existing.ptr_eq(&weak));
+            controls.insert(id.clone(), weak);
         });
     }
 }
@@ -162,13 +164,16 @@ impl PartSpec for LabelPart {
             .on_mouse_down(|part, event, window, _| {
                 // A double press doesn't select the label's text, and focus
                 // stays where the press sends it.
-                let inside = part.instance.control().and_then(|control| control.bounds());
+                let inside = part
+                    .instance
+                    .control(window)
+                    .and_then(|control| control.bounds());
                 if !inside.is_some_and(|bounds| bounds.contains(&event.position)) {
                     window.prevent_default();
                 }
             })
             .press(|part: &PartContext<LabelApi, ()>, press, window, cx| {
-                let Some(control) = part.instance.control() else {
+                let Some(control) = part.instance.control(window) else {
                     return;
                 };
                 // A press on the control itself is the control's own.
@@ -200,7 +205,7 @@ impl RootPart for LabelPart {
     fn rendered(
         label: &Rc<PrimitiveInstance<LabelApi>>,
         _: &crate::kernel::Scope,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut App,
     ) {
         LABELS.with(|labels| {
@@ -208,7 +213,10 @@ impl RootPart for LabelPart {
             let weak = Rc::downgrade(label);
             labels.retain(|_, existing| existing.strong_count() > 0 && !existing.ptr_eq(&weak));
             if let Some(id) = &label.options().html_for {
-                labels.insert(id.clone(), weak);
+                labels.insert(
+                    NamedRoot(window.window_handle().window_id(), id.clone()),
+                    weak,
+                );
             }
         });
     }

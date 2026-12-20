@@ -527,3 +527,208 @@ fn a_document_dropzone_accepts_a_drop_outside_its_bounds(cx: &mut TestAppContext
     assert_eq!(controller.get_value().unwrap()[0].path, path);
     assert!(!controller.is_dragging());
 }
+
+#[gpui::test]
+fn a_disabled_local_dropzone_claims_the_drop_before_document_fallback(cx: &mut TestAppContext) {
+    use gpui::Styled as _;
+
+    let document = create_file_input_controller();
+    let local = create_file_input_controller();
+    struct DropZones(FileInputController, FileInputController);
+    impl Render for DropZones {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .size(gpui::px(200.))
+                .child(
+                    FileInput::new()
+                        .id("document")
+                        .controller(self.0.clone())
+                        .child(
+                            FileInputDropzone::new()
+                                .target(FileInputDropzoneTarget::Document)
+                                .size(gpui::px(20.)),
+                        ),
+                )
+                .child(
+                    FileInput::new()
+                        .id("local")
+                        .controller(self.1.clone())
+                        .disabled(true)
+                        .child(FileInputDropzone::new().size(gpui::px(100.))),
+                )
+        }
+    }
+    let mut view = crate::testing::mount(cx, |_, _| DropZones(document.clone(), local.clone()));
+    let position = gpui::point(gpui::px(50.), gpui::px(50.));
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    view.context().simulate_event(gpui::FileDropEvent::Entered {
+        position,
+        paths: gpui::ExternalPaths([path].into_iter().collect()),
+    });
+    view.context()
+        .simulate_event(gpui::FileDropEvent::Submit { position });
+    view.settle();
+    assert_eq!(local.get_value(), Some(vec![]));
+    assert_eq!(document.get_value(), Some(vec![]));
+}
+
+#[gpui::test]
+fn reset_and_a_new_single_selection_discard_outstanding_paths(cx: &mut TestAppContext) {
+    let controller = create_file_input_controller();
+    let mut view = crate::testing::mount(cx, |_, _| {
+        Fixture(FileInputOptions {
+            controller: Some(controller.clone()),
+            ..FileInputOptions::default()
+        })
+    });
+    let instance = controller.0.instance().unwrap();
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    view.context().update(|window, cx| {
+        instance.load_paths(vec![path.clone()], FileInputValueChangeReason::Drop, cx);
+        Control::reset(instance.as_ref(), window, cx);
+    });
+    view.settle();
+    assert_eq!(controller.get_value(), Some(vec![]));
+    let replacement = text("replacement");
+    view.context().update(|_, cx| {
+        instance.load_paths(vec![path], FileInputValueChangeReason::Drop, cx);
+        assert!(controller.add_files(
+            vec![replacement.clone()],
+            FileInputChangeOptions::default(),
+            cx
+        ));
+    });
+    view.settle();
+    assert_eq!(controller.get_value(), Some(vec![replacement]));
+}
+
+#[gpui::test]
+fn a_rejected_controlled_image_releases_its_bytes(cx: &mut TestAppContext) {
+    let controller = create_file_input_controller();
+    let mut view = crate::testing::mount(cx, |_, _| {
+        Fixture(FileInputOptions {
+            controller: Some(controller.clone()),
+            value: Some(vec![]),
+            accept: Some("text/plain".into()),
+            ..FileInputOptions::default()
+        })
+    });
+    let instance = controller.0.instance().unwrap();
+    view.context().update(|_, cx| {
+        instance.receive_images(
+            vec![gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                vec![4, 5, 6],
+            )],
+            FileInputValueChangeReason::Paste,
+            cx,
+        );
+    });
+    assert!(instance.memory.borrow().is_empty());
+}
+
+#[gpui::test]
+fn controlled_image_bytes_follow_the_latest_proposal_and_owner_value(cx: &mut TestAppContext) {
+    let controller = create_file_input_controller();
+    let proposed = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let proposed = proposed.clone();
+        Fixture(FileInputOptions {
+            controller: Some(controller.clone()),
+            value: Some(vec![]),
+            on_value_change: Some(Rc::new(move |files, _| {
+                proposed.replace(files.to_vec());
+            })),
+            ..FileInputOptions::default()
+        })
+    });
+    let instance = controller.0.instance().unwrap();
+    let paste = |cx: &mut App, byte| {
+        instance.receive_images(
+            vec![gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![byte])],
+            FileInputValueChangeReason::Paste,
+            cx,
+        );
+        proposed.borrow()[0].clone()
+    };
+    let first = cx.update(|_, cx| paste(cx, 1));
+    assert!(instance.in_memory_file(&first).is_some());
+    let second = cx.update(|_, cx| paste(cx, 2));
+    assert!(instance.in_memory_file(&first).is_none());
+    assert!(instance.in_memory_file(&second).is_some());
+    for files in [vec![second.clone()], vec![]] {
+        view.update(cx, |view, cx| {
+            view.0.value = Some(files.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            instance.in_memory_file(&second).is_some(),
+            !files.is_empty()
+        );
+    }
+}
+
+#[gpui::test]
+fn a_file_input_inherits_its_form_name_and_rejects_removal_while_disabled(cx: &mut TestAppContext) {
+    let controller = create_file_input_controller();
+    let selected = text("attachment.txt");
+    struct NamedInput(FileInputController, SelectedFile);
+    impl Render for NamedInput {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::field::Field::new()
+                .name("attachment")
+                .disabled(true)
+                .child(
+                    FileInput::new()
+                        .controller(self.0.clone())
+                        .default_value(vec![self.1.clone()]),
+                )
+        }
+    }
+    let mut view =
+        crate::testing::mount(cx, |_, _| NamedInput(controller.clone(), selected.clone()));
+    let instance = controller.0.instance().unwrap();
+    let mut data = FormData::default();
+    Control::entries(instance.as_ref(), &mut data);
+    assert_eq!(
+        data.get("attachment").map(AsRef::<str>::as_ref),
+        Some("attachment.txt")
+    );
+    view.context().update(|_, cx| {
+        assert!(!instance.remove_file(&selected, FileInputChangeOptions::default(), cx));
+    });
+    assert_eq!(controller.get_value(), Some(vec![selected]));
+}
+
+#[gpui::test]
+fn controlled_removal_restores_a_tab_stop_to_the_remaining_file(cx: &mut TestAppContext) {
+    let controller = create_file_input_controller();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        Fixture(FileInputOptions {
+            controller: Some(controller.clone()),
+            value: Some(vec![text("first"), text("second")]),
+            ..FileInputOptions::default()
+        })
+    });
+    let instance = controller.0.instance().unwrap();
+    let first = instance.context().parts().get("item", "first").unwrap();
+    cx.update(|window, cx| {
+        window.activate_window();
+        first.focus().focus(window, cx);
+        assert!(first.focus().is_focused(window));
+    });
+    cx.run_until_parked();
+    assert_eq!(instance.get().active.as_deref(), Some("first"));
+    view.update(cx, |fixture, cx| {
+        fixture.0.value = Some(vec![text("second")]);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(instance.get().active.is_none());
+    let second = instance.context().parts().get("item", "second").unwrap();
+    let trigger = instance.context().parts().all("trigger").pop().unwrap();
+    cx.update(|window, cx| trigger.focus().focus(window, cx));
+    cx.update(|window, cx| window.focus_next(cx));
+    assert!(cx.update(|window, _| second.focus().is_focused(window)));
+}
