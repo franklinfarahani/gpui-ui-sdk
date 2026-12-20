@@ -5,26 +5,77 @@ use gpui::{
     rgb,
 };
 use gpui_ui_sdk::{
-    ChoiceGroup, ChoiceStyle, Select, Slider,
+    Select, Slider,
     agent::{Access, Agent, Source, Step},
     calendar::{
         Calendar, CalendarDay, CalendarGrid, CalendarHeading, CalendarNext, CalendarPrevious,
         CalendarValue, CalendarWeek, CalendarWeekday, CalendarWeekdays,
     },
+    collapsible::{Collapsible, CollapsiblePanel, CollapsibleTrigger},
     controls::CheckState,
     navigation::Item,
     number::StepRange,
+    segmented_control::{
+        SegmentedControl, SegmentedControlController, SegmentedControlItem,
+        create_segmented_control_controller,
+    },
     theme::Palette,
 };
+
+const FORMATS: [&str; 3] = ["Remote", "In person", "Hybrid"];
+
+struct MeetingFormat(SegmentedControlController);
+impl MeetingFormat {
+    fn selected(&self) -> Option<usize> {
+        let value = self.0.get_value()?;
+        FORMATS.iter().position(|item| *item == value.as_str())
+    }
+}
+impl gpui_ui_sdk::agent::Control for MeetingFormat {
+    fn name(&self) -> (&str, &str) {
+        ("segmented-control", "Meeting format")
+    }
+    fn inspect(&self) -> gpui_ui_sdk::agent::State {
+        gpui_ui_sdk::agent::State {
+            value: self.selected().unwrap_or_default().into(),
+            items: FORMATS.map(String::from).into(),
+            actions: vec!["setValue"],
+            ..Default::default()
+        }
+    }
+    fn apply(
+        &mut self,
+        action: &str,
+        args: &[serde_json::Value],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let ("setValue", [value]) = (action, args) else {
+            return Err("Expected one format".into());
+        };
+        let index = FORMATS
+            .iter()
+            .position(|item| Some(*item) == value.as_str())
+            .or_else(|| usize::try_from(value.as_u64()?).ok())
+            .ok_or("Unknown format")?;
+        let key = *FORMATS.get(index).ok_or("Unknown format")?;
+        if self.selected() != Some(index)
+            && !self.0.set_value(Some(key.into()), Default::default(), cx)
+        {
+            return Err("Unavailable format".into());
+        }
+        cx.notify();
+        Ok(())
+    }
+}
 
 pub(crate) struct Gallery {
     agent: Entity<Agent>,
     assignee: Entity<Select>,
-    location: Entity<ChoiceGroup>,
+    location: Entity<MeetingFormat>,
     duration: Entity<Slider>,
     date: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     reminders: bool,
-    details: bool,
+    details: std::rc::Rc<std::cell::Cell<bool>>,
     agenda: CheckState,
 }
 
@@ -53,15 +104,7 @@ impl Gallery {
             items[2].disabled = true;
             Select::new("Host", items.into(), Some(1), window, cx)
         });
-        let location = cx.new(|cx| {
-            ChoiceGroup::new(
-                "Meeting format",
-                ["Remote", "In person", "Hybrid"].map(Item::new).into(),
-                ChoiceStyle::Segmented,
-                0,
-                cx,
-            )
-        });
+        let location = cx.new(|_| MeetingFormat(create_segmented_control_controller()));
         let duration = cx.new(|cx| {
             Slider::new(
                 "Duration in minutes",
@@ -94,7 +137,7 @@ impl Gallery {
             duration,
             date,
             reminders: true,
-            details: false,
+            details: Default::default(),
             agenda: CheckState::Unchecked,
         }
     }
@@ -182,8 +225,7 @@ impl Render for Gallery {
                     }))
                 }))
             }));
-        let location =
-            ["Remote", "In person", "Hybrid"][self.location.read(cx).selected().unwrap()];
+        let location = FORMATS[self.location.read(cx).selected().unwrap_or_default()];
         let minutes = self.duration.read(cx).value();
         let summary = format!("{date}   ·   {minutes} min   ·   {location}   ·   {host}");
 
@@ -241,6 +283,7 @@ impl Render for Gallery {
                 )
             });
 
+        let details = self.details.clone();
         let settings = div()
             .flex()
             .flex_col()
@@ -251,7 +294,25 @@ impl Render for Gallery {
             .child(caption(palette, "Host"))
             .child(self.assignee.clone())
             .child(caption(palette, "Meeting format"))
-            .child(self.location.clone())
+            .child(
+                SegmentedControl::new()
+                    .aria_label("Meeting format")
+                    .controller(&self.location.read(cx).0)
+                    .default_value(FORMATS[0])
+                    .flex()
+                    .gap_1()
+                    .children(FORMATS.map(move |item| {
+                        SegmentedControlItem::new(item)
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .with_state(move |d, state| {
+                                d.when(state.checked, |d| d.bg(rgb(palette.highlight)))
+                            })
+                            .child(item)
+                    })),
+            )
             .child(self.duration.clone())
             .child(palette.switch(
                 "reminder",
@@ -262,26 +323,25 @@ impl Render for Gallery {
                     cx.notify();
                 }),
             ))
-            .child(palette.disclosure(
-                "details",
-                "More options",
-                self.details,
-                cx.listener(|this, _, _, cx| {
-                    this.details = !this.details;
-                    cx.notify();
-                }),
-            ))
-            .when(self.details, |d| {
-                d.child(palette.checkbox(
-                    "agenda",
-                    "Include agenda",
-                    self.agenda,
-                    cx.listener(|this, value: &CheckState, _, cx| {
-                        this.agenda = *value;
-                        cx.notify();
-                    }),
-                ))
-            });
+            .child(
+                Collapsible::new()
+                    .on_open_change(move |open, _| details.set(open))
+                    .child(
+                        CollapsibleTrigger::new()
+                            .id("details")
+                            .cursor_pointer()
+                            .child("More options"),
+                    )
+                    .child(CollapsiblePanel::new().child(palette.checkbox(
+                        "agenda",
+                        "Include agenda",
+                        self.agenda,
+                        cx.listener(|this, value: &CheckState, _, cx| {
+                            this.agenda = *value;
+                            cx.notify();
+                        }),
+                    ))),
+            );
 
         div()
             .id("gallery")
@@ -461,7 +521,7 @@ mod tests {
         view.read_with(cx, |gallery, _| assert!(!gallery.reminders));
         cx.simulate_keystrokes("tab");
         press_space(cx);
-        view.read_with(cx, |gallery, _| assert!(gallery.details));
+        view.read_with(cx, |gallery, _| assert!(gallery.details.get()));
         cx.simulate_keystrokes("tab");
         press_space(cx);
         view.read_with(cx, |gallery, _| {

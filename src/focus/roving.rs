@@ -120,9 +120,17 @@ impl<P> RovingFocusOptions<P> {
     }
 }
 
+#[derive(Debug)]
+struct ForeignPart {
+    el: Rc<PartHandle>,
+    key: SharedString,
+    props: Rc<dyn std::any::Any>,
+}
+
 #[derive(Debug, Default)]
 struct Membership {
     parts: Vec<Rc<PartHandle>>,
+    foreign: Vec<ForeignPart>,
     claimed: Option<SharedString>,
     remembered: Option<SharedString>,
     holder: Option<SharedString>,
@@ -200,12 +208,18 @@ impl<P: 'static> RovingFocus<P> {
         }
     }
 
-    fn item(el: Rc<PartHandle>) -> Option<RovingFocusItem<P>> {
-        Some(RovingFocusItem {
-            key: el.key().clone(),
-            props: el.props()?,
-            el,
-        })
+    fn item(&self, el: Rc<PartHandle>) -> Option<RovingFocusItem<P>> {
+        let members = self.members.borrow();
+        let (key, props) = if let Some(part) = members
+            .foreign
+            .iter()
+            .find(|part| Rc::ptr_eq(&part.el, &el))
+        {
+            (part.key.clone(), part.props.clone().downcast::<P>().ok()?)
+        } else {
+            (el.key().clone(), el.props()?)
+        };
+        Some(RovingFocusItem { key, props, el })
     }
 
     fn rules(&self, item: &RovingFocusItem<P>) -> (bool, bool) {
@@ -224,11 +238,21 @@ impl<P: 'static> RovingFocus<P> {
     /// Focusable items in native part traversal order.
     #[must_use]
     pub fn items(&self) -> Vec<RovingFocusItem<P>> {
-        let mut parts = self.members.borrow().parts.clone();
-        in_document_order(&mut parts);
+        let (mut parts, mixed_registries) = {
+            let membership = self.members.borrow();
+            (membership.parts.clone(), !membership.foreign.is_empty())
+        };
+        if mixed_registries {
+            parts.sort_by_key(|part| {
+                let (draw, order) = part.traversal();
+                (std::cmp::Reverse(draw), order)
+            });
+        } else {
+            in_document_order(&mut parts);
+        }
         parts
             .into_iter()
-            .filter_map(Self::item)
+            .filter_map(|el| self.item(el))
             .filter(|item| self.rules(item).1)
             .collect()
     }
@@ -347,28 +371,59 @@ impl<P: 'static> RovingFocus<P> {
 
     /// Joins a part until its binding is dropped. Props are read on demand.
     pub fn bind(&self, el: Rc<PartHandle>, window: &mut Window, cx: &mut App) -> Subscription {
+        self.bind_part(el, None, window, cx)
+    }
+
+    pub(crate) fn bind_as(
+        &self,
+        el: Rc<PartHandle>,
+        key: SharedString,
+        props: Rc<P>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Subscription {
+        self.bind_part(el, Some((key, props)), window, cx)
+    }
+
+    fn bind_part(
+        &self,
+        el: Rc<PartHandle>,
+        foreign: Option<(SharedString, Rc<P>)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Subscription {
+        let key = foreign
+            .as_ref()
+            .map_or_else(|| el.key().clone(), |(key, _)| key.clone());
         {
             let mut members = self.members.borrow_mut();
             members.parts.push(el.clone());
+            if let Some((key, props)) = foreign {
+                members.foreign.push(ForeignPart {
+                    el: el.clone(),
+                    key,
+                    props,
+                });
+            }
             members.items_changed = true;
         }
         self.queue(window);
         let focused = self.weak();
-        let key = el.key().clone();
+        let focus_key = key.clone();
         let on_focus = window.on_focus_in(el.focus(), cx, move |_, _| {
             let Some(focused) = focused.upgrade() else {
                 return;
             };
-            focused.members.borrow_mut().holder = Some(key.clone());
-            focused.remember(key.clone());
+            focused.members.borrow_mut().holder = Some(focus_key.clone());
+            focused.remember(focus_key.clone());
         });
         let blurred = self.weak();
-        let key = el.key().clone();
+        let blur_key = key.clone();
         let on_blur = window.on_focus_out(el.focus(), cx, move |_, window, _| {
             let Some(blurred) = blurred.upgrade() else {
                 return;
             };
-            if blurred.members.borrow().holder.as_ref() == Some(&key) {
+            if blurred.members.borrow().holder.as_ref() == Some(&blur_key) {
                 blurred.members.borrow_mut().holder = None;
                 if !blurred.options.remember {
                     blurred.queue(window);
@@ -406,11 +461,12 @@ impl<P: 'static> RovingFocus<P> {
                 {
                     let mut state = members.borrow_mut();
                     state.parts.retain(|part| !Rc::ptr_eq(part, &el));
+                    state.foreign.retain(|part| !Rc::ptr_eq(&part.el, &el));
                     state.items_changed = true;
-                    if state.holder.as_ref() == Some(el.key()) {
+                    if state.holder.as_ref() == Some(&key) {
                         state.holder = None;
                         if state.pending.as_ref().is_none_or(|pending| pending.late) {
-                            state.rebind = Some((el.key().clone(), el.focus().clone()));
+                            state.rebind = Some((key, el.focus().clone()));
                         }
                     }
                 }

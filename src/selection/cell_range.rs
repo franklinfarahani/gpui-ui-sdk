@@ -5,10 +5,7 @@ use crate::focus::{GridCell, GridFocus, navigation_key};
 use crate::focus::{SpatialRect, nearest_in_direction, spatial_key};
 use crate::kernel::{ChangeOptions, ChangeSource, EventDetails, InputEvent};
 use crate::navigation::{GridNavigation, Item, NavigationKey};
-use gpui::{
-    App, ClipboardItem, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Subscription,
-    Window,
-};
+use gpui::{App, ClipboardItem, FocusHandle, KeyDownEvent, MouseDownEvent, Subscription, Window};
 use std::{cell::RefCell, rc::Rc};
 
 /// Selection endpoints in gesture order.
@@ -711,7 +708,7 @@ impl CellRangeSelection {
 
     /// Handles a primary press and starts a drag unless Shift stretches the range.
     pub fn pointerdown(&mut self, event: &MouseDownEvent, cell: GridCell) {
-        if event.button != MouseButton::Left {
+        if !crate::drag_and_drop::is_drag_press(event) {
             return;
         }
         self.drag = None;
@@ -983,7 +980,7 @@ mod tests {
         assert!(!selection.cell_attrs(cell(1, 1)).selected);
         selection.pointerdown(
             &MouseDownEvent {
-                button: MouseButton::Left,
+                button: gpui::MouseButton::Left,
                 ..Default::default()
             },
             cell(0, 0),
@@ -993,7 +990,7 @@ mod tests {
         assert!(!selection.pointer_move(cell(3, 3)));
         selection.pointerdown(
             &MouseDownEvent {
-                button: MouseButton::Left,
+                button: gpui::MouseButton::Left,
                 modifiers: gpui::Modifiers {
                     shift: true,
                     ..Default::default()

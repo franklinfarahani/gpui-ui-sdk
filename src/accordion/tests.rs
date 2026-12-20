@@ -1,0 +1,266 @@
+use super::*;
+use crate::kernel::define_primitive;
+use gpui::{Context, IntoElement, Render, TestAppContext, prelude::*};
+
+#[gpui::test]
+fn single_multiple_locked_and_controlled_values(cx: &mut TestAppContext) {
+    let factory = define_primitive::<AccordionApi>();
+    cx.update(|cx| {
+        let instance = factory.create(
+            "accordion",
+            AccordionOptions {
+                collapsible: false,
+                ..Default::default()
+            },
+        );
+        let cause = AccordionChangeOptions::default;
+        assert!(instance.open("a", cause(), cx));
+        assert!(!instance.close("a", cause(), cx));
+        assert!(instance.open("b", cause(), cx));
+        assert_eq!(instance.get_value(), vec!["b"]);
+        instance.set_options(AccordionOptions {
+            multiple: true,
+            ..Default::default()
+        });
+        assert!(instance.open("a", cause(), cx));
+        assert_eq!(instance.get_value(), vec!["b", "a"]);
+        assert!(!instance.set_value(vec!["b".into(), "a".into()], cause(), cx));
+        instance.set_options(AccordionOptions {
+            value: Some(vec!["b".into()]),
+            ..Default::default()
+        });
+        assert!(instance.set_value(vec!["a".into(), "b".into()], cause(), cx));
+        assert_eq!(instance.get_value(), vec!["b"]);
+        instance.set_options(AccordionOptions {
+            value: Some(vec!["a".into()]),
+            ..Default::default()
+        });
+        assert_eq!(instance.get_value(), vec!["a"]);
+    });
+}
+
+struct Fixture(AccordionController, Rc<RefCell<Vec<&'static str>>>);
+impl Render for Fixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let requests = self.1.clone();
+        Accordion::new()
+            .controller(self.0.clone())
+            .on_value_change(move |_, _| requests.borrow_mut().push("root"))
+            .child(
+                AccordionItem::new()
+                    .value("a")
+                    .on_open_change({
+                        let requests = self.1.clone();
+                        move |open, details| {
+                            requests.borrow_mut().push("a");
+                            if !open {
+                                details.cancel();
+                            }
+                        }
+                    })
+                    .child(AccordionHeader::new().child(AccordionTrigger::new().child("First")))
+                    .child(AccordionPanel::new().child("Panel A")),
+            )
+            .child(
+                AccordionItem::new()
+                    .value("b")
+                    .child(AccordionTrigger::new().child("Second"))
+                    .child(AccordionPanel::new().child("Panel B")),
+            )
+    }
+}
+
+#[gpui::test]
+fn mounted_controller_calls_item_before_root_and_respects_veto(cx: &mut TestAppContext) {
+    let controller = create_accordion_controller();
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let (_, visual) = cx.add_window_view(|_, _| Fixture(controller.clone(), requests.clone()));
+    visual.simulate_accessibility_activation();
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        assert!(controller.open("a", Default::default(), cx));
+        assert!(!controller.open("b", Default::default(), cx));
+        assert_eq!(controller.get_value(), vec!["a"]);
+    });
+    assert_eq!(*requests.borrow(), ["a", "root", "a"]);
+}
+
+struct KeysFixture(AccordionController);
+impl Render for KeysFixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Accordion::new()
+            .multiple(true)
+            .controller(self.0.clone())
+            .children([("one", false), ("two words", true), ("three", false)].map(
+                |(key, disabled)| {
+                    AccordionItem::new()
+                        .value(key)
+                        .disabled(disabled)
+                        .child(AccordionHeader::new().child(AccordionTrigger::new().child(key)))
+                        .child(AccordionPanel::new().child(key))
+                },
+            ))
+    }
+}
+
+#[gpui::test]
+fn mounted_keys_open_enabled_items_and_leave_a_disabled_trigger_focusable(cx: &mut TestAppContext) {
+    let control = create_accordion_controller();
+    let (_, visual) = cx.add_window_view(|_, _| KeysFixture(control.clone()));
+    visual.simulate_accessibility_activation();
+    visual.update(|window, cx| control.focus(Some("two words"), window, cx));
+    visual.simulate_keystrokes("enter");
+    visual.update(|window, _| {
+        let api = control.0.instance().unwrap();
+        assert!(
+            api.context
+                .element("trigger", Some("two words"))
+                .unwrap()
+                .focus()
+                .is_focused(window)
+        );
+        assert!(!control.is_open("two words"));
+        assert!(api.context.element("panel", Some("two words")).is_none());
+    });
+    visual.update(|window, cx| control.focus(None, window, cx));
+    visual.simulate_keystrokes("enter");
+    assert!(control.is_open("one"));
+    visual.update(|_, cx| {
+        assert!(control.open_all(Default::default(), cx));
+        assert_eq!(
+            control.get_value(),
+            vec![SharedString::from("one"), "three".into()]
+        );
+        assert!(control.close_all(Default::default(), cx));
+        assert!(control.get_value().is_empty());
+    });
+}
+
+#[gpui::test]
+fn named_item_state_contains_disabled_and_current_index(cx: &mut TestAppContext) {
+    let control = create_accordion_controller();
+    let (_, visual) = cx.add_window_view(|_, _| KeysFixture(control.clone()));
+    visual.simulate_accessibility_activation();
+    visual.update(|_, _| {
+        let api = control.0.instance().unwrap();
+        assert_eq!(
+            api.item_state("two words", false),
+            AccordionItemState {
+                open: false,
+                disabled: true,
+                index: 1
+            }
+        );
+        assert_eq!(
+            api.item_state("three", false),
+            AccordionItemState {
+                open: false,
+                disabled: false,
+                index: 2
+            }
+        );
+    });
+}
+
+#[gpui::test]
+fn equal_accordion_values_stay_quiet_and_disabled_changes_reach_triggers(cx: &mut TestAppContext) {
+    let mut options = AccordionOptions {
+        value: Some(vec!["a".into()]),
+        ..Default::default()
+    };
+    let instance = define_primitive::<AccordionApi>().create("group", options.clone());
+    let updates = Rc::new(std::cell::Cell::new(0));
+    let seen = updates.clone();
+    let _watch = instance.subscribe(move || seen.set(seen.get() + 1));
+    instance.set_options(options.clone());
+    assert_eq!(updates.get(), 0);
+    options.disabled = true;
+    instance.set_options(options.clone());
+    assert!(instance.item_disabled("a"));
+    assert_eq!(updates.get(), 1);
+    options.value = Some(vec!["b".into()]);
+    instance.set_options(options);
+    assert!(instance.is_open("b"));
+    assert_eq!(updates.get(), 2);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn accordion_search_reason_applies_only_to_the_accepted_opening(cx: &mut TestAppContext) {
+    let reason = Rc::new(std::cell::Cell::new(None));
+    let requests = reason.clone();
+    let mut options = AccordionOptions {
+        multiple: true,
+        value: Some(vec![]),
+        on_value_change: Some(Rc::new(move |next, details| {
+            requests.set(Some(details.reason));
+            if next.iter().any(|key| key == "veto") {
+                details.cancel();
+            }
+        })),
+        ..Default::default()
+    };
+    let instance = define_primitive::<AccordionApi>().create("group", options.clone());
+    let find = || AccordionChangeOptions {
+        reason: Some(AccordionValueChangeReason::FindInPage),
+        ..Default::default()
+    };
+    cx.update(|cx| {
+        assert!(instance.open("a", find(), cx));
+        options.value = Some(vec!["a".into()]);
+        instance.set_options(options.clone());
+        assert_eq!(instance.opened.borrow()["a"], PanelOpening::Instant);
+        assert!(!instance.open("veto", find(), cx));
+        options.value = Some(vec!["a".into(), "b".into()]);
+        instance.set_options(options);
+        assert_eq!(instance.opened.borrow()["b"], PanelOpening::Animate);
+        assert_eq!(instance.opened.borrow()["a"], PanelOpening::Instant);
+        assert!(instance.toggle(
+            "a",
+            AccordionChangeOptions {
+                reason: Some(AccordionValueChangeReason::TriggerPress),
+                ..Default::default()
+            },
+            cx
+        ));
+        assert_eq!(reason.get(), Some(AccordionValueChangeReason::TriggerPress));
+    });
+}
+
+#[gpui::test]
+fn accordion_renders_only_open_regions_and_marks_their_triggers_expanded(cx: &mut TestAppContext) {
+    struct Regions;
+    impl Render for Regions {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Accordion::new().default_value(["first item"]).children(
+                ["first item", "closed", "kept", "find"].map(|key| {
+                    AccordionItem::new()
+                        .value(key)
+                        .child(AccordionTrigger::new().aria_label(key).child(key))
+                        .child(
+                            AccordionPanel::new()
+                                .keep_mounted(key == "kept")
+                                .hidden_until_found(key == "find")
+                                .child("Content"),
+                        )
+                }),
+            )
+        }
+    }
+    let (_, cx) = cx.add_window_view(|_, _| Regions);
+    cx.simulate_accessibility_activation();
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let nodes = tree["nodes"].as_object().unwrap();
+    assert_eq!(
+        nodes
+            .values()
+            .filter(|n| n["aria"]["role"] == "Region")
+            .count(),
+        1
+    );
+    for key in ["first item", "closed", "kept", "find"] {
+        let trigger = nodes.values().find(|n| n["aria"]["label"] == key).unwrap();
+        assert_eq!(trigger["aria"]["expanded"], key == "first item");
+    }
+}

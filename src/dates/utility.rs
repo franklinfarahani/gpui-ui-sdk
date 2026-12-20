@@ -73,7 +73,7 @@ impl DateFormat {
         }
     }
 
-    pub(super) fn year_offset(self) -> i32 {
+    pub(crate) fn year_offset(self) -> i32 {
         match self {
             Self::BuddhistDayMonthYear | Self::BuddhistMonthDayYear => 543,
             Self::RepublicOfChina => -1911,
@@ -92,7 +92,7 @@ impl DateFormat {
         }
     }
 
-    pub(super) fn order(self) -> [usize; 3] {
+    pub(crate) fn order(self) -> [usize; 3] {
         match self {
             Self::MonthDayYear | Self::BuddhistMonthDayYear => [1, 2, 0],
             Self::BuddhistDayMonthYear => [2, 1, 0],
@@ -108,7 +108,7 @@ impl DateFormat {
         }
     }
 
-    pub(super) fn literal(self) -> String {
+    pub(crate) fn literal(self) -> String {
         if self == Self::Korean {
             ". ".into()
         } else {
@@ -116,7 +116,7 @@ impl DateFormat {
         }
     }
 
-    pub(super) fn date_field_hints(self) -> [&'static str; 3] {
+    pub(crate) fn date_field_hints(self) -> [&'static str; 3] {
         match self {
             Self::German => ["JJJJ", "MM", "TT"],
             Self::Russian => ["ГГГГ", "ММ", "ДД"],
@@ -161,14 +161,14 @@ pub(crate) fn today() -> Date {
     parse_iso_date(&crate::date::today_date(None)).expect("today is an ISO date")
 }
 
-pub(super) fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
+pub(crate) fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
     text.bytes()
         .all(|byte| byte.is_ascii_digit())
         .then(|| text.parse().ok())
         .flatten()
 }
 
-pub(super) fn digit_character(character: char) -> Option<char> {
+pub(crate) fn digit_character(character: char) -> Option<char> {
     const ZEROES: [char; 7] = ['0', '０', '٠', '۰', '०', '০', '๐'];
     ZEROES.into_iter().find_map(|zero| {
         let digit = (character as u32).checked_sub(zero as u32)?;

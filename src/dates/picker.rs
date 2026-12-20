@@ -1,8 +1,5 @@
-use super::{
-    UnavailableDate,
-    utility::{
-        DateFormat, civil_date, format_numeric_date, parse_date_with_reference, parse_iso_date,
-    },
+use super::utility::{
+    DateFormat, civil_date, format_numeric_date, parse_date_with_reference, parse_iso_date,
 };
 use crate::{
     agent::{Control, State},
@@ -22,6 +19,9 @@ use gpui::{
 use serde_json::{Value, json};
 use std::{cell::Cell, rc::Rc};
 use time::Date;
+
+/// Predicate that identifies unavailable dates in the date picker.
+pub type UnavailableDate = Rc<dyn Fn(Date) -> bool>;
 
 /// A date or complete date range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

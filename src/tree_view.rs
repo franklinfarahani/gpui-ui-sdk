@@ -1,15 +1,12 @@
 //! Native tree view and subtree reordering.
 
-mod reorder;
-
-pub use reorder::{
-    InvalidTreeRows, TreeReorder, TreeReorderReason, TreeReorderRow, TreeReordered,
-    create_tree_reorder,
-};
+use crate::drag_and_drop::{TreeReorder, TreeReorderRow, TreeReordered, create_tree_reorder};
 
 use crate::agent::{Control, State};
 use crate::collections::{CheckStrategy, Tree as TreeModel, TreeDirection, TreeNavigation};
 use crate::controls::CheckState;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "tree_view")))]
+use crate::drag_and_drop::TreeReorderReason;
 use crate::forms::{FormControl, FormValue, Violation};
 use crate::navigation::{Item, SelectionMode};
 use crate::text::Typeahead;

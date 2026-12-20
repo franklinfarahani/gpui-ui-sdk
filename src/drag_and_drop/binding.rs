@@ -1,0 +1,217 @@
+//! Frame-scoped hit testing and drag ownership for the three draft models.
+
+use super::*;
+use crate::kernel::{PartHandle, Subscription};
+use gpui::{App, Bounds, MouseDownEvent, Pixels, Point, Window};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+type HitPath = dyn Fn(Point<Pixels>, &Window, &App) -> Option<Vec<ScrollTarget>>;
+type TargetsList<K> = RefCell<Vec<(K, Rc<PartHandle>)>>;
+
+/// Native scroll configuration. The host supplies the nested scrollports under the pointer.
+#[derive(Clone, Default)]
+pub enum DragScroll {
+    /// Use the bound scrollports and default edge settings.
+    #[default]
+    Auto,
+    /// Do not scroll.
+    Disabled,
+    /// Refresh the hit path on every frame.
+    Custom(AutoScrollOptions, Rc<HitPath>),
+}
+impl std::fmt::Debug for DragScroll {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Disabled => "Disabled",
+            Self::Auto => "Auto",
+            Self::Custom(..) => "Custom",
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Targets<K>(Rc<TargetsList<K>>);
+impl<K> Default for Targets<K> {
+    fn default() -> Self {
+        Self(Rc::default())
+    }
+}
+impl<K: Clone + Eq + 'static> Targets<K> {
+    pub(super) fn bind(&self, key: K, part: Rc<PartHandle>) -> Subscription {
+        let entries = self.0.clone();
+        entries.borrow_mut().push((key.clone(), part.clone()));
+        Subscription::new(move || {
+            let mut entries = entries.borrow_mut();
+            if let Some(at) = entries
+                .iter()
+                .position(|(k, p)| k == &key && Rc::ptr_eq(p, &part))
+            {
+                entries.remove(at);
+            }
+        })
+    }
+    pub(super) fn measured(&self) -> Vec<(K, Bounds<Pixels>)> {
+        self.0
+            .borrow()
+            .iter()
+            .filter_map(|(k, p)| Some((k.clone(), p.bounds()?)))
+            .collect()
+    }
+    pub(super) fn get(&self, key: &K) -> Option<Rc<PartHandle>> {
+        self.0
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .map(|(_, p)| p.clone())
+    }
+    pub(super) fn scrollports(&self) -> Vec<ScrollTarget> {
+        self.0
+            .borrow()
+            .iter()
+            .map(|(_, p)| ScrollTarget {
+                id: Rc::as_ptr(p) as usize,
+                handle: p.scroll().clone(),
+                inset: ScrollInset::default(),
+            })
+            .collect()
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Three models share this gesture lifecycle with distinct pickup, tracking and release callbacks"
+)]
+pub(super) fn begin<T: 'static>(
+    owner: &Rc<RefCell<T>>,
+    event: &MouseDownEvent,
+    part: &PartHandle,
+    preview: bool,
+    scroll: &DragScroll,
+    targets: impl Fn(&T) -> Vec<ScrollTarget> + 'static,
+    start: impl Fn(&mut T) -> Option<usize> + 'static,
+    track: impl Fn(&mut T, Point<Pixels>) + 'static,
+    finish: impl Fn(&mut T, bool) + 'static,
+) -> Option<DragBinding> {
+    if !is_drag_press(event) {
+        return None;
+    }
+    let bounds = part.bounds()?;
+    let origin = event.position;
+    let current = Rc::new(Cell::new(origin));
+    let ghost = Rc::new(Cell::new(None));
+    let draw = ghost.clone();
+    let started = Rc::downgrade(owner);
+    let moved = started.clone();
+    let ended = started.clone();
+    let track = Rc::new(track);
+    let scroller = if matches!(scroll, DragScroll::Disabled) {
+        None
+    } else {
+        let mut options = match scroll {
+            DragScroll::Custom(opts, _) => opts.clone(),
+            _ => AutoScrollOptions::default(),
+        };
+        let pointer = current.clone();
+        let scroll_owner = moved.clone();
+        let update = track.clone();
+        options.on_scroll = Some(Rc::new(move |_, _, _| {
+            if let Some(owner) = scroll_owner.upgrade() {
+                update(&mut owner.borrow_mut(), pointer.get());
+            }
+        }));
+        let scroller = create_auto_scroll(options);
+        Some(match scroll {
+            DragScroll::Custom(_, path) => {
+                let path = path.clone();
+                scroller.with_hit_path(move |p, w, c| path(p, w, c))
+            }
+            _ => {
+                let owner = moved.clone();
+                scroller.with_hit_path(move |p, _, _| {
+                    let ports = targets(&owner.upgrade()?.borrow());
+                    let hits: Vec<_> = ports
+                        .into_iter()
+                        .filter(|t| t.handle.bounds().contains(&p))
+                        .collect();
+                    (!hits.is_empty()).then_some(hits)
+                })
+            }
+        })
+    };
+    let stop = scroller.clone();
+    let release_scroll = scroller.clone();
+    let paint = draw.clone();
+    let clear = draw.clone();
+    let live = Rc::new(Cell::new(false));
+    let active = live.clone();
+    let released = live.clone();
+    let finish = Rc::new(finish);
+    let rollback = finish.clone();
+    let weak = Rc::downgrade(owner);
+    let mut binding = bind_drag(BindDragOptions {
+        threshold: DRAG_THRESHOLD,
+        cancel_on_escape: true,
+        on_start: Some(Box::new(move |_, _, _| {
+            let Some(count) = started
+                .upgrade()
+                .and_then(|owner| start(&mut owner.borrow_mut()))
+            else {
+                return false;
+            };
+            active.set(true);
+            if preview {
+                let mut ghost = bind_drag_preview(bounds, origin);
+                ghost.count = count;
+                paint.set(Some(ghost));
+            }
+            true
+        })),
+        on_move: Some(Box::new(move |sample, window, _| {
+            let Some(owner) = moved.upgrade() else {
+                return;
+            };
+            let point = sample.event.position;
+            current.set(point);
+            if let Some(mut preview) = draw.get() {
+                preview.r#move(point);
+                draw.set(Some(preview));
+            }
+            if let Some(scroll) = &scroller {
+                scroll.update(point, None, window);
+            }
+            track(&mut owner.borrow_mut(), point);
+            window.refresh();
+        })),
+        on_end: Some(Box::new(move |end, window, _| {
+            if let Some(scroll) = &stop {
+                scroll.stop();
+            }
+            clear.set(None);
+            if released.replace(false)
+                && let Some(owner) = ended.upgrade()
+            {
+                finish(&mut owner.borrow_mut(), matches!(end, DragEnd::Canceled(_)));
+            }
+            window.refresh();
+        })),
+        ..Default::default()
+    });
+    binding.set_preview(ghost.clone());
+    binding.on_release(Subscription::new(move || {
+        ghost.set(None);
+        if let Some(scroll) = release_scroll {
+            scroll.stop();
+        }
+        if live.replace(false)
+            && let Some(owner) = weak.upgrade()
+            && let Ok(mut owner) = owner.try_borrow_mut()
+        {
+            rollback(&mut owner, true);
+        }
+    }));
+    binding.press(event).then_some(binding)
+}

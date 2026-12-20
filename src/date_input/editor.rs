@@ -1,32 +1,39 @@
-use super::utility::{
+use crate::dates::utility::{
     DateFormat, civil_date, digit_character, number, parse_date_with_reference, parse_iso_date,
     today,
 };
 use crate::{
     agent::{Control, State},
     forms::{FormControl, FormValue, Violation},
-    kernel::{Cause, ChangeDetails, ChangeReason, ChangeSource, EventDetails, dispatch},
+    kernel::{
+        Cause, ChangeDetails, ChangeReason, ChangeSource, EventDetails, InputEvent, dispatch,
+    },
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels, Point, Render, Role, SharedString,
-    UTF16Selection, Window, canvas, div, prelude::*, px, rgb,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    KeyDownEvent, Pixels, Point, SharedString, UTF16Selection, Window,
 };
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]
+use gpui::{ElementInputHandler, MouseButton, Render, Role, canvas, div, prelude::*, px};
 use serde_json::{Value, json};
 use std::{ops::Range, rc::Rc};
 use time::{Date, Month, PrimitiveDateTime, Time};
 
 /// Smallest unit displayed by an input.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd)]
-pub enum Granularity {
+pub enum DateInputGranularity {
     /// Days only.
     #[default]
+    #[doc(alias = "day")]
     Day,
     /// Whole hours.
+    #[doc(alias = "hour")]
     Hour,
     /// Hours and minutes.
+    #[doc(alias = "minute")]
     Minute,
     /// Hours, minutes and seconds.
+    #[doc(alias = "second")]
     Second,
 }
 
@@ -42,7 +49,7 @@ pub enum HourCycle {
 
 /// A complete value held by a segmented input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DateInputValue {
+pub(super) enum DateInputValue {
     /// Calendar date.
     Date(Date),
     /// Local civil date and clock time.
@@ -70,15 +77,15 @@ impl DateInputValue {
 
     /// Formats a date, time or date-time in the input's canonical ISO representation.
     #[must_use]
-    pub fn iso(self, granularity: Granularity) -> String {
+    pub(super) fn iso(self, granularity: DateInputGranularity) -> String {
         let clock = |time: Time| {
-            let minute = if granularity >= Granularity::Minute {
+            let minute = if granularity >= DateInputGranularity::Minute {
                 time.minute()
             } else {
                 0
             };
             let mut text = format!("{:02}:{minute:02}", time.hour());
-            if granularity == Granularity::Second {
+            if granularity == DateInputGranularity::Second {
                 text.push_str(&format!(":{:02}", time.second()));
             }
             text
@@ -93,33 +100,39 @@ impl DateInputValue {
 
 /// Why a segmented input changed its complete value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DateInputChangeReason {
+pub enum DateInputValueChangeReason {
     /// A digit, period or deletion changed a segment.
-    Input,
+    #[doc(alias = "input-change")]
+    InputChange,
     /// A step or endpoint key changed a segment.
-    Step,
+    #[doc(alias = "step-key")]
+    StepKey,
     /// A whole value was pasted.
+    #[doc(alias = "paste")]
     Paste,
     /// The value was set by the caller.
+    #[doc(alias = "imperative")]
     Imperative,
     /// A form requested its default value.
+    #[doc(alias = "reset")]
     Reset,
     /// A saved value was restored.
+    #[doc(alias = "restore")]
     Restore,
 }
 
 /// A change to the complete date or time value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct DateInputChanged {
+pub(super) struct DateInputChanged {
     /// The new value, or no value while incomplete.
-    pub value: Option<DateInputValue>,
+    pub(super) value: Option<DateInputValue>,
     /// The action that changed the value.
-    pub reason: DateInputChangeReason,
+    pub(super) reason: DateInputValueChangeReason,
 }
 
 /// Validation state of the input.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DateInputProblem {
+pub(super) enum DateInputProblem {
     /// Some segments are missing or do not form a valid value.
     Partial,
     /// An empty required input.
@@ -133,31 +146,32 @@ pub enum DateInputProblem {
 }
 
 /// Predicate that identifies dates which cannot be selected.
-pub type UnavailableDate = Rc<dyn Fn(Date) -> bool>;
+pub(super) type UnavailableDate = Rc<dyn Fn(Date) -> bool>;
 
 /// Formatting and validation options shared by the segmented date and time views.
 #[derive(Clone, Default)]
-pub struct DateInputOptions {
+pub(super) struct DateInputOptions {
     /// Smallest displayed unit. Defaults to day for dates and minute for times.
-    pub granularity: Option<Granularity>,
+    pub(super) granularity: Option<DateInputGranularity>,
     /// Numeric order and separator for the date segments.
-    pub format: DateFormat,
+    pub(super) format: DateFormat,
     /// Clock used by the time segments.
-    pub hour_cycle: HourCycle,
+    pub(super) hour_cycle: HourCycle,
     /// Lower bound. A date-only bound covers the entire day.
-    pub min: Option<DateInputValue>,
+    pub(super) min: Option<DateInputValue>,
     /// Upper bound. A date-only bound covers the entire day.
-    pub max: Option<DateInputValue>,
+    pub(super) max: Option<DateInputValue>,
     /// Optional predicate for dates which are unavailable.
-    pub unavailable: Option<UnavailableDate>,
+    pub(super) unavailable: Option<UnavailableDate>,
     /// Prevents focus and edits.
-    pub disabled: bool,
+    pub(super) disabled: bool,
     /// Allows focus but prevents edits.
-    pub read_only: bool,
+    pub(super) read_only: bool,
     /// Marks an empty value as invalid.
-    pub required: bool,
+    pub(super) required: bool,
     /// Reverses the Left and Right navigation keys.
-    pub rtl: bool,
+    pub(super) rtl: bool,
+    pub(super) locale_tag: Option<SharedString>,
 }
 
 impl std::fmt::Debug for DateInputOptions {
@@ -177,9 +191,30 @@ impl std::fmt::Debug for DateInputOptions {
 }
 
 impl DateInputOptions {
+    pub(super) fn from_intl(tag: &str) -> Self {
+        let locale = super::locale::lookup(tag);
+        Self {
+            hour_cycle: locale.cycle(tag),
+            locale_tag: Some(tag.into()),
+            ..Self::for_locale(tag)
+        }
+    }
+
+    fn locale(&self) -> Option<&'static super::locale::Locale> {
+        self.locale_tag.as_deref().map(super::locale::lookup)
+    }
+
+    fn year_offset(&self) -> i32 {
+        if self.locale_tag.is_some() {
+            0
+        } else {
+            self.format.year_offset()
+        }
+    }
+
     /// Selects a numeric date format and clock for a common BCP 47 language tag.
     #[must_use]
-    pub fn for_locale(locale: &str) -> Self {
+    pub(super) fn for_locale(locale: &str) -> Self {
         let tag = locale.to_ascii_lowercase();
         let format = DateFormat::for_locale(&tag);
         let uses_twelve = matches!(
@@ -212,7 +247,7 @@ impl DateInputOptions {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Field {
+pub(super) enum Field {
     Year,
     Month,
     Day,
@@ -233,7 +268,7 @@ impl Field {
         Self::Period,
     ];
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         [
             "Year",
             "Month",
@@ -255,37 +290,40 @@ impl Field {
 }
 
 /// Segmented calendar date or local date-time input.
-pub type DateInput = SegmentedInput<true>;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]
+pub(super) type DateInput = SegmentedInput<true>;
 
 /// Segmented clock time input.
-pub type TimeInput = SegmentedInput<false>;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]
+pub(super) type TimeInput = SegmentedInput<false>;
 
 #[derive(Debug)]
-struct Composition {
-    field: Field,
-    text: String,
+pub(super) struct Composition {
+    pub(super) field: Field,
+    pub(super) text: String,
     selection: Range<usize>,
 }
 
 type ValueChangeHandler =
-    Box<dyn Fn(Option<DateInputValue>, &mut ChangeDetails<DateInputChangeReason>)>;
+    Box<dyn Fn(Option<DateInputValue>, &mut ChangeDetails<DateInputValueChangeReason, InputEvent>)>;
 
 /// Native segmented editor backing [`DateInput`] and [`TimeInput`].
-pub struct SegmentedInput<const DATE: bool> {
+pub(super) struct SegmentedInput<const DATE: bool> {
     label: SharedString,
-    options: DateInputOptions,
+    pub(super) options: DateInputOptions,
     field_disabled: bool,
-    layout: Vec<Field>,
-    fields: [Option<i32>; 7],
-    buffer: Option<(Field, String)>,
+    pub(super) layout: Vec<Field>,
+    pub(super) fields: [Option<i32>; 7],
+    pub(super) buffer: Option<(Field, String)>,
     auto_advanced_to: Option<usize>,
-    composition: Option<Composition>,
-    value: Option<DateInputValue>,
-    initial: Option<DateInputValue>,
-    controlled: bool,
+    pub(super) composition: Option<Composition>,
+    pub(super) value: Option<DateInputValue>,
+    pub(super) initial: Option<DateInputValue>,
+    pub(super) controlled: bool,
     pending_partial: Option<[Option<i32>; 7]>,
     on_value_change: Option<ValueChangeHandler>,
-    focus: Vec<FocusHandle>,
+    pub(super) event: Option<InputEvent>,
+    pub(super) focus: Vec<FocusHandle>,
 }
 
 impl<const DATE: bool> std::fmt::Debug for SegmentedInput<DATE> {
@@ -318,38 +356,21 @@ impl<const DATE: bool> Focusable for SegmentedInput<DATE> {
 
 impl<const DATE: bool> SegmentedInput<DATE> {
     /// Creates a segmented editor. The initial value is normalized to its displayed precision.
-    pub fn new(
+    pub(super) fn new(
         label: impl Into<SharedString>,
         initial: Option<DateInputValue>,
         options: DateInputOptions,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut layout = Vec::new();
-        if DATE {
-            layout.extend(options.format.order().map(|index| Field::ALL[index]));
-        }
-        let granularity = Self::precision(&options);
-        if !DATE || granularity > Granularity::Day {
-            let leading_period = options.format == DateFormat::Korean;
-            if leading_period && options.hour_cycle == HourCycle::H12 {
-                layout.push(Field::Period);
-            }
-            layout.push(Field::Hour);
-            if granularity >= Granularity::Minute {
-                layout.push(Field::Minute);
-            }
-            if granularity >= Granularity::Second {
-                layout.push(Field::Second);
-            }
-            if !leading_period && options.hour_cycle == HourCycle::H12 {
-                layout.push(Field::Period);
-            }
-        }
-        let focus = layout
+        let mut view = Self::detached(options, initial);
+        view.label = label.into();
+        let disabled = view.options.disabled;
+        view.focus = view
+            .layout
             .iter()
             .map(|&field| {
-                let focus = cx.focus_handle().tab_stop(!options.disabled);
+                let focus = cx.focus_handle().tab_stop(!disabled);
                 cx.on_blur(&focus, window, move |this, _, cx| {
                     if let Some(mark) = &this.composition
                         && mark.field == field
@@ -365,8 +386,42 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                 focus
             })
             .collect();
+        view
+    }
+
+    pub(super) fn detached(options: DateInputOptions, initial: Option<DateInputValue>) -> Self {
+        let mut layout = Vec::new();
+        if DATE {
+            layout.extend(options.format.order().map(|index| Field::ALL[index]));
+        }
+        let granularity = Self::precision(&options);
+        if !DATE || granularity > DateInputGranularity::Day {
+            let leading_period = options.format == DateFormat::Korean;
+            if leading_period && options.hour_cycle == HourCycle::H12 {
+                layout.push(Field::Period);
+            }
+            layout.push(Field::Hour);
+            if granularity >= DateInputGranularity::Minute {
+                layout.push(Field::Minute);
+            }
+            if granularity >= DateInputGranularity::Second {
+                layout.push(Field::Second);
+            }
+            if !leading_period && options.hour_cycle == HourCycle::H12 {
+                layout.push(Field::Period);
+            }
+        }
+        if let Some(locale) = options.locale() {
+            layout = locale
+                .pattern(DATE, granularity, options.hour_cycle)
+                .iter()
+                .filter_map(|(field, _)| {
+                    usize::try_from(*field).ok().map(|index| Field::ALL[index])
+                })
+                .collect();
+        }
         let mut view = Self {
-            label: label.into(),
+            label: SharedString::default(),
             options,
             field_disabled: false,
             layout,
@@ -379,7 +434,8 @@ impl<const DATE: bool> SegmentedInput<DATE> {
             controlled: false,
             pending_partial: None,
             on_value_change: None,
-            focus,
+            event: None,
+            focus: Vec::new(),
         };
         view.load(initial);
         view.value = view.complete();
@@ -387,29 +443,30 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         view
     }
 
-    fn precision(options: &DateInputOptions) -> Granularity {
+    pub(super) fn precision(options: &DateInputOptions) -> DateInputGranularity {
         match (DATE, options.granularity) {
-            (false, None | Some(Granularity::Day)) => Granularity::Minute,
+            (false, None | Some(DateInputGranularity::Day)) => DateInputGranularity::Minute,
             (_, precision) => precision.unwrap_or_default(),
         }
     }
 
     /// Returns the last complete value, or no value if the committed fields are incomplete.
     #[must_use]
-    pub fn value(&self) -> Option<DateInputValue> {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]
+    pub(super) fn value(&self) -> Option<DateInputValue> {
         self.value
     }
 
     /// Returns the value suitable for storage or submission.
     #[must_use]
-    pub fn iso_value(&self) -> Option<String> {
+    pub(super) fn iso_value(&self) -> Option<String> {
         self.value
             .map(|value| value.iso(Self::precision(&self.options)))
     }
 
     /// Validates the value and the current segment draft.
     #[must_use]
-    pub fn problem(&self) -> Option<DateInputProblem> {
+    pub(super) fn problem(&self) -> Option<DateInputProblem> {
         let Some(value) = self.complete() else {
             return if self
                 .layout
@@ -461,15 +518,22 @@ impl<const DATE: bool> SegmentedInput<DATE> {
     }
 
     /// Installs a synchronous callback for value proposals.
-    pub fn on_value_change(
+    pub(super) fn on_value_change(
         &mut self,
-        handler: impl Fn(Option<DateInputValue>, &mut ChangeDetails<DateInputChangeReason>) + 'static,
+        handler: impl Fn(
+            Option<DateInputValue>,
+            &mut ChangeDetails<DateInputValueChangeReason, InputEvent>,
+        ) + 'static,
     ) {
         self.on_value_change = Some(Box::new(handler));
     }
 
     /// Installs the owner's value without proposing a change.
-    pub fn set_controlled_value(&mut self, value: Option<DateInputValue>, cx: &mut Context<Self>) {
+    pub(super) fn set_controlled_value(
+        &mut self,
+        value: Option<DateInputValue>,
+        cx: &mut Context<Self>,
+    ) {
         let mut fields = self.fields_for(value);
         let normalized = self.complete_with(&fields);
         if self.controlled && self.value == normalized {
@@ -487,35 +551,41 @@ impl<const DATE: bool> SegmentedInput<DATE> {
     }
 
     /// Releases ownership so that subsequent accepted proposals change the value.
-    pub fn release_controlled_value(&mut self) {
+    pub(super) fn release_controlled_value(&mut self) {
         self.controlled = false;
         self.pending_partial = None;
     }
 
     /// Replaces or clears the segmented value.
-    pub fn set_value(&mut self, value: Option<DateInputValue>, cx: &mut Context<Self>) {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]
+    pub(super) fn set_value(&mut self, value: Option<DateInputValue>, cx: &mut Context<Self>) {
         self.try_set_value(value, cx);
     }
 
     /// Requests a value, returning false if it cannot be displayed or was vetoed.
-    pub fn try_set_value(&mut self, value: Option<DateInputValue>, cx: &mut Context<Self>) -> bool {
-        self.replace_value(value, DateInputChangeReason::Imperative, false, cx)
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]
+    pub(super) fn try_set_value(
+        &mut self,
+        value: Option<DateInputValue>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.replace_value(value, DateInputValueChangeReason::Imperative, false, cx)
             .is_ok()
     }
 
     /// Parses and proposes a whole ISO or configured numeric date or clock.
-    pub fn paste(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn paste(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         self.editable()
             && self.parse(text).is_some_and(|value| {
-                self.replace_value(Some(value), DateInputChangeReason::Paste, false, cx)
+                self.replace_value(Some(value), DateInputValueChangeReason::Paste, false, cx)
                     .is_ok()
             })
     }
 
-    fn replace_value(
+    pub(super) fn replace_value(
         &mut self,
         value: Option<DateInputValue>,
-        reason: DateInputChangeReason,
+        reason: DateInputValueChangeReason,
         validate: bool,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
@@ -539,8 +609,17 @@ impl<const DATE: bool> SegmentedInput<DATE> {
             .ok_or_else(|| "Date or time change was canceled".into())
     }
 
-    fn parse(&self, text: &str) -> Option<DateInputValue> {
+    pub(super) fn parse(&self, text: &str) -> Option<DateInputValue> {
         let text = text.trim();
+        if let Some(locale) = self.options.locale_tag.as_deref() {
+            return Self::parse_iso(text).or_else(|| {
+                if !DATE {
+                    return None;
+                }
+                crate::date::parse_date(text, Some(locale), Default::default())
+                    .and_then(|date| Self::parse_iso(&date))
+            });
+        }
         if DATE {
             if let Some((date, clock)) = text.split_once('T').or_else(|| text.split_once(' ')) {
                 parse_iso_date(date)
@@ -558,11 +637,11 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         }
     }
 
-    fn disabled(&self) -> bool {
+    pub(super) fn disabled(&self) -> bool {
         self.field_disabled || self.options.disabled
     }
 
-    fn editable(&self) -> bool {
+    pub(super) fn editable(&self) -> bool {
         !self.disabled() && !self.options.read_only
     }
 
@@ -588,7 +667,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                 return fields;
             };
             fields[..3].copy_from_slice(&[
-                Some(date.year() + self.options.format.year_offset()),
+                Some(date.year() + self.options.year_offset()),
                 Some(i32::from(u8::from(date.month()))),
                 Some(i32::from(date.day())),
             ]);
@@ -624,7 +703,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         }
         let date = if DATE {
             Some(civil_date(
-                get(Field::Year)? - self.options.format.year_offset(),
+                get(Field::Year)? - self.options.year_offset(),
                 get(Field::Month)? as u8,
                 get(Field::Day)? as u8,
             )?)
@@ -641,12 +720,12 @@ impl<const DATE: bool> SegmentedInput<DATE> {
             hour
         };
         let granularity = Self::precision(&self.options);
-        let minute = if granularity >= Granularity::Minute {
+        let minute = if granularity >= DateInputGranularity::Minute {
             get(Field::Minute)?
         } else {
             0
         };
-        let second = if granularity == Granularity::Second {
+        let second = if granularity == DateInputGranularity::Second {
             get(Field::Second)?
         } else {
             0
@@ -658,7 +737,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         })
     }
 
-    fn limits(&self, field: Field) -> (i32, i32) {
+    pub(super) fn limits(&self, field: Field) -> (i32, i32) {
         match field {
             Field::Year => (1, 9999),
             Field::Month => (1, 12),
@@ -668,7 +747,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                     .map_or(31, |month| {
                         crate::date::days_in_month(
                             self.fields[Field::Year as usize]
-                                .map_or(2000, |year| year - self.options.format.year_offset()),
+                                .map_or(2000, |year| year - self.options.year_offset()),
                             u8::from(month).into(),
                         )
                     });
@@ -688,38 +767,43 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         }
     }
 
-    fn publish(&mut self, reason: DateInputChangeReason, cx: &mut Context<Self>) -> bool {
+    fn publish(&mut self, reason: DateInputValueChangeReason, cx: &mut Context<Self>) -> bool {
         let value = self.complete();
         let mut canceled = false;
         self.pending_partial = None;
         if self.value != value {
             if let Some(handler) = &self.on_value_change {
-                use DateInputChangeReason::*;
+                use DateInputValueChangeReason::*;
                 let interaction = match reason {
-                    Input => ChangeReason::InputChange,
-                    Step => ChangeReason::StepKey,
+                    InputChange => ChangeReason::InputChange,
+                    StepKey => ChangeReason::StepKey,
                     Paste => ChangeReason::Paste,
                     Imperative => ChangeReason::Imperative,
                     Reset => ChangeReason::Reset,
                     Restore => ChangeReason::Restore,
                 };
-                let source = match reason {
-                    Input | Step => Some(ChangeSource::Keyboard),
-                    Paste => Cause::current().source,
-                    _ => None,
-                };
+                let source = self
+                    .event
+                    .as_ref()
+                    .map(InputEvent::source)
+                    .or(match reason {
+                        InputChange | StepKey => Some(ChangeSource::Keyboard),
+                        Paste => Cause::current().source,
+                        _ => None,
+                    });
                 canceled = dispatch(
                     &value,
                     EventDetails {
                         reason,
-                        event: None,
+                        event: self.event.clone(),
                         source: interaction.source(source, Cause::current()),
                     },
                     |value, details| handler(*value, details),
                 );
             }
             if canceled || self.controlled {
-                if !canceled && value.is_none() && reason == DateInputChangeReason::Input {
+                if !canceled && value.is_none() && reason == DateInputValueChangeReason::InputChange
+                {
                     self.pending_partial = Some(self.fields);
                 }
                 self.load(self.value);
@@ -727,7 +811,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                 self.value = value;
                 if !matches!(
                     reason,
-                    DateInputChangeReason::Reset | DateInputChangeReason::Restore
+                    DateInputValueChangeReason::Reset | DateInputValueChangeReason::Restore
                 ) {
                     cx.emit(DateInputChanged { value, reason });
                 }
@@ -737,10 +821,10 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         !canceled
     }
 
-    fn flush(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn flush(&mut self, cx: &mut Context<Self>) {
         if self.buffer.take().is_some() {
             self.clamp_day();
-            self.publish(DateInputChangeReason::Input, cx);
+            self.publish(DateInputValueChangeReason::InputChange, cx);
         }
     }
 
@@ -763,7 +847,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
             self.clamp_day();
         }
         if done {
-            self.publish(DateInputChangeReason::Input, cx);
+            self.publish(DateInputValueChangeReason::InputChange, cx);
         } else {
             self.buffer = Some((field, text));
             cx.notify();
@@ -780,7 +864,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         }
     }
 
-    fn key(
+    pub(super) fn key(
         &mut self,
         index: usize,
         event: &KeyDownEvent,
@@ -863,7 +947,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                         _ => match self.fields[field as usize] {
                             Some(value) => min + (value - min + delta).rem_euclid(max - min + 1),
                             None => match field {
-                                Field::Year => today().year() + self.options.format.year_offset(),
+                                Field::Year => today().year() + self.options.year_offset(),
                                 Field::Month => i32::from(u8::from(today().month())),
                                 Field::Day => i32::from(today().day()).min(max),
                                 _ if delta > 0 => min,
@@ -874,7 +958,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                     self.fields[field as usize] = Some(value);
                     self.buffer = None;
                     self.clamp_day();
-                    self.publish(DateInputChangeReason::Step, cx);
+                    self.publish(DateInputValueChangeReason::StepKey, cx);
                 }
                 "backspace" | "delete" => {
                     self.remove_digit(index, key == "backspace", window, cx);
@@ -917,7 +1001,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
             cx.notify();
         } else if self.fields[field as usize].take().is_some() || self.buffer.is_some() {
             self.buffer = None;
-            self.publish(DateInputChangeReason::Input, cx);
+            self.publish(DateInputValueChangeReason::InputChange, cx);
         } else if backward {
             self.move_focus(index, -1, window, cx);
         }
@@ -943,7 +1027,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
                 self.fields[Field::Period as usize] = Some(period);
                 self.buffer = None;
                 self.clamp_day();
-                self.publish(DateInputChangeReason::Input, cx);
+                self.publish(DateInputValueChangeReason::InputChange, cx);
                 field == Field::Period
             } else if field != Field::Period
                 && let Some(digit) = digit_character(character)
@@ -993,6 +1077,21 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         if !self.layout.contains(&Field::Period) {
             return None;
         }
+        if let Some(locale) = self.options.locale() {
+            let prefix = character.to_lowercase().collect::<String>();
+            let names = [
+                locale.period(0).to_lowercase(),
+                locale.period(1).to_lowercase(),
+            ];
+            let shared = names.iter().all(|name| name.starts_with(&prefix));
+            return names
+                .iter()
+                .zip(["am", "pm"])
+                .position(|(name, english)| {
+                    (!shared && name.starts_with(&prefix)) || english.starts_with(&prefix)
+                })
+                .map(|index| i32::from(index == 1));
+        }
         match character.to_ascii_lowercase() {
             'a' => Some(0),
             'p' => Some(1),
@@ -1001,7 +1100,7 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         }
     }
 
-    fn segment_text(&self, field: Field) -> Option<String> {
+    pub(super) fn segment_text(&self, field: Field) -> Option<String> {
         if let Some((key, text)) = &self.buffer
             && *key == field
         {
@@ -1009,6 +1108,9 @@ impl<const DATE: bool> SegmentedInput<DATE> {
         }
         self.fields[field as usize].map(|number| {
             if field == Field::Period {
+                if let Some(locale) = self.options.locale() {
+                    return locale.period(number as usize).into();
+                }
                 let labels = if self.options.format == DateFormat::Korean {
                     ["오전", "오후"]
                 } else {
@@ -1272,7 +1374,7 @@ impl<const DATE: bool> FormControl for SegmentedInput<DATE> {
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         if !self.controlled || self.initial.is_some() {
-            let _ = self.replace_value(self.initial, DateInputChangeReason::Reset, false, cx);
+            let _ = self.replace_value(self.initial, DateInputValueChangeReason::Reset, false, cx);
         }
     }
 }
@@ -1321,7 +1423,7 @@ impl<const DATE: bool> Control for SegmentedInput<DATE> {
             source: Some(ChangeSource::Agent),
             ..Cause::current()
         }
-        .run(|| self.replace_value(value, DateInputChangeReason::Imperative, true, cx))
+        .run(|| self.replace_value(value, DateInputValueChangeReason::Imperative, true, cx))
     }
 
     fn restore(&mut self, value: &Value, cx: &mut Context<Self>) -> Result<(), String> {
@@ -1336,7 +1438,7 @@ impl<const DATE: bool> Control for SegmentedInput<DATE> {
             ),
             _ => return Err("Expected a saved date or time matching this input".into()),
         };
-        self.replace_value(value, DateInputChangeReason::Restore, false, cx)
+        self.replace_value(value, DateInputValueChangeReason::Restore, false, cx)
     }
 }
 
@@ -1378,9 +1480,169 @@ fn parse_clock(text: &str) -> Option<Time> {
     Time::from_hms(hour, minute, second).ok()
 }
 
+impl<const DATE: bool> SegmentedInput<DATE> {
+    pub(super) fn parse_iso(text: &str) -> Option<DateInputValue> {
+        fn iso_clock(text: &str) -> Option<Time> {
+            fn component(text: &str) -> Option<u8> {
+                (text.len() == 2 && text.bytes().all(|byte| byte.is_ascii_digit()))
+                    .then(|| text.parse().ok())
+                    .flatten()
+            }
+            let mut parts = text.split(':');
+            let hour = component(parts.next()?)?;
+            let minute = component(parts.next()?)?;
+            let second = match parts.next() {
+                None => 0,
+                Some(seconds) => {
+                    let (whole, fraction) = seconds.split_once('.').unwrap_or((seconds, ""));
+                    if seconds.contains('.')
+                        && (fraction.is_empty()
+                            || !fraction.bytes().all(|byte| byte.is_ascii_digit()))
+                    {
+                        return None;
+                    }
+                    component(whole)?
+                }
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            Time::from_hms(hour, minute, second).ok()
+        }
+
+        fn iso_day(text: &str) -> Option<Date> {
+            if text.len() != 10
+                || text.as_bytes()[4] != b'-'
+                || text.as_bytes()[7] != b'-'
+                || !text
+                    .bytes()
+                    .enumerate()
+                    .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+            {
+                return None;
+            }
+            parse_iso_date(text)
+        }
+
+        if !DATE {
+            return iso_clock(text).map(DateInputValue::Time);
+        }
+        match text.split_once('T') {
+            Some((date, clock)) => iso_day(date)
+                .zip(iso_clock(clock))
+                .map(|(date, time)| DateInputValue::DateTime(date.with_time(time))),
+            None => iso_day(text).map(DateInputValue::Date),
+        }
+    }
+
+    pub(super) fn projection(&self) -> super::DateInputState {
+        use super::{DateInputSegmentData, DateInputSegmentType, DateInputState, field_key};
+        let mut segments = Vec::new();
+        let mut literals = 0;
+        let field_data = |field: Field| {
+            let (min, max) = self.limits(field);
+            let visible = self
+                .composition
+                .as_ref()
+                .filter(|mark| mark.field == field)
+                .map(|mark| mark.text.clone())
+                .or_else(|| self.segment_text(field));
+            let value = self.fields[field as usize];
+            DateInputSegmentData {
+                key: field_key(field).into(),
+                r#type: field.into(),
+                empty: value.is_none() && visible.as_ref().is_none_or(String::is_empty),
+                text: visible.unwrap_or_default().into(),
+                label: self
+                    .options
+                    .locale()
+                    .map_or_else(|| field.label(), |locale| locale.label(field as usize))
+                    .into(),
+                value,
+                min: Some(min),
+                max: Some(max),
+                editable: true,
+            }
+        };
+        if let Some(locale) = self.options.locale() {
+            for (field, literal) in locale.pattern(
+                DATE,
+                Self::precision(&self.options),
+                self.options.hour_cycle,
+            ) {
+                match literal {
+                    Some(text) => {
+                        segments.push(DateInputSegmentData {
+                            key: format!("literal-{literals}").into(),
+                            text: text.clone().into(),
+                            r#type: DateInputSegmentType::Literal,
+                            min: Some(0),
+                            max: Some(0),
+                            ..Default::default()
+                        });
+                        literals += 1;
+                    }
+                    None => segments.push(field_data(Field::ALL[*field as usize])),
+                }
+            }
+        } else {
+            segments.extend(self.layout.iter().map(|field| field_data(*field)));
+        }
+        DateInputState {
+            value: self.iso_value().map(Into::into),
+            segments,
+            disabled: self.disabled(),
+            read_only: self.options.read_only,
+            invalid: self
+                .value
+                .is_some_and(|value| self.value_problem(value).is_some()),
+        }
+    }
+
+    pub(super) fn focus_segment(
+        &mut self,
+        index: usize,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focus[index] == *focus {
+            return;
+        }
+        self.focus[index] = focus.clone();
+        let field = self.layout[index];
+        cx.on_blur(focus, window, move |this, _, cx| {
+            if this
+                .composition
+                .as_ref()
+                .is_some_and(|mark| mark.field == field)
+            {
+                this.composition = None;
+                cx.notify();
+            }
+            if this.buffer.as_ref().is_some_and(|(key, _)| *key == field) {
+                this.flush(cx);
+            }
+        })
+        .detach();
+    }
+}
+
+impl<const DATE: bool> SegmentedInput<DATE> {
+    pub(super) fn initialize(
+        &mut self,
+        initial: Option<DateInputValue>,
+        value: Option<DateInputValue>,
+    ) {
+        self.load(value);
+        self.value = self.complete();
+        self.initial = initial;
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]
 impl<const DATE: bool> Render for SegmentedInput<DATE> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
         div()
             .id("segmented-date-time")
             .role(Role::Group)
@@ -1423,9 +1685,6 @@ impl<const DATE: bool> Render for SegmentedInput<DATE> {
                     .aria_min_numeric_value(f64::from(min))
                     .aria_max_numeric_value(f64::from(max))
                     .aria_numeric_value_step(1.)
-                    .min_w(px(if field == Field::Year { 38. } else { 23. }))
-                    .px(px(2.))
-                    .rounded_sm()
                     .relative()
                     .when(mark.is_some(), |segment| segment.underline())
                     .child(text.unwrap_or_else(|| {
@@ -1468,7 +1727,6 @@ impl<const DATE: bool> Render for SegmentedInput<DATE> {
                     segment = segment
                         .track_focus(&focus)
                         .tab_stop(true)
-                        .focus(|style| style.bg(rgb(palette.highlight)))
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             focus.focus(window, cx)
                         })
@@ -1492,7 +1750,7 @@ impl<const DATE: bool> Render for SegmentedInput<DATE> {
     }
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "dates")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]
 mod tests {
     use super::*;
     use gpui::{ClipboardItem, TestAppContext, VisualContext};
@@ -1663,7 +1921,7 @@ mod tests {
     fn date_time_combines_calendar_and_clock_segments(cx: &mut TestAppContext) {
         let (input, cx) = cx.add_window_view(|window, cx| {
             let options = DateInputOptions {
-                granularity: Some(Granularity::Minute),
+                granularity: Some(DateInputGranularity::Minute),
                 ..DateInputOptions::for_locale("en-US")
             };
             let date = civil_date(2026, 11, 2).unwrap();
@@ -1702,11 +1960,31 @@ mod tests {
     #[gpui::test]
     fn clock_segments_follow_hour_cycle_and_precision(cx: &mut TestAppContext) {
         for (locale, precision, hour, fields) in [
-            ("en-US", Granularity::Minute, 14, &["02", "30", "PM"][..]),
-            ("en-GB", Granularity::Minute, 14, &["14", "30"][..]),
-            ("en-GB", Granularity::Second, 14, &["14", "30", "15"][..]),
-            ("en-US", Granularity::Minute, 0, &["12", "30", "AM"][..]),
-            ("en-US", Granularity::Minute, 12, &["12", "30", "PM"][..]),
+            (
+                "en-US",
+                DateInputGranularity::Minute,
+                14,
+                &["02", "30", "PM"][..],
+            ),
+            ("en-GB", DateInputGranularity::Minute, 14, &["14", "30"][..]),
+            (
+                "en-GB",
+                DateInputGranularity::Second,
+                14,
+                &["14", "30", "15"][..],
+            ),
+            (
+                "en-US",
+                DateInputGranularity::Minute,
+                0,
+                &["12", "30", "AM"][..],
+            ),
+            (
+                "en-US",
+                DateInputGranularity::Minute,
+                12,
+                &["12", "30", "PM"][..],
+            ),
         ] {
             let (input, cx) = cx.add_window_view(|window, cx| {
                 let options = DateInputOptions {
@@ -1731,8 +2009,8 @@ mod tests {
     fn date_input_shape_and_date_only_bound_cover_the_full_day(cx: &mut TestAppContext) {
         let date = DateInputValue::Date(civil_date(2026, 12, 31).unwrap());
         for (granularity, expected) in [
-            (Granularity::Day, "2026-12-31"),
-            (Granularity::Minute, "2026-12-31T00:00"),
+            (DateInputGranularity::Day, "2026-12-31"),
+            (DateInputGranularity::Minute, "2026-12-31T00:00"),
         ] {
             let (input, cx) = cx.add_window_view(|window, cx| {
                 let options = DateInputOptions {
@@ -1747,7 +2025,7 @@ mod tests {
                 assert!(input.paste("2026-12-31T23:59:15", cx));
                 assert_eq!(
                     input.iso_value().as_deref(),
-                    Some(if granularity == Granularity::Day {
+                    Some(if granularity == DateInputGranularity::Day {
                         "2026-12-31"
                     } else {
                         "2026-12-31T23:59"
@@ -1761,7 +2039,7 @@ mod tests {
         }
         let (input, cx) = cx.add_window_view(|window, cx| {
             let options = DateInputOptions {
-                granularity: Some(Granularity::Second),
+                granularity: Some(DateInputGranularity::Second),
                 min: Some(DateInputValue::Time(Time::from_hms(9, 30, 0).unwrap())),
                 ..DateInputOptions::for_locale("en-GB")
             };
@@ -1889,7 +2167,7 @@ mod tests {
         ] {
             let (input, cx) = cx.add_window_view(|window, cx| {
                 let options = DateInputOptions {
-                    granularity: Some(Granularity::Minute),
+                    granularity: Some(DateInputGranularity::Minute),
                     hour_cycle: HourCycle::H24,
                     ..Default::default()
                 };
@@ -2072,7 +2350,7 @@ mod tests {
         });
         assert_eq!(
             *proposals.borrow(),
-            [(Some(next), DateInputChangeReason::Input)]
+            [(Some(next), DateInputValueChangeReason::InputChange)]
         );
 
         input.update_in(cx, |input, _, cx| {
@@ -2144,7 +2422,10 @@ mod tests {
                     value,
                     Some(DateInputValue::Date(civil_date(2026, 11, 3).unwrap()))
                 );
-                assert_eq!(details.interaction.reason, DateInputChangeReason::Step);
+                assert_eq!(
+                    details.interaction.reason,
+                    DateInputValueChangeReason::StepKey
+                );
                 details.cancel();
             });
             input
@@ -2166,7 +2447,7 @@ mod tests {
 
     #[gpui::test]
     fn time_proposals_cover_ime_paste_set_reset_and_restore(cx: &mut TestAppContext) {
-        use DateInputChangeReason::*;
+        use DateInputValueChangeReason::*;
         fn time(minute: u8) -> DateInputValue {
             DateInputValue::Time(Time::from_hms(9, minute, 0).unwrap())
         }
@@ -2202,7 +2483,7 @@ mod tests {
         assert_eq!(
             *proposals.borrow(),
             [
-                (Some(time(45)), Input),
+                (Some(time(45)), InputChange),
                 (Some(time(45)), Paste),
                 (Some(time(45)), Imperative),
                 (Some(time(45)), Restore),
@@ -2260,7 +2541,7 @@ mod tests {
             *events.borrow(),
             [(
                 Some(DateInputValue::Date(civil_date(2026, 11, 4).unwrap())),
-                DateInputChangeReason::Input
+                DateInputValueChangeReason::InputChange
             )]
         );
     }

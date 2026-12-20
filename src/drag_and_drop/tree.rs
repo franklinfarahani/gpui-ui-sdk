@@ -1,6 +1,12 @@
 use std::collections::HashSet;
 use std::hash::Hash;
 
+type DraftWriter<K> = dyn Fn(Option<&TreeReorderDraft<K>>);
+type Setter<K> = dyn Fn(&[TreeReorderRow<K>], &TreeReordered<K>) -> bool;
+type Disabled<K> = dyn Fn(&K) -> bool;
+type Label<K> = dyn Fn(&K) -> Option<String>;
+type Message<K> = dyn Fn(&TreeReorderMessage<K>) -> String;
+
 /// A row in depth-first order, with root depth zero.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeReorderRow<K> {
@@ -26,10 +32,13 @@ impl std::error::Error for InvalidTreeRows {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeReorderReason {
     /// Pointer drop.
+    #[doc(alias = "drag")]
     Drag,
     /// Keyboard drop.
+    #[doc(alias = "move-key")]
     MoveKey,
     /// Direct move.
+    #[doc(alias = "imperative")]
     Imperative,
 }
 
@@ -46,21 +55,147 @@ pub struct TreeReordered<K> {
     pub reason: TreeReorderReason,
 }
 
-#[derive(Debug)]
-struct Draft<K> {
-    key: K,
-    rows: Vec<TreeReorderRow<K>>,
-    members: HashSet<K>,
-    pointer: bool,
+use super::{DragScroll, MoveKeyResult, MovePhase};
+use crate::kernel::{PartHandle, Subscription};
+use std::{cell::RefCell, rc::Rc};
+
+/// A destination relative to its parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreePlace<K = String> {
+    /// Root rows have no parent.
+    pub parent: Option<K>,
+    /// Zero-based sibling position.
+    pub index: usize,
+}
+
+/// A provisional subtree move.
+#[derive(Debug, Clone)]
+pub struct TreeReorderDraft<K = String> {
+    /// Root of the moving subtree.
+    pub key: K,
+    /// Current depth-first outline.
+    pub rows: Vec<TreeReorderRow<K>>,
+    /// Keys of the moving subtree in depth-first order.
+    pub keys: Vec<K>,
+    /// True during pointer pickup.
+    pub pointer: bool,
     aim: usize,
+}
+
+/// Localizable announcement for a subtree movement.
+#[derive(Debug, Clone)]
+pub struct TreeReorderMessage<K = String> {
+    /// Lifecycle phase.
+    pub r#type: MovePhase,
+    /// Moving row.
+    pub key: K,
+    /// Accessible name.
+    pub label: String,
+    /// Parent name when nested.
+    pub parent: Option<String>,
+    /// One-based nesting level.
+    pub level: usize,
+    /// One-based sibling index.
+    pub position: usize,
+    /// Sibling count including this row.
+    pub total: usize,
+}
+
+/// Default English subtree announcement.
+#[must_use]
+#[doc(alias = "treeReorderMessage")]
+pub fn tree_reorder_message<K>(message: &TreeReorderMessage<K>) -> String {
+    let parent = message
+        .parent
+        .as_ref()
+        .map_or_else(String::new, |name| format!(" in {name}"));
+    let at = format!(
+        "level {}{parent}, position {} of {}",
+        message.level, message.position, message.total
+    );
+    let label = &message.label;
+    match message.r#type {
+        MovePhase::Grab => format!("Picked up {label}, {at}."),
+        MovePhase::Move => format!("{label}, {at}."),
+        MovePhase::Drop => format!("Dropped {label} at {at}."),
+        MovePhase::Cancel => format!("Moved {label} back to {at}."),
+    }
+}
+
+/// Typed store access and presentation for tree reordering.
+pub struct TreeReorderOptions<K = String> {
+    /// Reads authoritative rows.
+    pub key: Option<Box<dyn Fn() -> Vec<TreeReorderRow<K>>>>,
+    /// Receives provisional rows and clears on release.
+    pub draft: Option<Box<DraftWriter<K>>>,
+    /// Approves a new outline.
+    pub set: Option<Box<Setter<K>>>,
+    /// Pixels per nesting level. Defaults to 24.
+    pub indent: Option<Box<dyn Fn() -> f32>>,
+    /// Greatest depth of a descendant.
+    #[doc(alias = "maxDepth")]
+    pub max_depth: Option<usize>,
+    /// Rejects pickups for disabled rows.
+    pub disabled: Option<Box<Disabled<K>>>,
+    /// Supplies accessible names.
+    pub label: Option<Box<Label<K>>>,
+    /// Formats movement announcements.
+    pub message: Option<Box<Message<K>>>,
+    /// Float the grabbed row above the tree.
+    pub preview: bool,
+    /// Edge scrolling while floating a preview.
+    #[doc(alias = "createAutoScroll")]
+    pub create_auto_scroll: DragScroll,
+}
+impl<K> std::fmt::Debug for TreeReorderOptions<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TreeReorderOptions")
+            .field("max_depth", &self.max_depth)
+            .field("preview", &self.preview)
+            .finish_non_exhaustive()
+    }
+}
+impl<K> Default for TreeReorderOptions<K> {
+    fn default() -> Self {
+        Self {
+            key: None,
+            draft: None,
+            set: None,
+            indent: None,
+            max_depth: None,
+            disabled: None,
+            label: None,
+            message: None,
+            preview: false,
+            create_auto_scroll: Default::default(),
+        }
+    }
+}
+impl<K> From<Option<usize>> for TreeReorderOptions<K> {
+    fn from(max_depth: Option<usize>) -> Self {
+        Self {
+            max_depth,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PendingRows<K> {
+    authoritative: Vec<TreeReorderRow<K>>,
+    earlier: Vec<Vec<TreeReorderRow<K>>>,
+    deadline: web_time::Instant,
 }
 
 /// Reorders whole subtrees with a provisional draft and a validated commit.
 #[derive(Debug)]
 pub struct TreeReorder<K> {
     rows: Vec<TreeReorderRow<K>>,
-    draft: Option<Draft<K>>,
-    max_depth: Option<usize>,
+    draft: Option<TreeReorderDraft<K>>,
+    options: TreeReorderOptions<K>,
+    items: super::Targets<K>,
+    announcement: Option<String>,
+    pending: Option<PendingRows<K>>,
 }
 
 /// Creates a reorder model from a validated depth-first sequence.
@@ -69,10 +204,13 @@ pub struct TreeReorder<K> {
 ///
 /// Returns [`InvalidTreeRows`] when a key repeats or a row is more than one
 /// level deeper than the row before it.
-pub fn create_tree_reorder<K: Clone + Eq + Hash>(
+#[doc(alias = "createTreeReorder")]
+pub fn create_tree_reorder<K: Clone + Eq + Hash + ToString + 'static>(
     rows: Vec<TreeReorderRow<K>>,
-    max_depth: Option<usize>,
+    options: impl Into<TreeReorderOptions<K>>,
 ) -> Result<TreeReorder<K>, InvalidTreeRows> {
+    let options = options.into();
+    let rows = options.key.as_ref().map_or(rows, |read| read());
     let mut keys = HashSet::new();
     let mut next_max = 0;
     for row in &rows {
@@ -84,12 +222,21 @@ pub fn create_tree_reorder<K: Clone + Eq + Hash>(
     Ok(TreeReorder {
         rows,
         draft: None,
-        max_depth,
+        options,
+        items: Default::default(),
+        announcement: None,
+        pending: None,
     })
 }
 
-fn subtree_end<K>(rows: &[TreeReorderRow<K>], at: usize) -> usize {
-    let depth = rows[at].depth;
+/// Index after the last descendant, or the length for an absent row.
+#[must_use]
+#[doc(alias = "subtreeEnd")]
+pub fn subtree_end<K>(rows: &[TreeReorderRow<K>], at: usize) -> usize {
+    let Some(row) = rows.get(at) else {
+        return rows.len();
+    };
+    let depth = row.depth;
     at + 1
         + rows[at + 1..]
             .iter()
@@ -116,13 +263,193 @@ fn depth_range(above: Option<usize>, below: Option<usize>, limit: usize) -> (usi
     )
 }
 
-impl<K: Clone + Eq + Hash> TreeReorder<K> {
+impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
+    fn follow(&mut self) {
+        if let Some(read) = &self.options.key {
+            let rows = read();
+            if let Some(pending) = &mut self.pending {
+                if rows == self.rows {
+                    self.pending = None;
+                    return;
+                }
+                if let Some(index) = pending.earlier.iter().position(|value| value == &rows) {
+                    pending.earlier.drain(..=index);
+                    pending.authoritative = rows.clone();
+                }
+                if pending.authoritative == rows && web_time::Instant::now() < pending.deadline {
+                    return;
+                }
+            }
+            if rows != self.rows && self.set_rows(rows).is_err() {
+                self.cancel();
+            }
+        }
+    }
+    fn report(&mut self, phase: MovePhase, key: &K) {
+        if let Some(write) = &self.options.draft {
+            write(self.draft.as_ref());
+        }
+        let Some((index, total, depth)) = self.position(key) else {
+            return;
+        };
+        let rows = self.rows();
+        let Some(at) = Self::index(rows, key) else {
+            return;
+        };
+        let name = |k: &K| {
+            self.options
+                .label
+                .as_ref()
+                .and_then(|read| read(k))
+                .unwrap_or_else(|| k.to_string())
+        };
+        let msg = TreeReorderMessage {
+            r#type: phase,
+            key: key.clone(),
+            label: name(key),
+            parent: placement(rows, at).0.map(|p| name(&rows[p].key)),
+            level: depth + 1,
+            position: index + 1,
+            total,
+        };
+        self.announcement = Some(
+            self.options
+                .message
+                .as_ref()
+                .map_or_else(|| tree_reorder_message(&msg), |format| format(&msg)),
+        );
+    }
+    /// Latest localized native announcement.
+    pub fn announcement(&self) -> Option<&str> {
+        self.announcement.as_deref()
+    }
+    /// Register a visible tree row until its guard drops.
+    pub fn bind(&self, key: K, part: Rc<PartHandle>) -> Subscription {
+        self.items.bind(key, part)
+    }
+    /// Commit the current draft through the configured setter.
+    pub fn drop(&mut self) -> bool {
+        self.drop_move(|_, _| true).is_some()
+    }
+    /// Move a subtree without a pickup.
+    pub fn r#move(&mut self, key: &K, before: Option<&K>, depth: usize) -> bool {
+        self.move_before(key, before, depth, |_, _| true).is_some()
+    }
+    /// Handle a pickup key on a registered tree row.
+    pub fn keydown(&mut self, event: &gpui::KeyDownEvent, key: &K, rtl: bool) -> MoveKeyResult {
+        self.follow();
+        let stroke = &event.keystroke;
+        let modified =
+            stroke.modifiers.alt || stroke.modifiers.control || stroke.modifiers.platform;
+        let activate = matches!(stroke.key.as_str(), "space" | "enter");
+        if self.draft.is_none() {
+            return if activate && !modified && !event.is_held && self.grab(key, false) {
+                MoveKeyResult::Handled
+            } else {
+                MoveKeyResult::Unhandled
+            };
+        }
+        if self.dragging(key) || self.grabbed() != Some(key) {
+            return MoveKeyResult::Unhandled;
+        }
+        match stroke.key.as_str() {
+            "tab" => {
+                self.cancel();
+                return MoveKeyResult::ContinueTab;
+            }
+            "escape" => {
+                self.cancel();
+            }
+            "space" | "enter" => {
+                self.drop();
+            }
+            _ if !modified => {
+                let shown = self
+                    .items
+                    .measured()
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect();
+                self.keyboard_step(&stroke.key, &shown, rtl);
+            }
+            _ => {}
+        }
+        MoveKeyResult::Handled
+    }
+    /// Start tracking a press using current row bounds and the host direction.
+    pub fn pointerdown(
+        owner: &Rc<RefCell<Self>>,
+        event: &gpui::MouseDownEvent,
+        key: &K,
+        rtl: bool,
+    ) -> Option<super::DragBinding> {
+        let tree = owner.borrow();
+        if tree.draft.is_some() {
+            return None;
+        }
+        let part = tree.items.get(key)?;
+        let depth = tree.rows[Self::index(&tree.rows, key)?].depth;
+        let start = event.position;
+        let key = key.clone();
+        let scroll = if tree.options.preview {
+            &tree.options.create_auto_scroll
+        } else {
+            &DragScroll::Disabled
+        };
+        super::binding::begin(
+            owner,
+            event,
+            &part,
+            tree.options.preview,
+            scroll,
+            |tree| tree.items.scrollports(),
+            move |tree| {
+                if !tree.grab(&key, true) {
+                    return None;
+                }
+                tree.draft.as_ref().map(|draft| draft.keys.len())
+            },
+            move |tree, point| {
+                let measured = tree.items.measured();
+                let shown = measured.iter().map(|(key, _)| key.clone()).collect();
+                let before = tree
+                    .rows()
+                    .iter()
+                    .filter(|r| !tree.moving(&r.key))
+                    .find(|r| {
+                        measured
+                            .iter()
+                            .any(|(k, b)| *k == r.key && point.y <= b.center().y)
+                    })
+                    .map(|r| r.key.clone());
+                let indent = tree.options.indent.as_ref().map_or(24., |f| f());
+                let x = f32::from(point.x - start.x) * if rtl { -1. } else { 1. };
+                let aim = (depth as f32 + (x / indent + 0.5).floor()).max(0.) as usize;
+                tree.place_visible(before.as_ref(), aim, &shown);
+            },
+            |tree, cancel| {
+                if cancel {
+                    tree.cancel();
+                } else {
+                    tree.drop();
+                }
+            },
+        )
+    }
     /// Returns the draft rows during a move and the committed rows otherwise.
     pub fn rows(&self) -> &[TreeReorderRow<K>] {
-        self.draft.as_ref().map_or(&self.rows, |draft| &draft.rows)
+        if let Some(draft) = &self.draft {
+            return &draft.rows;
+        }
+        if let Some(pending) = &self.pending
+            && web_time::Instant::now() >= pending.deadline
+        {
+            return &pending.authoritative;
+        }
+        &self.rows
     }
 
-    pub(super) fn position(&self, key: &K) -> Option<(usize, usize, usize)> {
+    pub(crate) fn position(&self, key: &K) -> Option<(usize, usize, usize)> {
         let rows = self.rows();
         let at = rows.iter().position(|r| &r.key == key)?;
         let depth = rows[at].depth;
@@ -144,7 +471,7 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
     pub fn moving(&self, key: &K) -> bool {
         self.draft
             .as_ref()
-            .is_some_and(|draft| draft.members.contains(key))
+            .is_some_and(|draft| draft.keys.contains(key))
     }
 
     /// Reports whether a pointer drag is moving this row.
@@ -154,16 +481,24 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
 
     /// Starts a move for a known row, including all descendants.
     pub fn grab(&mut self, key: &K, pointer: bool) -> bool {
-        if self.draft.is_some() {
+        self.follow();
+        if !self.pick_up(key, pointer) {
+            return false;
+        }
+        self.report(MovePhase::Grab, key);
+        true
+    }
+    fn pick_up(&mut self, key: &K, pointer: bool) -> bool {
+        if self.draft.is_some() || self.options.disabled.as_ref().is_some_and(|f| f(key)) {
             return false;
         }
         let Some(at) = Self::index(&self.rows, key) else {
             return false;
         };
-        self.draft = Some(Draft {
+        self.draft = Some(TreeReorderDraft {
             key: key.clone(),
             rows: self.rows.clone(),
-            members: self.rows[at..subtree_end(&self.rows, at)]
+            keys: self.rows[at..subtree_end(&self.rows, at)]
                 .iter()
                 .map(|row| row.key.clone())
                 .collect(),
@@ -173,20 +508,45 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
         true
     }
 
+    /// Place the subtree between visible rows, excluding the grabbed block.
+    pub fn place(&mut self, slot: usize, depth: usize) -> bool {
+        self.follow();
+        let shown: HashSet<_> = self
+            .items
+            .measured()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect();
+        let before = self
+            .rows()
+            .iter()
+            .filter(|r| !self.moving(&r.key) && shown.contains(&r.key))
+            .nth(slot)
+            .map(|r| r.key.clone());
+        self.place_visible(before.as_ref(), depth, &shown)
+    }
+
     /// Places the grabbed subtree before a row, or at the end, at the nearest valid depth.
-    pub fn place(&mut self, before: Option<&K>, depth: usize) -> bool {
+    fn place_before(&mut self, before: Option<&K>, depth: usize) -> bool {
         let Some(draft) = &mut self.draft else {
             return false;
         };
-        let Some(next) = Self::project(&draft.rows, &draft.key, before, depth, self.max_depth)
-        else {
+        let Some(next) = Self::project(
+            &draft.rows,
+            &draft.key,
+            before,
+            depth,
+            self.options.max_depth,
+        ) else {
             return false;
         };
         draft.rows = next;
+        let key = draft.key.clone();
+        self.report(MovePhase::Move, &key);
         true
     }
 
-    pub(super) fn place_visible(
+    pub(crate) fn place_visible(
         &mut self,
         before: Option<&K>,
         depth: usize,
@@ -205,12 +565,12 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
         let max = draft.rows[..to]
             .iter()
             .rev()
-            .find(|row| shown.contains(&row.key) && !draft.members.contains(&row.key))
+            .find(|row| shown.contains(&row.key) && !draft.keys.contains(&row.key))
             .map_or(0, |row| row.depth + 1);
         if draft.rows.get(to).is_some_and(|row| row.depth > max) {
             return false;
         }
-        self.place(before, depth.min(max))
+        self.place_before(before, depth.min(max))
     }
 
     /// Replaces the committed rows and rebases a provisional move by sibling identity.
@@ -224,13 +584,23 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
     ///
     /// Only on a broken internal invariant: a draft always contains its grabbed row.
     pub fn set_rows(&mut self, rows: Vec<TreeReorderRow<K>>) -> Result<(), InvalidTreeRows> {
-        let next = create_tree_reorder(rows, self.max_depth)?;
-        let mut previous = std::mem::replace(self, next);
-        let Some(draft) = previous.draft.take() else {
-            return Ok(());
+        let next = create_tree_reorder(rows, self.options.max_depth)?;
+        self.pending = None;
+        let active = self.draft.is_some();
+        self.rebase(next.rows);
+        if active && let Some(write) = &self.options.draft {
+            write(self.draft.as_ref());
+        }
+        Ok(())
+    }
+
+    fn rebase(&mut self, rows: Vec<TreeReorderRow<K>>) {
+        let previous = std::mem::replace(&mut self.rows, rows);
+        let Some(draft) = self.draft.take() else {
+            return;
         };
-        if !self.grab(&draft.key, draft.pointer) || draft.rows == previous.rows {
-            return Ok(());
+        if !self.pick_up(&draft.key, draft.pointer) || draft.rows == previous {
+            return;
         }
         let at = Self::index(&draft.rows, &draft.key).expect("grabbed row exists");
         let old_depth = draft.rows[at].depth;
@@ -241,7 +611,7 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
         let parent_at = match new_parent {
             Some(Some(at)) => Some(at),
             None => None,
-            Some(None) => return Ok(()),
+            Some(None) => return,
         };
         let start = parent_at.map_or(0, |at| at + 1);
         let end = parent_at.map_or(self.rows.len(), |at| subtree_end(&self.rows, at));
@@ -270,16 +640,29 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
             .map(|at| &self.rows[at].key)
             .find(|key| !self.moving(key))
             .cloned();
-        self.place(before.as_ref(), depth);
+        if let Some(rebased) = &mut self.draft
+            && let Some(rows) = Self::project(
+                &rebased.rows,
+                &rebased.key,
+                before.as_ref(),
+                depth,
+                self.options.max_depth,
+            )
+        {
+            rebased.rows = rows;
+        }
         if let Some(rebased) = &mut self.draft {
             rebased.aim = depth;
         }
-        Ok(())
     }
 
     /// Discards a pending move and restores the committed rows.
     pub fn cancel(&mut self) -> bool {
-        self.draft.take().is_some()
+        let Some(draft) = self.draft.take() else {
+            return false;
+        };
+        self.report(MovePhase::Cancel, &draft.key);
+        true
     }
 
     /// Commits the draft if its position changed and the validator accepts it.
@@ -287,13 +670,24 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
         &mut self,
         validate: impl FnOnce(&[TreeReorderRow<K>], &TreeReordered<K>) -> bool,
     ) -> Option<TreeReordered<K>> {
+        self.follow();
         let draft = self.draft.take()?;
         let reason = if draft.pointer {
             TreeReorderReason::Drag
         } else {
             TreeReorderReason::MoveKey
         };
-        self.commit(draft.rows, draft.key, reason, validate)
+        let unchanged = self.rows == draft.rows;
+        let change = self.commit(draft.rows, draft.key.clone(), reason, validate);
+        self.report(
+            if unchanged || change.is_some() {
+                MovePhase::Drop
+            } else {
+                MovePhase::Cancel
+            },
+            &draft.key,
+        );
+        change
     }
 
     /// Moves a subtree directly, clamping the requested depth to its valid range.
@@ -304,11 +698,14 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
         depth: usize,
         validate: impl FnOnce(&[TreeReorderRow<K>], &TreeReordered<K>) -> bool,
     ) -> Option<TreeReordered<K>> {
+        self.follow();
         if self.draft.is_some() {
             return None;
         }
-        let next = Self::project(&self.rows, key, before, depth, self.max_depth)?;
-        self.commit(next, key.clone(), TreeReorderReason::Imperative, validate)
+        let next = Self::project(&self.rows, key, before, depth, self.options.max_depth)?;
+        let change = self.commit(next, key.clone(), TreeReorderReason::Imperative, validate)?;
+        self.report(MovePhase::Drop, key);
+        Some(change)
     }
 
     fn commit(
@@ -323,14 +720,37 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
         }
         let at = Self::index(&rows, &key)?;
         let (parent, index) = placement(&rows, at);
-        let change = TreeReordered {
-            key,
+        let place = TreePlace {
             parent: parent.map(|i| rows[i].key.clone()),
             index,
+        };
+        let change = TreeReordered {
+            key,
+            parent: place.parent,
+            index: place.index,
             reason,
         };
-        if !validate(&rows, &change) {
+        if !validate(&rows, &change)
+            || self
+                .options
+                .set
+                .as_ref()
+                .is_some_and(|set| !set(&rows, &change))
+        {
             return None;
+        }
+        if self.options.key.is_some() {
+            let deadline = web_time::Instant::now() + std::time::Duration::from_secs(1);
+            if let Some(pending) = &mut self.pending {
+                pending.earlier.push(self.rows.clone());
+                pending.deadline = deadline;
+            } else {
+                self.pending = Some(PendingRows {
+                    authoritative: self.rows.clone(),
+                    earlier: Vec::new(),
+                    deadline,
+                });
+            }
         }
         self.rows = rows;
         Some(change)
@@ -384,7 +804,7 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
         Some(rest)
     }
 
-    pub(super) fn keyboard_step(&mut self, key: &str, shown: &HashSet<K>, rtl: bool) -> bool {
+    pub(crate) fn keyboard_step(&mut self, key: &str, shown: &HashSet<K>, rtl: bool) -> bool {
         let Some(draft) = &self.draft else {
             return false;
         };
@@ -433,7 +853,7 @@ impl<K: Clone + Eq + Hash> TreeReorder<K> {
     }
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "tree_view")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "drag_and_drop")))]
 mod tests {
     use super::*;
 
@@ -452,6 +872,43 @@ mod tests {
 
     fn notes() -> Vec<TreeReorderRow<char>> {
         outline(&[('i', 0), ('p', 0), ('s', 1), ('c', 2), ('a', 1), ('z', 0)])
+    }
+
+    #[test]
+    fn tree_owner_acknowledgements_preserve_a_second_pickup_and_veto() {
+        let owner = Rc::new(RefCell::new(outline(&[('a', 0), ('b', 1), ('c', 1)])));
+        let read = owner.clone();
+        let mut tree = create_tree_reorder(
+            vec![],
+            TreeReorderOptions {
+                key: Some(Box::new(move || read.borrow().clone())),
+                label: Some(Box::new(|k: &char| {
+                    Some(k.to_ascii_uppercase().to_string())
+                })),
+                disabled: Some(Box::new(|k| *k == 'a')),
+                set: Some(Box::new(|_, change| change.parent.is_some())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!tree.grab(&'a', false));
+        assert!(tree.grab(&'b', false));
+        assert!(tree.place_before(None, 1));
+        assert!(tree.drop());
+        assert_eq!(
+            tree.announcement(),
+            Some("Dropped B at level 2 in A, position 2 of 2.")
+        );
+        assert!(tree.grab(&'c', false));
+        assert_eq!(tree.rows()[1].key, 'c');
+        *owner.borrow_mut() = tree.rows().to_vec();
+        assert!(tree.place_before(None, 0));
+        assert!(!tree.drop());
+        assert_eq!(tree.rows(), *owner.borrow());
+        assert_eq!(
+            tree.announcement(),
+            Some("Moved C back to level 2 in A, position 1 of 2.")
+        );
     }
 
     #[test]
@@ -583,7 +1040,7 @@ mod tests {
     fn moved_row_rebases_before_its_neighbors_among_owner_rows() {
         let mut tree = create_tree_reorder(notes(), None).unwrap();
         assert!(tree.grab(&'a', false));
-        assert!(tree.place(Some(&'i'), 0));
+        assert!(tree.place_before(Some(&'i'), 0));
         tree.set_rows(outline(&[
             ('i', 0),
             ('p', 0),
@@ -606,7 +1063,7 @@ mod tests {
         )
         .unwrap();
         assert!(tree.grab(&'b', false));
-        assert!(tree.place(Some(&'n'), 1));
+        assert!(tree.place_before(Some(&'n'), 1));
         tree.set_rows(outline(&[
             ('p', 0),
             ('b', 1),
@@ -632,7 +1089,7 @@ mod tests {
         let mut tree =
             create_tree_reorder(outline(&[('a', 0), ('b', 0), ('c', 0), ('d', 0)]), None).unwrap();
         assert!(tree.grab(&'d', false));
-        assert!(tree.place(Some(&'c'), 0));
+        assert!(tree.place_before(Some(&'c'), 0));
         tree.set_rows(outline(&[('a', 0), ('c', 0), ('d', 0)]))
             .unwrap();
         assert_eq!(tree.rows(), outline(&[('a', 0), ('d', 0), ('c', 0)]));
@@ -642,7 +1099,7 @@ mod tests {
     fn tree_reorder_owner_removal_ends_the_move() {
         let mut tree = create_tree_reorder(rows(), None).unwrap();
         assert!(tree.grab(&'b', false));
-        assert!(tree.place(Some(&'a'), 0));
+        assert!(tree.place_before(Some(&'a'), 0));
         let next = outline(&[('a', 0), ('d', 0), ('e', 0)]);
         tree.set_rows(next.clone()).unwrap();
         assert!(tree.grabbed().is_none());
@@ -671,8 +1128,8 @@ mod tests {
         let mut reorder = create_tree_reorder(rows(), Some(2)).unwrap();
         assert!(reorder.grab(&'b', false));
         assert!(reorder.moving(&'c'));
-        assert!(!reorder.place(Some(&'c'), 0));
-        assert!(reorder.place(None, 8));
+        assert!(!reorder.place_before(Some(&'c'), 0));
+        assert!(reorder.place_before(None, 8));
         assert_eq!(reorder.rows()[3].depth, 1);
         assert!(reorder.drop_move(|_, _| false).is_none());
         assert_eq!(reorder.rows(), rows());

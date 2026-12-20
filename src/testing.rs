@@ -1653,8 +1653,8 @@ mod tests {
     }
 
     struct PlaylistFixture {
-        reorder: Rc<RefCell<crate::dnd::Reorder>>,
-        drag: crate::dnd::DragBinding,
+        reorder: Rc<RefCell<crate::drag_and_drop::Reorder>>,
+        drag: crate::drag_and_drop::DragBinding,
         first: FocusHandle,
         direction: Direction,
     }
@@ -1674,7 +1674,7 @@ mod tests {
                             |this, event, window, cx| {
                                 this.reorder
                                     .borrow_mut()
-                                    .key_down(event, "Intro", this.direction == Direction::Rtl, 3)
+                                    .keydown(event, "Intro", this.direction == Direction::Rtl, 3)
                                     .apply(window, cx);
                             },
                         )),
@@ -1689,11 +1689,11 @@ mod tests {
     #[gpui::test]
     fn reorders_playlist_with_native_keyboard_and_pointer_dispatch(cx: &mut TestAppContext) {
         use crate::{
-            dnd::{
-                BindDragOptions, DragEnd, MoveReason, ReorderOptions, ReorderOrientation,
-                bind_drag, create_reorder, reorder_message,
+            drag_and_drop::ReorderInput,
+            drag_and_drop::{
+                BindDragOptions, DragEnd, ReorderOptions, ReorderOrientation, ReorderReason,
+                create_reorder, reorder_message, test_drag,
             },
-            layout::ReorderInput,
         };
         use gpui::{Bounds, size};
 
@@ -1742,10 +1742,12 @@ mod tests {
             let start = reorder.clone();
             let step = reorder.clone();
             let end = reorder.clone();
-            let drag = bind_drag(
+            let drag = test_drag(
                 BindDragOptions {
                     threshold: px(6.),
                     cancel_on_escape: true,
+                    lock: true,
+                    ..Default::default()
                 },
                 move |_, _, _| start.borrow_mut().grab("Chorus", ReorderInput::Pointer),
                 move |sample, _, _| {
@@ -1780,14 +1782,14 @@ mod tests {
                 let from = view.part("Chorus").unwrap();
                 let to = view.part("Intro").unwrap();
                 view.drag(from, to, Modifiers::default());
-                (["Chorus", "Intro", "Verse"], MoveReason::Drag)
+                (["Chorus", "Intro", "Verse"], ReorderReason::Drag)
             } else {
                 view.keys(keys);
                 assert_eq!(
                     announced.borrow().last().unwrap(),
                     "Dropped Intro at position 2 of 3."
                 );
-                (["Verse", "Intro", "Chorus"], MoveReason::MoveKey)
+                (["Verse", "Intro", "Chorus"], ReorderReason::MoveKey)
             };
             assert_eq!(reorder.borrow().committed(), expected.0);
             assert_eq!(

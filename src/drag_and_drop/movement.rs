@@ -3,7 +3,32 @@ use web_time::Instant;
 
 use gpui::{App, Bounds, KeyDownEvent, Pixels, Point, Window};
 
-use crate::layout::{ReorderInput, ReorderKey};
+type TransferWriter = dyn Fn(Option<&TransferDraft>);
+type ReorderWriter = dyn Fn(Option<ReorderDraft<'_>>);
+type TransferFormatter = dyn Fn(&TransferMessage) -> String;
+type ReorderFormatter = dyn Fn(&ReorderMessage) -> String;
+
+/// Input that picked up an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReorderInput {
+    /// A keyboard pickup.
+    Keyboard,
+    /// A pointer pickup after the drag threshold.
+    Pointer,
+}
+
+/// Navigation commands while a keyboard pickup is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReorderKey {
+    /// Move one position toward the start.
+    Previous,
+    /// Move one position toward the end.
+    Next,
+    /// Move to the first position.
+    Home,
+    /// Move to the last position.
+    End,
+}
 
 /// Keyed lists in their navigation order. Item keys identify a single item across all lists.
 pub type TransferLists = Vec<(String, Vec<String>)>;
@@ -23,20 +48,26 @@ pub enum MovePhase {
 
 /// Why a new order was proposed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MoveReason {
+pub enum ReorderReason {
     /// A pointer release.
+    #[doc(alias = "drag")]
     Drag,
     /// A keyboard drop.
+    #[doc(alias = "move-key")]
     MoveKey,
     /// A direct move requested by the caller.
+    #[doc(alias = "imperative")]
     Imperative,
 }
+
+/// Transfer operations share the three input reasons with reordering.
+pub type TransferReason = ReorderReason;
 
 /// Data available to a localized or accessible announcement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReorderMessage {
     /// Lifecycle phase.
-    pub phase: MovePhase,
+    pub r#type: MovePhase,
     /// Picked-up item, even when a group moved.
     pub key: String,
     /// Display name for the picked-up item.
@@ -52,27 +83,53 @@ pub struct ReorderMessage {
 /// Data available to a transfer announcement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferMessage {
-    /// The item's movement details.
-    pub item: ReorderMessage,
+    /// Lifecycle phase.
+    pub r#type: MovePhase,
+    /// Picked-up item, even when a group moved.
+    pub key: String,
+    /// Display name for the picked-up item.
+    pub label: String,
+    /// Number of moving items.
+    pub count: usize,
+    /// One-based position of the picked-up item.
+    pub position: usize,
+    /// Number of items in its list.
+    pub total: usize,
+
     /// Display name of its current list.
     pub list: String,
 }
 
+impl TransferMessage {
+    fn item(&self) -> ReorderMessage {
+        ReorderMessage {
+            r#type: self.r#type,
+            key: self.key.clone(),
+            label: self.label.clone(),
+            count: self.count,
+            position: self.position,
+            total: self.total,
+        }
+    }
+}
+
 /// Default English text for a reorder announcement.
 #[must_use]
+#[doc(alias = "reorderMessage")]
 pub fn reorder_message(message: &ReorderMessage) -> String {
     movement_message(message, None)
 }
 
 /// Default English text for a transfer announcement.
 #[must_use]
+#[doc(alias = "transferMessage")]
 pub fn transfer_message(message: &TransferMessage) -> String {
-    movement_message(&message.item, Some(&message.list))
+    movement_message(&message.item(), Some(&message.list))
 }
 
 fn movement_message(message: &ReorderMessage, list: Option<&str>) -> String {
     let ReorderMessage {
-        phase,
+        r#type: phase,
         label,
         count,
         position,
@@ -110,7 +167,7 @@ pub struct TransferOrigin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferChange {
     /// Input that triggered the proposal.
-    pub reason: MoveReason,
+    pub reason: ReorderReason,
     /// Picked-up item.
     pub key: String,
     /// Source list of that item.
@@ -130,11 +187,24 @@ type AcceptsIn = dyn Fn(&TransferLists, &str, &str) -> bool;
 type MoveStep = dyn FnMut(&mut dyn FnMut());
 type Label = dyn Fn(&str) -> Option<String>;
 type TransferSet = dyn FnMut(&TransferLists, &TransferChange) -> bool;
-type ReorderSet = dyn FnMut(&[String], MoveReason) -> bool;
+type ReorderSet = dyn FnMut(&[String], ReorderReason) -> bool;
 
 /// Callbacks for a transfer session.
 #[derive(Default)]
 pub struct TransferOptions {
+    /// Reads authoritative lists from the owning store.
+    pub key: Option<Box<dyn Fn() -> TransferLists>>,
+    /// Publishes live drafts to the owning store.
+    pub draft: Option<Box<TransferWriter>>,
+    /// Navigation order for cross-list moves.
+    pub order: Option<Box<dyn Fn() -> Vec<String>>>,
+    /// Localizes announcements.
+    pub message: Option<Box<TransferFormatter>>,
+    /// Edge-scroll configuration. Pass false to disable.
+    #[doc(alias = "createAutoScroll")]
+    pub create_auto_scroll: super::DragScroll,
+    /// Synchronous update batch around each draft operation.
+    pub step: Option<Box<MoveStep>>,
     /// Wait for the owner to confirm drop proposals via `Transfer::replace_lists`.
     pub controlled: bool,
     /// Items to gather with the pickup, in addition to the picked-up item.
@@ -146,6 +216,7 @@ pub struct TransferOptions {
     /// Overrides item names in announcements.
     pub label: Option<Box<Label>>,
     /// Overrides list names in announcements.
+    #[doc(alias = "listLabel")]
     pub list_label: Option<Box<Label>>,
     /// Approves a changed order before it becomes committed.
     pub set: Option<Box<TransferSet>>,
@@ -173,11 +244,14 @@ pub struct TransferDraft {
     /// Draft list contents.
     pub lists: TransferLists,
     /// Input that began the pickup.
-    pub input: ReorderInput,
+    pub pointer: bool,
 }
 
 /// A draft-based reorder and transfer controller for keyed lists.
 pub struct Transfer {
+    items: super::Targets<String>,
+    containers: super::Targets<String>,
+    announcement: Option<String>,
     lists: TransferLists,
     draft: Option<TransferDraft>,
     pending: VecDeque<TransferLists>,
@@ -205,15 +279,20 @@ impl std::fmt::Debug for Transfer {
 
 /// Creates a controller with the supplied committed lists.
 #[must_use]
-pub fn create_transfer(lists: TransferLists, options: TransferOptions) -> Transfer {
+#[doc(alias = "createTransfer")]
+pub fn create_transfer(lists: TransferLists, mut options: TransferOptions) -> Transfer {
+    let lists = options.key.as_ref().map_or(lists, |read| read());
     Transfer {
+        items: Default::default(),
+        containers: Default::default(),
+        announcement: None,
         lists,
         draft: None,
         pending: VecDeque::new(),
         deadline: None,
         draft_moved: false,
         keyboard_pickup: false,
-        step: None,
+        step: options.step.take(),
         accepts_in: None,
         options,
     }
@@ -247,14 +326,6 @@ impl Transfer {
         accepts: impl Fn(&TransferLists, &str, &str) -> bool + 'static,
     ) -> Self {
         self.accepts_in = Some(Box::new(accepts));
-        self
-    }
-
-    /// Wraps each pickup, move, drop, and cancellation in a synchronous update.
-    /// The wrapper must invoke the supplied operation before it returns.
-    #[must_use]
-    pub fn with_step(mut self, step: impl FnMut(&mut dyn FnMut()) + 'static) -> Self {
-        self.step = Some(Box::new(step));
         self
     }
 
@@ -335,13 +406,27 @@ impl Transfer {
     /// Whether the item is currently being dragged by the pointer.
     #[must_use]
     pub fn dragging(&self, key: &str) -> bool {
-        self.moving(key)
-            && self
-                .draft
-                .as_ref()
-                .is_some_and(|d| d.input == ReorderInput::Pointer)
+        self.moving(key) && self.draft.as_ref().is_some_and(|d| d.pointer)
     }
 
+    /// Latest localized text for a native live region.
+    #[must_use]
+    pub fn announcement(&self) -> Option<&str> {
+        self.announcement.as_deref()
+    }
+    fn publish(&self) {
+        if let Some(write) = &self.options.draft {
+            write(self.draft.as_ref());
+        }
+    }
+    fn follow(&mut self) {
+        if let Some(read) = &self.options.key {
+            let current = read();
+            if current != self.lists || !self.pending.is_empty() {
+                self.replace_lists(current);
+            }
+        }
+    }
     fn disabled(&self, key: &str) -> bool {
         self.options
             .disabled
@@ -380,19 +465,17 @@ impl Transfer {
         };
         let (name, entries) = &lists[list];
         let message = TransferMessage {
-            item: ReorderMessage {
-                phase,
-                key: key.into(),
-                count,
-                position: index + 1,
-                total: entries.len(),
-                label: self
-                    .options
-                    .label
-                    .as_ref()
-                    .and_then(|label| label(key))
-                    .unwrap_or_else(|| key.into()),
-            },
+            r#type: phase,
+            key: key.into(),
+            count,
+            position: index + 1,
+            total: entries.len(),
+            label: self
+                .options
+                .label
+                .as_ref()
+                .and_then(|label| label(key))
+                .unwrap_or_else(|| key.into()),
             list: self
                 .options
                 .list_label
@@ -400,6 +483,12 @@ impl Transfer {
                 .and_then(|label| label(name))
                 .unwrap_or_else(|| name.clone()),
         };
+        self.announcement = Some(
+            self.options
+                .message
+                .as_ref()
+                .map_or_else(|| transfer_message(&message), |format| format(&message)),
+        );
         if let Some(announce) = self.options.announce.as_mut() {
             announce(message);
         }
@@ -407,6 +496,7 @@ impl Transfer {
 
     /// Picks up and gathers the enabled members of the supplied item's group.
     pub fn grab(&mut self, key: &str, input: ReorderInput) -> bool {
+        self.follow();
         self.expire_pending(Instant::now());
         if self.draft.is_some() || self.disabled(key) {
             return false;
@@ -442,12 +532,13 @@ impl Transfer {
             keys,
             from: latest[list].0.clone(),
             lists,
-            input,
+            pointer: input == ReorderInput::Pointer,
         };
         self.in_step(|this| {
             this.draft = Some(draft);
             this.draft_moved = false;
             this.keyboard_pickup = false;
+            this.publish();
             this.announce(MovePhase::Grab, key, count);
         });
         true
@@ -457,7 +548,11 @@ impl Transfer {
     /// relative to surviving items. The pickup ends if its target is removed.
     pub fn replace_lists(&mut self, lists: TransferLists) {
         self.expire_pending(Instant::now());
+        let active = self.draft.is_some();
         self.apply_lists(lists, false);
+        if active {
+            self.publish();
+        }
     }
 
     fn apply_lists(&mut self, lists: TransferLists, reject_pending: bool) {
@@ -526,7 +621,9 @@ impl Transfer {
     ///
     /// Only on a broken internal invariant: the draft stays active until the
     /// move applies.
+    #[doc(alias = "moveTo")]
     pub fn move_to(&mut self, list: &str, index: usize) -> bool {
+        self.follow();
         self.expire_pending(Instant::now());
         let Some(draft) = self.draft.as_ref() else {
             return false;
@@ -549,6 +646,7 @@ impl Transfer {
         self.in_step(|this| {
             this.draft.as_mut().expect("draft is active").lists = next;
             this.draft_moved = true;
+            this.publish();
             this.announce(MovePhase::Move, &key, count);
         });
         true
@@ -561,11 +659,7 @@ impl Transfer {
     /// Only on a broken internal invariant: a draft always contains its block.
     pub fn key(&mut self, key: ReorderKey) -> bool {
         self.expire_pending(Instant::now());
-        let Some(draft) = self
-            .draft
-            .as_ref()
-            .filter(|d| d.input == ReorderInput::Keyboard)
-        else {
+        let Some(draft) = self.draft.as_ref().filter(|d| !d.pointer) else {
             return false;
         };
         let (list, index) = locate(&draft.lists, &draft.keys[0]).expect("draft contains its block");
@@ -586,20 +680,21 @@ impl Transfer {
     /// Only on a broken internal invariant: a draft always contains its block.
     pub fn across(&mut self, forward: bool) -> bool {
         self.expire_pending(Instant::now());
-        let Some(draft) = self
-            .draft
-            .as_ref()
-            .filter(|d| d.input == ReorderInput::Keyboard)
-        else {
+        let Some(draft) = self.draft.as_ref().filter(|d| !d.pointer) else {
             return false;
         };
         let (list, index) = locate(&draft.lists, &draft.keys[0]).expect("draft contains its block");
-        let positions: Box<dyn Iterator<Item = usize>> = if forward {
-            Box::new(list + 1..draft.lists.len())
-        } else {
-            Box::new((0..list).rev())
+        let mut names: Vec<_> = self.options.order.as_ref().map_or_else(
+            || draft.lists.iter().map(|entry| entry.0.clone()).collect(),
+            |order| order(),
+        );
+        if !forward {
+            names.reverse();
+        }
+        let Some(at) = names.iter().position(|name| name == &draft.lists[list].0) else {
+            return false;
         };
-        let names: Vec<_> = positions.map(|at| draft.lists[at].0.clone()).collect();
+        names.drain(..=at);
         names.into_iter().any(|name| self.move_to(&name, index))
     }
 
@@ -612,11 +707,7 @@ impl Transfer {
         row: impl Fn(&str) -> Option<Bounds<Pixels>>,
     ) -> bool {
         self.expire_pending(Instant::now());
-        let Some(draft) = self
-            .draft
-            .as_ref()
-            .filter(|d| d.input == ReorderInput::Pointer)
-        else {
+        let Some(draft) = self.draft.as_ref().filter(|d| d.pointer) else {
             return false;
         };
         let target = lists
@@ -648,17 +739,19 @@ impl Transfer {
     /// Only on a broken internal invariant: the draft stays active until it
     /// commits.
     pub fn drop(&mut self) -> bool {
+        self.follow();
         self.expire_pending(Instant::now());
         if self.draft.is_none() {
             return false;
         }
         self.in_step(|this| {
             let draft = this.draft.take().expect("draft is active");
-            let reason = if draft.input == ReorderInput::Pointer {
-                MoveReason::Drag
+            let reason = if draft.pointer {
+                ReorderReason::Drag
             } else {
-                MoveReason::MoveKey
+                ReorderReason::MoveKey
             };
+            this.publish();
             this.commit(draft.lists, &draft.key, &draft.keys, reason)
         })
     }
@@ -675,13 +768,15 @@ impl Transfer {
         }
         self.in_step(|this| {
             let draft = this.draft.take().expect("draft is active");
+            this.publish();
             this.announce(MovePhase::Cancel, &draft.key, draft.keys.len());
         });
         true
     }
 
     /// Moves one item immediately, using the same veto callback as a drop.
-    pub fn move_item(&mut self, key: &str, list: &str, index: usize) -> bool {
+    pub fn r#move(&mut self, key: &str, list: &str, index: usize) -> bool {
+        self.follow();
         self.expire_pending(Instant::now());
         let lists = self.latest();
         if locate(lists, key).is_none() {
@@ -695,7 +790,7 @@ impl Transfer {
         }
         let keys = [key.into()];
         let next = transferred(lists, &keys, target, index);
-        self.commit(next, key, &keys, MoveReason::Imperative)
+        self.commit(next, key, &keys, ReorderReason::Imperative)
     }
 
     fn commit(
@@ -703,18 +798,18 @@ impl Transfer {
         next: TransferLists,
         key: &str,
         keys: &[String],
-        reason: MoveReason,
+        reason: ReorderReason,
     ) -> bool {
         let latest = self.latest();
         if next == *latest {
-            if reason != MoveReason::Imperative {
+            if reason != ReorderReason::Imperative {
                 self.announce(MovePhase::Drop, key, keys.len());
             }
             return false;
         }
         let (from, _) = locate(latest, key).expect("move has a source");
         let (to, index) = locate(&next, key).expect("move has a destination");
-        let origins = if reason == MoveReason::Imperative {
+        let origins = if reason == ReorderReason::Imperative {
             latest
         } else {
             &self.lists
@@ -745,19 +840,19 @@ impl Transfer {
             .as_mut()
             .is_some_and(|set| !set(&next, &change))
         {
-            if reason != MoveReason::Imperative {
+            if reason != ReorderReason::Imperative {
                 self.announce(MovePhase::Cancel, key, keys.len());
             }
             return false;
         }
         if self.options.controlled {
-            if reason == MoveReason::Imperative {
+            if reason == ReorderReason::Imperative {
                 self.announce_in(MovePhase::Drop, key, keys.len(), Some(next));
                 return true;
             }
             self.pending.push_back(next);
             self.deadline = Some(Instant::now() + Duration::from_secs(1));
-        } else if reason == MoveReason::Imperative && self.draft.is_some() {
+        } else if reason == ReorderReason::Imperative && self.draft.is_some() {
             self.replace_lists(next.clone());
             self.announce_in(MovePhase::Drop, key, keys.len(), Some(next));
             return true;
@@ -802,7 +897,7 @@ impl MoveKeyResult {
 
 impl Transfer {
     /// Handles GPUI keystrokes for a transfer list, including RTL list navigation.
-    pub fn key_down(&mut self, event: &KeyDownEvent, item: &str, rtl: bool) -> MoveKeyResult {
+    pub fn keydown(&mut self, event: &KeyDownEvent, item: &str, rtl: bool) -> MoveKeyResult {
         self.key_down_for(event, item, rtl, None)
     }
 
@@ -908,10 +1003,13 @@ impl Transfer {
 pub enum ReorderOrientation {
     /// Items run top to bottom.
     #[default]
+    #[doc(alias = "vertical")]
     Vertical,
     /// Items run along a horizontal line.
+    #[doc(alias = "horizontal")]
     Horizontal,
     /// Items wrap in rows.
+    #[doc(alias = "grid")]
     Grid,
 }
 
@@ -930,6 +1028,21 @@ pub fn reorder_grid_columns(tops: &[Pixels]) -> usize {
 /// Callbacks and geometry for a single-list reorder controller.
 #[derive(Default)]
 pub struct ReorderOptions {
+    /// The slot used when registering measured parts.
+    pub slot: crate::kernel::SlotName,
+    /// Reads the authoritative order from the owning store.
+    pub key: Option<Box<dyn Fn() -> Vec<String>>>,
+    /// Publishes the current draft to the owning store.
+    pub draft: Option<Box<ReorderWriter>>,
+    /// Float a preview instead of drawing the source in place.
+    pub preview: bool,
+    /// Edge scrolling while dragging a preview.
+    #[doc(alias = "createAutoScroll")]
+    pub create_auto_scroll: super::DragScroll,
+    /// Localizes announcements.
+    pub message: Option<Box<ReorderFormatter>>,
+    /// Synchronous update batch around draft operations.
+    pub step: Option<Box<MoveStep>>,
     /// Wait for the owner to confirm drop proposals via `Reorder::replace_order`.
     pub controlled: bool,
     /// Layout controls arrows and pointer hit testing.
@@ -965,20 +1078,30 @@ pub struct ReorderDraft<'a> {
     /// Draft ordering of all items.
     pub order: &'a [String],
     /// Input that began the pickup.
-    pub input: ReorderInput,
+    pub pointer: bool,
 }
 
 /// A keyed single-list reorder controller with group pickups and announcements.
 #[derive(Debug)]
 pub struct Reorder {
+    slot: crate::kernel::SlotName,
+    preview: bool,
     transfer: Transfer,
     orientation: ReorderOrientation,
 }
 
 /// Constructs a reorder controller with the supplied committed order.
 #[must_use]
+#[doc(alias = "createReorder")]
 pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
     let ReorderOptions {
+        slot,
+        key,
+        draft,
+        preview,
+        create_auto_scroll,
+        step,
+        message,
         controlled,
         orientation,
         group,
@@ -988,9 +1111,32 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
         announce,
     } = options;
     Reorder {
+        slot,
+        preview,
         transfer: create_transfer(
             vec![(String::new(), order)],
             TransferOptions {
+                step,
+                create_auto_scroll,
+                key: key.map(|read| {
+                    Box::new(move || vec![(String::new(), read())])
+                        as Box<dyn Fn() -> TransferLists>
+                }),
+                draft: draft.map(|write| {
+                    Box::new(move |value: Option<&TransferDraft>| {
+                        write(value.map(|d| ReorderDraft {
+                            key: &d.key,
+                            keys: &d.keys,
+                            order: &d.lists[0].1,
+                            pointer: d.pointer,
+                        }))
+                    }) as Box<TransferWriter>
+                }),
+                message: Some(Box::new(move |m| {
+                    message
+                        .as_ref()
+                        .map_or_else(|| reorder_message(&m.item()), |format| format(&m.item()))
+                })),
                 controlled,
                 group,
                 disabled,
@@ -1001,7 +1147,7 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
                     }) as Box<TransferSet>
                 }),
                 announce: announce.map(|mut announce| {
-                    Box::new(move |message: TransferMessage| announce(message.item))
+                    Box::new(move |message: TransferMessage| announce(message.item()))
                         as Box<dyn FnMut(TransferMessage)>
                 }),
                 ..Default::default()
@@ -1012,12 +1158,10 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
 }
 
 impl Reorder {
-    /// Wraps each pickup, move, drop, and cancellation in a synchronous update.
-    /// The wrapper must invoke the supplied operation before it returns.
+    /// Latest localized announcement for the native live region.
     #[must_use]
-    pub fn with_step(mut self, step: impl FnMut(&mut dyn FnMut()) + 'static) -> Self {
-        self.transfer = self.transfer.with_step(step);
-        self
+    pub fn announcement(&self) -> Option<&str> {
+        self.transfer.announcement()
     }
 
     /// The deadline for the most recent unacknowledged drop.
@@ -1051,7 +1195,7 @@ impl Reorder {
             key: &draft.key,
             keys: &draft.keys,
             order: &draft.lists[0].1,
-            input: draft.input,
+            pointer: draft.pointer,
         })
     }
 
@@ -1083,6 +1227,7 @@ impl Reorder {
     }
 
     /// Moves the block by insertion index among the other items.
+    #[doc(alias = "moveTo")]
     pub fn move_to(&mut self, index: usize) -> bool {
         self.transfer.move_to("", index)
     }
@@ -1096,7 +1241,7 @@ impl Reorder {
         bounds: impl IntoIterator<Item = (impl AsRef<str>, Bounds<Pixels>)>,
     ) -> bool {
         self.expire_pending(Instant::now());
-        let Some(draft) = self.draft().filter(|d| d.input == ReorderInput::Pointer) else {
+        let Some(draft) = self.draft().filter(|d| d.pointer) else {
             return false;
         };
         let mut remaining: std::collections::HashSet<&str> =
@@ -1117,7 +1262,7 @@ impl Reorder {
     }
 
     /// Handles GPUI keystrokes. For a grid, supply the number of items in its first row.
-    pub fn key_down(
+    pub fn keydown(
         &mut self,
         event: &KeyDownEvent,
         item: &str,
@@ -1149,8 +1294,8 @@ impl Reorder {
     }
 
     /// Moves an individual item immediately.
-    pub fn move_item(&mut self, key: &str, index: usize) -> bool {
-        self.transfer.move_item(key, "", index)
+    pub fn r#move(&mut self, key: &str, index: usize) -> bool {
+        self.transfer.r#move(key, "", index)
     }
 }
 
@@ -1180,10 +1325,10 @@ fn pointer_index(
         .count()
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "dnd")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "drag_and_drop")))]
 mod parity;
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "dnd")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "drag_and_drop")))]
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
@@ -1199,7 +1344,7 @@ mod tests {
         rtl: bool,
         columns: usize,
     ) -> MoveKeyResult {
-        reorder.key_down(
+        reorder.keydown(
             &KeyDownEvent {
                 keystroke: gpui::Keystroke::parse(key).unwrap(),
                 is_held: false,
@@ -1234,7 +1379,7 @@ mod tests {
                     .on_key_down(cx.listener(move |this, event, window, cx| {
                         use crate::navigation::{Item, NavigationKey, RovingNavigation};
 
-                        let result = this.reorder.key_down(event, &key, false, 1);
+                        let result = this.reorder.keydown(event, &key, false, 1);
                         if result == MoveKeyResult::Unhandled && event.keystroke.key == "down" {
                             let order = this.reorder.order();
                             let items: Vec<_> = order.iter().cloned().map(Item::new).collect();
@@ -1322,26 +1467,26 @@ mod tests {
             ReorderOptions {
                 set: Some(Box::new(move |order, reason| {
                     assert_eq!(order, ["a", "c", "d", "b"]);
-                    assert_eq!(reason, MoveReason::MoveKey);
+                    assert_eq!(reason, ReorderReason::MoveKey);
                     changes.borrow_mut().push("change");
                     true
                 })),
                 announce: Some(Box::new(move |message| {
-                    events.borrow_mut().push(match message.phase {
+                    events.borrow_mut().push(match message.r#type {
                         MovePhase::Grab => "grab",
                         MovePhase::Move => "move",
                         MovePhase::Drop => "drop",
                         MovePhase::Cancel => "cancel",
                     });
                 })),
+                step: Some(Box::new(move |run| {
+                    steps.borrow_mut().push("before");
+                    run();
+                    steps.borrow_mut().push("after");
+                })),
                 ..Default::default()
             },
-        )
-        .with_step(move |run| {
-            steps.borrow_mut().push("before");
-            run();
-            steps.borrow_mut().push("after");
-        });
+        );
         assert_eq!(
             press(&mut reorder, "b", "space", false, 1),
             MoveKeyResult::Handled
@@ -1488,13 +1633,13 @@ mod tests {
                         assert_eq!(end, "space");
                         false
                     })),
+                    step: Some(Box::new(move |run| {
+                        count.set(count.get() + 1);
+                        run();
+                    })),
                     ..Default::default()
                 },
-            )
-            .with_step(move |run| {
-                count.set(count.get() + 1);
-                run();
-            });
+            );
             press(&mut reorder, "a", "space", false, 1);
             press(&mut reorder, "a", "down", false, 1);
             assert_ne!(reorder.order(), order);
@@ -1565,13 +1710,13 @@ mod tests {
             keys(&["a", "b", "c", "d"]),
             ReorderOptions {
                 controlled: true,
+                step: Some(Box::new(move |run| {
+                    count.set(count.get() + 1);
+                    run();
+                })),
                 ..Default::default()
             },
-        )
-        .with_step(move |run| {
-            count.set(count.get() + 1);
-            run();
-        });
+        );
         press(&mut reorder, "a", "space", false, 1);
         press(&mut reorder, "a", "down", false, 1);
         press(&mut reorder, "a", "space", false, 1);
@@ -1631,13 +1776,13 @@ mod tests {
             keys(&["a", "b", "c", "d"]),
             ReorderOptions {
                 controlled: true,
+                step: Some(Box::new(move |run| {
+                    count.set(count.get() + 1);
+                    run();
+                })),
                 ..Default::default()
             },
-        )
-        .with_step(move |run| {
-            count.set(count.get() + 1);
-            run();
-        });
+        );
         for (item, arrow) in [("a", "down"), ("c", "up")] {
             press(&mut reorder, item, "space", false, 1);
             press(&mut reorder, item, arrow, false, 1);
@@ -1674,15 +1819,15 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(!reorder.move_item("a", 0));
-        assert!(reorder.move_item("c", 0));
+        assert!(!reorder.r#move("a", 0));
+        assert!(reorder.r#move("c", 0));
         assert_eq!(reorder.committed(), ["c", "a", "b"]);
-        assert!(!reorder.move_item("c", 0));
+        assert!(!reorder.r#move("c", 0));
         assert_eq!(
             reasons.borrow().as_slice(),
-            &[(keys(&["c", "a", "b"]), MoveReason::Imperative)]
+            &[(keys(&["c", "a", "b"]), ReorderReason::Imperative)]
         );
-        assert!(reorder.move_item("a", 5));
+        assert!(reorder.r#move("a", 5));
         assert_eq!(reorder.committed(), ["c", "b", "a"]);
     }
 
@@ -1831,7 +1976,7 @@ mod tests {
         assert!(transfer.draft().is_none());
         assert_eq!(transfer.lists()[0].1, ["a"]);
         let changes = changes.borrow();
-        assert_eq!(changes[0].reason, MoveReason::MoveKey);
+        assert_eq!(changes[0].reason, ReorderReason::MoveKey);
         assert_eq!(changes[0].to, "last");
         assert_eq!(
             changes[0].moved,
@@ -1892,7 +2037,114 @@ mod tests {
                 change.to.as_str(),
                 change.index
             ),
-            (MoveReason::Drag, "left", "right", 1)
+            (ReorderReason::Drag, "left", "right", 1)
         );
+    }
+}
+
+use crate::kernel::{PartHandle, Subscription};
+use gpui::MouseDownEvent;
+use std::{cell::RefCell, rc::Rc};
+
+impl Transfer {
+    /// Register a list until the returned guard drops.
+    #[doc(alias = "bindList")]
+    pub fn bind_list(&self, list: impl Into<String>, part: Rc<PartHandle>) -> Subscription {
+        self.containers.bind(list.into(), part)
+    }
+    /// Register a measured item for pointer pickup and placement.
+    #[doc(alias = "bindItem")]
+    pub fn bind_item(&self, key: impl Into<String>, part: Rc<PartHandle>) -> Subscription {
+        self.items.bind(key.into(), part)
+    }
+    /// Begin following a press. Mount the returned listener for the gesture.
+    pub fn pointerdown(
+        owner: &Rc<RefCell<Self>>,
+        event: &MouseDownEvent,
+        key: &str,
+    ) -> Option<super::DragBinding> {
+        let model = owner.borrow();
+        if model.draft.is_some() {
+            return None;
+        }
+        let key = key.to_owned();
+        let part = model.items.get(&key)?;
+        super::binding::begin(
+            owner,
+            event,
+            &part,
+            true,
+            &model.options.create_auto_scroll,
+            |model| model.containers.scrollports(),
+            move |model| {
+                if !model.grab(&key, ReorderInput::Pointer) {
+                    return None;
+                }
+                model.draft().map(|draft| draft.keys.len())
+            },
+            |model, p| {
+                let items = model.items.measured();
+                model.pointer_position(p, model.containers.measured(), |k| {
+                    items
+                        .iter()
+                        .find(|(key, _)| key == k)
+                        .map(|(_, bounds)| *bounds)
+                });
+            },
+            |model, cancel| {
+                if cancel {
+                    model.cancel();
+                } else {
+                    model.drop();
+                }
+            },
+        )
+    }
+}
+impl Reorder {
+    /// Register a part of the configured reorder slot until its lease ends.
+    pub fn bind(&self, slot: crate::kernel::SlotName, part: Rc<PartHandle>) -> Subscription {
+        if !self.slot.is_empty() && self.slot != slot {
+            return Subscription::new(|| {});
+        }
+        self.transfer.bind_item(part.key().to_string(), part)
+    }
+    /// Begin following a press on a registered handle.
+    pub fn pointerdown(
+        owner: &Rc<RefCell<Self>>,
+        event: &MouseDownEvent,
+        key: &str,
+        rtl: bool,
+    ) -> Option<super::DragBinding> {
+        let model = owner.borrow();
+        if model.draft().is_some() {
+            return None;
+        }
+        let key = key.to_owned();
+        let part = model.transfer.items.get(&key)?;
+        super::binding::begin(
+            owner,
+            event,
+            &part,
+            model.preview,
+            &model.transfer.options.create_auto_scroll,
+            |model| model.transfer.items.scrollports(),
+            move |model| {
+                if !model.grab(&key, ReorderInput::Pointer) {
+                    return None;
+                }
+                model.draft().map(|draft| draft.keys.len())
+            },
+            move |model, p| {
+                model.pointer_position(p, rtl, model.transfer.items.measured());
+            },
+            |model, cancel| {
+                if cancel {
+                    model.cancel();
+                } else {
+                    model.drop();
+                }
+            },
+        )
     }
 }

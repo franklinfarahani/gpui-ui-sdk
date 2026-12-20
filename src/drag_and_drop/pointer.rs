@@ -11,7 +11,12 @@ use gpui::{
 };
 
 /// The displacement on either axis that distinguishes a drag from a click.
+#[doc(alias = "dragThreshold")]
 pub const DRAG_THRESHOLD: Pixels = px(3.);
+
+pub(crate) fn is_drag_press(event: &MouseDownEvent) -> bool {
+    event.button == MouseButton::Left
+}
 
 /// Tests whether either axis has reached the standard drag threshold.
 #[must_use]
@@ -26,8 +31,18 @@ pub struct PointerSample {
     pub origin: Point<Pixels>,
     /// The latest move in window coordinates. Touch moves have no pressed mouse button.
     pub event: MouseMoveEvent,
-    /// Accumulated displacement in window pixels.
-    pub movement: Point<Pixels>,
+    /// Latest window x coordinate.
+    pub x: Pixels,
+    /// Latest window y coordinate.
+    pub y: Pixels,
+    /// Horizontal motion since the previous report.
+    #[doc(alias = "movementX")]
+    pub movement_x: Pixels,
+    /// Vertical motion since the previous report.
+    #[doc(alias = "movementY")]
+    pub movement_y: Pixels,
+    /// Whether the host granted relative pointer input.
+    pub locked: bool,
 }
 
 /// Why a pointer binding ended.
@@ -40,12 +55,34 @@ pub enum DragEnd {
 }
 
 /// Settings for a pointer binding.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Default)]
 pub struct BindDragOptions {
+    /// Ask the host to supply a pointer-lock bridge after threshold.
+    pub lock: bool,
+    /// Return false to decline the first movement.
+    #[doc(alias = "onStart")]
+    pub on_start: Option<Box<Start>>,
+    /// Coalesced movement delivered once per frame.
+    #[doc(alias = "onMove")]
+    pub on_move: Option<Box<Move>>,
+    /// Final release or cancellation.
+    #[doc(alias = "onEnd")]
+    pub on_end: Option<Box<End>>,
     /// Minimum displacement on either axis before the first report.
     pub threshold: Pixels,
     /// Consume Escape and cancel an active gesture.
+    #[doc(alias = "cancelOnEscape")]
     pub cancel_on_escape: bool,
+}
+
+impl std::fmt::Debug for BindDragOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BindDragOptions")
+            .field("threshold", &self.threshold)
+            .field("lock", &self.lock)
+            .field("cancel_on_escape", &self.cancel_on_escape)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +108,18 @@ type Start = dyn Fn(&MouseMoveEvent, &mut Window, &mut App) -> bool;
 type Move = dyn Fn(PointerSample, &mut Window, &mut App);
 type End = dyn Fn(DragEnd, &mut Window, &mut App);
 
+type Pick = dyn Fn(&MouseMoveEvent) -> Option<bool>;
+type Tap = dyn Fn(Point<Pixels>, &mut Window, &mut App);
+
+struct Waiting {
+    pick: Box<Pick>,
+    tap: Box<Tap>,
+}
+
 struct Binding {
+    waiting: RefCell<Option<Rc<Waiting>>>,
+    preview: Rc<Cell<Option<DragPreview>>>,
+    cleanup: RefCell<Option<crate::kernel::Subscription>>,
     options: BindDragOptions,
     next_id: Cell<usize>,
     swallow_release: Cell<bool>,
@@ -103,19 +151,55 @@ pub struct DragBinding(Rc<Binding>);
 
 /// Creates a pointer binding. Keep it in the owning view and mount its listener
 /// once alongside its handles. Moves are coalesced until the next frame.
-pub fn bind_drag(
+#[must_use]
+#[doc(alias = "bindDrag")]
+pub fn bind_drag(mut options: BindDragOptions) -> DragBinding {
+    let start = options.on_start.take();
+    let moved = options
+        .on_move
+        .take()
+        .unwrap_or_else(|| Box::new(|_, _, _| {}));
+    let end = options
+        .on_end
+        .take()
+        .unwrap_or_else(|| Box::new(|_, _, _| {}));
+    DragBinding::new(options, start, moved, end)
+}
+
+#[cfg(test)]
+pub(crate) fn test_drag(
     options: BindDragOptions,
     on_start: impl Fn(&MouseMoveEvent, &mut Window, &mut App) -> bool + 'static,
     on_move: impl Fn(PointerSample, &mut Window, &mut App) + 'static,
     on_end: impl Fn(DragEnd, &mut Window, &mut App) + 'static,
 ) -> DragBinding {
-    DragBinding::new(options, Some(Box::new(on_start)), on_move, on_end)
+    bind_drag(BindDragOptions {
+        on_start: Some(Box::new(on_start)),
+        on_move: Some(Box::new(on_move)),
+        on_end: Some(Box::new(on_end)),
+        ..options
+    })
 }
 
 impl DragBinding {
+    /// Current floating geometry to paint in the host window.
+    #[must_use]
+    pub fn preview(&self) -> Option<DragPreview> {
+        self.0.preview.get()
+    }
+    pub(super) fn on_release(&self, cleanup: crate::kernel::Subscription) {
+        self.0.cleanup.replace(Some(cleanup));
+    }
+    pub(super) fn set_preview(&mut self, preview: Rc<Cell<Option<DragPreview>>>) {
+        Rc::get_mut(&mut self.0)
+            .expect("fresh drag binding")
+            .preview = preview;
+    }
+
     /// Creates a binding with no first-move guard. With a zero threshold,
     /// Escape can cancel from the press when enabled.
-    pub fn without_start(
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "drag_and_drop")))]
+    fn without_start(
         options: BindDragOptions,
         on_move: impl Fn(PointerSample, &mut Window, &mut App) + 'static,
         on_end: impl Fn(DragEnd, &mut Window, &mut App) + 'static,
@@ -130,6 +214,9 @@ impl DragBinding {
         on_end: impl Fn(DragEnd, &mut Window, &mut App) + 'static,
     ) -> Self {
         DragBinding(Rc::new(Binding {
+            waiting: RefCell::default(),
+            preview: Rc::default(),
+            cleanup: RefCell::default(),
             options,
             next_id: Cell::new(0),
             swallow_release: Cell::new(false),
@@ -260,13 +347,13 @@ impl DragBinding {
         let start = cx.weak_entity();
         let moved = start.clone();
         let end = start.clone();
-        let binding = bind_drag(
+        let binding = Self::new(
             options,
-            move |event, window, cx| {
+            Some(Box::new(move |event, window, cx| {
                 start
                     .update(cx, |view, cx| on_start(view, event, window, cx))
                     .unwrap_or(false)
-            },
+            })),
             move |sample, window, cx| {
                 let _ = moved.update(cx, |view, cx| on_move(view, sample, window, cx));
             },
@@ -313,7 +400,31 @@ impl DragBinding {
     /// when its callback must select the item being dragged.
     #[must_use]
     pub fn press(&self, event: &MouseDownEvent) -> bool {
-        event.button == MouseButton::Left && self.begin(DragSource::Mouse, event.position)
+        is_drag_press(event) && self.begin(DragSource::Mouse, event.position)
+    }
+
+    /// Waits for a move to choose between a drag and ordinary scrolling.
+    /// Return None to wait, Some(false) to yield or Some(true) to follow from
+    /// that move. A release while waiting is a tap and leaves the click intact.
+    #[doc(alias = "startOnMove")]
+    #[must_use]
+    pub fn start_on_move(
+        &self,
+        event: &MouseDownEvent,
+        pick: impl Fn(&MouseMoveEvent) -> Option<bool> + 'static,
+        on_tap: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+    ) -> bool {
+        if !self.press(event) {
+            return false;
+        }
+        if let Some(gesture) = self.0.gesture.borrow_mut().as_mut() {
+            gesture.started = false;
+        }
+        self.0.waiting.replace(Some(Rc::new(Waiting {
+            pick: Box::new(pick),
+            tap: Box::new(on_tap),
+        })));
+        true
     }
 
     fn begin(&self, source: DragSource, position: Point<Pixels>) -> bool {
@@ -344,6 +455,9 @@ impl DragBinding {
     /// when the host confirms it. A refused request leaves ordinary GPUI input active.
     #[must_use]
     pub fn pointer_lock_input(&self) -> Option<PointerLockInput> {
+        if !self.0.options.lock {
+            return None;
+        }
         let slot = self.0.gesture.borrow();
         let gesture = slot
             .as_ref()
@@ -599,6 +713,8 @@ impl DragBinding {
         self.0.ignore_touch_tap_release.set(false);
         self.0.touch_hold_origin.set(None);
         drop(gesture);
+        self.0.waiting.take();
+        self.0.cleanup.take();
     }
 
     fn source(&self) -> Option<DragSource> {
@@ -662,6 +778,26 @@ impl DragBinding {
             return;
         };
         let displacement = event.position - origin;
+        let waiting = self.0.waiting.borrow().clone();
+        if let Some(waiting) = waiting {
+            let Some(picked) = (waiting.pick)(event) else {
+                return;
+            };
+            let mut slot = self.0.gesture.borrow_mut();
+            let Some(gesture) = slot.as_mut().filter(|g| g.id == id) else {
+                return;
+            };
+            self.0.waiting.take();
+            if picked {
+                gesture.dragged = is_drag(displacement);
+                gesture.origin = event.position;
+                gesture.last = event.position;
+                gesture.started = self.0.options.threshold == px(0.) && self.0.start.is_none();
+            } else {
+                slot.take();
+            }
+            return;
+        }
         if !started {
             let threshold = self.0.options.threshold;
             if displacement.x.abs() < threshold && displacement.y.abs() < threshold {
@@ -680,13 +816,21 @@ impl DragBinding {
         gesture.last = event.position;
         if let Some(sample) = gesture.pending.as_mut() {
             sample.event = event.clone();
-            sample.movement += delta;
+            sample.movement_x += delta.x;
+            sample.movement_y += delta.y;
+            sample.x = event.position.x;
+            sample.y = event.position.y;
+            sample.locked = gesture.pointer_lock.is_some();
             return;
         }
         gesture.pending = Some(PointerSample {
             origin: gesture.origin,
             event: event.clone(),
-            movement: delta,
+            x: event.position.x,
+            y: event.position.y,
+            movement_x: delta.x,
+            movement_y: delta.y,
+            locked: gesture.pointer_lock.is_some(),
         });
         let id = gesture.id;
         let weak = Rc::downgrade(&self.0);
@@ -718,7 +862,7 @@ impl DragBinding {
                 return false;
             };
             gesture.started = true;
-            gesture.dragged = is_drag(event.position - gesture.origin);
+            gesture.dragged |= is_drag(event.position - gesture.origin);
         }
         let accepted = self
             .0
@@ -740,6 +884,13 @@ impl DragBinding {
         let Some(gesture) = self.0.gesture.borrow_mut().take() else {
             return false;
         };
+        let waiting = self.0.waiting.take();
+        if let Some(waiting) = waiting {
+            if let DragEnd::Released(position) = end {
+                (waiting.tap)(position, window, cx);
+            }
+            return false;
+        }
         if let Some(pending) = gesture.pending {
             (self.0.moved)(pending, window, cx);
         }
@@ -759,16 +910,21 @@ fn lock_position(binding: &Binding) -> Option<Point<Pixels>> {
 /// The window-space geometry of a drag preview.
 #[derive(Clone, Copy, Debug)]
 pub struct DragPreview {
-    bounds: Bounds<Pixels>,
+    /// Number of items carried by this preview, for painting a group badge.
+    pub count: usize,
+    /// The source bounds while the preview is mounted.
+    pub el: Option<Bounds<Pixels>>,
     origin: Point<Pixels>,
     current: Point<Pixels>,
 }
 
 /// Creates a floating preview with the source's original bounds and grab offset.
 #[must_use]
+#[doc(alias = "bindDragPreview")]
 pub fn bind_drag_preview(bounds: Bounds<Pixels>, pointer: Point<Pixels>) -> DragPreview {
     DragPreview {
-        bounds,
+        el: Some(bounds),
+        count: 1,
         origin: pointer,
         current: pointer,
     }
@@ -776,16 +932,21 @@ pub fn bind_drag_preview(bounds: Bounds<Pixels>, pointer: Point<Pixels>) -> Drag
 
 impl DragPreview {
     /// Sets the latest pointer position.
-    pub fn update(&mut self, pointer: Point<Pixels>) {
+    pub fn r#move(&mut self, pointer: Point<Pixels>) {
         self.current = pointer;
+    }
+
+    /// Removes the preview from the next paint.
+    pub fn remove(&mut self) {
+        self.el = None;
     }
 
     /// The bounds translated by how far the pointer moved since pickup.
     #[must_use]
     pub fn bounds(&self) -> Bounds<Pixels> {
         Bounds {
-            origin: self.bounds.origin + self.displacement(),
-            size: self.bounds.size,
+            origin: self.el.unwrap_or_default().origin + self.displacement(),
+            size: self.el.unwrap_or_default().size,
         }
     }
 
@@ -811,7 +972,11 @@ impl DragPreview {
         gpui::deferred(
             canvas(
                 |_, _, _| (),
-                move |_, (), window, cx| paint(self.bounds(), window, cx),
+                move |_, (), window, cx| {
+                    if self.el.is_some() {
+                        paint(self.bounds(), window, cx)
+                    }
+                },
             )
             .absolute()
             .size(px(0.)),
@@ -820,7 +985,7 @@ impl DragPreview {
     }
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "dnd")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "drag_and_drop")))]
 mod tests {
     use super::*;
     use gpui::{Context, Render, TestAppContext, div, point, prelude::*};
@@ -899,10 +1064,12 @@ mod tests {
         let starts = reports.clone();
         let moves = reports.clone();
         let ends = reports.clone();
-        bind_drag(
+        test_drag(
             BindDragOptions {
                 threshold: DRAG_THRESHOLD,
                 cancel_on_escape: true,
+                lock: true,
+                ..Default::default()
             },
             move |event, _, _| {
                 starts
@@ -914,7 +1081,7 @@ mod tests {
                 moves.borrow_mut().push(TouchReport::Move(
                     sample.origin.x,
                     sample.event.position.x,
-                    sample.movement.x,
+                    sample.movement_x,
                 ));
             },
             move |end, _, _| {
@@ -1260,6 +1427,8 @@ mod tests {
                 BindDragOptions {
                     threshold: DRAG_THRESHOLD,
                     cancel_on_escape: true,
+                    lock: true,
+                    ..Default::default()
                 },
                 window,
                 cx,
@@ -1315,7 +1484,7 @@ mod tests {
                     view.reports.borrow_mut().push(TouchReport::Move(
                         sample.origin.x,
                         sample.event.position.x,
-                        sample.movement.x,
+                        sample.movement_x,
                     ));
                 },
                 |view, end, _, _| {
@@ -1363,15 +1532,67 @@ mod tests {
     }
 
     #[gpui::test]
+    fn delayed_drag_preserves_taps_yields_to_scroll_and_swallows_a_swipe(cx: &mut TestAppContext) {
+        struct Swipe(DragBinding, Rc<RefCell<Vec<&'static str>>>);
+        impl Render for Swipe {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let binding = self.0.clone();
+                let taps = self.1.clone();
+                let clicks = self.1.clone();
+                div().size_full().child(binding.listener()).child(
+                    div()
+                        .id("swipe")
+                        .size(px(100.))
+                        .on_mouse_down(MouseButton::Left, move |down, _, _| {
+                            let start = down.position;
+                            let taps = taps.clone();
+                            assert!(binding.start_on_move(
+                                down,
+                                move |event| {
+                                    let delta = event.position - start;
+                                    is_drag(delta).then(|| delta.x.abs() > delta.y.abs())
+                                },
+                                move |_, _, _| taps.borrow_mut().push("tap")
+                            ));
+                        })
+                        .on_click(move |_, _, _| clicks.borrow_mut().push("click")),
+                )
+            }
+        }
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let ends = log.clone();
+        let binding = bind_drag(BindDragOptions {
+            on_end: Some(Box::new(move |_, _, _| ends.borrow_mut().push("end"))),
+            ..Default::default()
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Swipe(binding.clone(), log.clone()));
+        let start = point(px(4.), px(4.));
+        for (x, y, expected) in [
+            (6., 4., &["tap", "click"][..]),
+            (4., 25., &["click"]),
+            (25., 4., &["end"]),
+        ] {
+            let pos = point(px(x), px(y));
+            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(pos, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(pos, MouseButton::Left, Modifiers::default());
+            assert_eq!(log.take(), expected);
+            assert!(binding.source().is_none());
+        }
+    }
+
+    #[gpui::test]
     fn a_click_stays_a_click_and_drag_moves_coalesce_per_frame(cx: &mut TestAppContext) {
         let log = Rc::new(RefCell::new(Vec::new()));
         let starts = log.clone();
         let moves = log.clone();
         let ends = log.clone();
-        let binding = bind_drag(
+        let binding = test_drag(
             BindDragOptions {
                 threshold: DRAG_THRESHOLD,
                 cancel_on_escape: true,
+                lock: true,
+                ..Default::default()
             },
             move |_, _, _| {
                 starts.borrow_mut().push("start");
@@ -1379,7 +1600,10 @@ mod tests {
             },
             move |sample, _, _| {
                 assert_eq!(sample.origin, point(px(5.), px(5.)));
-                assert_eq!(sample.movement, point(px(65.), px(0.)));
+                assert_eq!(
+                    point(sample.movement_x, sample.movement_y),
+                    point(px(65.), px(0.))
+                );
                 moves.borrow_mut().push("move");
             },
             move |_, _, _| ends.borrow_mut().push("end"),
@@ -1416,10 +1640,12 @@ mod tests {
         let starts = log.clone();
         let moves = log.clone();
         let ends = log.clone();
-        let binding = bind_drag(
+        let binding = test_drag(
             BindDragOptions {
                 threshold: DRAG_THRESHOLD,
                 cancel_on_escape: true,
+                lock: true,
+                ..Default::default()
             },
             move |event, _, _| {
                 starts.borrow_mut().push(("start", event.position));
@@ -1471,10 +1697,12 @@ mod tests {
         let ends = Rc::new(RefCell::new(Vec::new()));
         let moved = samples.clone();
         let ended = ends.clone();
-        let binding = bind_drag(
+        let binding = test_drag(
             BindDragOptions {
                 threshold: DRAG_THRESHOLD,
                 cancel_on_escape: true,
+                lock: true,
+                ..Default::default()
             },
             |_, _, _| true,
             move |sample, _, _| moved.borrow_mut().push(sample),
@@ -1504,9 +1732,9 @@ mod tests {
         let samples = samples.borrow();
         let last = samples.last().unwrap();
         assert_eq!(last.event.position, point(px(1012.), px(2.)));
-        let total = samples
-            .iter()
-            .fold(Point::default(), |total, sample| total + sample.movement);
+        let total = samples.iter().fold(Point::default(), |total, sample| {
+            total + point(sample.movement_x, sample.movement_y)
+        });
         assert_eq!(total, point(px(1007.), px(-3.)));
         assert!(
             matches!(ends.borrow().as_slice(), [DragEnd::Canceled(at)] if *at == last.event.position)
@@ -1569,8 +1797,8 @@ mod tests {
     #[gpui::test]
     fn reorder_drag_uses_row_midpoints_and_drops_once(cx: &mut TestAppContext) {
         use crate::{
-            dnd::{MoveReason, ReorderOptions, create_reorder},
-            layout::ReorderInput,
+            drag_and_drop::ReorderInput,
+            drag_and_drop::{ReorderOptions, ReorderReason, create_reorder},
         };
         use gpui::size;
 
@@ -1593,17 +1821,19 @@ mod tests {
         let tracking = preview.clone();
         let clearing = preview.clone();
         let row = |index| Bounds::new(point(px(0.), px(index * 40.)), size(px(20.), px(40.)));
-        let binding = bind_drag(
+        let binding = test_drag(
             BindDragOptions {
                 threshold: DRAG_THRESHOLD,
                 cancel_on_escape: true,
+                lock: true,
+                ..Default::default()
             },
             move |_, _, _| pick.borrow_mut().grab("a", ReorderInput::Pointer),
             move |sample, _, _| {
                 let mut preview = tracking.borrow_mut();
                 let ghost =
                     preview.get_or_insert_with(|| bind_drag_preview(row(0.), sample.origin));
-                ghost.update(sample.event.position);
+                ghost.r#move(sample.event.position);
                 let rows = ["a", "b", "c", "d"]
                     .into_iter()
                     .enumerate()
@@ -1639,7 +1869,7 @@ mod tests {
         cx.simulate_mouse_up(to, MouseButton::Left, mods);
         assert_eq!(
             *changes.borrow(),
-            [(reorder.borrow().order().to_vec(), MoveReason::Drag)]
+            [(reorder.borrow().order().to_vec(), ReorderReason::Drag)]
         );
         assert_eq!(reorder.borrow().committed(), ["b", "c", "a", "d"]);
         assert!(reorder.borrow().draft().is_none());
@@ -1656,10 +1886,12 @@ mod tests {
         let ends = log.clone();
         let accept = Rc::new(Cell::new(false));
         let accepting = accept.clone();
-        let binding = bind_drag(
+        let binding = test_drag(
             BindDragOptions {
                 threshold: DRAG_THRESHOLD,
                 cancel_on_escape: true,
+                lock: true,
+                ..Default::default()
             },
             move |_, _, _| {
                 starts.borrow_mut().push("start");

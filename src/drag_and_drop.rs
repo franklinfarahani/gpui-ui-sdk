@@ -1,3 +1,7 @@
+#![doc(alias = "drag-and-drop")]
+//! `foundation/drag-and-drop` — e.g. `is_drag(point(px(6.), px(0.)))`.
+//! GPUI supplies frame-scoped mouse listeners and measured scroll handles.
+//!
 //! Native pointer dragging, scroll assistance, and draft-based item movement.
 //!
 //! Render a controller's displayed order using stable GPUI focus handles per
@@ -27,3 +31,12 @@ mod scroll;
 pub use movement::*;
 pub use pointer::*;
 pub use scroll::*;
+
+mod gesture;
+pub(crate) use gesture::{Gesture, can_start_or_recover_lost_release};
+mod tree;
+pub use tree::*;
+
+mod binding;
+pub use binding::DragScroll;
+use binding::Targets;

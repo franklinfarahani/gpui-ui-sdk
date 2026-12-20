@@ -734,6 +734,26 @@ impl Render for ToggleGroup {
     }
 }
 
+// Agent controls are registered before their parts render, so their focus
+// handle belongs to the registered entity.
+fn disclosure_agent_trigger(
+    id: impl Into<ElementId>,
+    label: SharedString,
+    focus: Option<&FocusHandle>,
+    disabled: bool,
+) -> Stateful<Div> {
+    let mut trigger = div().id(id).role(Role::Button).aria_label(label);
+    if let Some(focus) = focus {
+        trigger = trigger.track_focus(focus);
+    }
+    if disabled {
+        trigger = trigger
+            .a11y_synthetic_children(|tree| mark_disabled(tree.parent_node()))
+            .aria_description("Unavailable");
+    }
+    trigger
+}
+
 /// A user opened or closed a collapsible.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CollapsibleChanged(pub bool);
@@ -893,87 +913,78 @@ impl Render for Collapsible {
         }
         let open = self.is_open();
         let disabled = self.disabled;
-        let trigger = pressable(
-            cx,
-            "trigger",
-            self.label.clone(),
-            Some(&self.focus),
-            disabled,
-        )
-        .aria_expanded(open)
-        .child(self.label.clone())
-        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-            if event.keystroke.modifiers.modified()
-                || window.default_prevented()
-                || !this.focus.is_focused(window)
-            {
-                return;
-            }
-            match event.keystroke.key.as_str() {
-                "enter" => {
-                    if !event.is_held {
-                        this.keyboard_press(KeyboardButton::Enter, window, cx);
+        let trigger =
+            disclosure_agent_trigger("trigger", self.label.clone(), Some(&self.focus), disabled)
+                .aria_expanded(open)
+                .child(self.label.clone())
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.modifiers.modified()
+                        || window.default_prevented()
+                        || !this.focus.is_focused(window)
+                    {
+                        return;
                     }
-                }
-                "space" => {
-                    if !event.is_held {
-                        this.space_down = !this.disabled;
+                    match event.keystroke.key.as_str() {
+                        "enter" => {
+                            if !event.is_held {
+                                this.keyboard_press(KeyboardButton::Enter, window, cx);
+                            }
+                        }
+                        "space" => {
+                            if !event.is_held {
+                                this.space_down = !this.disabled;
+                            }
+                        }
+                        _ => return,
                     }
-                }
-                _ => return,
-            }
-            window.prevent_default();
-            cx.stop_propagation();
-        }))
-        .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
-            if event.keystroke.key != "space" || !this.focus.is_focused(window) {
-                return;
-            }
-            let pressed = std::mem::take(&mut this.space_down);
-            if pressed && !window.default_prevented() && !event.keystroke.modifiers.modified() {
-                this.keyboard_press(KeyboardButton::Space, window, cx);
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-        }))
-        .on_click(cx.listener(|this, source, window, cx| {
-            if matches!(source, ClickEvent::Keyboard(_)) || window.default_prevented() {
-                return;
-            }
-            cx.stop_propagation();
-            if !this.disabled {
-                crate::disclosure::focus_pressed_trigger(Some(&this.focus), window, cx);
-            }
-            if !this.request_open(!this.is_open(), Some(source), cx) {
-                window.prevent_default();
-            }
-        }));
-        div()
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }))
+                .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, window, cx| {
+                    if event.keystroke.key != "space" || !this.focus.is_focused(window) {
+                        return;
+                    }
+                    let pressed = std::mem::take(&mut this.space_down);
+                    if pressed
+                        && !window.default_prevented()
+                        && !event.keystroke.modifiers.modified()
+                    {
+                        this.keyboard_press(KeyboardButton::Space, window, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_click(cx.listener(|this, source, window, cx| {
+                    if matches!(source, ClickEvent::Keyboard(_)) || window.default_prevented() {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if !this.disabled {
+                        crate::disclosure::focus_pressed_trigger(Some(&this.focus), window, cx);
+                    }
+                    if !this.request_open(!this.is_open(), Some(source), cx) {
+                        window.prevent_default();
+                    }
+                }));
+        crate::collapsible::Collapsible::new()
             .id("collapsible")
-            .role(Role::Group)
-            .a11y_synthetic_children(move |tree| {
-                if disabled {
-                    tree.parent_node().set_disabled();
-                }
-            })
-            .flex()
-            .flex_col()
-            .child(trigger)
-            .children((open || self.keep_mounted).then(|| {
-                let panel = div()
-                    .id("panel")
+            .render(move |props, _, _, _| {
+                props
+                    .apply(div().flex().flex_col())
                     .role(Role::Group)
                     .a11y_synthetic_children(move |tree| {
-                        let node = tree.parent_node();
                         if disabled {
-                            mark_disabled(node);
-                        }
-                        if !open {
-                            node.set_hidden();
+                            tree.parent_node().set_disabled();
                         }
                     })
-                    .child((self.body)(window, cx));
-                if open { panel } else { panel.hidden() }
+            })
+            .open(open)
+            .disabled(disabled)
+            .child(trigger)
+            .children((open || self.keep_mounted).then(|| {
+                crate::collapsible::CollapsiblePanel::new()
+                    .keep_mounted(self.keep_mounted)
+                    .child((self.body)(window, cx))
             }))
     }
 }
@@ -1157,11 +1168,25 @@ impl Accordion {
         let Some(item) = self.items.iter().find(|item| item.key.as_ref() == key) else {
             return false;
         };
-        if self.model.is_open(&item.key) == open {
+        let Some(model) = self.next_item_value(item.key.clone(), open) else {
             return false;
-        }
-        let mut model = self.model.clone();
-        model.toggle(item.key.clone()) && self.request_open_items(model, None, cx)
+        };
+        self.request_open_items(model, None, cx)
+    }
+
+    fn next_item_value(
+        &self,
+        key: SharedString,
+        open: bool,
+    ) -> Option<AccordionModel<SharedString>> {
+        crate::accordion::next_value(
+            self.open_items().to_vec(),
+            key,
+            open,
+            self.mode == AccordionMode::Multiple,
+            self.mode != (AccordionMode::Single { collapsible: false }),
+        )
+        .map(|value| self.model_with(value))
     }
 
     /// Requests that every enabled panel open in registration order, after those already open.
@@ -1204,10 +1229,13 @@ impl Accordion {
         source: Option<&ClickEvent>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let mut model = self.model.clone();
-        if self.trigger_disabled(index) || !model.toggle(self.items[index].key.clone()) {
+        if self.trigger_disabled(index) {
             return false;
         }
+        let key = self.items[index].key.clone();
+        let Some(model) = self.next_item_value(key.clone(), !self.model.is_open(&key)) else {
+            return false;
+        };
         self.request_open_items(model, source, cx)
     }
 
@@ -1221,27 +1249,17 @@ impl Accordion {
             return false;
         }
         let change = AccordionChanged(model.open_items().to_vec());
-        let items_allow_change = self
-            .model
-            .open_items()
-            .iter()
-            .filter(|key| !model.is_open(key))
-            .map(|key| (key, false))
-            .chain(
-                model
-                    .open_items()
-                    .iter()
-                    .filter(|key| !self.model.is_open(key))
-                    .map(|key| (key, true)),
-            )
-            .all(|(key, open)| {
-                let handler = self
-                    .items
-                    .iter()
-                    .find(|item| &item.key == key)
-                    .and_then(|item| item.on_open_change.as_ref());
-                ChangeRequest::allows(handler, &CollapsibleChanged(open), source, cx)
-            });
+        let items_allow_change =
+            crate::accordion::open_changes(self.open_items(), model.open_items()).all(
+                |(key, open)| {
+                    let handler = self
+                        .items
+                        .iter()
+                        .find(|item| &item.key == key)
+                        .and_then(|item| item.on_open_change.as_ref());
+                    ChangeRequest::allows(handler, &CollapsibleChanged(open), source, cx)
+                },
+            );
         if !items_allow_change
             || !ChangeRequest::allows(self.on_change.as_ref(), &change, source, cx)
         {
@@ -1274,17 +1292,18 @@ impl Focusable for Accordion {
 
 impl Render for Accordion {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        crate::accordion::Accordion::new()
             .id("accordion")
-            .role(Role::Group)
+            .render(|props, _, _, _| props.apply(div().flex().flex_col()).role(Role::Group))
             .aria_label(self.name.clone())
-            .flex()
-            .flex_col()
+            .value(self.open_items().iter().cloned())
+            .multiple(self.mode == AccordionMode::Multiple)
+            .collapsible(self.mode != (AccordionMode::Single { collapsible: false }))
+            .disabled(self.disabled)
             .children(self.items.iter().enumerate().map(|(index, item)| {
                 let open = self.model.is_open(&item.key);
                 let disabled = self.trigger_disabled(index);
-                let trigger = pressable(
-                    cx,
+                let trigger = disclosure_agent_trigger(
                     ("trigger", index),
                     item.label.clone(),
                     Some(&self.handles[index]),
@@ -1327,23 +1346,14 @@ impl Render for Accordion {
                         }
                     }))
                 };
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id(("heading", index))
-                            .role(Role::Heading)
-                            .aria_level(3)
-                            .child(trigger),
-                    )
+                crate::accordion::AccordionItem::new()
+                    .value(item.key.clone())
+                    .disabled(item.disabled)
+                    .child(crate::accordion::AccordionHeader::new().child(trigger))
                     .children((open || item.keep_mounted).then(|| {
-                        div()
-                            .id(("panel", index))
-                            .when(open, |d| {
-                                d.role(Role::Region).aria_label(item.label.clone())
-                            })
-                            .when(!open, |d| d.hidden())
+                        crate::accordion::AccordionPanel::new()
+                            .keep_mounted(item.keep_mounted)
+                            .aria_label(item.label.clone())
                             .child((item.body)(window, cx))
                     }))
             }))

@@ -9,8 +9,6 @@ use gpui::{
 /// The presentation and accessibility semantics for a row of options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChoiceStyle {
-    /// A segmented radio group.
-    Segmented,
     /// A vertical group with separate radio indicators.
     Radio,
     /// An automatically activated tab strip.
@@ -509,16 +507,13 @@ impl Render for ChoiceGroup {
                 Role::RadioGroup
             })
             .aria_label(self.label.clone())
-            .when(
-                self.style == ChoiceStyle::Segmented || (tabs && vertical),
-                |d| {
-                    d.aria_orientation(if vertical {
-                        gpui::Orientation::Vertical
-                    } else {
-                        gpui::Orientation::Horizontal
-                    })
-                },
-            )
+            .when(tabs && vertical, |d| {
+                d.aria_orientation(if vertical {
+                    gpui::Orientation::Vertical
+                } else {
+                    gpui::Orientation::Horizontal
+                })
+            })
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
             .w_full()
@@ -622,7 +617,6 @@ impl crate::agent::Control for ChoiceGroup {
             match self.style {
                 ChoiceStyle::Tabs => "tabs",
                 ChoiceStyle::Radio => "radio",
-                ChoiceStyle::Segmented => "segmented-control",
             },
             &self.label,
         )
@@ -913,7 +907,8 @@ mod tests {
     fn controlled_choice_callbacks_only_run_for_proposed_input(cx: &mut TestAppContext) {
         use std::{cell::RefCell, rc::Rc};
 
-        for style in [ChoiceStyle::Radio, ChoiceStyle::Segmented] {
+        {
+            let style = ChoiceStyle::Radio;
             let changes = Rc::new(RefCell::new(Vec::new()));
             let observed = changes.clone();
             let (group, cx) = cx.add_window_view(|_, cx| {
@@ -1221,22 +1216,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn segmented_focus_skips_the_disabled_checked_option(cx: &mut TestAppContext) {
-        let (group, cx) = cx.add_window_view(|_, cx| {
-            let mut items = ["Draw", "Select", "Erase"].map(Item::new);
-            items[0].disabled = true;
-            let mut group = ChoiceGroup::new("Tools", items.into(), ChoiceStyle::Segmented, 1, cx);
-            group.set_value(Some(0), cx);
-            group
-        });
-        cx.focus(&group);
-        group.update_in(cx, |group, window, _| {
-            assert_eq!(group.selected(), Some(0));
-            assert!(group.item_focus[1].is_focused(window));
-        });
-    }
-
-    #[gpui::test]
     fn vertical_tabs_keep_their_panel_associations_across_reordering(cx: &mut TestAppContext) {
         let (tabs, cx) = cx.add_window_view(|_, cx| {
             let mut tabs = ChoiceGroup::new(
@@ -1347,50 +1326,5 @@ mod tests {
         });
         assert_eq!(radio.read_with(cx, |radio, _| radio.selected()), Some(0));
         assert_eq!(&*events.borrow(), &[2, 0]);
-    }
-    #[gpui::test]
-    fn segmented_group_publishes_orientation_and_checks_the_radio_reached(cx: &mut TestAppContext) {
-        let (group, cx) = cx.add_window_view(|_, cx| {
-            let mut items = ["Brush", "Pencil", "Eraser"].map(Item::new);
-            items[1].disabled = true;
-            ChoiceGroup::new("Tools", items.into(), ChoiceStyle::Segmented, 0, cx)
-        });
-        cx.simulate_accessibility_activation();
-        cx.focus(&group);
-        let tree = cx
-            .update(|window, _| window.debug_a11y_tree_json())
-            .unwrap();
-        assert!(tree.contains("RadioGroup"));
-        assert!(tree.contains("Horizontal"));
-        group.update(cx, |group, cx| {
-            group.set_navigation(
-                RovingNavigation {
-                    orientation: Orientation::Vertical,
-                    wrap: true,
-                    rtl: false,
-                },
-                cx,
-            )
-        });
-        cx.simulate_keystrokes("shift-right");
-        assert_eq!(group.read_with(cx, |group, _| group.selected()), Some(0));
-        cx.simulate_keystrokes("right");
-        assert_eq!(group.read_with(cx, |group, _| group.selected()), Some(2));
-        cx.simulate_keystrokes("down");
-        assert_eq!(group.read_with(cx, |group, _| group.selected()), Some(0));
-        let tree = cx
-            .update(|window, _| window.debug_a11y_tree_json())
-            .unwrap();
-        assert!(tree.contains("Vertical"));
-        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-        let nodes = tree["nodes"].as_object().unwrap();
-        for (label, toggled) in [("Brush", "True"), ("Pencil", "False"), ("Eraser", "False")] {
-            let radio = nodes
-                .values()
-                .map(|node| &node["aria"])
-                .find(|aria| aria["role"] == "RadioButton" && aria["label"] == label)
-                .unwrap();
-            assert_eq!(radio["toggled"], toggled);
-        }
     }
 }

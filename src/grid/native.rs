@@ -68,7 +68,7 @@ pub struct CellRangeGrid {
     bounds: Rc<RefCell<Vec<Vec<Bounds<Pixels>>>>>,
     measured_offset: Rc<std::cell::Cell<gpui::Point<Pixels>>>,
     dragging: bool,
-    scroll_frame_pending: bool,
+    scroller: crate::drag_and_drop::AutoScroll,
     rendered_rows: Range<usize>,
     pending_focus: Option<PendingCellFocus>,
     focus_watch: Option<[Subscription; 2]>,
@@ -109,7 +109,15 @@ impl CellRangeGrid {
             bounds: Rc::new(RefCell::new(vec![Vec::new(); rows])),
             measured_offset: Default::default(),
             dragging: false,
-            scroll_frame_pending: false,
+            scroller: {
+                let grid = cx.weak_entity();
+                crate::drag_and_drop::create_auto_scroll(crate::drag_and_drop::AutoScrollOptions {
+                    on_scroll: Some(Rc::new(move |_, window, cx| {
+                        let _ = grid.update(cx, |grid, cx| grid.auto_scroll(window, cx));
+                    })),
+                    ..Default::default()
+                })
+            },
             rendered_rows: 0..rows,
             pending_focus: None,
             focus_watch: None,
@@ -371,46 +379,29 @@ impl CellRangeGrid {
         }
     }
 
-    fn schedule_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dragging && !self.scroll_frame_pending {
-            self.scroll_frame_pending = true;
-            cx.on_next_frame(window, Self::auto_scroll);
+    fn schedule_scroll(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+        if self.dragging {
+            self.scroller.update(
+                window.mouse_position(),
+                Some(vec![crate::drag_and_drop::ScrollTarget {
+                    id: 0,
+                    handle: self.scroll.clone(),
+                    inset: Default::default(),
+                }]),
+                window,
+            );
+        } else {
+            self.scroller.stop();
         }
     }
 
     fn auto_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.scroll_frame_pending = false;
         if !self.dragging {
             return;
         }
+        cx.notify();
         let viewport = self.scroll.bounds();
         let point = window.mouse_position();
-        let edge = px(24.);
-        let step = |value: Pixels, start: Pixels, end: Pixels| {
-            let edge = edge.min((end - start) / 2.);
-            if value < start + edge {
-                px(8.)
-            } else if value > end - edge {
-                px(-8.)
-            } else {
-                px(0.)
-            }
-        };
-        let offset = self.scroll.offset();
-        let max = self.scroll.max_offset();
-        let next = gpui::point(
-            (offset.x + step(point.x, viewport.left(), viewport.right()))
-                .max(-max.x)
-                .min(px(0.)),
-            (offset.y + step(point.y, viewport.top(), viewport.bottom()))
-                .max(-max.y)
-                .min(px(0.)),
-        );
-        if next != offset {
-            self.scroll.set_offset(next);
-            cx.notify();
-            self.schedule_scroll(window, cx);
-        }
         let hit = gpui::point(
             point
                 .x
@@ -568,10 +559,12 @@ impl Render for CellRangeGrid {
         let columns = self.selection.grid.columns;
         let finish_drag = cx.listener(|this, _, _, _| {
             this.dragging = false;
+            this.scroller.stop();
             this.selection.pointer_up();
         });
         let finish_outside = cx.listener(|this, _, _, _| {
             this.dragging = false;
+            this.scroller.stop();
             this.selection.pointer_up();
         });
         div()

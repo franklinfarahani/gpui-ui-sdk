@@ -1,0 +1,1386 @@
+#![doc(alias = "date-input")]
+//! Upstream `components/date-input/{date-input,time-input}.ts`.
+//! Compose `DateInput::new().child(DateInputSegment::new("day"))`.
+//! GPUI uses a native segmented editor and submits through the form registry.
+
+mod editor;
+mod locale;
+
+use crate::{
+    calendar::DateMatchers,
+    field::{Around, FieldProps},
+    form::FormApi,
+    foundation::forms::{Control, FormData, Validity, ValidityKey},
+    kernel::{
+        Attrs, ChangeDetails, ChangeOptions, ChangeSource, Controller, EventDetails, Focusable,
+        InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, PropKind,
+        PropSchema, Scope, SlotDefinition, SlotFactory, create_controller, dispatch,
+    },
+    parts::{Mount, PartElement, PartSpec, Root, RootPart},
+};
+use gpui::{
+    AnyElement, App, AppContext, Entity, IntoElement, MouseButton, Role, SharedString,
+    Subscription, Window, canvas, prelude::*,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+};
+
+pub use editor::{DateInputGranularity, DateInputValueChangeReason, HourCycle};
+use editor::{DateInputOptions as EditorOptions, DateInputProblem, Field, SegmentedInput};
+
+/// Precision of a clock without a date.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TimeInputGranularity {
+    /// Hours only.
+    #[doc(alias = "hour")]
+    Hour,
+    /// Hours and minutes.
+    #[default]
+    #[doc(alias = "minute")]
+    Minute,
+    /// Hours, minutes and seconds.
+    #[doc(alias = "second")]
+    Second,
+}
+
+/// Overrides the cause of a value request.
+pub type DateInputChangeOptions = ChangeOptions<DateInputValueChangeReason, InputEvent>;
+/// Overrides the cause of a clock value request.
+pub type TimeInputChangeOptions = ChangeOptions<DateInputValueChangeReason, InputEvent>;
+/// Why a clock value changed.
+pub type TimeInputValueChangeReason = DateInputValueChangeReason;
+
+type OnChange =
+    Rc<dyn Fn(Option<SharedString>, &mut ChangeDetails<DateInputValueChangeReason, InputEvent>)>;
+
+/// Options for either kind of segmented input.
+#[derive(Clone)]
+pub struct SegmentedOptions<const DATE: bool, G: SegmentedGranularity> {
+    /// Owner-provided value. The inner `None` controls an empty input.
+    pub value: Option<Option<SharedString>>,
+    /// Initial value for an uncontrolled input and its reset value.
+    #[doc(alias = "defaultValue")]
+    pub default_value: Option<SharedString>,
+    /// Called with the proposed ISO value and cancellable details.
+    #[doc(alias = "onValueChange")]
+    pub on_value_change: Option<OnChange>,
+    /// Smallest visible unit.
+    pub granularity: G,
+    /// Override the locale's clock.
+    #[doc(alias = "hourCycle")]
+    pub hour_cycle: Option<HourCycle>,
+    /// Earliest allowed ISO value.
+    pub min: Option<SharedString>,
+    /// Latest allowed ISO value.
+    pub max: Option<SharedString>,
+    /// Calendar dates to reject.
+    pub unavailable: Rc<DateMatchers>,
+    /// Language for the date order, separators and default hour cycle.
+    pub locale: Option<SharedString>,
+    /// Prevents focus and user changes.
+    pub disabled: bool,
+    /// Prevents user changes.
+    #[doc(alias = "readOnly")]
+    pub read_only: bool,
+    /// Requires a value for form submission.
+    pub required: bool,
+    /// Name in form data.
+    pub name: Option<SharedString>,
+    /// Explicit owning form.
+    pub form: Option<SharedString>,
+    /// External imperative handle.
+    pub controller: Option<SegmentedController<DATE, G>>,
+    /// Enables primitive diagnostics.
+    pub debug: bool,
+    field: FieldProps,
+}
+
+impl<const DATE: bool, G: SegmentedGranularity> Default for SegmentedOptions<DATE, G> {
+    fn default() -> Self {
+        Self {
+            value: None,
+            default_value: None,
+            on_value_change: None,
+            granularity: G::default(),
+            hour_cycle: None,
+            min: None,
+            max: None,
+            unavailable: Rc::default(),
+            locale: None,
+            disabled: false,
+            read_only: false,
+            required: false,
+            name: None,
+            form: None,
+            controller: None,
+            debug: false,
+            field: FieldProps::default(),
+        }
+    }
+}
+
+impl<const DATE: bool, G: SegmentedGranularity + std::fmt::Debug> std::fmt::Debug
+    for SegmentedOptions<DATE, G>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SegmentedOptions")
+            .field("granularity", &self.granularity)
+            .field("locale", &self.locale)
+            .field("disabled", &self.disabled)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<const DATE: bool, G: SegmentedGranularity> SegmentedOptions<DATE, G> {
+    fn native_options(&self) -> EditorOptions {
+        let locale = crate::text::locale_of(self.locale.as_deref(), None);
+        let mut settings = EditorOptions::from_intl(locale);
+        settings.granularity = Some(self.granularity.precision());
+        if let Some(clock) = self.hour_cycle {
+            settings.hour_cycle = clock;
+        }
+        settings.disabled = self.disabled || self.field.disabled;
+        settings.read_only = self.read_only;
+        settings.required = self.required;
+        if DATE && !self.unavailable.is_empty() {
+            let unavailable = self.unavailable.clone();
+            settings.unavailable = Some(Rc::new(move |date| {
+                unavailable.iter().any(|matcher| matcher.matches(date))
+            }));
+        }
+
+        settings.min = self
+            .min
+            .as_deref()
+            .and_then(SegmentedInput::<DATE>::parse_iso);
+        settings.max = self
+            .max
+            .as_deref()
+            .and_then(SegmentedInput::<DATE>::parse_iso);
+        settings
+    }
+
+    fn projection(&self, value: Option<&str>) -> DateInputState {
+        SegmentedInput::<DATE>::detached(
+            self.native_options(),
+            value.and_then(SegmentedInput::<DATE>::parse_iso),
+        )
+        .projection()
+    }
+}
+
+/// Options for the date input.
+pub type DateInputOptions = SegmentedOptions<true, DateInputGranularity>;
+/// Options for the time input.
+pub type TimeInputOptions = SegmentedOptions<false, TimeInputGranularity>;
+
+/// Shared conversion for the two precision enums.
+#[diagnostic::on_unimplemented(
+    message = "use DateInputGranularity for a date input or TimeInputGranularity for a time input"
+)]
+pub trait SegmentedGranularity: Copy + Default + std::fmt::Debug + PartialEq + 'static {
+    /// Precision recognized by the native editor.
+    fn precision(self) -> DateInputGranularity;
+}
+impl SegmentedGranularity for DateInputGranularity {
+    fn precision(self) -> Self {
+        self
+    }
+}
+impl SegmentedGranularity for TimeInputGranularity {
+    fn precision(self) -> DateInputGranularity {
+        match self {
+            Self::Hour => DateInputGranularity::Hour,
+            Self::Minute => DateInputGranularity::Minute,
+            Self::Second => DateInputGranularity::Second,
+        }
+    }
+}
+
+/// Kind of segment displayed in an input.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DateInputSegmentType {
+    /// Year.
+    #[doc(alias = "year")]
+    Year,
+    /// Month.
+    #[doc(alias = "month")]
+    Month,
+    /// Day.
+    #[doc(alias = "day")]
+    Day,
+    /// Hour.
+    #[doc(alias = "hour")]
+    Hour,
+    /// Minute.
+    #[doc(alias = "minute")]
+    Minute,
+    /// Second.
+    #[doc(alias = "second")]
+    Second,
+    /// The before or after noon indicator.
+    #[doc(alias = "dayPeriod")]
+    DayPeriod,
+    /// A separator.
+    #[default]
+    #[doc(alias = "literal")]
+    Literal,
+}
+
+/// Kind of clock segment.
+pub type TimeInputSegmentType = DateInputSegmentType;
+
+impl From<Field> for DateInputSegmentType {
+    fn from(field: Field) -> Self {
+        match field {
+            Field::Year => Self::Year,
+            Field::Month => Self::Month,
+            Field::Day => Self::Day,
+            Field::Hour => Self::Hour,
+            Field::Minute => Self::Minute,
+            Field::Second => Self::Second,
+            Field::Period => Self::DayPeriod,
+        }
+    }
+}
+
+fn field_key(field: Field) -> &'static str {
+    match field {
+        Field::Year => "year",
+        Field::Month => "month",
+        Field::Day => "day",
+        Field::Hour => "hour",
+        Field::Minute => "minute",
+        Field::Second => "second",
+        Field::Period => "dayPeriod",
+    }
+}
+
+/// Content and bounds of one segment.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DateInputSegmentData {
+    /// Stable key of this segment.
+    pub key: SharedString,
+    /// Kind of segment.
+    pub r#type: DateInputSegmentType,
+    /// Visible content, including the placeholder when empty.
+    pub text: SharedString,
+    /// Accessible description of the unit.
+    pub label: SharedString,
+    /// Current number, when filled.
+    pub value: Option<i32>,
+    /// Inclusive lower bound for editing.
+    pub min: Option<i32>,
+    /// Inclusive upper bound for editing.
+    pub max: Option<i32>,
+    /// Whether the segment is empty.
+    pub empty: bool,
+    /// Whether the segment can hold an entered value.
+    pub editable: bool,
+}
+
+/// Content and bounds of one clock segment.
+pub type TimeInputSegmentData = DateInputSegmentData;
+
+/// State of one rendered segment.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DateInputSegmentState {
+    /// Stable key of this segment.
+    pub key: SharedString,
+    /// Kind of segment.
+    pub r#type: DateInputSegmentType,
+    /// Visible content.
+    pub text: SharedString,
+    /// Accessible description of the unit.
+    pub label: SharedString,
+    /// Current number, when filled.
+    pub value: Option<i32>,
+    /// Inclusive lower bound.
+    pub min: Option<i32>,
+    /// Inclusive upper bound.
+    pub max: Option<i32>,
+    /// Whether the segment is empty.
+    pub empty: bool,
+    /// Whether this is an editable unit.
+    pub editable: bool,
+    /// Whether the input is disabled.
+    pub disabled: bool,
+    /// Whether the input is read only.
+    #[doc(alias = "readOnly")]
+    pub read_only: bool,
+    /// Whether the input fails validation.
+    pub invalid: bool,
+}
+
+/// State of one rendered clock segment.
+pub type TimeInputSegmentState = DateInputSegmentState;
+
+/// Rendered input state.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DateInputState {
+    /// Canonical ISO value, when complete.
+    pub value: Option<SharedString>,
+    /// Segments in display order.
+    pub segments: Vec<DateInputSegmentData>,
+    /// Whether the input is disabled.
+    pub disabled: bool,
+    /// Whether the input is read only.
+    #[doc(alias = "readOnly")]
+    pub read_only: bool,
+    /// Whether the input fails validation.
+    pub invalid: bool,
+}
+
+/// Rendered clock state.
+pub type TimeInputState = DateInputState;
+
+/// Properties of a segment.
+#[derive(Clone, Debug, Default)]
+pub struct DateInputSegmentProps {
+    /// Key of a segment in the root state.
+    pub segment: SharedString,
+}
+
+/// Properties of a clock segment.
+pub type TimeInputSegmentProps = DateInputSegmentProps;
+
+/// Core API shared by date and time inputs.
+#[derive(Debug)]
+pub struct SegmentedApi<const DATE: bool, G: SegmentedGranularity> {
+    context: PrimitiveContext<Self>,
+    editor: RefCell<Option<(Entity<SegmentedInput<DATE>>, Subscription)>>,
+    form: RefCell<Weak<PrimitiveInstance<FormApi>>>,
+    problem: Cell<Option<DateInputProblem>>,
+}
+
+/// API of a date input.
+pub type DateInputApi = SegmentedApi<true, DateInputGranularity>;
+/// API of a time input.
+pub type TimeInputApi = SegmentedApi<false, TimeInputGranularity>;
+/// Definition of the date input primitive.
+pub type DateInputPrimitive = SegmentedApi<true, DateInputGranularity>;
+/// Definition of the time input primitive.
+pub type TimeInputPrimitive = SegmentedApi<false, TimeInputGranularity>;
+
+impl<const DATE: bool, G: SegmentedGranularity> Primitive for SegmentedApi<DATE, G> {
+    const NAME: &'static str = if DATE { "date-input" } else { "time-input" };
+    type Options = SegmentedOptions<DATE, G>;
+    type State = DateInputState;
+    type Key = ();
+
+    fn options() -> PropSchema {
+        Self::options()
+    }
+    fn slots() -> SlotFactory<Self> {
+        Self::slots()
+    }
+    fn controller(options: &Self::Options) -> Option<Controller<Self>> {
+        options
+            .controller
+            .as_ref()
+            .map(|controller| controller.0.clone())
+    }
+    fn state(options: &Self::Options) -> Self::State {
+        options.projection(
+            options
+                .value
+                .as_ref()
+                .unwrap_or(&options.default_value)
+                .as_deref(),
+        )
+    }
+    fn setup(context: &PrimitiveContext<Self>) -> Self {
+        Self {
+            context: context.clone(),
+            editor: RefCell::default(),
+            form: RefCell::default(),
+            problem: Cell::default(),
+        }
+    }
+    fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
+        if self.native().is_some() {
+            return;
+        }
+        let options = context.options();
+        let state = context.store().get();
+        let value = options.value.as_ref().unwrap_or(&state.value);
+        let next = options.projection(value.as_deref());
+        context
+            .store()
+            .update(vec![()], false, |state| *state = next);
+    }
+}
+
+impl<const DATE: bool, G: SegmentedGranularity> SegmentedApi<DATE, G> {
+    /// Schema of the input's options.
+    #[must_use]
+    pub fn options() -> PropSchema {
+        let schema = PropSchema::default()
+            .with("min", PropKind::String)
+            .with("max", PropKind::String)
+            .with("granularity", PropKind::String)
+            .with("hourCycle", PropKind::String)
+            .with("onValueChange", PropKind::Callback)
+            .with("controller", PropKind::Value)
+            .with("debug", PropKind::Boolean)
+            .with("value", PropKind::String)
+            .with("defaultValue", PropKind::String)
+            .with("locale", PropKind::String)
+            .with("name", PropKind::String)
+            .with("form", PropKind::String)
+            .with("disabled", PropKind::Boolean)
+            .with("readOnly", PropKind::Boolean)
+            .with("required", PropKind::Boolean);
+        if DATE {
+            schema.with("unavailable", PropKind::List)
+        } else {
+            schema
+        }
+    }
+
+    /// Slot definitions of the input.
+    #[must_use]
+    pub fn slots() -> SlotFactory<Self> {
+        SlotFactory::default()
+            .slot(SegmentedRootPart::<DATE, G>::slot())
+            .slot(SegmentedSegmentPart::<DATE, G>::slot())
+    }
+
+    /// The complete canonical value.
+    #[must_use]
+    #[doc(alias = "getValue")]
+    pub fn get_value(&self) -> Option<SharedString> {
+        self.context.store().get().value
+    }
+
+    fn native(&self) -> Option<Entity<SegmentedInput<DATE>>> {
+        self.editor
+            .borrow()
+            .as_ref()
+            .map(|(editor, _)| editor.clone())
+    }
+
+    /// Requests a new complete value.
+    #[doc(alias = "setValue")]
+    pub fn set_value(
+        &self,
+        value: Option<&str>,
+        options: DateInputChangeOptions,
+        cx: &mut App,
+    ) -> bool {
+        let Some(editor) = self.native() else {
+            let current = self.context.store().get();
+            let owner = self.context.options();
+            let next = owner.projection(value);
+            if value.is_some() && next.value.is_none() {
+                return false;
+            }
+            if next.value != current.value
+                && let Some(callback) = &owner.on_value_change
+            {
+                let source = options
+                    .event
+                    .as_ref()
+                    .map_or(ChangeSource::Programmatic, InputEvent::source);
+                let details = EventDetails {
+                    reason: options
+                        .reason
+                        .unwrap_or(DateInputValueChangeReason::Imperative),
+                    source,
+                    event: options.event,
+                };
+                if dispatch(&next.value, details, |value, details| {
+                    callback(value.clone(), details)
+                }) {
+                    return false;
+                }
+            }
+            if owner.value.is_none() {
+                self.context
+                    .store()
+                    .update(vec![()], false, |state| *state = next);
+            }
+            return true;
+        };
+        let accepted = editor.update(cx, |editor, cx| {
+            let parsed = match value {
+                Some(value) => {
+                    let Some(parsed) = SegmentedInput::<DATE>::parse_iso(value) else {
+                        return false;
+                    };
+                    Some(parsed)
+                }
+                None => None,
+            };
+            editor.event = options.event;
+            let accepted = editor
+                .replace_value(
+                    parsed,
+                    options
+                        .reason
+                        .unwrap_or(DateInputValueChangeReason::Imperative),
+                    false,
+                    cx,
+                )
+                .is_ok();
+            editor.event = None;
+            accepted
+        });
+        self.project(&editor, cx);
+        accepted
+    }
+
+    /// Clears the input.
+    pub fn clear(&self, options: DateInputChangeOptions, cx: &mut App) -> bool {
+        self.set_value(None, options, cx)
+    }
+
+    /// Focuses the requested segment or the first editable segment.
+    pub fn focus(&self, segment: Option<&str>, window: &mut Window, cx: &mut App) {
+        let Some(editor) = self.native() else { return };
+        let editor = editor.read(cx);
+        if editor.disabled() {
+            return;
+        }
+        let index = match segment {
+            Some(key) => editor
+                .layout
+                .iter()
+                .position(|field| field_key(*field) == key),
+            None => Some(0),
+        };
+        if let Some(focus) = index.and_then(|index| editor.focus.get(index)).cloned() {
+            focus.focus(window, cx);
+        }
+    }
+
+    fn project(&self, editor: &Entity<SegmentedInput<DATE>>, cx: &mut App) {
+        let editor = editor.read(cx);
+        let projection = editor.projection();
+        self.problem.set(if editor.editable() {
+            editor.problem()
+        } else {
+            None
+        });
+        if self
+            .context
+            .store()
+            .update(vec![()], false, |state| *state = projection)
+        {
+            self.context.notify(cx);
+        }
+    }
+}
+
+/// Handle for a date or time input.
+#[derive(Clone, Debug)]
+pub struct SegmentedController<const DATE: bool, G: SegmentedGranularity>(
+    Controller<SegmentedApi<DATE, G>>,
+);
+
+/// Handle for a date input.
+pub type DateInputController = SegmentedController<true, DateInputGranularity>;
+/// Handle for a time input.
+pub type TimeInputController = SegmentedController<false, TimeInputGranularity>;
+
+/// Creates a date input controller.
+#[must_use]
+#[doc(alias = "createDateInputController")]
+pub fn create_date_input_controller() -> DateInputController {
+    SegmentedController(create_controller())
+}
+
+/// Creates a time input controller.
+#[must_use]
+#[doc(alias = "createTimeInputController")]
+pub fn create_time_input_controller() -> TimeInputController {
+    SegmentedController(create_controller())
+}
+
+impl<const DATE: bool, G: SegmentedGranularity> SegmentedController<DATE, G> {
+    /// The current complete value.
+    #[must_use]
+    #[doc(alias = "getValue")]
+    pub fn get_value(&self) -> Option<SharedString> {
+        self.0.instance()?.get_value()
+    }
+
+    /// Proposes a new value.
+    #[doc(alias = "setValue")]
+    pub fn set_value(
+        &self,
+        value: Option<&str>,
+        options: DateInputChangeOptions,
+        cx: &mut App,
+    ) -> bool {
+        self.0
+            .for_action("setValue")
+            .is_some_and(|instance| instance.set_value(value, options, cx))
+    }
+
+    /// Empties the input.
+    pub fn clear(&self, options: DateInputChangeOptions, cx: &mut App) -> bool {
+        self.0
+            .for_action("clear")
+            .is_some_and(|instance| instance.clear(options, cx))
+    }
+
+    /// Focuses the requested segment or the first one.
+    pub fn focus(&self, segment: Option<&str>, window: &mut Window, cx: &mut App) {
+        if let Some(instance) = self.0.for_action("focus") {
+            instance.api().focus(segment, window, cx);
+        }
+    }
+}
+
+type Part<const DATE: bool, G, P = ()> = PartContext<SegmentedApi<DATE, G>, P>;
+
+/// Native root slot definition.
+#[derive(Debug)]
+pub struct SegmentedRootPart<const DATE: bool, G>(std::marker::PhantomData<G>);
+
+impl<const DATE: bool, G: SegmentedGranularity> PartSpec for SegmentedRootPart<DATE, G> {
+    type Primitive = SegmentedApi<DATE, G>;
+    type Props = ();
+    type State = DateInputState;
+    fn slot() -> SlotDefinition<Self::Primitive, (), Self::State> {
+        SlotDefinition::new("root", |state: &DateInputState, _: &Part<DATE, G>| {
+            state.clone()
+        })
+        .attrs(|state, part| Attrs {
+            role: Some(Role::Group),
+            label: part.instance.context.options().field.label.clone(),
+            disabled: state.disabled,
+            description: state.invalid.then(|| "Invalid value".into()),
+            ..Default::default()
+        })
+        .on_mouse_down(|part, event, window, cx| {
+            let state = part.instance.context.store().get();
+            if state.disabled || state.read_only {
+                return;
+            }
+            let position = event.position;
+            let parts = part.instance.context.parts();
+            let nearby = state
+                .segments
+                .iter()
+                .filter(|segment| segment.editable)
+                .filter_map(|segment| {
+                    let handle = parts.get("segment", segment.key.as_str())?;
+                    let bounds = handle.bounds()?;
+                    let distance = (bounds.left() - position.x)
+                        .max(position.x - bounds.right())
+                        .max(gpui::px(0.));
+                    Some((distance, handle))
+                })
+                .min_by(|first, second| {
+                    first
+                        .0
+                        .partial_cmp(&second.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            if let Some((_, handle)) = nearby {
+                handle.focus().focus(window, cx);
+            }
+        })
+        .on_key_down(|part, event, window, cx| {
+            if event.keystroke.key != "enter"
+                || event.keystroke.modifiers.modified()
+                || event.is_held
+                || window.default_prevented()
+            {
+                return;
+            }
+            let Some(editor) = part.instance.native() else {
+                return;
+            };
+            if editor.read(cx).composition.is_some() || editor.read(cx).disabled() {
+                return;
+            }
+            let form = part.instance.form.borrow().upgrade();
+            if let Some(form) = form {
+                part.instance.project(&editor, cx);
+                window.prevent_default();
+                form.submit_implicitly(window, cx);
+            }
+        })
+    }
+}
+
+impl<const DATE: bool, G: SegmentedGranularity> RootPart for SegmentedRootPart<DATE, G> {
+    fn rendered(
+        instance: &Rc<PrimitiveInstance<Self::Primitive>>,
+        scope: &Scope,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let options = instance.context.options();
+        let around = Around::find(scope, options.form.as_ref(), None);
+        if around.props() != options.field {
+            let mut next = (*options).clone();
+            next.field = around.props();
+            instance.set_options(next);
+        }
+        instance
+            .form
+            .replace(around.form().as_ref().map_or_else(Weak::new, Rc::downgrade));
+        around.join(instance.clone());
+
+        let options = instance.context.options();
+        let settings = options.native_options();
+        let previous = instance.native();
+        let recreate = previous.as_ref().is_none_or(|editor| {
+            let old = &editor.read(cx).options;
+            old.locale_tag != settings.locale_tag
+                || old.granularity != settings.granularity
+                || old.format != settings.format
+                || old.hour_cycle != settings.hour_cycle
+        });
+        let editor_settings = settings.clone();
+        let editor = if recreate {
+            let carried = match previous.as_ref() {
+                Some(editor) => editor.read(cx).iso_value().map(Into::into),
+                None => instance.get_value(),
+            };
+            let editor = cx.new(|cx| SegmentedInput::new("", None, settings, window, cx));
+            let weak = Rc::downgrade(instance);
+            let observe = cx.observe(&editor, move |editor, cx| {
+                if let Some(instance) = weak.upgrade() {
+                    instance.project(&editor, cx);
+                }
+            });
+            instance.editor.replace(Some((editor.clone(), observe)));
+            editor.update(cx, |editor, _| {
+                let initial = options
+                    .default_value
+                    .as_deref()
+                    .and_then(SegmentedInput::<DATE>::parse_iso);
+                let value = carried
+                    .as_deref()
+                    .and_then(SegmentedInput::<DATE>::parse_iso);
+                editor.initialize(initial, value);
+            });
+            editor
+        } else {
+            previous.expect("the existing editor is reusable")
+        };
+        editor.update(cx, |editor, cx| {
+            editor.options = editor_settings;
+            editor.initial = options
+                .default_value
+                .as_deref()
+                .and_then(SegmentedInput::<DATE>::parse_iso);
+            if let Some(value) = &options.value {
+                let value = value.as_deref().and_then(SegmentedInput::<DATE>::parse_iso);
+                editor.set_controlled_value(value, cx);
+            } else if editor.controlled {
+                editor.release_controlled_value();
+            }
+            let precision = SegmentedInput::<DATE>::precision(&editor.options);
+            let callback = options.on_value_change.clone();
+            editor.on_value_change(move |value, details| {
+                if let Some(callback) = &callback {
+                    callback(value.map(|value| value.iso(precision).into()), details);
+                }
+            });
+        });
+        instance.project(&editor, cx);
+    }
+}
+
+impl<const DATE: bool, G: SegmentedGranularity> Control
+    for PrimitiveInstance<SegmentedApi<DATE, G>>
+{
+    fn part(&self) -> Option<Rc<crate::kernel::PartHandle>> {
+        self.context.parts().get("root", "")
+    }
+    fn disabled(&self) -> bool {
+        self.context.store().get().disabled
+    }
+    fn required(&self) -> bool {
+        self.context.options().required
+    }
+    fn validity(&self) -> Validity {
+        let Some(problem) = self.problem.get() else {
+            return Validity::default();
+        };
+        let (flag, message) = match problem {
+            DateInputProblem::Partial => (ValidityKey::BadInput, "Enter a valid value."),
+            DateInputProblem::Required => (ValidityKey::ValueMissing, "Enter a value."),
+            DateInputProblem::Underflow => (
+                ValidityKey::RangeUnderflow,
+                "Enter a value at or above the minimum.",
+            ),
+            DateInputProblem::Overflow => (
+                ValidityKey::RangeOverflow,
+                "Enter a value at or below the maximum.",
+            ),
+            DateInputProblem::Unavailable => {
+                (ValidityKey::CustomError, "This date is unavailable.")
+            }
+        };
+        Validity {
+            flags: vec![flag],
+            message: message.into(),
+        }
+    }
+    fn entries(&self, data: &mut FormData) {
+        let options = self.context.options();
+        if let Some(name) = options.name.clone().or_else(|| options.field.name.clone()) {
+            data.append(name, self.get_value().unwrap_or_default());
+        }
+    }
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.api().focus(None, window, cx);
+    }
+    fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.native().is_some_and(|editor| {
+            editor
+                .read(cx)
+                .focus
+                .iter()
+                .any(|focus| focus.is_focused(window))
+        })
+    }
+    fn before_submit(&self, _: &mut Window, cx: &mut App) {
+        if let Some(editor) = self.native() {
+            editor.update(cx, |editor, cx| editor.flush(cx));
+            self.project(&editor, cx);
+        }
+    }
+    fn reset(&self, _: &mut Window, cx: &mut App) {
+        let options = self.context.options();
+        if options.value.is_none() || options.default_value.is_some() {
+            self.set_value(
+                options.default_value.as_deref(),
+                DateInputChangeOptions {
+                    reason: Some(DateInputValueChangeReason::Reset),
+                    ..Default::default()
+                },
+                cx,
+            );
+        }
+    }
+}
+
+/// Date input root.
+pub type DateInput = Root<SegmentedRootPart<true, DateInputGranularity>>;
+/// Time input root.
+pub type TimeInput = Root<SegmentedRootPart<false, TimeInputGranularity>>;
+
+impl<const DATE: bool, G: SegmentedGranularity> Root<SegmentedRootPart<DATE, G>> {
+    /// Creates an unstyled input root.
+    #[expect(clippy::new_without_default, reason = "the caller identifies the root")]
+    #[track_caller]
+    #[must_use]
+    pub fn new() -> Self {
+        Self::from_options(SegmentedOptions::default())
+    }
+
+    /// Controls the value, including when it is empty.
+    #[must_use]
+    pub fn value(self, value: Option<SharedString>) -> Self {
+        self.set(|options| options.value = Some(value))
+    }
+
+    /// Initial value for an uncontrolled input.
+    #[must_use]
+    #[doc(alias = "defaultValue")]
+    pub fn default_value(self, value: impl Into<SharedString>) -> Self {
+        self.set(|options| options.default_value = Some(value.into()))
+    }
+
+    /// Smallest visible unit.
+    #[must_use]
+    pub fn granularity(self, value: G) -> Self {
+        self.set(|options| options.granularity = value)
+    }
+
+    /// Uses this clock instead of the locale default.
+    #[must_use]
+    #[doc(alias = "hourCycle")]
+    pub fn hour_cycle(self, value: HourCycle) -> Self {
+        self.set(|options| options.hour_cycle = Some(value))
+    }
+
+    /// Locale for formatting.
+    #[must_use]
+    pub fn locale(self, value: impl Into<SharedString>) -> Self {
+        self.set(|options| options.locale = Some(value.into()))
+    }
+
+    /// Earliest allowed value.
+    #[must_use]
+    pub fn min(self, value: impl Into<SharedString>) -> Self {
+        self.set(|options| options.min = Some(value.into()))
+    }
+
+    /// Latest allowed value.
+    #[must_use]
+    pub fn max(self, value: impl Into<SharedString>) -> Self {
+        self.set(|options| options.max = Some(value.into()))
+    }
+
+    /// Prevents focus and user changes.
+    #[must_use]
+    pub fn disabled(self, value: bool) -> Self {
+        self.set(|options| options.disabled = value)
+    }
+
+    /// Prevents user changes.
+    #[must_use]
+    #[doc(alias = "readOnly")]
+    pub fn read_only(self, value: bool) -> Self {
+        self.set(|options| options.read_only = value)
+    }
+
+    /// Requires a value for submission.
+    #[must_use]
+    pub fn required(self, value: bool) -> Self {
+        self.set(|options| options.required = value)
+    }
+
+    /// Form entry name.
+    #[must_use]
+    pub fn name(self, value: impl Into<SharedString>) -> Self {
+        self.set(|options| options.name = Some(value.into()))
+    }
+
+    /// External form name.
+    #[must_use]
+    pub fn form(self, value: impl Into<SharedString>) -> Self {
+        self.set(|options| options.form = Some(value.into()))
+    }
+
+    /// Enables diagnostics.
+    #[must_use]
+    pub fn debug(self, value: bool) -> Self {
+        self.set(|options| options.debug = value)
+    }
+
+    /// Attaches an external handle.
+    #[must_use]
+    pub fn controller(self, value: SegmentedController<DATE, G>) -> Self {
+        self.set(|options| options.controller = Some(value))
+    }
+
+    /// Installs a cancellable value callback.
+    #[must_use]
+    #[doc(alias = "onValueChange")]
+    pub fn on_value_change(
+        self,
+        value: impl Fn(Option<SharedString>, &mut ChangeDetails<DateInputValueChangeReason, InputEvent>)
+        + 'static,
+    ) -> Self {
+        self.set(|options| options.on_value_change = Some(Rc::new(value)))
+    }
+
+    /// Creates an input with these options.
+    #[track_caller]
+    #[must_use]
+    pub fn from_options(options: SegmentedOptions<DATE, G>) -> Self {
+        Self::make(options)
+    }
+}
+
+impl DateInput {
+    /// Marks dates that cannot be entered as valid values.
+    #[must_use]
+    pub fn unavailable(self, value: impl Into<Rc<DateMatchers>>) -> Self {
+        self.set(|options| options.unavailable = value.into())
+    }
+}
+
+/// Native segment slot definition.
+#[derive(Debug)]
+pub struct SegmentedSegmentPart<const DATE: bool, G>(std::marker::PhantomData<G>);
+
+impl<const DATE: bool, G: SegmentedGranularity> PartSpec for SegmentedSegmentPart<DATE, G> {
+    type Primitive = SegmentedApi<DATE, G>;
+    type Props = DateInputSegmentProps;
+    type State = DateInputSegmentState;
+
+    fn key(props: &Self::Props, _: &Scope) -> SharedString {
+        props.segment.clone()
+    }
+
+    fn slot() -> SlotDefinition<Self::Primitive, Self::Props, Self::State> {
+        SlotDefinition::new(
+            "segment",
+            |state: &DateInputState, part: &Part<DATE, G, DateInputSegmentProps>| {
+                let segment = state
+                    .segments
+                    .iter()
+                    .find(|segment| segment.key == part.props.segment)
+                    .cloned()
+                    .unwrap_or_default();
+                DateInputSegmentState {
+                    key: segment.key,
+                    r#type: segment.r#type,
+                    text: segment.text,
+                    label: segment.label,
+                    value: segment.value,
+                    min: segment.min,
+                    max: segment.max,
+                    empty: segment.empty,
+                    editable: segment.editable,
+                    disabled: state.disabled,
+                    read_only: state.read_only,
+                    invalid: state.invalid,
+                }
+            },
+        )
+        .attrs(|state, part| {
+            let segment = state
+                .segments
+                .iter()
+                .find(|segment| segment.key == part.props.segment);
+            let editable = segment.is_some_and(|segment| segment.editable);
+            Attrs {
+                role: editable.then_some(Role::SpinButton),
+                numeric_range: segment.filter(|_| editable).and_then(|segment| {
+                    Some((
+                        f64::from(segment.min?),
+                        f64::from(segment.max?),
+                        segment.value.map(f64::from),
+                    ))
+                }),
+                label: segment
+                    .filter(|_| editable)
+                    .map(|segment| segment.label.clone()),
+                value: segment.filter(|_| editable).map(|segment| {
+                    if segment.empty {
+                        "Empty".into()
+                    } else {
+                        segment.text.clone()
+                    }
+                }),
+                disabled: editable && state.disabled,
+                hidden: !editable,
+                description: (editable && state.read_only).then(|| "Read only".into()),
+                ..Default::default()
+            }
+        })
+        .focusable(|state, part| {
+            if !state.disabled
+                && state
+                    .segments
+                    .iter()
+                    .any(|segment| segment.key == part.props.segment && segment.editable)
+            {
+                Focusable::Tab
+            } else {
+                Focusable::No
+            }
+        })
+        .on_mouse_down(|part, event, window, cx| {
+            if event.button == MouseButton::Left && !part.instance.context.store().get().disabled {
+                let Some(editor) = part.instance.native() else {
+                    return;
+                };
+                if editor
+                    .read(cx)
+                    .layout
+                    .iter()
+                    .any(|field| field_key(*field) == part.props.segment.as_str())
+                {
+                    part.handle.focus().focus(window, cx);
+                }
+            }
+        })
+        .on_key_down(|part, event, window, cx| {
+            let Some(editor) = part.instance.native() else {
+                return;
+            };
+            editor.update(cx, |editor, cx| {
+                if let Some(index) = editor
+                    .layout
+                    .iter()
+                    .position(|field| field_key(*field) == part.props.segment.as_str())
+                {
+                    editor.event = Some(InputEvent::Key(event.clone()));
+                    editor.key(index, event, window, cx);
+                    editor.event = None;
+                }
+            });
+        })
+    }
+
+    fn bind(
+        part: &Part<DATE, G, DateInputSegmentProps>,
+        _: SharedString,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(editor) = part.instance.native() else {
+            return;
+        };
+        editor.update(cx, |editor, cx| {
+            if let Some(index) = editor
+                .layout
+                .iter()
+                .position(|field| field_key(*field) == part.props.segment.as_str())
+            {
+                editor.focus_segment(index, part.handle.focus(), window, cx);
+            }
+        });
+    }
+
+    fn children(
+        _: &Part<DATE, G, DateInputSegmentProps>,
+        state: &Self::State,
+    ) -> Option<AnyElement> {
+        Some(state.text.clone().into_any_element())
+    }
+
+    fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
+        let part = mount.context();
+        let editor = part.instance.native();
+        let focus = part.handle.focus().clone();
+        let enable_input = editor.as_ref().is_some_and(|editor| {
+            let editor = editor.read(cx);
+            editor.editable()
+                && editor
+                    .layout
+                    .iter()
+                    .any(|field| field_key(*field) == part.props.segment.as_str())
+        });
+        let segment = mount.build(window, cx);
+        let Some(editor) = editor.filter(|_| enable_input) else {
+            return segment;
+        };
+        gpui::div()
+            .relative()
+            .child(segment)
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        window.handle_input(
+                            &focus,
+                            gpui::ElementInputHandler::new(bounds, editor),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .into_any_element()
+    }
+}
+
+/// One date input segment.
+pub type DateInputSegment = PartElement<SegmentedSegmentPart<true, DateInputGranularity>>;
+/// One time input segment.
+pub type TimeInputSegment = PartElement<SegmentedSegmentPart<false, TimeInputGranularity>>;
+
+impl<const DATE: bool, G: SegmentedGranularity> PartElement<SegmentedSegmentPart<DATE, G>> {
+    /// Creates the part corresponding to a key in the root's segment state.
+    #[must_use]
+    pub fn new(segment: impl Into<SharedString>) -> Self {
+        Self::with_props(DateInputSegmentProps {
+            segment: segment.into(),
+        })
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext};
+
+    struct View(DateInputController);
+
+    impl Render for View {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            DateInput::from_options(DateInputOptions {
+                controller: Some(self.0.clone()),
+                default_value: Some("2024-02-29".into()),
+                locale: Some("en-GB".into()),
+                on_value_change: Some(Rc::new(|value, details| {
+                    if value.as_deref() == Some("2025-03-01") {
+                        details.cancel();
+                    }
+                })),
+                ..Default::default()
+            })
+            .with_state(|root, state| {
+                root.children(
+                    state
+                        .segments
+                        .iter()
+                        .map(|segment| DateInputSegment::new(segment.key.clone())),
+                )
+            })
+        }
+    }
+
+    #[test]
+    fn intl_layouts_use_localized_labels_literals_clock_and_gregorian_year() {
+        let clock = TimeInputOptions {
+            locale: Some("zh-Hant-TW".into()),
+            ..Default::default()
+        };
+        let state = clock.projection(Some("14:05"));
+        let first = &state.segments[0];
+        assert_eq!(first.key, "dayPeriod");
+        assert_eq!(first.text, "下午");
+
+        let clock = TimeInputOptions {
+            locale: Some("fr-CA-u-hc-h23".into()),
+            ..Default::default()
+        };
+        let state = clock.projection(Some("14:05"));
+        assert_eq!(state.segments[0].text, "14");
+        assert_eq!(state.segments[0].label, "heure");
+        assert_eq!(state.segments[1].key, "literal-0");
+        assert_eq!(state.segments[1].text, " h ");
+        assert!(
+            state
+                .segments
+                .iter()
+                .all(|segment| segment.key != "dayPeriod")
+        );
+
+        let date = DateInputOptions {
+            locale: Some("th-TH-u-ca-buddhist".into()),
+            ..Default::default()
+        };
+        let state = date.projection(Some("2024-02-29"));
+        let year = state
+            .segments
+            .iter()
+            .find(|segment| segment.key == "year")
+            .expect("year");
+        assert_eq!(year.text, "2024");
+        assert!(
+            date.projection(None)
+                .segments
+                .iter()
+                .filter(|segment| segment.editable)
+                .all(|segment| segment.empty && segment.text.is_empty())
+        );
+    }
+
+    #[gpui::test]
+    fn time_primitive_normalizes_before_any_segments_are_mounted(cx: &mut TestAppContext) {
+        let instance = crate::kernel::define_primitive::<TimeInputApi>().create(
+            "time",
+            TimeInputOptions {
+                granularity: TimeInputGranularity::Second,
+                default_value: Some("14:25".into()),
+                hour_cycle: Some(HourCycle::H12),
+                ..Default::default()
+            },
+        );
+        assert_eq!(instance.get_value().as_deref(), Some("14:25:00"));
+        let state = instance.context.store().get();
+        assert!(
+            state
+                .segments
+                .iter()
+                .any(|segment| segment.key == "dayPeriod")
+        );
+        cx.update(|cx| {
+            assert!(!instance.set_value(Some("2:30 pm"), Default::default(), cx));
+            assert!(instance.set_value(Some("09:08:07.123"), Default::default(), cx));
+            assert_eq!(instance.get_value().as_deref(), Some("09:08:07"));
+        });
+    }
+
+    struct FormView {
+        controller: crate::form::FormController,
+        clock: TimeInputController,
+        submitted: Rc<RefCell<Vec<SharedString>>>,
+    }
+
+    impl Render for FormView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let submitted = self.submitted.clone();
+            crate::form::Form::new()
+                .controller(&self.controller)
+                .on_submit(move |data, _, _| {
+                    submitted.borrow_mut().extend(data.get("start").cloned());
+                })
+                .child(
+                    TimeInput::new()
+                        .controller(self.clock.clone())
+                        .name("start")
+                        .required(true)
+                        .default_value("09:15")
+                        .with_state(|root, state| {
+                            root.children(
+                                state
+                                    .segments
+                                    .iter()
+                                    .map(|segment| TimeInputSegment::new(segment.key.clone())),
+                            )
+                        }),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn mounted_time_parts_validate_submit_and_reset_without_a_hidden_input(
+        cx: &mut TestAppContext,
+    ) {
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let controller = crate::form::FormController::new();
+        let clock = create_time_input_controller();
+        let (_, cx) = cx.add_window_view(|_, _| FormView {
+            controller: controller.clone(),
+            clock: clock.clone(),
+            submitted: submitted.clone(),
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            controller.submit(window, cx);
+            assert_eq!(&*submitted.borrow(), &[SharedString::from("09:15")]);
+            assert!(clock.clear(Default::default(), cx));
+            assert_eq!(clock.get_value(), None);
+            controller.submit(window, cx);
+            assert_eq!(submitted.borrow().len(), 1);
+            controller.reset(window, cx);
+            assert_eq!(clock.get_value().as_deref(), Some("09:15"));
+        });
+    }
+
+    #[gpui::test]
+    fn mounted_segments_share_the_controller_value_and_cancel_rejected_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = create_date_input_controller();
+        let (_, cx) = cx.add_window_view(|_, _| View(controller.clone()));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(controller.get_value().as_deref(), Some("2024-02-29"));
+            assert!(!controller.set_value(Some("2025-02-29"), Default::default(), cx));
+            assert!(!controller.set_value(Some("2025-03-01"), Default::default(), cx));
+            assert!(controller.set_value(Some("2025-03-02"), Default::default(), cx));
+            assert_eq!(controller.get_value().as_deref(), Some("2025-03-02"));
+            let instance = controller.0.instance().expect("date input mounted");
+            let state = instance.context.store().get();
+            let day = state
+                .segments
+                .iter()
+                .find(|segment| segment.key == "day")
+                .expect("day segment");
+            assert_eq!(day.value, Some(2));
+            assert_eq!(day.text, "02");
+            controller.focus(Some("day"), window, cx);
+            let segment = instance
+                .context
+                .parts()
+                .get("segment", "day")
+                .expect("day part");
+            assert!(segment.focus().is_focused(window));
+            assert!(controller.clear(Default::default(), cx));
+            assert_eq!(controller.get_value(), None);
+        });
+    }
+}

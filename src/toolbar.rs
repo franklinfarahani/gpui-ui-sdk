@@ -214,6 +214,76 @@ impl ToolbarApi {
     }
 }
 
+pub(crate) fn segmented_disabled(toolbar: &PrimitiveInstance<ToolbarApi>, scope: &Scope) -> bool {
+    toolbar.options().disabled || inherited(toolbar, scope)
+}
+
+pub(crate) fn bind_segment(
+    toolbar: &Rc<PrimitiveInstance<ToolbarApi>>,
+    key: SharedString,
+    handle: Rc<crate::kernel::PartHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> crate::kernel::Subscription {
+    let member = toolbar.roving.bind_as(
+        handle,
+        key.clone(),
+        Rc::new(ToolbarButtonProps::default()),
+        window,
+        cx,
+    );
+    let store = toolbar.store().clone();
+    crate::kernel::Subscription::new(move || {
+        drop(member);
+        store.update(vec!["members"], false, |state| {
+            state.members.remove(&key);
+        });
+    })
+}
+
+pub(crate) fn update_segment(
+    toolbar: &PrimitiveInstance<ToolbarApi>,
+    key: SharedString,
+    disabled: bool,
+    focusable: bool,
+) {
+    if toolbar.store().update(vec!["members"], false, |state| {
+        state.members.insert(
+            key,
+            Rules {
+                disabled,
+                focusable,
+            },
+        );
+    }) {
+        toolbar.roving.check();
+    }
+}
+
+pub(crate) fn segment_tab_stop(
+    toolbar: &PrimitiveInstance<ToolbarApi>,
+    key: SharedString,
+    handle: Rc<crate::kernel::PartHandle>,
+) -> bool {
+    toolbar.roving.tab_index(&RovingFocusItem {
+        key,
+        props: Rc::new(ToolbarButtonProps::default()),
+        el: handle,
+    }) == 0
+}
+
+pub(crate) fn segment_keydown(
+    toolbar: &PrimitiveInstance<ToolbarApi>,
+    handle: &crate::kernel::PartHandle,
+    event: &KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    toolbar
+        .roving
+        .keydown(event, handle.focus(), toolbar.options().rtl, window, cx);
+}
+
 fn toolbar_state(o: &ToolbarOptions) -> ToolbarState {
     ToolbarState {
         orientation: o.orientation,

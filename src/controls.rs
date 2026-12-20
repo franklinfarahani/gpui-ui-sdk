@@ -1,80 +1,5 @@
 //! State and value calculations for native controls.
 
-/// A rating made up of equally sized selectable parts within each star.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rating {
-    stars: u32,
-    parts: u32,
-    value: Option<f64>,
-}
-
-impl Rating {
-    /// Creates an unset rating. The reciprocal of `step` rounds to the nearest
-    /// whole number of parts per star, with a minimum of one.
-    #[must_use]
-    pub fn new(stars: u32, step: f64) -> Option<Self> {
-        let parts = step.recip().round().max(1.0);
-        if !step.is_finite() || step <= 0.0 || parts > f64::from(u32::MAX) {
-            return None;
-        }
-        Some(Self {
-            stars,
-            parts: parts as u32,
-            value: None,
-        })
-    }
-
-    /// Returns the selected score, if any.
-    #[must_use]
-    pub fn value(self) -> Option<f64> {
-        self.value
-    }
-
-    /// Sets a grid score from zero through the maximum, or clears the selection.
-    /// Returns whether the score was accepted.
-    pub fn set_value(&mut self, value: Option<f64>) -> bool {
-        let Some(value) = value else {
-            self.value = None;
-            return true;
-        };
-        let parts = f64::from(self.parts);
-        let score = crate::number::round_to((value * parts).round() / parts, 4);
-        if !value.is_finite()
-            || (score - value).abs() >= 0.0001
-            || score < 0.0
-            || score > f64::from(self.stars)
-        {
-            return false;
-        }
-        self.value = Some(score);
-        true
-    }
-
-    /// Returns the score selected by a fractional pointer position inside a one-based star.
-    #[must_use]
-    pub fn pointer_score(self, star: u32, fraction: f64) -> Option<f64> {
-        if star == 0 || star > self.stars || !fraction.is_finite() {
-            return None;
-        }
-        let parts = f64::from(self.parts);
-        let part = (fraction.clamp(0.0, 1.0) * parts).floor() + 1.0;
-        Some(crate::number::round_to(
-            f64::from(star - 1) + part.min(parts) / parts,
-            4,
-        ))
-    }
-
-    /// Returns the filled fraction of a one-based star, using a preview score if supplied.
-    #[must_use]
-    pub fn fill(self, star: u32, preview: Option<f64>) -> f64 {
-        if star == 0 || star > self.stars {
-            return 0.0;
-        }
-        let score = preview.or(self.value).unwrap_or(0.0);
-        crate::number::round_to(score - f64::from(star - 1), 4).clamp(0.0, 1.0)
-    }
-}
-
 /// Checkbox state. A switch can use the checked and unchecked variants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CheckState {
@@ -177,23 +102,6 @@ impl<K: PartialEq> Accordion<K> {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "controls")))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rating_accepts_available_parts_and_previews_fill() {
-        let mut rating = Rating::new(5, 0.5).unwrap();
-        assert_eq!(rating.value(), None);
-        assert_eq!(rating.pointer_score(3, 0.25), Some(2.5));
-        assert_eq!(rating.pointer_score(3, 0.5), Some(3.0));
-        assert!(rating.set_value(Some(2.5)));
-        assert!(!rating.set_value(Some(2.25)));
-        assert_eq!(rating.fill(3, None), 0.5);
-        assert_eq!(rating.fill(4, Some(4.0)), 1.0);
-        assert_eq!(rating.value(), Some(2.5));
-        assert!(rating.set_value(Some(0.0)));
-        assert_eq!(rating.value(), Some(0.0));
-        assert!(rating.set_value(None));
-        assert_eq!(rating.value(), None);
-    }
 
     #[test]
     fn checking_does_not_leave_the_control_mixed() {

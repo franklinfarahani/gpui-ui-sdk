@@ -97,6 +97,13 @@ impl Element for Scoped {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if !self.handles.is_empty() {
+            let draw = this_draw(cx);
+            let order = TRAVERSAL_ORDER.replace(TRAVERSAL_ORDER.get() + 1);
+            for handle in &self.handles {
+                handle.set_traversal(draw, order);
+            }
+        }
         for handle in &self.handles {
             handle.measure(bounds);
             if let Some(prepare) = handle.take_prepare() {
@@ -480,6 +487,7 @@ impl<P: Primitive> Drop for Held<P> {
 thread_local! {
     static DRAW: Cell<u64> = const { Cell::new(1) };
     static DRAWING: Cell<bool> = const { Cell::new(false) };
+    static TRAVERSAL_ORDER: Cell<usize> = const { Cell::new(0) };
 }
 
 // A number that stays the same until GPUI has finished drawing.
@@ -487,6 +495,7 @@ fn this_draw(cx: &mut App) -> u64 {
     if !DRAWING.replace(true) {
         cx.defer(|_| {
             DRAWING.set(false);
+            TRAVERSAL_ORDER.set(0);
             DRAW.set(DRAW.get() + 1);
         });
     }

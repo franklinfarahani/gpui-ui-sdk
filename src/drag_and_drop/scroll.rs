@@ -2,6 +2,8 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::{App, Pixels, Point, ScrollHandle, Window, point, px};
 
+type Inset = dyn Fn(&ScrollTarget) -> ScrollInset;
+
 /// Occluded edges of a scrollport, such as those covered by a sticky header.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ScrollInset {
@@ -36,17 +38,36 @@ pub struct Scrolled {
 }
 
 /// Controls the ramp for edge scrolling.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone)]
 pub struct AutoScrollOptions {
+    /// Skip the dragged scrollport, identified by its native id.
+    pub ignore: Option<Rc<dyn Fn() -> Option<usize>>>,
+    /// Recompute the occluded edges of each target before scrolling.
+    pub inset: Option<Rc<Inset>>,
+    /// Receives cumulative offsets after each moving frame.
+    #[doc(alias = "onScroll")]
+    pub on_scroll: Option<Rc<ScrollCallback>>,
     /// Maximum width of an edge band.
     pub edge: Pixels,
     /// Maximum displacement per animation frame.
     pub speed: Pixels,
 }
 
+impl std::fmt::Debug for AutoScrollOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AutoScrollOptions")
+            .field("edge", &self.edge)
+            .field("speed", &self.speed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Default for AutoScrollOptions {
     fn default() -> Self {
         Self {
+            ignore: None,
+            inset: None,
+            on_scroll: None,
             edge: px(48.),
             speed: px(18.),
         }
@@ -84,10 +105,13 @@ impl std::fmt::Debug for AutoScroll {
 }
 
 /// Creates an edge scroller that reports cumulative offsets after each moving frame.
-pub fn create_auto_scroll(
-    options: AutoScrollOptions,
-    on_scroll: impl Fn(&[Scrolled], &mut Window, &mut App) + 'static,
-) -> AutoScroll {
+#[must_use]
+#[doc(alias = "createAutoScroll")]
+pub fn create_auto_scroll(mut options: AutoScrollOptions) -> AutoScroll {
+    let callback = options
+        .on_scroll
+        .take()
+        .unwrap_or_else(|| Rc::new(|_, _, _| {}));
     AutoScroll {
         options,
         state: Rc::new(RefCell::new(ScrollState {
@@ -97,7 +121,7 @@ pub fn create_auto_scroll(
             epoch: 0,
             scheduled: false,
         })),
-        callback: Rc::new(on_scroll),
+        callback,
         hit_path: None,
     }
 }
@@ -153,7 +177,7 @@ impl AutoScroll {
         };
         let weak = Rc::downgrade(&self.state);
         let callback = Rc::downgrade(&self.callback);
-        let options = self.options;
+        let options = self.options.clone();
         let hit_path = self.hit_path.as_ref().map(Rc::downgrade);
         window.on_next_frame(move |window, cx| {
             let (Some(state), Some(callback)) = (weak.upgrade(), callback.upgrade()) else {
@@ -185,7 +209,7 @@ impl AutoScroll {
                     state.targets = targets;
                 }
                 state.scheduled = false;
-                tick(&mut state, options)
+                tick(&mut state, &this.options)
             };
             if let Some(scrolled) = scrolled {
                 window.refresh();
@@ -198,7 +222,7 @@ impl AutoScroll {
     }
 }
 
-fn velocity(at: Pixels, start: Pixels, end: Pixels, options: AutoScrollOptions) -> Pixels {
+fn velocity(at: Pixels, start: Pixels, end: Pixels, options: &AutoScrollOptions) -> Pixels {
     let band = options.edge.min((end - start) / 3.);
     if band <= px(0.) || options.speed <= px(0.) {
         return px(0.);
@@ -221,30 +245,28 @@ fn offset(before: Pixels, delta: Pixels, max: Pixels) -> Pixels {
     }
 }
 
-fn tick(state: &mut ScrollState, options: AutoScrollOptions) -> Option<Vec<Scrolled>> {
+fn tick(state: &mut ScrollState, options: &AutoScrollOptions) -> Option<Vec<Scrolled>> {
     let mut moved_x = false;
     let mut moved_y = false;
     let pointer = state.point;
+    let ignore = options.ignore.as_ref().and_then(|read| read());
     for target in &state.targets {
+        if Some(target.id) == ignore {
+            continue;
+        }
+        let inset = options
+            .inset
+            .as_ref()
+            .map_or(target.inset, |read| read(target));
         let rect = target.handle.bounds();
         let (left, right, top, bottom) = (rect.left(), rect.right(), rect.top(), rect.bottom());
         let max = target.handle.max_offset();
         let mut delta = Point::default();
         if !moved_x && max.x > px(0.) && pointer.y >= top && pointer.y <= bottom {
-            delta.x = velocity(
-                pointer.x,
-                left + target.inset.left,
-                right - target.inset.right,
-                options,
-            );
+            delta.x = velocity(pointer.x, left + inset.left, right - inset.right, options);
         }
         if !moved_y && max.y > px(0.) && pointer.x >= left && pointer.x <= right {
-            delta.y = velocity(
-                pointer.y,
-                top + target.inset.top,
-                bottom - target.inset.bottom,
-                options,
-            );
+            delta.y = velocity(pointer.y, top + inset.top, bottom - inset.bottom, options);
         }
         if delta == Point::default() {
             continue;
@@ -278,14 +300,14 @@ fn tick(state: &mut ScrollState, options: AutoScrollOptions) -> Option<Vec<Scrol
     })
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "dnd")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "drag_and_drop")))]
 mod tests {
     use super::*;
 
     #[test]
     fn velocity_ramps_and_caps_at_the_edges() {
         let options = AutoScrollOptions::default();
-        let at = |x| velocity(px(x), px(0.), px(150.), options);
+        let at = |x| velocity(px(x), px(0.), px(150.), &options);
         assert_eq!(at(-20.), px(-18.));
         assert_eq!(at(24.), px(-9.));
         assert_eq!(at(75.), px(0.));
@@ -328,9 +350,12 @@ mod tests {
         let log = reports.clone();
         let current_path = Rc::new(RefCell::new(None));
         let hit_path = current_path.clone();
-        let scroller = create_auto_scroll(AutoScrollOptions::default(), move |scrolled, _, _| {
-            assert_eq!(scrolled[0].id, 1);
-            log.borrow_mut().push(scrolled[0].displacement);
+        let scroller = create_auto_scroll(AutoScrollOptions {
+            on_scroll: Some(Rc::new(move |scrolled, _, _| {
+                assert_eq!(scrolled[0].id, 1);
+                log.borrow_mut().push(scrolled[0].displacement);
+            })),
+            ..Default::default()
         })
         .with_hit_path(move |_, _, _| hit_path.borrow().clone());
 

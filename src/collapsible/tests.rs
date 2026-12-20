@@ -1,0 +1,161 @@
+use super::*;
+use crate::kernel::define_primitive;
+use gpui::{Context, IntoElement, Render, TestAppContext, prelude::*};
+use std::cell::Cell;
+
+#[gpui::test]
+fn controlled_open_waits_and_uses_the_proposed_reason(cx: &mut TestAppContext) {
+    let factory = define_primitive::<CollapsibleApi>();
+    cx.update(|cx| {
+        let proposed = Rc::new(Cell::new(None));
+        let instance = factory.create(
+            "disclosure",
+            CollapsibleOptions {
+                open: Some(false),
+                on_open_change: Some({
+                    let proposed = proposed.clone();
+                    Rc::new(move |open, details| proposed.set(Some((open, details.reason))))
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(instance.open(
+            CollapsibleChangeOptions {
+                reason: Some(CollapsibleOpenChangeReason::FindInPage),
+                event: None,
+            },
+            cx
+        ));
+        assert_eq!(
+            proposed.get(),
+            Some((true, CollapsibleOpenChangeReason::FindInPage))
+        );
+        assert!(!instance.is_open());
+        instance.set_options(CollapsibleOptions {
+            open: Some(true),
+            ..Default::default()
+        });
+        assert!(instance.is_open());
+        assert_eq!(instance.opened.get(), PanelOpening::Instant);
+        instance.set_options(CollapsibleOptions {
+            open: Some(false),
+            on_open_change: Some(Rc::new(|_, details| details.cancel())),
+            ..Default::default()
+        });
+        assert!(!instance.open(
+            CollapsibleChangeOptions {
+                reason: Some(CollapsibleOpenChangeReason::FindInPage),
+                event: None,
+            },
+            cx
+        ));
+        instance.set_options(CollapsibleOptions {
+            open: Some(true),
+            ..Default::default()
+        });
+        assert_eq!(instance.opened.get(), PanelOpening::Animate);
+    });
+}
+
+struct Fixture(CollapsibleController, Rc<RefCell<Vec<bool>>>);
+impl Render for Fixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let settled = self.1.clone();
+        Collapsible::new()
+            .controller(self.0.clone())
+            .on_open_change_complete(move |open| settled.borrow_mut().push(open))
+            .child(CollapsibleTrigger::new().child("Details"))
+            .child(CollapsiblePanel::new().child("Contents"))
+    }
+}
+
+#[gpui::test]
+fn mounted_controller_opens_and_closes_without_settling_on_mount(cx: &mut TestAppContext) {
+    let controller = create_collapsible_controller();
+    let settled = Rc::new(RefCell::new(Vec::new()));
+    let (_, visual) = cx.add_window_view(|_, _| Fixture(controller.clone(), settled.clone()));
+    visual.simulate_accessibility_activation();
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        assert!(settled.borrow().is_empty());
+        assert!(controller.open(Default::default(), cx));
+        assert!(controller.is_open());
+    });
+    visual.simulate_accessibility_activation();
+    visual.run_until_parked();
+    visual.update(|_, cx| {
+        assert!(controller.close(Default::default(), cx));
+        assert!(!controller.is_open());
+    });
+    visual.simulate_accessibility_activation();
+    visual.run_until_parked();
+    assert_eq!(*settled.borrow(), [true, false]);
+}
+
+struct ControlledFixture {
+    controller: CollapsibleController,
+    open: bool,
+    disabled: bool,
+    changes: Rc<RefCell<Vec<bool>>>,
+}
+impl Render for ControlledFixture {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let changes = self.changes.clone();
+        Collapsible::new()
+            .controller(self.controller.clone())
+            .open(self.open)
+            .disabled(self.disabled)
+            .on_open_change(|_, details| {
+                if details.reason == CollapsibleOpenChangeReason::FindInPage {
+                    details.cancel();
+                }
+            })
+            .on_open_change_complete(move |open| changes.borrow_mut().push(open))
+            .child(CollapsibleTrigger::new().child("Details"))
+            .child(CollapsiblePanel::new().keep_mounted(true).child("Contents"))
+    }
+}
+
+#[gpui::test]
+fn controlled_completion_runs_after_delivery_and_veto_does_not_settle(cx: &mut TestAppContext) {
+    let controller = create_collapsible_controller();
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let (view, visual) = cx.add_window_view(|_, _| ControlledFixture {
+        controller: controller.clone(),
+        open: false,
+        disabled: true,
+        changes: changes.clone(),
+    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, cx| controller.focus(window, cx));
+    visual.simulate_keystrokes("enter");
+    visual.update(|window, cx| {
+        let api = controller.0.instance().unwrap();
+        assert!(
+            api.context
+                .element("trigger", None)
+                .unwrap()
+                .focus()
+                .is_focused(window)
+        );
+        assert!(!controller.is_open());
+        assert!(!controller.open(
+            CollapsibleChangeOptions {
+                reason: Some(CollapsibleOpenChangeReason::FindInPage),
+                event: None,
+            },
+            cx
+        ));
+        assert!(controller.open(Default::default(), cx));
+        assert!(!controller.is_open());
+        assert!(changes.borrow().is_empty());
+    });
+    view.update(visual, |view, cx| {
+        view.open = true;
+        cx.notify();
+    });
+    visual.simulate_accessibility_activation();
+    visual.run_until_parked();
+    assert!(controller.is_open());
+    assert_eq!(*changes.borrow(), [true]);
+}

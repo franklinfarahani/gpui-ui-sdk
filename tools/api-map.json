@@ -1428,7 +1428,8 @@
      "trait",
      "union"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "accordion::AccordionGeneric.defaults",
@@ -1450,7 +1451,8 @@
     "owners": [
      "AccordionGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "accordion::AccordionGeneric.options",
@@ -1471,7 +1473,8 @@
     "owners": [
      "AccordionGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "accordion::AccordionGeneric.props",
@@ -1492,7 +1495,8 @@
     "owners": [
      "AccordionGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "accordion::AccordionGeneric.state",
@@ -1513,7 +1517,8 @@
     "owners": [
      "AccordionGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "accordion::AccordionGeneric.T",
@@ -1534,7 +1539,8 @@
     "owners": [
      "AccordionGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "accordion::AccordionGeneric.U",
@@ -1555,7 +1561,8 @@
     "owners": [
      "AccordionGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "accordion::AccordionHeaderProps",
@@ -2290,7 +2297,8 @@
     "owners": [
      "AccordionPrimitive"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "accordion::AccordionPrimitive.options",
@@ -33194,7 +33202,8 @@
      "type"
     ]
    },
-   "derived": "dateInput"
+   "derived": "dateInput",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "date-input::dateInput.root",
@@ -35035,7 +35044,8 @@
      "type"
     ]
    },
-   "derived": "timeInput"
+   "derived": "timeInput",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "date-input::timeInput.root",
@@ -118058,7 +118068,8 @@
      "type"
     ]
    },
-   "derived": "rating"
+   "derived": "rating",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "rating::rating.item",
@@ -118410,7 +118421,8 @@
      "union"
     ]
    },
-   "derived": "rating"
+   "derived": "rating",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "rating::RatingInputProps.disabled",
@@ -118433,7 +118445,8 @@
      "RatingInputProps",
      "RatingInput"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "rating::RatingInputProps.value",
@@ -118455,7 +118468,8 @@
      "RatingInputProps",
      "RatingInput"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "rating::RatingItemProps",
@@ -122679,7 +122693,8 @@
      "type"
     ]
    },
-   "derived": "segmentedControl"
+   "derived": "segmentedControl",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "segmented-control::segmentedControl.item",
@@ -123129,7 +123144,8 @@
      "trait",
      "union"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "segmented-control::SegmentedControlGeneric.defaults",
@@ -123151,7 +123167,8 @@
     "owners": [
      "SegmentedControlGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "segmented-control::SegmentedControlGeneric.options",
@@ -123172,7 +123189,8 @@
     "owners": [
      "SegmentedControlGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "segmented-control::SegmentedControlGeneric.props",
@@ -123194,7 +123212,8 @@
     "owners": [
      "SegmentedControlGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "segmented-control::SegmentedControlGeneric.state",
@@ -123216,7 +123235,8 @@
     "owners": [
      "SegmentedControlGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "segmented-control::SegmentedControlGeneric.T",
@@ -123237,7 +123257,8 @@
     "owners": [
      "SegmentedControlGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "segmented-control::SegmentedControlGeneric.U",
@@ -123258,7 +123279,8 @@
     "owners": [
      "SegmentedControlGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "segmented-control::SegmentedControlIndicatorProps",
@@ -123402,7 +123424,8 @@
      "union"
     ]
    },
-   "derived": "segmentedControl"
+   "derived": "segmentedControl",
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "segmented-control::SegmentedControlInputProps.disabled",
@@ -123425,7 +123448,8 @@
      "SegmentedControlInputProps",
      "SegmentedControlInput"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "segmented-control::SegmentedControlInputProps.value",
@@ -123447,7 +123471,8 @@
      "SegmentedControlInputProps",
      "SegmentedControlInput"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
   },
   {
    "id": "segmented-control::SegmentedControlItemProps",
@@ -124014,7 +124039,8 @@
     "owners": [
      "SegmentedControlPrimitive"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
   },
   {
    "id": "segmented-control::SegmentedControlPrimitive.options",

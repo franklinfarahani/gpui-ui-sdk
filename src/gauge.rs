@@ -369,3 +369,308 @@ mod tests {
         assert_eq!(gauge_aria(None, &settings).text, None);
     }
 }
+
+// Both primitives have the same five slots. The value type, settings and
+// status calculation stay with each primitive.
+macro_rules! gauge_parts {
+    ($name:literal,$role:ident,$primitive:ident,$root:ident,$options:ident,$state:ident,$value_state:ident,
+     $track:ident,$indicator:ident,$label:ident,$value:ident,$value_type:ty) => {
+        use crate::{
+            kernel::{
+                Attrs, PartContext, Primitive, PrimitiveContext, PropKind, PropSchema,
+                SlotDefinition, SlotFactory, StatePatch, Subscription,
+            },
+            parts::{PartElement, PartSpec, Root, RootPart},
+        };
+        use gpui::{App, SharedString, Styled, Window};
+        use std::rc::Rc;
+
+        /// Native gauge primitive.
+        #[derive(Debug)]
+        pub struct $primitive;
+        impl $primitive {
+            /// Option schema shared by renderers.
+            #[must_use]
+            pub fn options() -> PropSchema {
+                PropSchema::default()
+                    .with("min", PropKind::Number)
+                    .with("max", PropKind::Number)
+                    .with("format", PropKind::Value)
+                    .with("locale", PropKind::String)
+                    .with("getValueLabel", PropKind::Value)
+                    .with("value", PropKind::Number)
+            }
+            /// Root and the four gauge parts.
+            #[must_use]
+            pub fn slots() -> SlotFactory<Self> {
+                SlotFactory::default()
+                    .slot(Self::slot())
+                    .slot(Track::slot())
+                    .slot(Indicator::slot())
+                    .slot(Label::slot())
+                    .slot(Value::slot())
+            }
+        }
+        impl Primitive for $primitive {
+            const NAME: &'static str = $name;
+            type Options = $options;
+            type State = crate::gauge::Reading<$state>;
+            type Key = ();
+            fn options() -> PropSchema {
+                Self::options()
+            }
+            fn slots() -> SlotFactory<Self> {
+                Self::slots()
+            }
+            fn state(o: &$options) -> Self::State {
+                crate::gauge::Reading {
+                    state: o.state(),
+                    labels: Vec::new(),
+                }
+            }
+            fn setup(_: &PrimitiveContext<Self>) -> Self {
+                Self
+            }
+            fn project(o: &$options, _: &Self::State) -> StatePatch<Self::State, ()> {
+                let mut patch = StatePatch::default();
+                patch.set((), |s: &mut Self::State| &mut s.state, o.state());
+                patch
+            }
+            fn sync(&self, _: &$options, c: &PrimitiveContext<Self>) {
+                let state = c.options().state();
+                c.store().update(vec![()], false, |s| s.state = state);
+            }
+        }
+        impl PartSpec for $primitive {
+            type Primitive = Self;
+            type Props = ();
+            type State = $state;
+            fn slot() -> SlotDefinition<Self, (), $state> {
+                SlotDefinition::<Self, (), _>::new("root", |s, _| s.state).attrs(|s, p| {
+                    let aria = p.instance.options().aria(s.state);
+                    Attrs {
+                        role: Some(gpui::Role::$role),
+                        label: s
+                            .labels
+                            .iter()
+                            .find(|(_, text)| !text.is_empty())
+                            .map(|(_, t)| t.clone()),
+                        numeric_range: Some((aria.min, aria.max, aria.now)),
+                        value: aria.text.map(Into::into),
+                        ..Default::default()
+                    }
+                })
+            }
+        }
+        impl RootPart for $primitive {}
+        /// Unstyled root with native range semantics.
+        pub type $root = Root<$primitive>;
+        impl $root {
+            /// Supply all settings together.
+            #[must_use]
+            #[track_caller]
+            pub fn with_options(options: $options) -> Self {
+                Self::make(options)
+            }
+            /// Set the lower bound.
+            #[must_use]
+            pub fn min(self, min: f64) -> Self {
+                self.set(|o| o.min = Some(min))
+            }
+            /// Set the upper bound.
+            #[must_use]
+            pub fn max(self, max: f64) -> Self {
+                self.set(|o| o.max = Some(max))
+            }
+            /// Set the raw value.
+            #[must_use]
+            pub fn value(self, value: impl Into<$value_type>) -> Self {
+                self.set(|o| o.value = value.into())
+            }
+            /// Explicit number locale.
+            #[must_use]
+            pub fn locale(self, locale: impl Into<SharedString>) -> Self {
+                self.set(|o| o.locale = Some(locale.into()))
+            }
+            /// Use a number style or formatter.
+            #[must_use]
+            pub fn format(self, format: NumberFormat<'static>) -> Self {
+                self.set(|o| o.format = Some(format))
+            }
+            /// Set the accessible value independently of the displayed text.
+            #[must_use]
+            #[doc(alias = "getValueLabel")]
+            pub fn get_value_label(
+                self,
+                read: impl Fn($value_type, GaugeLabelDetails<$value_type>) -> String + 'static,
+            ) -> Self {
+                self.set(|o| o.get_value_label = Some(Rc::new(read)))
+            }
+            /// Enable diagnostics.
+            #[must_use]
+            pub fn debug(self, debug: bool) -> Self {
+                self.set(|o| o.debug = debug)
+            }
+        }
+        /// Track definition.
+        #[derive(Debug)]
+        pub struct Track;
+        impl PartSpec for Track {
+            type Primitive = $primitive;
+            type Props = ();
+            type State = $state;
+            fn slot() -> SlotDefinition<$primitive, (), $state> {
+                SlotDefinition::<$primitive, (), _>::new("track", |s, _| s.state)
+            }
+        }
+        /// Track surrounding the indicator.
+        pub type $track = PartElement<Track>;
+        impl $track {
+            /// Create an unstyled track.
+            #[must_use]
+            #[expect(
+                clippy::new_without_default,
+                reason = "Parts are constructed inside their owning gauge"
+            )]
+            pub fn new() -> Self {
+                Self::with_props(())
+            }
+        }
+        /// Indicator definition.
+        #[derive(Debug)]
+        pub struct Indicator;
+        impl PartSpec for Indicator {
+            type Primitive = $primitive;
+            type Props = ();
+            type State = $state;
+            fn slot() -> SlotDefinition<$primitive, (), $state> {
+                SlotDefinition::<$primitive, (), _>::new("indicator", |s, _| s.state)
+            }
+        }
+        /// Indicator sized by the gauge's clamped percentage.
+        pub type $indicator = PartElement<Indicator>;
+        impl $indicator {
+            /// Create an indicator. Indeterminate readings have no automatic width.
+            #[must_use]
+            #[expect(
+                clippy::new_without_default,
+                reason = "Parts are constructed inside their owning gauge"
+            )]
+            pub fn new() -> Self {
+                Self::with_props(()).with_state(|part, state| {
+                    match indicator_style(Option::<f64>::from(state.percent)) {
+                        Some(width) => part.w(width),
+                        None => part,
+                    }
+                })
+            }
+        }
+        /// Accessible label definition.
+        #[derive(Debug)]
+        pub struct Label;
+        impl PartSpec for Label {
+            type Primitive = $primitive;
+            type Props = ();
+            type State = $state;
+            fn slot() -> SlotDefinition<$primitive, (), $state> {
+                SlotDefinition::<$primitive, (), _>::new("label", |s, _| s.state).bind_native(
+                    |p, _, cx| {
+                        use gpui::AppContext as _;
+                        let weak = Rc::downgrade(&p.instance);
+                        let id = Rc::as_ptr(&p.handle) as usize;
+                        // Lease cleanup needs an App to redraw the surviving root.
+                        let label = cx.new(|_| ());
+                        cx.observe_release(&label, move |_, cx| {
+                            if let Some(i) = weak.upgrade() {
+                                let context = i.context();
+                                if context.store().update(vec![()], false, |s| {
+                                    s.labels.retain(|(k, _)| *k != id);
+                                }) {
+                                    context.notify(cx);
+                                }
+                            }
+                        })
+                        .detach();
+                        Subscription::new(move || drop(label))
+                    },
+                )
+            }
+            fn bind(
+                p: &PartContext<$primitive, ()>,
+                text: SharedString,
+                _: &mut Window,
+                cx: &mut App,
+            ) {
+                let id = Rc::as_ptr(&p.handle) as usize;
+                let context = p.instance.context();
+                if context.store().update(vec![()], false, |s| {
+                    if let Some((_, old)) = s.labels.iter_mut().find(|(k, _)| *k == id) {
+                        *old = text;
+                    } else {
+                        s.labels.push((id, text));
+                    }
+                }) {
+                    context.notify(cx);
+                }
+            }
+        }
+        /// Label supplying the root's accessible name.
+        pub type $label = PartElement<Label>;
+        impl $label {
+            /// Create a label.
+            #[must_use]
+            #[expect(
+                clippy::new_without_default,
+                reason = "Parts are constructed inside their owning gauge"
+            )]
+            pub fn new() -> Self {
+                Self::with_props(())
+            }
+        }
+        /// Formatted value definition.
+        #[derive(Debug)]
+        pub struct Value;
+        impl PartSpec for Value {
+            type Primitive = $primitive;
+            type Props = ();
+            type State = $value_state;
+            fn slot() -> SlotDefinition<$primitive, (), $value_state> {
+                SlotDefinition::<$primitive, (), _>::new("value", |s, p| {
+                    p.instance.options().display(s.state)
+                })
+                .attrs(|_, _| Attrs {
+                    hidden: true,
+                    ..Default::default()
+                })
+            }
+            fn children(
+                _: &PartContext<$primitive, ()>,
+                state: &$value_state,
+            ) -> Option<gpui::AnyElement> {
+                use gpui::IntoElement;
+                Some(state.text.clone().into_any_element())
+            }
+        }
+        /// Displayed text, hidden from accessibility to avoid reading the value twice.
+        pub type $value = PartElement<Value>;
+        impl $value {
+            /// Create a value part.
+            #[must_use]
+            #[expect(
+                clippy::new_without_default,
+                reason = "Parts are constructed inside their owning gauge"
+            )]
+            pub fn new() -> Self {
+                Self::with_props(())
+            }
+        }
+    };
+}
+pub(crate) use gauge_parts;
+
+/// A gauge's raw reading and currently mounted native labels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reading<S> {
+    pub(crate) state: S,
+    pub(crate) labels: Vec<(usize, gpui::SharedString)>,
+}

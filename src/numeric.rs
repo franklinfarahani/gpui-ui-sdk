@@ -1,9 +1,7 @@
 //! Native numeric controls and locale-aware display and editing.
-mod gauge;
 mod number_input;
 mod range;
 
-pub use gauge::{Meter, Rating, RatingChanged};
 pub use number_input::{
     NumberButtonState, NumberInput, NumberInputChanged, NumberInputCommitted, NumberInputOptions,
     NumberInputReason, NumberInputUpdate, NumberScrubOrientation,

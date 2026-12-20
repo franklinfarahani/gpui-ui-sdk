@@ -3,10 +3,9 @@
 //! The free functions use [`Palette::LIGHT`]. To follow an application theme, call the
 //! corresponding method on [`Palette::get(cx)`](Palette::get) while rendering.
 
-use crate::{controls::CheckState, number::StepRange};
+use crate::controls::CheckState;
 use gpui::{
-    App, ClickEvent, Div, ElementId, Role, SharedString, Stateful, Toggled, Window, div,
-    prelude::*, px, relative, rgb,
+    App, Div, ElementId, Role, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb,
 };
 
 use crate::theme::Palette;
@@ -53,26 +52,6 @@ pub fn checkbox(
     change: impl Fn(&CheckState, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     Palette::LIGHT.checkbox(id, label, state, change)
-}
-
-/// An accordion or collapsible header. Render the panel when `open` is true.
-pub fn disclosure(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    open: bool,
-    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    Palette::LIGHT.disclosure(id, label, open, toggle)
-}
-
-/// A determinate progress bar. The accessible value uses the domain's units.
-pub fn progress(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    range: StepRange,
-    value: f64,
-) -> Stateful<Div> {
-    Palette::LIGHT.progress(id, label, range, value)
 }
 
 impl Palette {
@@ -135,53 +114,5 @@ impl Palette {
             )
             .child(label)
             .on_click(move |_, window, cx| change(&state.toggled(), window, cx))
-    }
-
-    /// An accordion or collapsible header. Render the panel when `open` is true.
-    pub fn disclosure(
-        self,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        open: bool,
-        toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Stateful<Div> {
-        let label = label.into();
-        control(self, id, label.clone(), Role::Button)
-            .aria_expanded(open)
-            .justify_between()
-            .child(label)
-            .child(if open { "−" } else { "+" })
-            .on_click(toggle)
-    }
-
-    /// A determinate progress bar. The accessible value uses the domain's units.
-    pub fn progress(
-        self,
-        id: impl Into<ElementId>,
-        label: impl Into<SharedString>,
-        range: StepRange,
-        value: f64,
-    ) -> Stateful<Div> {
-        let range = range.bounded();
-        let (min, max) = range.bounds();
-        let fraction = crate::gauge::fraction_between(value.max(min).min(max), min, max);
-        div()
-            .id(id)
-            .role(Role::ProgressIndicator)
-            .aria_label(label)
-            .aria_min_numeric_value(min)
-            .aria_max_numeric_value(max)
-            .aria_numeric_value(value.max(min).min(max))
-            .w_full()
-            .h(px(6.))
-            .bg(rgb(self.track))
-            .rounded_full()
-            .child(
-                div()
-                    .h_full()
-                    .w(relative(fraction as f32))
-                    .rounded_full()
-                    .bg(rgb(self.accent)),
-            )
     }
 }

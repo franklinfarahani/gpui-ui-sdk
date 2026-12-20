@@ -3,26 +3,26 @@
 //! Native parts supply current layout bounds and forward pointer events. Queue
 //! measurements after attachment and when the parts' layout or selection changes.
 
-#![allow(dead_code)] // The first component that uses indicators is in layer 5.
+#![allow(dead_code)] // Later components use the remaining hover and geometry helpers.
 
 use gpui::{App, Bounds, ElementId, Global, Pixels, Point, Size, point};
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Orientation {
+pub(crate) enum Orientation {
     Horizontal,
     Vertical,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Direction {
+pub(crate) enum Direction {
     Up,
     Down,
     Left,
     Right,
 }
 
-pub(super) fn direction_between(
+pub(crate) fn direction_between(
     from: Option<Point<Pixels>>,
     to: Option<Point<Pixels>>,
     orientation: Orientation,
@@ -39,24 +39,24 @@ pub(super) fn direction_between(
 
 /// Tracks hover within the current list. The adapter forwards over and leave events.
 #[derive(Debug, Default)]
-pub(super) struct Hover {
+pub(crate) struct Hover {
     list: Option<ElementId>,
     item: Option<ElementId>,
 }
 
-pub(super) fn track_hover() -> Hover {
+pub(crate) fn track_hover() -> Hover {
     Hover::default()
 }
 
 impl Hover {
-    pub(super) fn listen(&mut self, list: Option<ElementId>) {
+    pub(crate) fn listen(&mut self, list: Option<ElementId>) {
         if self.list != list {
             self.list = list;
             self.item = None;
         }
     }
 
-    pub(super) fn over(
+    pub(crate) fn over(
         &mut self,
         item: ElementId,
         touch: bool,
@@ -71,11 +71,11 @@ impl Hover {
         true
     }
 
-    pub(super) fn leave(&mut self) -> bool {
+    pub(crate) fn leave(&mut self) -> bool {
         self.item.take().is_some()
     }
 
-    pub(super) fn hovered(
+    pub(crate) fn hovered(
         &self,
         enabled: bool,
         contains: impl FnOnce(&ElementId) -> bool,
@@ -83,27 +83,27 @@ impl Hover {
         self.item.as_ref().filter(|item| enabled && contains(item))
     }
 
-    pub(super) fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.listen(None);
     }
 }
 
 /// The list's content origin and total scrollable area, supplied by its adapter.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ListGeometry {
-    pub(super) origin: Point<Pixels>,
-    pub(super) area: Size<Pixels>,
+pub(crate) struct ListGeometry {
+    pub(crate) origin: Point<Pixels>,
+    pub(crate) area: Size<Pixels>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct IndicatorBox {
-    pub(super) bounds: Bounds<Pixels>,
-    pub(super) right: Pixels,
-    pub(super) bottom: Pixels,
+pub(crate) struct IndicatorBox {
+    pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) right: Pixels,
+    pub(crate) bottom: Pixels,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Measurement {
+pub(crate) enum Measurement {
     /// A hidden list keeps the last write.
     Hidden,
     /// A detached list or a list without an active item clears the indicator.
@@ -153,9 +153,9 @@ struct Binding {
 }
 
 /// Keeps the binding alive. Drop it to cancel pending measurements and writes.
-pub(super) struct Indicator(Rc<Binding>);
+pub(crate) struct Indicator(Rc<Binding>);
 
-pub(super) fn bind_indicator(
+pub(crate) fn bind_indicator(
     read: impl Fn(&App) -> Measurement + 'static,
     write: impl Fn(Option<IndicatorBox>, &mut App) + 'static,
     cx: &mut App,
@@ -171,7 +171,7 @@ pub(super) fn bind_indicator(
 
 impl Indicator {
     /// Enqueues a read during the current GPUI update. All reads precede any writes.
-    pub(super) fn remeasure(&self, cx: &mut App) {
+    pub(crate) fn remeasure(&self, cx: &mut App) {
         if self.0.pending.replace(true) {
             return;
         }

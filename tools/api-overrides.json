@@ -449,6 +449,162 @@
         "id": "switch::switchPrimitive.input"
       },
       "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "accordion::AccordionGeneric"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "accordion::AccordionGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "accordion::AccordionGeneric.options"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "accordion::AccordionGeneric.props"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "accordion::AccordionGeneric.state"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "accordion::AccordionGeneric.T"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "accordion::AccordionGeneric.U"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "accordion::AccordionPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "date-input::dateInput.hidden-input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "date-input::timeInput.hidden-input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "rating::rating.input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "rating::RatingInputProps"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "rating::RatingInputProps.disabled"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "rating::RatingInputProps.value"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "segmented-control::segmentedControl.input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlGeneric"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlGeneric.options"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlGeneric.props"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlGeneric.state"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlGeneric.T"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlGeneric.U"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlInputProps"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlInputProps.disabled"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlInputProps.value"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "segmented-control::SegmentedControlPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
     }
   ],
   "additions": [
@@ -1339,6 +1495,314 @@
     {
       "path": "label::LabelApi::text",
       "reason": "design.md forced adaptations: GPUI cannot follow HTML label references. Controls read the text from the mounted label."
+    },
+    {
+      "path": "date_input::HourCycle::H12",
+      "reason": "design.md forced adaptations: Rust represents the clock choices with named enum variants."
+    },
+    {
+      "path": "date_input::HourCycle::H24",
+      "reason": "design.md forced adaptations: Rust represents the clock choices with named enum variants."
+    },
+    {
+      "path": "date_input::SegmentedGranularity",
+      "reason": "design.md forced adaptations: The public shared editor needs a trait bound converting the date and time precision enums."
+    },
+    {
+      "path": "drag_and_drop::AutoScroll",
+      "reason": "design.md forced adaptations: GPUI frame callbacks need persistent scroll state and typed measured scroll handles in place of DOM hit paths and offsets."
+    },
+    {
+      "path": "drag_and_drop::DragScroll",
+      "reason": "design.md forced adaptations: GPUI frame callbacks need persistent scroll state and typed measured scroll handles in place of DOM hit paths and offsets."
+    },
+    {
+      "path": "drag_and_drop::ScrollInset",
+      "reason": "design.md forced adaptations: GPUI frame callbacks need persistent scroll state and typed measured scroll handles in place of DOM hit paths and offsets."
+    },
+    {
+      "path": "drag_and_drop::ScrollTarget",
+      "reason": "design.md forced adaptations: GPUI frame callbacks need persistent scroll state and typed measured scroll handles in place of DOM hit paths and offsets."
+    },
+    {
+      "path": "drag_and_drop::Scrolled",
+      "reason": "design.md forced adaptations: GPUI frame callbacks need persistent scroll state and typed measured scroll handles in place of DOM hit paths and offsets."
+    },
+    {
+      "path": "drag_and_drop::DragBinding",
+      "reason": "design.md forced adaptations: GPUI installs event listeners per frame. Native mouse, touch and relative input share gesture state, the press position, a movement threshold and an explicit end event."
+    },
+    {
+      "path": "drag_and_drop::DragEnd",
+      "reason": "design.md forced adaptations: GPUI installs event listeners per frame. Native mouse, touch and relative input share gesture state, the press position, a movement threshold and an explicit end event."
+    },
+    {
+      "path": "drag_and_drop::PointerLockInput",
+      "reason": "design.md forced adaptations: GPUI installs event listeners per frame. Native mouse, touch and relative input share gesture state, the press position, a movement threshold and an explicit end event."
+    },
+    {
+      "path": "drag_and_drop::PointerSample::origin",
+      "reason": "design.md forced adaptations: GPUI installs event listeners per frame. Native mouse, touch and relative input share gesture state, the press position, a movement threshold and an explicit end event."
+    },
+    {
+      "path": "drag_and_drop::is_drag",
+      "reason": "design.md forced adaptations: GPUI installs event listeners per frame. Native mouse, touch and relative input share gesture state, the press position, a movement threshold and an explicit end event."
+    },
+    {
+      "path": "drag_and_drop::DragPreview::count",
+      "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."
+    },
+    {
+      "path": "drag_and_drop::DragPreview::bounds",
+      "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."
+    },
+    {
+      "path": "drag_and_drop::DragPreview::displacement",
+      "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."
+    },
+    {
+      "path": "drag_and_drop::DragPreview::displacement_from",
+      "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."
+    },
+    {
+      "path": "drag_and_drop::DragPreview::layer",
+      "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."
+    },
+    {
+      "path": "drag_and_drop::ReorderInput",
+      "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
+    },
+    {
+      "path": "drag_and_drop::ReorderKey",
+      "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
+    },
+    {
+      "path": "drag_and_drop::MoveKeyResult",
+      "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
+    },
+    {
+      "path": "drag_and_drop::MovePhase",
+      "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
+    },
+    {
+      "path": "drag_and_drop::TransferChange",
+      "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
+    },
+    {
+      "path": "drag_and_drop::TransferOrigin",
+      "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
+    },
+    {
+      "path": "drag_and_drop::InvalidTreeRows",
+      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
+    },
+    {
+      "path": "drag_and_drop::TreeReordered",
+      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
+    },
+    {
+      "path": "drag_and_drop::TreeReorder::drop_move",
+      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
+    },
+    {
+      "path": "drag_and_drop::TreeReorder::grabbed",
+      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
+    },
+    {
+      "path": "drag_and_drop::TreeReorder::move_before",
+      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
+    },
+    {
+      "path": "drag_and_drop::TreeReorder::set_rows",
+      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
+    },
+    {
+      "path": "drag_and_drop::reorder_grid_columns",
+      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
+    },
+    {
+      "path": "drag_and_drop::Transfer::across",
+      "reason": "design.md forced adaptations: Native list navigation accepts typed key actions. A destination rule inspecting the current lists must borrow them from the active transfer to avoid borrowing the owner twice."
+    },
+    {
+      "path": "drag_and_drop::Transfer::key",
+      "reason": "design.md forced adaptations: Native list navigation accepts typed key actions. A destination rule inspecting the current lists must borrow them from the active transfer to avoid borrowing the owner twice."
+    },
+    {
+      "path": "drag_and_drop::Transfer::with_accepts_in",
+      "reason": "design.md forced adaptations: Native list navigation accepts typed key actions. A destination rule inspecting the current lists must borrow them from the active transfer to avoid borrowing the owner twice."
+    },
+    {
+      "path": "drag_and_drop::Transfer::committed",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Transfer::draft",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Transfer::expire_pending",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Transfer::pending_deadline",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Transfer::reject_pending",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Transfer::replace_lists",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::TransferOptions::controlled",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Transfer::focus_left",
+      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
+    },
+    {
+      "path": "drag_and_drop::Transfer::focus_left_from",
+      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
+    },
+    {
+      "path": "drag_and_drop::Transfer::pointer_position",
+      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
+    },
+    {
+      "path": "drag_and_drop::Transfer::announcement",
+      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
+    },
+    {
+      "path": "drag_and_drop::TransferOptions::announce",
+      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
+    },
+    {
+      "path": "drag_and_drop::Reorder::committed",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Reorder::draft",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Reorder::expire_pending",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Reorder::pending_deadline",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Reorder::reject_pending",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Reorder::replace_order",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::ReorderOptions::controlled",
+      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
+    },
+    {
+      "path": "drag_and_drop::Reorder::focus_left",
+      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
+    },
+    {
+      "path": "drag_and_drop::Reorder::focus_left_from",
+      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
+    },
+    {
+      "path": "drag_and_drop::Reorder::pointer_position",
+      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
+    },
+    {
+      "path": "drag_and_drop::Reorder::announcement",
+      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
+    },
+    {
+      "path": "drag_and_drop::ReorderOptions::announce",
+      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
+    },
+    {
+      "path": "drag_and_drop::TreeReorder::announcement",
+      "reason": "design.md forced adaptations: The native tree view needs the current message for its accessible announcement."
+    },
+    {
+      "path": "kernel::Attrs::numeric_range",
+      "reason": "design.md forced adaptations: AccessKit takes numeric bounds and an optional current value instead of HTML range attributes."
+    },
+    {
+      "path": "meter::Indicator",
+      "reason": "design.md forced adaptations: Public part aliases must name a concrete GPUI part specification."
+    },
+    {
+      "path": "meter::Track",
+      "reason": "design.md forced adaptations: Public part aliases must name a concrete GPUI part specification."
+    },
+    {
+      "path": "meter::Value",
+      "reason": "design.md forced adaptations: Public part aliases must name a concrete GPUI part specification."
+    },
+    {
+      "path": "meter::NumberFormat::Custom",
+      "reason": "design.md forced adaptations: The upstream formatter union has typed Rust variants for a callback and number formatting options."
+    },
+    {
+      "path": "meter::NumberFormat::Options",
+      "reason": "design.md forced adaptations: The upstream formatter union has typed Rust variants for a callback and number formatting options."
+    },
+    {
+      "path": "progress::Indicator",
+      "reason": "design.md forced adaptations: Public part aliases must name a concrete GPUI part specification."
+    },
+    {
+      "path": "progress::Track",
+      "reason": "design.md forced adaptations: Public part aliases must name a concrete GPUI part specification."
+    },
+    {
+      "path": "progress::Value",
+      "reason": "design.md forced adaptations: Public part aliases must name a concrete GPUI part specification."
+    },
+    {
+      "path": "progress::NumberFormat::Custom",
+      "reason": "design.md forced adaptations: The upstream formatter union has typed Rust variants for a callback and number formatting options."
+    },
+    {
+      "path": "progress::NumberFormat::Options",
+      "reason": "design.md forced adaptations: The upstream formatter union has typed Rust variants for a callback and number formatting options."
+    },
+    {
+      "path": "gauge::Reading",
+      "reason": "design.md forced adaptations: The public primitive state type carries the native registration list for labels along with the gauge reading."
+    },
+    {
+      "path": "progress::AgentProgress",
+      "reason": "design.md forced adaptations: Agent registrations need a persistent entity for the native reading."
+    },
+    {
+      "path": "rating::RatingStore",
+      "reason": "design.md forced adaptations: The public primitive trait requires a named store type for the native rating state."
+    },
+    {
+      "path": "rating::RatingRadioState::offset",
+      "reason": "design.md forced adaptations: GPUI positions fractional hit areas with measured offsets and widths instead of CSS properties."
+    },
+    {
+      "path": "rating::RatingRadioState::width",
+      "reason": "design.md forced adaptations: GPUI positions fractional hit areas with measured offsets and widths instead of CSS properties."
+    },
+    {
+      "path": "segmented_control::SegmentedControlStore",
+      "reason": "design.md forced adaptations: The public primitive trait requires a named store type for the native segmented control state."
+    },
+    {
+      "path": "segmented_control::SegmentedControlIndicatorState::bounds",
+      "reason": "design.md forced adaptations: The native indicator exposes the measured bounds relative to its root in place of CSS variables."
     }
   ]
 }

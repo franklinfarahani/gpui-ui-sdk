@@ -10,7 +10,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 
 | Upstream | Rust API |
 | --- | --- |
-| `accordion` | [`basic::Accordion`] |
+| `accordion` | [`accordion::Accordion`] |
 | `alert-dialog` | [`overlays::AlertDialog`] |
 | `autocomplete` | [`search::Autocomplete`] |
 | `avatar` | [`avatar::Avatar`] |
@@ -18,11 +18,11 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `calendar` | [`calendar::Calendar`] |
 | `carousel` | [`panes::Carousel`] |
 | `checkbox` | [`checkbox::Checkbox`] |
-| `collapsible` | [`basic::Collapsible`] |
+| `collapsible` | [`collapsible::Collapsible`] |
 | `color-picker` | [`colors::ColorPicker`] |
 | `combobox` | [`search::Combobox`] |
 | `command` | [`search::Command`] |
-| `date-input` | [`dates::DateInput`] |
+| `date-input` | [`date_input::DateInput`] |
 | `date-picker` | [`dates::DatePicker`] |
 | `dialog` | [`overlays::Dialog`] |
 | `drawer` | [`overlays::Drawer`] |
@@ -35,7 +35,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `listbox` | [`ListBox`] |
 | `menu` | [`menus::Menu`] |
 | `menubar` | [`menus::Menubar`] |
-| `meter` | [`numeric::Meter`] |
+| `meter` | [`meter::Meter`] |
 | `navigation-menu` | [`menus::NavigationMenu`] |
 | `number-input` | [`numeric::NumberInput`] |
 | `otp-input` | [`otp_input::OtpInput`] |
@@ -43,19 +43,19 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `password-input` | [`password_input::PasswordInput`] |
 | `popover` | [`overlays::Popover`] |
 | `preferences` | [`preferences::Preference`] |
-| `progress` | [`checks::Progress`] |
+| `progress` | [`progress::Progress`] |
 | `radio` | [`radio::RadioGroup`] |
-| `rating` | [`numeric::Rating`] |
+| `rating` | [`rating::Rating`] |
 | `resizable` | [`panes::Resizable`] |
 | `scroll-area` | [`panes::ScrollArea`] |
-| `segmented-control` | [`ChoiceStyle::Segmented`] |
+| `segmented-control` | [`segmented_control::SegmentedControl`] |
 | `select` | [`Select`] |
 | `separator` | [`separator::Separator`] |
 | `slider` | [`Slider`] |
 | `switch` | [`switch::Switch`] |
 | `tabs` | [`ChoiceStyle::Tabs`] |
 | `textarea` | [`input::Textarea`] |
-| `time-input` | [`dates::TimeInput`] |
+| `time-input` | [`date_input::TimeInput`] |
 | `timeline` | [`timeline::Timeline`] |
 | `toast` | [`feedback::Toast`] |
 | `toggle` | [`basic::Toggle`] |
@@ -81,12 +81,12 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `create-selection` | [`selection::create_selection`] |
 | `create-lasso` | [`selection::create_lasso`] |
 | `create-cell-range` | [`selection::create_cell_range`] |
-| `bind-drag` | [`dnd::bind_drag`] |
-| `create-reorder` | [`dnd::create_reorder`] |
-| `create-tree-reorder` | [`tree_view::create_tree_reorder`] |
-| `create-transfer` | [`dnd::create_transfer`] |
-| `bind-drag-preview` | [`dnd::bind_drag_preview`] |
-| `create-auto-scroll` | [`dnd::create_auto_scroll`] |
+| `bind-drag` | [`drag_and_drop::bind_drag`] |
+| `create-reorder` | [`drag_and_drop::create_reorder`] |
+| `create-tree-reorder` | [`drag_and_drop::create_tree_reorder`] |
+| `create-transfer` | [`drag_and_drop::create_transfer`] |
+| `bind-drag-preview` | [`drag_and_drop::bind_drag_preview`] |
+| `create-auto-scroll` | [`drag_and_drop::create_auto_scroll`] |
 | `create-move` | [`manipulation::create_move`] |
 | `create-resize` | [`layout::create_resize`] |
 | `create-spans` | [`timeline::create_spans`] |

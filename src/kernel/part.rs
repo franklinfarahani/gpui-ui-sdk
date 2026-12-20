@@ -39,6 +39,7 @@ pub struct PartHandle {
     focus: FocusHandle,
     scroll: ScrollHandle,
     bounds: Cell<Option<Bounds<Pixels>>>,
+    traversal: Cell<(u64, usize)>,
     made: Cell<u64>,
     frame: Cell<Option<u64>>,
     order: Cell<usize>,
@@ -152,6 +153,14 @@ impl PartHandle {
     /// Window bounds from the last time the part laid out.
     pub fn bounds(&self) -> Option<Bounds<Pixels>> {
         self.bounds.get()
+    }
+
+    pub(crate) fn set_traversal(&self, draw: u64, order: usize) {
+        self.traversal.set((draw, order));
+    }
+
+    pub(crate) fn traversal(&self) -> (u64, usize) {
+        self.traversal.get()
     }
 
     pub(crate) fn measure(&self, bounds: Bounds<Pixels>) -> bool {
@@ -308,6 +317,7 @@ impl Parts {
                     focus: cx.focus_handle(),
                     scroll: ScrollHandle::new(),
                     bounds: Cell::new(None),
+                    traversal: Cell::default(),
                     made: Cell::new(self.frame.get()),
                     frame: Cell::new(None),
                     order: Cell::new(self.joined.replace(self.joined.get() + 1)),
@@ -410,6 +420,8 @@ pub struct Attrs {
     pub label: Option<SharedString>,
     /// A longer explanation, after the name.
     pub description: Option<SharedString>,
+    /// Minimum, maximum and optional current reading for native range roles.
+    pub numeric_range: Option<(f64, f64, Option<f64>)>,
     /// The current value as text.
     pub value: Option<SharedString>,
     /// What shows while there is no value.
@@ -1159,6 +1171,14 @@ impl PartProps {
         }
         if let Some(description) = attrs.description {
             element = element.aria_description(description);
+        }
+        if let Some((min, max, now)) = attrs.numeric_range {
+            element = element
+                .aria_min_numeric_value(min)
+                .aria_max_numeric_value(max);
+            if let Some(value) = now {
+                element = element.aria_numeric_value(value);
+            }
         }
         if let Some(value) = attrs.value {
             element = element.aria_value(value);

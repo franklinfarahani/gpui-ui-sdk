@@ -1,10 +1,11 @@
 //! Rectangle selection from `foundation/selection/lasso.ts`.
 
+use crate::drag_and_drop::{Gesture, can_start_or_recover_lost_release};
 use crate::kernel::{Primitive, PrimitiveContext, SlotName, elements};
 use crate::layout::Point;
 use crate::manipulation::{
-    Announce, AnnouncementPriority, Change, ChangeHandler, Gesture, Input, KeyFilter, PartBounds,
-    Pointer, Rect, can_start_or_recover_lost_release, say,
+    Announce, AnnouncementPriority, Change, ChangeHandler, Input, KeyFilter, PartBounds, Pointer,
+    Rect, say,
 };
 use gpui::Keystroke;
 use std::{collections::HashSet, rc::Rc};

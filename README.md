@@ -285,6 +285,7 @@ python3 tools/check_catalog.py "$UI"
 bun tools/reference.ts "$UI" | diff - tests/reference.jsonl
 bun tools/date-lexicon.ts | diff - src/dates/lexicon.json
 bun tools/date-intl.ts | cmp - src/date/intl.json
+bun tools/date-periods.ts | cmp - src/date_input/periods.json
 bun tools/files-intl.ts | cmp - src/forms/files/intl.json
 bun tools/text-fold.ts | cmp - src/text/folding.json
 python3 tools/check_behavior.py "$UI" target/tests.log --unmapped > target/unmapped.tsv

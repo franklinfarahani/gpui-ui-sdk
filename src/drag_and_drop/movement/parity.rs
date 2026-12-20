@@ -30,7 +30,7 @@ fn record_proposals(options: &mut TransferOptions) -> Proposals {
 
 fn press(transfer: &mut Transfer, item: &str, key: &'static str) {
     assert_eq!(
-        transfer.key_down(
+        transfer.keydown(
             &KeyDownEvent {
                 keystroke: Keystroke::parse(key).unwrap(),
                 is_held: false,
@@ -117,7 +117,7 @@ fn reorder_grid_pointer_counts_rows_and_commits_once() {
     assert!(!reorder.drop());
     assert_eq!(
         *proposals.borrow(),
-        [(keys(&["b", "c", "d", "e", "a", "f"]), MoveReason::Drag)]
+        [(keys(&["b", "c", "d", "e", "a", "f"]), ReorderReason::Drag)]
     );
     assert_eq!(reorder.committed(), ["b", "c", "d", "e", "a", "f"]);
 }
@@ -193,7 +193,7 @@ fn reorder_pointer_drop_keeps_owner_removal() {
     assert!(reorder.drop());
     assert_eq!(
         *proposals.borrow(),
-        [(keys(&["b", "a", "c"]), MoveReason::Drag)]
+        [(keys(&["b", "a", "c"]), ReorderReason::Drag)]
     );
 }
 
@@ -255,7 +255,7 @@ fn transfer_keyboard_moves_within_and_across_lists_and_commits_once() {
         [(
             expected,
             TransferChange {
-                reason: MoveReason::MoveKey,
+                reason: ReorderReason::MoveKey,
                 key: "a".into(),
                 from: "todo".into(),
                 to: "done".into(),
@@ -267,7 +267,7 @@ fn transfer_keyboard_moves_within_and_across_lists_and_commits_once() {
             }
         )]
     );
-    assert!(transfer.move_item("b", "done", 1));
+    assert!(transfer.r#move("b", "done", 1));
     assert_eq!(
         changes.borrow()[1].1.moved,
         [TransferOrigin {
@@ -384,7 +384,7 @@ fn transfer_pending_drops_start_the_next_pickup_and_imperative_move() {
         changes.borrow()[1].0,
         board(&[("todo", &[]), ("done", &["a", "b"])])
     );
-    assert!(transfer.move_item("a", "todo", 0));
+    assert!(transfer.r#move("a", "todo", 0));
     assert_eq!(
         changes.borrow()[2].0,
         board(&[("todo", &["a"]), ("done", &["b"])])
@@ -411,23 +411,23 @@ fn transfer_steps_wrap_pickup_move_cancel_and_commit() {
             })),
             announce: Some(Box::new(move |message| {
                 assert!(in_step.get());
-                announce_log.borrow_mut().push(match message.item.phase {
+                announce_log.borrow_mut().push(match message.r#type {
                     MovePhase::Grab => "grab",
                     MovePhase::Move => "move",
                     MovePhase::Cancel => "cancel",
                     MovePhase::Drop => "drop",
                 });
             })),
+            step: Some(Box::new(move |step| {
+                assert!(!wrapping.replace(true));
+                step_log.borrow_mut().push("enter");
+                step();
+                step_log.borrow_mut().push("leave");
+                wrapping.set(false);
+            })),
             ..Default::default()
         },
-    )
-    .with_step(move |step| {
-        assert!(!wrapping.replace(true));
-        step_log.borrow_mut().push("enter");
-        step();
-        step_log.borrow_mut().push("leave");
-        wrapping.set(false);
-    });
+    );
     for (item, end) in [("a", "escape"), ("b", "space")] {
         press(&mut transfer, item, "space");
         press(&mut transfer, item, "right");
@@ -492,7 +492,7 @@ fn transfer_group_keyboard_move_reports_each_origin_in_list_order() {
         [(
             expected.clone(),
             TransferChange {
-                reason: MoveReason::MoveKey,
+                reason: ReorderReason::MoveKey,
                 key: "e".into(),
                 from: "doing".into(),
                 to: "done".into(),
@@ -565,22 +565,20 @@ fn transfer_announcements_name_the_list_and_count_the_group() {
         ["Picked up 2 items, doing, position 2 of 3."]
     );
     let mut message = TransferMessage {
-        item: ReorderMessage {
-            phase: MovePhase::Grab,
-            key: "a".into(),
-            label: "Write tests".into(),
-            count: 3,
-            position: 1,
-            total: 3,
-        },
+        r#type: MovePhase::Grab,
+        key: "a".into(),
+        label: "Write tests".into(),
+        count: 3,
+        position: 1,
+        total: 3,
         list: "Done".into(),
     };
     assert_eq!(
         transfer_message(&message),
         "Picked up 3 items, Done, position 1 of 3."
     );
-    message.item.phase = MovePhase::Drop;
-    message.item.count = 1;
+    message.r#type = MovePhase::Drop;
+    message.count = 1;
     assert_eq!(
         transfer_message(&message),
         "Dropped Write tests in Done, position 1 of 3."
@@ -589,7 +587,7 @@ fn transfer_announcements_name_the_list_and_count_the_group() {
         board(&[("todo", &["a"]), ("done", &[])]),
         TransferOptions::default(),
     );
-    assert!(transfer.move_item("a", "done", 0));
+    assert!(transfer.r#move("a", "done", 0));
     assert_eq!(
         *transfer.committed(),
         board(&[("todo", &[]), ("done", &["a"])])
@@ -617,7 +615,7 @@ impl gpui::Render for NativeTransferFocus {
                             "Card"
                         })
                         .on_key_down(cx.listener(|this, event, window, cx| {
-                            this.transfer.key_down(event, "a", false).apply(window, cx);
+                            this.transfer.keydown(event, "a", false).apply(window, cx);
                             cx.notify();
                         }))
                 }))
@@ -648,7 +646,7 @@ fn native_transfer_focus_follows_the_card_to_a_different_parent(cx: &mut gpui::T
 }
 
 struct NativeReorderDrag {
-    binding: crate::dnd::DragBinding,
+    binding: crate::drag_and_drop::DragBinding,
     focus: gpui::FocusHandle,
     clicks: Rc<Cell<usize>>,
 }
@@ -694,7 +692,7 @@ impl gpui::Render for NativeReorderDrag {
 fn native_reorder_drag_escape_restores_order_and_consumes_only_its_release(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::dnd::{BindDragOptions, DRAG_THRESHOLD, DragEnd, bind_drag};
+    use crate::drag_and_drop::{BindDragOptions, DRAG_THRESHOLD, DragEnd, test_drag};
     use gpui::{Modifiers, MouseButton};
 
     let writes = Rc::new(Cell::new(0));
@@ -713,10 +711,12 @@ fn native_reorder_drag_escape_restores_order_and_consumes_only_its_release(
     let pick = reorder.clone();
     let moving = reorder.clone();
     let ending = reorder.clone();
-    let binding = bind_drag(
+    let binding = test_drag(
         BindDragOptions {
             threshold: DRAG_THRESHOLD,
             cancel_on_escape: true,
+            lock: true,
+            ..Default::default()
         },
         move |_, _, _| pick.borrow_mut().grab("a", ReorderInput::Pointer),
         move |sample, _, _| {
@@ -798,7 +798,9 @@ fn native_reorder_drag_escape_restores_order_and_consumes_only_its_release(
 
 #[gpui::test]
 fn native_transfer_pointer_carries_a_group_and_clears_its_preview(cx: &mut gpui::TestAppContext) {
-    use crate::dnd::{BindDragOptions, DRAG_THRESHOLD, DragEnd, bind_drag, bind_drag_preview};
+    use crate::drag_and_drop::{
+        BindDragOptions, DRAG_THRESHOLD, DragEnd, bind_drag_preview, test_drag,
+    };
     use gpui::{Modifiers, MouseButton};
 
     let mut options = TransferOptions {
@@ -816,17 +818,19 @@ fn native_transfer_pointer_carries_a_group_and_clears_its_preview(cx: &mut gpui:
     let ending = transfer.clone();
     let tracking = preview.clone();
     let clearing = preview.clone();
-    let binding = bind_drag(
+    let binding = test_drag(
         BindDragOptions {
             threshold: DRAG_THRESHOLD,
             cancel_on_escape: true,
+            lock: true,
+            ..Default::default()
         },
         move |_, _, _| pick.borrow_mut().grab("a", ReorderInput::Pointer),
         move |sample, _, _| {
             tracking
                 .borrow_mut()
                 .get_or_insert_with(|| bind_drag_preview(rect(0., 0., 100., 40.), sample.origin))
-                .update(sample.event.position);
+                .r#move(sample.event.position);
             moving.borrow_mut().pointer_position(
                 sample.event.position,
                 [
@@ -879,7 +883,7 @@ fn native_transfer_pointer_carries_a_group_and_clears_its_preview(cx: &mut gpui:
         [(
             expected,
             TransferChange {
-                reason: MoveReason::Drag,
+                reason: ReorderReason::Drag,
                 key: "a".into(),
                 from: "todo".into(),
                 to: "doing".into(),
@@ -928,4 +932,105 @@ fn transfer_pointer_measures_rows_after_pending_drop_expires() {
         *transfer.lists(),
         board(&[("todo", &["b"]), ("doing", &["a", "c"])])
     );
+}
+
+#[gpui::test]
+fn bound_reorder_tracks_the_pointer_and_releases_preview(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent};
+    let drafts = Rc::new(RefCell::new(Vec::new()));
+    let published = drafts.clone();
+    let owner = Rc::new(RefCell::new(create_reorder(
+        keys(&["a", "b", "c"]),
+        ReorderOptions {
+            slot: "item",
+            preview: true,
+            group: Some(Box::new(|_| keys(&["a", "b"]))),
+            draft: Some(Box::new(move |draft| {
+                published
+                    .borrow_mut()
+                    .push(draft.map(|d| d.order.to_owned()))
+            })),
+            message: Some(Box::new(|m| format!("{} at {}", m.label, m.position))),
+            ..Default::default()
+        },
+    )));
+    let leases = cx.update(|cx| {
+        let parts = crate::kernel::Parts::default();
+        ["a", "b", "c"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, key)| {
+                let handle = parts.ensure("item", &key.into(), cx);
+                handle.measure(rect(0., i as f32 * 30., 100., 30.));
+                owner.borrow().bind("item", handle)
+            })
+            .collect::<Vec<_>>()
+    });
+    let down = MouseDownEvent {
+        position: point(px(15.), px(15.)),
+        button: MouseButton::Left,
+        ..Default::default()
+    };
+    let binding = Reorder::pointerdown(&owner, &down, "a", false).unwrap();
+    let (_, cx) = cx.add_window_view(|_, cx| NativeReorderDrag {
+        binding: binding.clone(),
+        focus: cx.focus_handle(),
+        clicks: Rc::default(),
+    });
+    let destination = point(px(15.), px(87.));
+    cx.simulate_mouse_move(destination, MouseButton::Left, Modifiers::default());
+    cx.update(|window, app| window.simulate_next_frame(app));
+    assert_eq!(owner.borrow().order(), ["c", "a", "b"]);
+    assert_eq!(binding.preview().unwrap().count, 2);
+    assert_eq!(binding.preview().unwrap().bounds().top(), px(72.));
+    assert_eq!(owner.borrow().announcement(), Some("a at 2"));
+    cx.simulate_mouse_up(destination, MouseButton::Left, Modifiers::default());
+    assert!(binding.preview().is_none());
+    assert_eq!(owner.borrow().committed(), ["c", "a", "b"]);
+    assert_eq!(
+        drafts.borrow().as_slice(),
+        [
+            Some(keys(&["a", "b", "c"])),
+            Some(keys(&["c", "a", "b"])),
+            None
+        ]
+    );
+    drop(leases);
+    assert!(Reorder::pointerdown(&owner, &down, "a", false).is_none());
+}
+
+#[test]
+fn owner_removal_before_drop_cannot_resurrect_the_picked_up_item() {
+    let value = Rc::new(RefCell::new(keys(&["a", "b", "c"])));
+    let read = value.clone();
+    let mut order = create_reorder(
+        vec![],
+        ReorderOptions {
+            key: Some(Box::new(move || read.borrow().clone())),
+            set: Some(Box::new(|_, _| panic!("removed pickup must not commit"))),
+            ..Default::default()
+        },
+    );
+    assert!(order.grab("a", ReorderInput::Pointer));
+    assert!(order.move_to(2));
+    value.borrow_mut().remove(0);
+    assert!(!order.drop());
+    assert_eq!(order.order(), ["b", "c"]);
+    assert!(order.draft().is_none());
+}
+
+#[test]
+fn explicit_transfer_order_drives_navigation_and_announcement() {
+    let mut transfer = create_transfer(
+        board(&[("todo", &["a"]), ("done", &[]), ("review", &[])]),
+        TransferOptions {
+            order: Some(Box::new(|| keys(&["todo", "review", "done"]))),
+            ..Default::default()
+        },
+    );
+    press(&mut transfer, "a", "space");
+    press(&mut transfer, "a", "right");
+    assert_eq!(transfer.announcement(), Some("a, review, position 1 of 1."));
+    assert!(transfer.drop());
+    assert_eq!(transfer.committed()[2].1, ["a"]);
 }

@@ -3,7 +3,7 @@
 //! Cell ranges and lassos use native pointer events and measured GPUI bounds.
 
 mod cell_range;
-mod indicator;
+pub(crate) mod indicator;
 mod lasso;
 pub use cell_range::*;
 pub use lasso::*;
