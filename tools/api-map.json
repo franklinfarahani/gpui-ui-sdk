@@ -112064,7 +112064,8 @@
     "owners": [
      "PopupContentProps"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI paints deferred content in the current window and has no DOM portal container."
   },
   {
    "id": "popups::PopupContentProps.finalFocus",
@@ -132219,7 +132220,8 @@
      "type"
     ]
    },
-   "derived": "slider"
+   "derived": "slider",
+   "waived": "design.md forced adaptations: GPUI has no hidden HTML inputs. The slider registers a native form control and exposes each numeric range and its actions directly on the indexed thumb."
   },
   {
    "id": "slider::slider.root",
@@ -132270,7 +132272,8 @@
      "type"
     ]
    },
-   "derived": "slider"
+   "derived": "slider",
+   "waived": "design.md forced adaptations: GPUI has no hidden HTML inputs. The slider registers a native form control and exposes each numeric range and its actions directly on the indexed thumb."
   },
   {
    "id": "slider::slider.track",
@@ -132690,7 +132693,8 @@
      "trait",
      "union"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
   },
   {
    "id": "slider::SliderGeneric.defaults",
@@ -132711,7 +132715,8 @@
     "owners": [
      "SliderGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
   },
   {
    "id": "slider::SliderGeneric.options",
@@ -132732,7 +132737,8 @@
     "owners": [
      "SliderGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
   },
   {
    "id": "slider::SliderGeneric.props",
@@ -132754,7 +132760,8 @@
     "owners": [
      "SliderGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
   },
   {
    "id": "slider::SliderGeneric.state",
@@ -132776,7 +132783,8 @@
     "owners": [
      "SliderGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
   },
   {
    "id": "slider::SliderGeneric.T",
@@ -132797,7 +132805,8 @@
     "owners": [
      "SliderGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
   },
   {
    "id": "slider::SliderGeneric.U",
@@ -132818,7 +132827,8 @@
     "owners": [
      "SliderGeneric"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
   },
   {
    "id": "slider::SliderIndicatorState",
@@ -133502,7 +133512,8 @@
     "owners": [
      "SliderPrimitive"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
   },
   {
    "id": "slider::SliderPrimitive.options",
@@ -133709,7 +133720,8 @@
      "union"
     ]
    },
-   "derived": "slider"
+   "derived": "slider",
+   "waived": "design.md forced adaptations: GPUI has no hidden HTML inputs. The slider registers a native form control and exposes each numeric range and its actions directly on the indexed thumb."
   },
   {
    "id": "slider::SliderThumbInputProps.index",
@@ -133732,7 +133744,8 @@
      "SliderThumbInputProps",
      "SliderThumbInput"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no hidden HTML inputs. The slider registers a native form control and exposes each numeric range and its actions directly on the indexed thumb."
   },
   {
    "id": "slider::SliderThumbProps",

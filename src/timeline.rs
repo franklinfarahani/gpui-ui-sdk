@@ -4,9 +4,7 @@
 //! Layout uses typed indices and counts in place of CSS custom properties.
 
 mod editor;
-mod spans;
 pub use editor::*;
-pub use spans::*;
 
 use std::{collections::HashMap, rc::Rc};
 

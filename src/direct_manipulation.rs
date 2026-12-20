@@ -1,20 +1,28 @@
-//! Model contracts for pointer and keyboard manipulation.
+//! Upstream `foundation/direct-manipulation/index.ts`.
 //!
-//! Feed window-relative input and measured bounds from a native view. Draft geometry
-//! is exposed separately from committed state so views can render transient feedback.
+//! Use `bind_hold(options, window, cx)` to watch a native press. Measured
+//! parts and typed state readers and writers replace DOM hit testing and
+//! indexing an unknown owner by a string key.
 
 use crate::layout::Point;
+type DraftWriter<T> = std::rc::Rc<dyn Fn(Option<&T>)>;
 use gpui::{Keystroke, Modifiers};
 
 mod area;
-mod connect;
 mod movement;
+mod press;
 mod preview;
+mod resize;
+mod spans;
+mod swipe;
 
 pub use area::*;
-pub use connect::*;
 pub use movement::*;
+pub use press::*;
 pub use preview::*;
+pub use resize::*;
+pub use spans::*;
+pub use swipe::*;
 
 /// A measured rectangle in window pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -226,5 +234,5 @@ fn direction(key: &str) -> Option<Point> {
     Some(Point { x, y })
 }
 
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "manipulation")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "direct_manipulation")))]
 mod tests;

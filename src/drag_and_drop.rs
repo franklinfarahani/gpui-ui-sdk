@@ -37,6 +37,6 @@ pub(crate) use gesture::{Gesture, can_start_or_recover_lost_release};
 mod tree;
 pub use tree::*;
 
-mod binding;
+pub(crate) mod binding;
 pub use binding::DragScroll;
 use binding::Targets;

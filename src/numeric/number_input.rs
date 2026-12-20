@@ -17,8 +17,8 @@ use super::number_key;
 use crate::number::{NumberFormatOptions, NumberStyle};
 use crate::{
     agent::{Control, State},
+    direct_manipulation::{BindRepeatOptions, HoldInput, PressBinding, PressEvent, bind_repeat},
     forms::{FormControl, FormValue, Violation},
-    motion::{BindRepeatOptions, HoldInput, PressBinding, bind_repeat},
     number::{NumberKey, StepRange},
     text::{TextChanged, TextInput},
 };
@@ -268,12 +268,14 @@ impl NumberInput {
                                 && !view.editor.read(cx).is_composing()
                         })
                     })),
-                    on_step: Some(Rc::new(move |input, _, _, cx| {
-                        let large = match input {
-                            HoldInput::Mouse(event) | HoldInput::Tap(event) => {
+                    on_step: Some(Rc::new(move |details, _, cx| {
+                        let input = details;
+
+                        let large = match input.event {
+                            PressEvent::Mouse(event) | PressEvent::Tap(event) => {
                                 event.modifiers.shift
                             }
-                            HoldInput::Keyboard(event) => event.keystroke.modifiers.shift,
+                            PressEvent::Keyboard(event) => event.keystroke.modifiers.shift,
                             _ => false,
                         };
                         step.update(cx, |this, cx| {
@@ -309,12 +311,10 @@ impl NumberInput {
                                 } else {
                                     let immediate = matches!(
                                         details.input,
-                                        HoldInput::Tap(_)
-                                            | HoldInput::Click
-                                            | HoldInput::Keyboard(_)
+                                        HoldInput::Touch | HoldInput::Click | HoldInput::Keyboard
                                     );
                                     this.finish_pending(immediate, cx);
-                                    if matches!(details.input, HoldInput::Mouse(_)) {
+                                    if matches!(details.input, HoldInput::Mouse) {
                                         this.focus.focus(window, cx);
                                     }
                                 }

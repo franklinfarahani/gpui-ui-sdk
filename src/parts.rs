@@ -43,7 +43,18 @@ pub(crate) fn wrap(
     id: Option<ElementId>,
     handles: Vec<Rc<PartHandle>>,
 ) -> AnyElement {
+    wrap_at(scope, child, id, handles, (0., 0.))
+}
+
+fn wrap_at(
+    scope: Scope,
+    child: impl IntoElement,
+    id: Option<ElementId>,
+    handles: Vec<Rc<PartHandle>>,
+    translation: (f32, f32),
+) -> AnyElement {
     Scoped {
+        translation,
         scope,
         child: child.into_any_element(),
         id,
@@ -54,6 +65,7 @@ pub(crate) fn wrap(
 }
 
 struct Scoped {
+    translation: (f32, f32),
     scope: Scope,
     child: AnyElement,
     id: Option<ElementId>,
@@ -97,6 +109,11 @@ impl Element for Scoped {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let offset = gpui::point(
+            bounds.size.width * self.translation.0,
+            bounds.size.height * self.translation.1,
+        );
+        let bounds = Bounds::new(bounds.origin + offset, bounds.size);
         if !self.handles.is_empty() {
             let draw = this_draw(cx);
             let order = TRAVERSAL_ORDER.replace(TRAVERSAL_ORDER.get() + 1);
@@ -115,7 +132,9 @@ impl Element for Scoped {
             window.with_element_state(id, |_: Option<Vec<Rc<Lease>>>, _| ((), leases));
         }
         let child = &mut self.child;
-        self.scope.enter(|| child.prepaint(window, cx));
+        window.with_element_offset(offset, |window| {
+            self.scope.enter(|| child.prepaint(window, cx))
+        });
     }
 
     fn paint(
@@ -401,6 +420,7 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
         S::bind(&context, std::mem::take(&mut self.text).into(), window, cx);
         S::place(
             Mount {
+                translation: (0., 0.),
                 element: self,
                 declared,
                 context,
@@ -414,12 +434,25 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
 /// A part that joined the frame and hasn't become an element yet.
 #[derive(Debug)]
 pub struct Mount<S: PartSpec> {
+    translation: (f32, f32),
     element: PartElement<S>,
     declared: SlotDefinition<S::Primitive, S::Props, S::State>,
     context: PartContext<S::Primitive, S::Props>,
 }
 
 impl<S: PartSpec> Mount<S> {
+    pub(crate) fn translate(mut self, x: f32, y: f32) -> Self {
+        self.translation = (x, y);
+        self
+    }
+    pub(crate) fn child(mut self, child: impl IntoElement) -> Self {
+        self.element.children.push(child.into_any_element());
+        self
+    }
+    pub(crate) fn style(mut self, update: impl FnOnce(PartElement<S>) -> PartElement<S>) -> Self {
+        self.element = update(self.element);
+        self
+    }
     /// The part's instance, props and handle.
     #[must_use]
     pub fn context(&self) -> &PartContext<S::Primitive, S::Props> {
@@ -429,6 +462,7 @@ impl<S: PartSpec> Mount<S> {
     /// Makes the element from the state the part has now.
     pub fn build(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let Self {
+            translation,
             mut element,
             declared,
             context,
@@ -485,7 +519,13 @@ impl<S: PartSpec> Mount<S> {
                 .apply(element.host)
                 .into_any_element(),
         };
-        wrap(scope, built, Some(id), vec![context.handle.clone()])
+        wrap_at(
+            scope,
+            built,
+            Some(id),
+            vec![context.handle.clone()],
+            translation,
+        )
     }
 
     /// Lays out only the children, without showing them, so that the parts

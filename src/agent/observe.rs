@@ -490,10 +490,7 @@ mod tests {
     fn slider_reports_each_live_step_and_one_commit_with_the_programmatic_baseline(
         cx: &mut TestAppContext,
     ) {
-        use crate::{
-            number::StepRange,
-            slider::{Slider, ValueCommitted},
-        };
+        use crate::{number::StepRange, slider::SliderBinding};
         use gpui::{Modifiers, MouseButton, point};
 
         let committed = Events::default();
@@ -501,7 +498,7 @@ mod tests {
         let native_commits = Rc::new(RefCell::new(Vec::new()));
         let heard = native_commits.clone();
         let (slider, cx) = cx.add_window_view(|_, cx| {
-            Slider::new("Volume", StepRange::new(0.0, 100.0, 1.0).unwrap(), 0.0, cx)
+            SliderBinding::sample("Volume", StepRange::new(0.0, 100.0, 1.0).unwrap(), 0.0, cx)
         });
         let (_agent, _committed, _live, _native) = cx.update(|_, cx| {
             let agent = cx.new(|_| Agent::default());
@@ -510,9 +507,14 @@ mod tests {
             });
             let steps = observe(&agent, Observation::Live, live.listener(), cx);
             let commits = observe(&agent, Observation::Committed, committed.listener(), cx);
-            let native = cx.subscribe(&slider, move |_, event: &ValueCommitted, _| {
-                heard.borrow_mut().push(event.0);
-            });
+            let native = cx.subscribe(
+                &slider,
+                move |_, event: &crate::agent::RequestedChange, _| {
+                    if event.mode == Some(Observation::Committed) {
+                        heard.borrow_mut().push(event.value.as_f64().unwrap());
+                    }
+                },
+            );
             (agent, commits, steps, native)
         });
 

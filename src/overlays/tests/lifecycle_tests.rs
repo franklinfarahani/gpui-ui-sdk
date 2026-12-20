@@ -1091,3 +1091,35 @@ fn shared_press_takeover_tracks_the_current_triggers_keyboard_input(cx: &mut Tes
         Some(&("controller".into(), OpenReason::Programmatic))
     );
 }
+
+#[gpui::test]
+fn host_dialog_and_platform_layer_dismiss_in_open_order(cx: &mut TestAppContext) {
+    use crate::platform::{BindLayerOptions, LayerDismissReason, bind_layer};
+    struct PageLayer(Rc<RefCell<Vec<LayerDismissReason>>>);
+    impl Render for PageLayer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let events = self.0.clone();
+            bind_layer(
+                div().size_4(),
+                BindLayerOptions::new(move |reason, _, _| events.borrow_mut().push(reason)),
+            )
+        }
+    }
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (host, cx) = cx.add_window_view(|w, cx| {
+        let page = cx.new(|_| PageLayer(log.clone()));
+        OverlayHost::new(page, w, cx)
+    });
+    settle_dialog(cx);
+    cx.update(|w, app| {
+        host.update(app, |h, cx| {
+            h.open(Dialog::build("Details", body), w, cx);
+        })
+    });
+    settle_dialog(cx);
+    cx.simulate_keystrokes("escape");
+    assert!(host.read_with(cx, |h, _| h.top().is_none()));
+    assert!(log.borrow().is_empty());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(*log.borrow(), [LayerDismissReason::EscapeKey]);
+}

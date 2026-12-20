@@ -11,7 +11,6 @@
 
 pub mod gesture;
 mod presence;
-mod press;
 mod sheet;
 #[cfg_attr(
     not(test),
@@ -21,25 +20,22 @@ mod sheet;
     )
 )]
 pub(crate) mod snap_points;
-mod swipe;
 
 pub use gesture::*;
 pub use presence::*;
-pub use press::*;
 pub use sheet::*;
 pub use snap_points::SnapPoint;
-pub use swipe::*;
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, LayoutId, Pixels, Window,
 };
 
-type PaintListener = Box<dyn FnOnce(Hitbox, &mut Window, &mut App)>;
+pub(crate) type PaintListener = Box<dyn FnOnce(Hitbox, &mut Window, &mut App)>;
 
-struct Listen {
-    child: AnyElement,
-    listener: Option<PaintListener>,
+pub(crate) struct Listen {
+    pub(crate) child: AnyElement,
+    pub(crate) listener: Option<PaintListener>,
 }
 
 impl Element for Listen {

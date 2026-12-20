@@ -6,16 +6,19 @@ use gpui::{
 };
 use gpui_ui_sdk::{
     ChoiceGroup, ChoiceStyle,
+    agent::{Observation, RequestedChange},
+    direct_manipulation::{
+        Pointer, ResizeBox, ResizeHandle, ResizeLimits, ResizeOptions, create_resize,
+    },
+    direct_manipulation::{Span, SpanTrack, SpansOptions, create_spans},
     forms::{Field, Form, FormValue},
     image::{CropImageOptions, ImageCrop, ImageSource, crop_image},
     input::editor::{Textarea, TextareaOptions},
-    layout::{Point, ResizeBox, ResizeHandle, ResizeLimits, create_resize},
+    layout::Point,
     motion::{Presence, PresenceMotion, PresencePhase, animate_in},
     navigation::Item,
-    number::StepRange,
-    numeric::{RangeSlider, RangeSliderCommitted, RangeSliderOptions},
+    slider::{SliderBinding, SliderControl, SliderOptions, SliderThumb},
     text::PasswordEditor,
-    timeline::{Span, SpanTrack, SpansOptions, create_spans},
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -42,15 +45,19 @@ fn crop_rejects_oversized_resize_buffers() {
 }
 
 #[test]
-fn west_resize_preserves_opposite_edge_and_minimum_on_commit() {
+fn west_resize_preserves_anchor_in_preview_then_rounds_the_whole_box() {
     let bounds = ResizeBox {
         x: 3.,
         y: 0.,
         width: 50.,
         height: 23.,
     };
-    let mut resize = create_resize([("item".into(), bounds)]);
-    assert!(resize.begin("item", ResizeHandle::West, Point { x: 0., y: 0. }));
+    let mut resize = create_resize(ResizeOptions {
+        boxes: [("item".into(), bounds)].into(),
+        step: Some(Rc::new(|| 10.)),
+        ..Default::default()
+    });
+    assert!(resize.pointerdown("item", ResizeHandle::W, Point { x: 0., y: 0. }));
     assert!(resize.pointer_move(
         Point { x: 49., y: 0. },
         1.,
@@ -61,7 +68,14 @@ fn west_resize_preserves_opposite_edge_and_minimum_on_commit() {
         },
         |_| {}
     ));
-    resize.commit(10.).unwrap();
+    let preview = resize.r#box("item").unwrap();
+    assert_eq!(
+        (preview.width, preview.x + preview.width, preview.height),
+        (12., 53., 23.)
+    );
+    resize
+        .finish_drag(Pointer::mouse(Point { x: 49., y: 0. }, Default::default()))
+        .unwrap();
     let committed = resize.boxes()["item"];
     assert_eq!(
         (
@@ -69,7 +83,7 @@ fn west_resize_preserves_opposite_edge_and_minimum_on_commit() {
             committed.x + committed.width,
             committed.height
         ),
-        (12., 53., 23.)
+        (10., 50., 20.)
     );
 }
 
@@ -87,7 +101,7 @@ fn span_drag_keeps_the_latest_owner_data() {
         bounds: Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.))),
     }];
     let mut spans = create_spans(vec![span.clone()], SpansOptions::default());
-    assert!(spans.span_pointer_down(&tracks, "a", None, point(px(20.), px(10.))));
+    assert!(spans.span_pointerdown(&tracks, "a", None, point(px(20.), px(10.))));
     span.data = "before threshold";
     spans.set_value(vec![span.clone()]);
     assert!(spans.pointer_move(&tracks, point(px(20.), px(20.))));
@@ -172,17 +186,20 @@ fn tabs_discard_unactivated_focus_on_blur(cx: &mut TestAppContext) {
 #[gpui::test]
 fn range_slider_preserves_gaps_and_commits_once_per_gesture(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
-        RangeSlider::new(
+        use gpui::ParentElement;
+        SliderBinding::new(
             "Cost",
-            StepRange {
-                min: 0.,
-                max: 100.,
-                step: 1.,
-            },
-            [50., 51.],
-            RangeSliderOptions {
-                minimum_gap: 4.1,
+            SliderOptions {
+                default_value: Some([46., 51.].into()),
+                min_steps_between_thumbs: 5.,
                 ..Default::default()
+            },
+            |s| {
+                s.child(
+                    SliderControl::new()
+                        .child(SliderThumb::new())
+                        .child(SliderThumb::new().index(1)),
+                )
             },
             cx,
         )
@@ -196,13 +213,21 @@ fn range_slider_preserves_gaps_and_commits_once_per_gesture(cx: &mut TestAppCont
     let commits = Rc::new(Cell::new(0));
     let target = commits.clone();
     cx.update(|_, cx| {
-        cx.subscribe(&view, move |_, _: &RangeSliderCommitted, _| {
+        cx.subscribe(&view, move |_, event: &RequestedChange, _| {
+            if event.mode != Some(Observation::Committed) {
+                return;
+            }
             target.set(target.get() + 1)
         })
         .detach();
-        assert_eq!(view.read(cx).values(), [46., 51.]);
+        assert_eq!(view.read(cx).get_value().as_ref(), [46., 51.]);
     });
     cx.focus(&view);
+    cx.simulate_keystrokes("end");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.get_value().clone()).as_ref(),
+        [46., 51.]
+    );
     cx.simulate_keystrokes("left left");
     assert_eq!(commits.get(), 0);
     agent.read_with(cx, |a, _| assert_eq!(a.history().1, 0));

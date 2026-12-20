@@ -1,4 +1,22 @@
-use super::*;
+use gpui::Keystroke;
+
+use crate::direct_manipulation::{
+    Announce, AnnouncementPriority, Change, Input, PartBounds, Pointer, Rect, say,
+};
+use crate::drag_and_drop::{Gesture, can_start_or_recover_lost_release};
+use crate::kernel::{Parts, SlotName};
+use crate::layout::Point;
+
+fn direction(key: &str) -> Option<Point> {
+    let (x, y) = match key {
+        "up" => (0., -1.),
+        "down" => (0., 1.),
+        "left" => (-1., 0.),
+        "right" => (1., 0.),
+        _ => return None,
+    };
+    Some(Point { x, y })
+}
 
 /// A connection in progress.
 #[derive(Clone, Debug, PartialEq)]
@@ -7,18 +25,31 @@ pub struct ConnectDraft {
     pub from: String,
     /// Key of the targeted port.
     pub to: Option<String>,
-    /// Loose end in the caller's coordinate system.
-    pub point: Point,
+    /// Horizontal coordinate of the loose end.
+    pub x: f64,
+    /// Vertical coordinate of the loose end.
+    pub y: f64,
     /// Whether the connection started from the keyboard.
     pub keyboard: bool,
+}
+
+impl ConnectDraft {
+    pub(crate) fn point(&self) -> Point {
+        Point {
+            x: self.x,
+            y: self.y,
+        }
+    }
 }
 
 /// How a connection was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectReason {
     /// Pointer drop.
+    #[doc(alias = "drag")]
     Drag,
     /// Keyboard confirmation.
+    #[doc(alias = "connect-key")]
     ConnectKey,
 }
 
@@ -47,6 +78,7 @@ pub enum ConnectMessage<'a> {
 }
 
 /// Formats the default English connection announcement.
+#[doc(alias = "connectMessage")]
 pub fn connect_message(message: ConnectMessage<'_>, label: &dyn Fn(&str) -> String) -> String {
     match message {
         ConnectMessage::Start(from) => format!(
@@ -59,6 +91,9 @@ pub fn connect_message(message: ConnectMessage<'_>, label: &dyn Fn(&str) -> Stri
     }
 }
 
+type KeyLabel = Box<dyn Fn(&str) -> String>;
+type PublishDraft = Box<dyn FnMut(Option<&ConnectDraft>)>;
+
 type ConnectHandler = Box<dyn FnMut(&str, &str, Change<'_, ConnectReason>) -> bool>;
 type ConnectPolicy = Box<dyn Fn(&str, &str) -> bool>;
 type ConnectMessageFormatter = Box<dyn Fn(ConnectMessage<'_>, &dyn Fn(&str) -> String) -> String>;
@@ -66,9 +101,14 @@ type ConnectMessageFormatter = Box<dyn Fn(ConnectMessage<'_>, &dyn Fn(&str) -> S
 /// Connection policy and output callbacks.
 #[derive(Default)]
 pub struct ConnectOptions {
+    /// The slot whose measured parts are the connection ports.
+    pub slot: Option<SlotName>,
+    /// Publishes a live draft to the owner's typed state field.
+    pub draft: Option<PublishDraft>,
     /// Receives a proposed connection and returns whether it was accepted.
     pub connect: Option<ConnectHandler>,
     /// Filters candidate endpoints. A source can never target itself.
+    #[doc(alias = "canConnect")]
     pub can_connect: Option<ConnectPolicy>,
     /// Converts window pixels into the caller's coordinate system.
     pub point: Option<Box<dyn Fn(Point) -> Point>>,
@@ -106,6 +146,7 @@ pub struct Connect {
 
 /// Creates a connection model with no active connection.
 #[must_use]
+#[doc(alias = "createConnect")]
 pub fn create_connect(options: ConnectOptions) -> Connect {
     Connect {
         draft: None,
@@ -122,10 +163,12 @@ impl Connect {
         self.draft.is_some()
     }
 
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "layout")))]
     pub(crate) fn pointer_active(&self) -> bool {
         self.gesture.is_some()
     }
 
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "layout")))]
     pub(crate) fn window_point(&self) -> Point {
         self.window_point
     }
@@ -134,6 +177,30 @@ impl Connect {
     #[must_use]
     pub fn draft(&self) -> Option<&ConnectDraft> {
         self.draft.as_ref()
+    }
+
+    /// Reads measured port bounds from the configured slot.
+    #[must_use]
+    pub fn ports(&self, parts: &Parts) -> Vec<PartBounds> {
+        self.options.slot.map_or_else(Vec::new, |slot| {
+            parts
+                .all(slot)
+                .into_iter()
+                .filter_map(|part| {
+                    Some(PartBounds {
+                        key: part.key().to_string(),
+                        rect: Rect::from(part.bounds()?),
+                    })
+                })
+                .collect()
+        })
+    }
+
+    fn set_draft(&mut self, draft: Option<ConnectDraft>) {
+        self.draft = draft;
+        if let Some(publish) = &mut self.options.draft {
+            publish(self.draft.as_ref());
+        }
     }
 
     fn can(&self, from: &str, to: &str) -> bool {
@@ -176,12 +243,14 @@ impl Connect {
             return false;
         }
         self.window_point = origin.rect.center();
-        self.draft = Some(ConnectDraft {
+        let mapped = self.point(self.window_point);
+        self.set_draft(Some(ConnectDraft {
             from: from.to_string(),
             to: None,
-            point: self.point(self.window_point),
+            x: mapped.x,
+            y: mapped.y,
             keyboard: true,
-        });
+        }));
         self.say(ConnectMessage::Start(from));
         true
     }
@@ -198,15 +267,16 @@ impl Connect {
             self.window_point = port.rect.center();
             self.point(self.window_point)
         } else {
-            current.point
+            current.point()
         };
         let from = current.from.clone();
-        self.draft = Some(ConnectDraft {
+        self.set_draft(Some(ConnectDraft {
             from: from.clone(),
             to: to.map(str::to_string),
-            point,
+            x: point.x,
+            y: point.y,
             keyboard: current.keyboard,
-        });
+        }));
         if let Some(to) = to {
             self.say(ConnectMessage::Target(&from, to));
         }
@@ -216,9 +286,11 @@ impl Connect {
     /// Ends the drawing and requests the connection if it has a target.
     pub fn commit(&mut self, details: Change<'_, ConnectReason>) -> bool {
         self.gesture = None;
+        let draft = self.draft.take();
+        self.set_draft(None);
         let Some(ConnectDraft {
             from, to: Some(to), ..
-        }) = self.draft.take()
+        }) = draft
         else {
             return false;
         };
@@ -236,7 +308,9 @@ impl Connect {
     /// Cancels the drawing. Keyboard cancellations are announced.
     pub fn cancel(&mut self) {
         self.gesture = None;
-        if let Some(draft) = self.draft.take().filter(|draft| draft.keyboard) {
+        let draft = self.draft.take();
+        self.set_draft(None);
+        if let Some(draft) = draft.filter(|draft| draft.keyboard) {
             self.say(ConnectMessage::Cancel(&draft.from));
         }
     }
@@ -321,12 +395,14 @@ impl Connect {
             radius: self.options.radius.as_ref().map_or(28.0, |radius| radius()),
         });
         self.window_point = event.position;
-        self.draft = Some(ConnectDraft {
+        let mapped = self.point(event.position);
+        self.set_draft(Some(ConnectDraft {
             from: from.to_string(),
             to: None,
-            point: self.point(event.position),
+            x: mapped.x,
+            y: mapped.y,
             keyboard: false,
-        });
+        }));
         true
     }
 
@@ -352,12 +428,14 @@ impl Connect {
         }
         let (to, point) = best.map_or((None, event.position), |(key, point)| (Some(key), point));
         self.window_point = point;
-        self.draft = Some(ConnectDraft {
+        let mapped = self.point(point);
+        self.set_draft(Some(ConnectDraft {
             from: draft.from.clone(),
             to,
-            point: self.point(point),
+            x: mapped.x,
+            y: mapped.y,
             keyboard: false,
-        });
+        }));
     }
 
     /// Commits the last targeted port and clears the active pointer gesture.

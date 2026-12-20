@@ -1,8 +1,11 @@
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
 use super::{
-    NumberArrows, NumberDirection, NumberKeyOptions, NumberOrientation, ScrubEase, StepRange,
-    fraction_of, key_move,
-    steps::{GridArithmetic, grid_max, grid_move, grid_scrub, grid_step},
+    NumberArrows, NumberDirection, NumberKeyOptions, NumberOrientation, key_move, steps::grid_move,
     value_at,
+};
+use super::{
+    ScrubEase, StepRange,
+    steps::{GridArithmetic, grid_max, grid_scrub, grid_step},
 };
 
 /// Conversion between track positions and domain values. Custom functions must
@@ -85,6 +88,7 @@ pub(crate) enum NumberKey {
     PageDown,
 }
 
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
 /// Numeric keyboard behavior and optional step overrides.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct NumberKeys {
@@ -124,39 +128,6 @@ impl StepRange {
         Some(Self { min, max, step })
     }
 
-    /// Native controls require a finite, ordered domain. Use the gauge
-    /// defaults for missing bounds and collapse an unusable span to its start.
-    pub(crate) fn bounded(self) -> Self {
-        let min = if self.min.is_finite() { self.min } else { 0.0 };
-        let max = if self.max.is_finite() {
-            self.max
-        } else {
-            100.0
-        };
-        let max = if (max - min).is_finite() {
-            max.max(min)
-        } else {
-            min
-        };
-        Self::new(min, max, self.step).unwrap_or(Self {
-            min,
-            max,
-            step: 1.0,
-        })
-    }
-
-    /// Returns the configured bounds.
-    #[must_use]
-    pub(crate) fn bounds(self) -> (f64, f64) {
-        (self.min, self.max)
-    }
-
-    /// Interval between grid values, or zero for continuous values.
-    #[must_use]
-    pub(crate) fn step_size(self) -> f64 {
-        self.step
-    }
-
     /// Returns the highest reachable grid value, or the maximum for a continuous range.
     #[must_use]
     pub(crate) fn max_on_grid(self) -> f64 {
@@ -187,12 +158,14 @@ impl StepRange {
         grid_step(value, f64::from(steps), self, GridArithmetic::Native)
     }
 
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
     /// Computes the target for a key. Returns `None` if the control leaves the key alone.
     #[must_use]
     pub(crate) fn key_target(self, value: f64, key: NumberKey, options: NumberKeys) -> Option<f64> {
         self.key_target_with_snap(value, key, options, None)
     }
 
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
     /// Bound keys bypass snap points. Other moves stop at the first point ahead
     /// that the step passes or approaches within the threshold.
     #[must_use]
@@ -241,12 +214,7 @@ impl StepRange {
         ))
     }
 
-    /// Converts a value to a clamped track position. A constant domain maps to zero.
-    #[must_use]
-    pub(crate) fn fraction_of(self, value: f64, scale: NumberScale) -> f64 {
-        fraction_of(self.clamp(value), self, scale)
-    }
-
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
     /// Computes the unsnapped value at a track position between zero and one.
     #[must_use]
     pub(crate) fn value_at(self, fraction: f64, scale: NumberScale) -> f64 {
@@ -259,6 +227,7 @@ impl StepRange {
         self.clamp(value_at(fraction, self, scale))
     }
 
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "number")))]
     /// Converts a track offset through the chosen scale and snaps to the step grid.
     #[must_use]
     pub(crate) fn scaled_pointer_target(

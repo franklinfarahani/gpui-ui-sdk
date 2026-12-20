@@ -1125,19 +1125,16 @@ mod tests {
 
     #[gpui::test]
     fn reports_slider_value_change_on_read_only_arrow(cx: &mut TestAppContext) {
-        use crate::{
-            number::StepRange,
-            slider::{Slider, ValueChanged},
-        };
+        use crate::{agent::RequestedChange, number::StepRange, slider::SliderBinding};
         let mut view = mount(cx, |_, cx| {
-            Slider::new("Volume", StepRange::new(0., 100., 1.).unwrap(), 30., cx)
+            SliderBinding::sample("Volume", StepRange::new(0., 100., 1.).unwrap(), 30., cx)
         });
-        let events = view.record::<ValueChanged>();
+        let events = view.record::<RequestedChange>();
         let error = check_pattern(&mut view, Pattern::Slider, |slider, _, app| {
             let mut node = PatternNode::new("volume", Role::Slider);
             node.name = "Volume".into();
             node.focus = Some(slider.focus_handle(app));
-            node.range = Some((0., 100., slider.value()));
+            node.range = Some((0., 100., slider.get_value().as_ref()[0]));
             node.read_only = true;
             PatternSnapshot {
                 nodes: vec![node],
@@ -1151,24 +1148,23 @@ mod tests {
                 .to_string()
                 .contains("changed its value from 30 to 31 on right")
         );
-        assert_eq!(events.take(), [ValueChanged(31.)]);
+        assert_eq!(events.take()[0].value, 31.);
     }
 
     fn check_slider_range(cx: &mut TestAppContext, max: f64, step: f64, start: f64) {
-        use crate::{
-            number::StepRange,
-            slider::{Slider, ValueChanged},
-        };
+        use crate::{agent::RequestedChange, number::StepRange, slider::SliderBinding};
 
         let range = StepRange::new(0., max, step).unwrap();
-        let mut view = mount(cx, |_, cx| Slider::new("Volume", range, start, cx));
-        let events = view.record::<ValueChanged>();
+        let mut view = mount(cx, |_, cx| {
+            SliderBinding::sample("Volume", range, start, cx)
+        });
+        let events = view.record::<RequestedChange>();
         assert!(events.events().is_empty());
         check_pattern(&mut view, Pattern::Slider, |slider, _, app| {
             let mut thumb = PatternNode::new("slider", Role::Slider);
             thumb.name = "Volume".into();
             thumb.focus = Some(slider.focus_handle(app));
-            thumb.range = Some((0., max, slider.value()));
+            thumb.range = Some((0., max, slider.get_value().as_ref()[0]));
             PatternSnapshot {
                 nodes: vec![thumb],
                 ..Default::default()
@@ -1176,14 +1172,15 @@ mod tests {
         })
         .unwrap();
 
-        let values = events.take();
-        assert_eq!(values.first(), Some(&ValueChanged(start + step)));
-        assert_eq!(values.last(), Some(&ValueChanged(start)));
-        assert!(
-            values
-                .windows(2)
-                .any(|pair| pair == [ValueChanged(max), ValueChanged(0.)])
-        );
+        let values: Vec<_> = events
+            .take()
+            .into_iter()
+            .filter(|e| e.mode != Some(crate::agent::Observation::Committed))
+            .map(|e| e.value.as_f64().unwrap())
+            .collect();
+        assert_eq!(values.first(), Some(&(start + step)));
+        assert_eq!(values.last(), Some(&start));
+        assert!(values.windows(2).any(|pair| pair == [max, 0.]));
         let tree = view.accessibility_tree().unwrap();
         let slider = tree["nodes"]
             .as_object()
@@ -1207,26 +1204,26 @@ mod tests {
 
     #[gpui::test]
     fn native_slider_stops_at_last_reachable_step(cx: &mut TestAppContext) {
-        use crate::{number::StepRange, slider::Slider};
+        use crate::{number::StepRange, slider::SliderBinding};
 
         let range = StepRange::new(0., 10., 3.).unwrap();
-        let mut view = mount(cx, |_, cx| Slider::new("Volume", range, 6., cx));
+        let mut view = mount(cx, |_, cx| SliderBinding::sample("Volume", range, 6., cx));
         view.keys("tab right right");
-        assert_eq!(view.read(|slider, _, _| slider.value()), 9.);
+        assert_eq!(view.read(|slider, _, _| slider.get_value().as_ref()[0]), 9.);
         view.keys("end");
-        assert_eq!(view.read(|slider, _, _| slider.value()), 9.);
+        assert_eq!(view.read(|slider, _, _| slider.get_value().as_ref()[0]), 9.);
         check_pattern(&mut view, Pattern::Slider, |slider, _, app| {
             let mut node = PatternNode::new("slider", Role::Slider);
             node.name = "Volume".into();
             node.focus = Some(slider.focus_handle(app));
-            node.range = Some((0., 10., slider.value()));
+            node.range = Some((0., 10., slider.get_value().as_ref()[0]));
             PatternSnapshot {
                 nodes: vec![node],
                 ..Default::default()
             }
         })
         .unwrap();
-        assert_eq!(view.read(|slider, _, _| slider.value()), 9.);
+        assert_eq!(view.read(|slider, _, _| slider.get_value().as_ref()[0]), 9.);
     }
 
     #[gpui::test]

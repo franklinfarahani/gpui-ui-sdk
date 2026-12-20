@@ -33,14 +33,14 @@ impl std::fmt::Debug for DragScroll {
 }
 
 #[derive(Debug)]
-pub(super) struct Targets<K>(Rc<TargetsList<K>>);
+pub(crate) struct Targets<K>(Rc<TargetsList<K>>);
 impl<K> Default for Targets<K> {
     fn default() -> Self {
         Self(Rc::default())
     }
 }
 impl<K: Clone + Eq + 'static> Targets<K> {
-    pub(super) fn bind(&self, key: K, part: Rc<PartHandle>) -> Subscription {
+    pub(crate) fn bind(&self, key: K, part: Rc<PartHandle>) -> Subscription {
         let entries = self.0.clone();
         entries.borrow_mut().push((key.clone(), part.clone()));
         Subscription::new(move || {
@@ -53,14 +53,14 @@ impl<K: Clone + Eq + 'static> Targets<K> {
             }
         })
     }
-    pub(super) fn measured(&self) -> Vec<(K, Bounds<Pixels>)> {
+    pub(crate) fn measured(&self) -> Vec<(K, Bounds<Pixels>)> {
         self.0
             .borrow()
             .iter()
             .filter_map(|(k, p)| Some((k.clone(), p.bounds()?)))
             .collect()
     }
-    pub(super) fn get(&self, key: &K) -> Option<Rc<PartHandle>> {
+    pub(crate) fn get(&self, key: &K) -> Option<Rc<PartHandle>> {
         self.0
             .borrow()
             .iter()
@@ -68,7 +68,7 @@ impl<K: Clone + Eq + 'static> Targets<K> {
             .find(|(k, _)| k == key)
             .map(|(_, p)| p.clone())
     }
-    pub(super) fn scrollports(&self) -> Vec<ScrollTarget> {
+    pub(crate) fn scrollports(&self) -> Vec<ScrollTarget> {
         let mut seen = std::collections::HashSet::new();
         let mut targets = Vec::new();
         for (_, part) in self.0.borrow().iter() {
@@ -98,9 +98,9 @@ impl<K: Clone + Eq + 'static> Targets<K> {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "Three models share this gesture lifecycle with distinct pickup, tracking and release callbacks"
+    reason = "The models share this gesture lifecycle with distinct pickup, tracking and release callbacks"
 )]
-pub(super) fn begin<T: 'static>(
+pub(crate) fn begin<T: 'static>(
     owner: &Rc<RefCell<T>>,
     event: &MouseDownEvent,
     part: &PartHandle,

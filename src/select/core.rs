@@ -381,6 +381,7 @@ pub struct SelectApi {
     pub(super) announced: RefCell<Option<SharedString>>,
     announcing: RefCell<Option<gpui::Task<()>>>,
     this: RefCell<std::rc::Weak<PrimitiveInstance<SelectApi>>>,
+    pub(super) layer: RefCell<Option<crate::platform::NativeLayer>>,
     pub(super) focus_out: RefCell<Option<Subscription>>,
     started: Cell<Option<web_time::Instant>>,
     pending: Cell<Option<InitialHighlight>>,
@@ -511,6 +512,7 @@ impl Primitive for SelectApi {
             announced: RefCell::default(),
             announcing: RefCell::default(),
             this: RefCell::default(),
+            layer: RefCell::default(),
             focus_out: RefCell::default(),
             started: Cell::default(),
             pending: Cell::default(),
@@ -1333,7 +1335,7 @@ impl SelectApi {
             SelectPresentation::Popover => false,
             SelectPresentation::Sheet => true,
             SelectPresentation::Auto => {
-                self.touched.get() && window.viewport_size().width <= px(640.)
+                crate::popups::matches_sheet(window.viewport_size().width, self.touched.get())
             }
         };
         self.sheet.set(sheet);
@@ -1367,6 +1369,7 @@ impl SelectApi {
             return_focus: true,
         });
         self.pending.set(None);
+        self.layer.take();
         self.focus_out.take();
         self.field.take();
         self.typeahead.borrow_mut().reset();

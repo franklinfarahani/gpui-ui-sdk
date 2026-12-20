@@ -514,11 +514,19 @@ pub enum Focusable {
     Tab,
 }
 
+type PartAdjust<P, Props> = fn(
+    &PartContext<P, Props>,
+    AccessibleAction,
+    Option<&gpui::accesskit::ActionData>,
+    &mut Window,
+    &mut App,
+);
 type Read<P, Props, V> = fn(&<P as Primitive>::State, &PartContext<P, Props>) -> V;
 type Handler<P, Props, E> = fn(&PartContext<P, Props>, &E, &mut Window, &mut App);
 type OnPress<P, Props> = fn(&PartContext<P, Props>, Press<'_>, &mut Window, &mut App);
 type Bind<P, Props> = fn(&PartContext<P, Props>) -> Option<Subscription>;
 type NativeBind<P, Props> = fn(&PartContext<P, Props>, &mut Window, &mut App) -> Subscription;
+type Adjust = dyn Fn(AccessibleAction, Option<&gpui::accesskit::ActionData>, &mut Window, &mut App);
 type Activate = Box<dyn FnMut(&mut Window, &mut App)>;
 
 /// A typed handler for one of a slot's GPUI events.
@@ -578,6 +586,7 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
     scrolls: bool,
     occludes: bool,
     on: Vec<On<P, Props>>,
+    pub(crate) adjust: Option<PartAdjust<P, Props>>,
     press: Option<OnPress<P, Props>>,
 }
 
@@ -627,6 +636,7 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
             scrolls: false,
             occludes: false,
             on: Vec::new(),
+            adjust: None,
             press: None,
         }
     }
@@ -943,6 +953,17 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         Handlers {
             pointer,
             attach,
+            adjust: self.adjust.map(|adjust| {
+                let part = context.clone();
+                Rc::new(
+                    move |action,
+                          data: Option<&gpui::accesskit::ActionData>,
+                          window: &mut Window,
+                          cx: &mut App| {
+                        adjust(&part.for_event(), action, data, window, cx)
+                    },
+                ) as Rc<Adjust>
+            }),
             a11y_press: self.press.map(|press| {
                 let context = context.clone();
                 Box::new(move |window: &mut Window, cx: &mut App| {
@@ -1015,6 +1036,7 @@ impl PointerHandlers {
 pub struct Handlers {
     pointer: PointerHandlers,
     attach: Vec<Attach>,
+    adjust: Option<Rc<Adjust>>,
     a11y_press: Option<Activate>,
 }
 
@@ -1043,6 +1065,18 @@ impl Handlers {
         }
         for attach in self.attach {
             attach(element.interactivity());
+        }
+        if let Some(adjust) = self.adjust {
+            for action in [
+                AccessibleAction::Increment,
+                AccessibleAction::Decrement,
+                AccessibleAction::SetValue,
+            ] {
+                let adjust = adjust.clone();
+                element = element.on_a11y_action(action, move |data, window, cx| {
+                    adjust(action, data, window, cx)
+                });
+            }
         }
         if let Some(mut press) = self.a11y_press {
             element = element.on_a11y_action(AccessibleAction::Click, move |_, window, cx| {

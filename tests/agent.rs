@@ -2,10 +2,10 @@
 
 use gpui::{AppContext, TestAppContext};
 use gpui_ui_sdk::{
-    Select, Slider,
+    Select,
     agent::{Access, Agent, Query, Source, State, Step},
     navigation::Item,
-    number::StepRange,
+    slider::{SliderBinding, SliderOptions},
 };
 use serde_json::{Value, json};
 
@@ -25,14 +25,14 @@ fn native_steps_validate_stop_and_restore(cx: &mut TestAppContext) {
         Select::new("Host", items.into(), Some(0), window, cx)
     });
     let slider = cx.new(|cx| {
-        Slider::new(
+        SliderBinding::new(
             "Volume",
-            StepRange {
-                min: 0.,
+            SliderOptions {
                 max: 10.,
-                step: 1.,
+                default_value: Some(2.0.into()),
+                ..Default::default()
             },
-            2.,
+            |s| s,
             cx,
         )
     });
@@ -58,13 +58,13 @@ fn native_steps_validate_stop_and_restore(cx: &mut TestAppContext) {
             )
             .unwrap_err();
         assert_eq!(error.step, 5);
-        assert_eq!(slider.read(cx).value(), 6.);
+        assert_eq!(slider.read(cx).get_value().as_ref()[0], 6.);
         assert_eq!(select.read(cx).selected(), Some(2));
         assert_eq!(agent.history().1, 2);
         assert_eq!(agent.history().0[0].source, Source::Agent);
         agent.seek(0, cx).unwrap();
         assert_eq!(select.read(cx).selected(), Some(0));
-        assert_eq!(slider.read(cx).value(), 2.);
+        assert_eq!(slider.read(cx).get_value().as_ref()[0], 2.);
         agent.seek(1, cx).unwrap();
         assert_eq!(select.read(cx).selected(), Some(2));
     });
@@ -109,14 +109,14 @@ fn disabled_controls_explain_unavailable_actions(cx: &mut TestAppContext) {
 fn privacy_confirmation_and_expiry(cx: &mut TestAppContext) {
     let private = cx.new(|_| ());
     let slider = cx.new(|cx| {
-        Slider::new(
+        SliderBinding::new(
             "Volume",
-            StepRange {
-                min: 0.,
+            SliderOptions {
                 max: 10.,
-                step: 1.,
+                default_value: Some(2.0.into()),
+                ..Default::default()
             },
-            2.,
+            |s| s,
             cx,
         )
     });
@@ -144,7 +144,7 @@ fn privacy_confirmation_and_expiry(cx: &mut TestAppContext) {
         );
         let steps = [step("Volume", "setValue", json!(7))];
         assert!(agent.act(&steps, cx).is_err());
-        assert_eq!(slider.read(cx).value(), 2.);
+        assert_eq!(slider.read(cx).get_value().as_ref()[0], 2.);
         agent
             .act_with(
                 &steps,
@@ -153,7 +153,7 @@ fn privacy_confirmation_and_expiry(cx: &mut TestAppContext) {
             )
             .unwrap();
         assert!(agent.seek(0, cx).is_err());
-        assert_eq!(slider.read(cx).value(), 7.);
+        assert_eq!(slider.read(cx).get_value().as_ref()[0], 7.);
     });
     drop(slider);
     cx.run_until_parked();
@@ -207,14 +207,14 @@ fn drafts_coalesce_and_query_pages_are_scoped(cx: &mut TestAppContext) {
 #[gpui::test]
 fn selective_undo_keeps_later_user_edits_across_seeks(cx: &mut TestAppContext) {
     let slider = cx.new(|cx| {
-        Slider::new(
+        SliderBinding::new(
             "Volume",
-            StepRange {
-                min: 0.,
+            SliderOptions {
                 max: 10.,
-                step: 1.,
+                default_value: Some(2.0.into()),
+                ..Default::default()
             },
-            2.,
+            |s| s,
             cx,
         )
     });
@@ -230,21 +230,21 @@ fn selective_undo_keeps_later_user_edits_across_seeks(cx: &mut TestAppContext) {
     registry.update(cx, |a, cx| {
         a.act(&[apply(7)], cx).unwrap();
         assert!(a.undo_source(Source::Agent, cx).is_empty());
-        assert_eq!(slider.read(cx).value(), 6.);
+        assert_eq!(slider.read(cx).get_value().as_ref()[0], 6.);
         assert_eq!(a.history().1, 3);
         assert!(a.history().0[0].reverted && a.history().0[2].reverted);
         a.seek(0, cx).unwrap();
-        assert_eq!(slider.read(cx).value(), 2.);
+        assert_eq!(slider.read(cx).get_value().as_ref()[0], 2.);
         a.seek(3, cx).unwrap();
-        assert_eq!(slider.read(cx).value(), 6.);
+        assert_eq!(slider.read(cx).get_value().as_ref()[0], 6.);
         a.act(&[apply(9)], cx).unwrap();
         a.seek(0, cx).unwrap();
-        assert_eq!(slider.read(cx).value(), 2.);
+        assert_eq!(slider.read(cx).get_value().as_ref()[0], 2.);
         a.seek(3, cx).unwrap();
         assert!(a.undo_source(Source::Agent, cx).is_empty());
-        assert_eq!(slider.read(cx).value(), 6.);
+        assert_eq!(slider.read(cx).get_value().as_ref()[0], 6.);
         assert!(a.undo_source(Source::User, cx).is_empty());
-        assert_eq!(slider.read(cx).value(), 2.);
+        assert_eq!(slider.read(cx).get_value().as_ref()[0], 2.);
         a.clear_history(cx);
         assert!(a.history().0.is_empty());
         assert_eq!(a.history().1, 0);
@@ -707,14 +707,14 @@ async fn ignored_owner_writes_and_rounded_steps_prevent_later_actions(cx: &mut T
         field
     });
     let slider = cx.new(|cx| {
-        Slider::new(
+        SliderBinding::new(
             "Volume",
-            StepRange {
-                min: 0.,
+            SliderOptions {
                 max: 10.,
-                step: 1.,
+                default_value: Some(2.0.into()),
+                ..Default::default()
             },
-            2.,
+            |s| s,
             cx,
         )
     });
@@ -741,7 +741,7 @@ async fn ignored_owner_writes_and_rounded_steps_prevent_later_actions(cx: &mut T
                 .is_err()
             );
             assert!(a.act(&[step("Volume", "setValue", json!(11))], cx).is_err());
-            assert_eq!(slider.read(cx).value(), 6.);
+            assert_eq!(slider.read(cx).get_value().as_ref()[0], 6.);
             assert_eq!(a.history().1, 1);
             a.call_in("act", &request, window, cx)
         })
@@ -840,21 +840,19 @@ async fn pending_menu_actions_release_the_queue_without_canceling_work(cx: &mut 
 
 #[gpui::test]
 fn clear_requires_acknowledgment_and_slider_goals_are_sorted(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::numeric::RangeSlider;
     let (view, cx) = cx.add_window_view(|window, cx| {
         Select::new("Name", vec![Item::new("A")], Some(0), window, cx)
             .with_value_change_handler(true, |_, _, _| {})
     });
     let slider = cx.new(|cx| {
-        RangeSlider::new(
+        SliderBinding::new(
             "Range",
-            StepRange {
-                min: 0.,
+            SliderOptions {
                 max: 10.,
-                step: 1.,
+                default_value: Some([1., 4.].into()),
+                ..Default::default()
             },
-            [1., 4.],
-            Default::default(),
+            |s| s,
             cx,
         )
     });
@@ -867,10 +865,10 @@ fn clear_requires_acknowledgment_and_slider_goals_are_sorted(cx: &mut TestAppCon
     agent.update(cx,|a,cx|{
         let request=json!({"steps":[{"ref":"Name","action":"clear"},{"ref":"Range","action":"setValue","args":[[8,2]]}]});
         assert_eq!(a.call("act",&request,cx)["ok"],false);
-        assert_eq!(slider.read(cx).values(), &[1.,4.]);
+        assert_eq!(slider.read(cx).get_value().as_ref(), &[1.,4.]);
         for _ in 0..2 {
             a.act(&[step("Range","setValue",json!([8,2]))],cx).unwrap();
-            assert_eq!(slider.read(cx).values(), &[2.,8.]);
+            assert_eq!(slider.read(cx).get_value().as_ref(), &[2.,8.]);
         }
     });
 }
@@ -1189,14 +1187,14 @@ async fn unanswered_or_canceled_approval_releases_the_next_call(cx: &mut TestApp
 fn tool_coercion_and_word_targets_respect_native_types(cx: &mut TestAppContext) {
     let input = cx.new(|_| String::new());
     let volume = cx.new(|cx| {
-        Slider::new(
+        SliderBinding::new(
             "Audio volume",
-            StepRange {
-                min: 0.,
+            SliderOptions {
                 max: 10.,
-                step: 1.,
+                default_value: Some(2.0.into()),
+                ..Default::default()
             },
-            2.,
+            |s| s,
             cx,
         )
     });
@@ -1227,7 +1225,7 @@ fn tool_coercion_and_word_targets_respect_native_types(cx: &mut TestAppContext) 
         )
         .unwrap();
         assert_eq!(input.read(cx), "760");
-        assert_eq!(volume.read(cx).value(), 7.);
+        assert_eq!(volume.read(cx).get_value().as_ref()[0], 7.);
         for bad in ["", "NaN", "Infinity", "ten"] {
             assert!(
                 a.act(&[step("volume", "setValue", json!(bad))], cx)
@@ -1235,7 +1233,7 @@ fn tool_coercion_and_word_targets_respect_native_types(cx: &mut TestAppContext) 
             );
         }
         assert!(a.act(&[step("vol", "setValue", json!(1))], cx).is_err());
-        assert_eq!(volume.read(cx).value(), 7.);
+        assert_eq!(volume.read(cx).get_value().as_ref()[0], 7.);
     });
 }
 

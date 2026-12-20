@@ -203,22 +203,3 @@ impl Element for PopupElement {
         }
     }
 }
-
-/// Whether automatic popup presentation should use a sheet.
-/// Supply the primary pointer's coarse-input capability from the host.
-pub(crate) fn matches_sheet(window: &Window, coarse_pointer: bool) -> bool {
-    matches_sheet_width(window.viewport_size().width, coarse_pointer)
-}
-
-/// Evaluates automatic sheet presentation for a measured viewport width.
-pub(crate) fn matches_sheet_width(width: Pixels, coarse_pointer: bool) -> bool {
-    coarse_pointer && width <= px(640.)
-}
-
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "select")))]
-#[test]
-fn auto_sheet_requires_small_width_and_coarse_pointer() {
-    assert!(matches_sheet_width(px(640.), true));
-    assert!(!matches_sheet_width(px(640.01), true));
-    assert!(!matches_sheet_width(px(320.), false));
-}

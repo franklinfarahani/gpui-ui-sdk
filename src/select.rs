@@ -1217,6 +1217,26 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
         laid_out(window, cx);
         return mount.hidden();
     }
+    if select.layer.borrow().is_none() {
+        let weak = Rc::downgrade(&select);
+        select
+            .layer
+            .replace(Some(crate::platform::NativeLayer::push(
+                window,
+                cx,
+                move |at, _| {
+                    weak.upgrade().is_some_and(|select| {
+                        select.sheet.get()
+                            || select.on_trigger(at)
+                            || select
+                                .layout
+                                .bounds
+                                .get()
+                                .is_some_and(|bounds| bounds.contains(&at))
+                    })
+                },
+            )));
+    }
     if select.focus_out.borrow().is_none() {
         let left = Rc::downgrade(&select);
         let focus = part.handle.focus().clone();

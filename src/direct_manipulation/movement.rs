@@ -1,27 +1,31 @@
 use super::*;
 use std::collections::BTreeMap;
 
+impl MoveDraft {
+    /// The displacement as a model point.
+    #[must_use]
+    pub fn offset(&self) -> Point {
+        Point {
+            x: self.dx,
+            y: self.dy,
+        }
+    }
+}
+
 /// A position in model units.
 pub type MovePoint = Point;
 /// Positions indexed by item key.
 pub type Positions = BTreeMap<String, MovePoint>;
-
-/// A line segment displayed while a drag snaps.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SnapGuide {
-    /// Start of the guide.
-    pub from: Point,
-    /// End of the guide.
-    pub to: Point,
-}
 
 /// The moving group and its temporary displacement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MoveDraft {
     /// Keys moving together.
     pub keys: Vec<String>,
-    /// Snapped drag displacement in model units.
-    pub offset: Point,
+    /// Horizontal displacement in model units.
+    pub dx: f64,
+    /// Vertical displacement in model units.
+    pub dy: f64,
     /// Guides supplied by the snap policy.
     pub guides: Option<Vec<SnapGuide>>,
 }
@@ -48,10 +52,13 @@ pub struct MoveBounds {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoveReason {
     /// Pointer drop.
+    #[doc(alias = "drag")]
     Drag,
     /// Keyboard nudge.
+    #[doc(alias = "move-key")]
     MoveKey,
     /// Programmatic change.
+    #[doc(alias = "imperative")]
     Imperative,
 }
 
@@ -68,6 +75,7 @@ pub struct MoveMessage<'a> {
 
 /// Returns the default English announcement for a move.
 #[must_use]
+#[doc(alias = "moveMessage")]
 pub fn move_message(message: MoveMessage<'_>) -> String {
     let subject = if message.keys.len() > 1 {
         format!("{} items", message.keys.len())
@@ -86,6 +94,10 @@ type MoveMessageFormatter = Box<dyn Fn(MoveMessage<'_>) -> String>;
 /// Movement configuration and output callbacks.
 #[derive(Default)]
 pub struct MoveOptions {
+    /// Reads the current positions from the owner's state.
+    pub key: Option<Box<dyn Fn() -> Positions>>,
+    /// Writes the live draft to the owner's state before notifying listeners.
+    pub draft: Option<super::DraftWriter<MoveDraft>>,
     /// Receives one proposed position map per move and may reject it.
     pub set: Option<ChangeHandler<Positions, MoveReason>>,
     /// Resolves the moving group from the pressed key.
@@ -93,6 +105,7 @@ pub struct MoveOptions {
     /// Returns the normal keyboard step and drop grid. Defaults to one.
     pub step: Option<Box<dyn Fn() -> f64>>,
     /// Returns the Shift nudge size. Defaults to ten steps.
+    #[doc(alias = "largeStep")]
     pub large_step: Option<Box<dyn Fn() -> f64>>,
     /// Returns screen pixels per model unit. Defaults to one.
     pub scale: Option<Box<dyn Fn() -> f64>>,
@@ -101,6 +114,7 @@ pub struct MoveOptions {
     /// Adjusts live drag displacement and supplies guides.
     pub snap: Option<SnapPolicy>,
     /// Receives draft start, movement and clear notifications in order.
+    #[doc(alias = "onDraftChange")]
     pub on_draft_change: Option<DraftHandler>,
     /// Excludes keys from pointer and keyboard moves.
     pub disabled: Option<KeyFilter>,
@@ -129,7 +143,9 @@ pub struct Move {
 
 /// Creates a movement model from current positions and interaction policy.
 #[must_use]
+#[doc(alias = "createMove")]
 pub fn create_move(positions: Positions, options: MoveOptions) -> Move {
+    let positions = options.key.as_ref().map_or(positions, |read| read());
     Move {
         positions,
         options,
@@ -168,7 +184,7 @@ impl Move {
         self.draft
             .as_ref()
             .filter(|draft| draft.keys.iter().any(|item| item == key))
-            .map(|draft| draft.offset)
+            .map(|draft| draft.offset())
     }
 
     fn disabled(&self, key: &str) -> bool {
@@ -204,6 +220,9 @@ impl Move {
         offset: Point,
         details: Change<'_, MoveReason>,
     ) -> bool {
+        if let Some(read) = &self.options.key {
+            self.positions = read();
+        }
         let grid = if details.reason == MoveReason::Imperative {
             1.0
         } else {
@@ -278,6 +297,9 @@ impl Move {
         point: Point,
         details: Change<'_, MoveReason>,
     ) -> bool {
+        if let Some(read) = &self.options.key {
+            self.positions = read();
+        }
         let current = self.positions.get(key).copied().unwrap_or_default();
         self.move_by_with(
             &[key.to_string()],
@@ -358,7 +380,8 @@ impl Move {
             self.set_draft(
                 Some(MoveDraft {
                     keys: self.group(&key),
-                    offset: Point::default(),
+                    dx: 0.,
+                    dy: 0.,
                     guides: None,
                 }),
                 event,
@@ -380,7 +403,8 @@ impl Move {
         self.set_draft(
             Some(MoveDraft {
                 keys,
-                offset: snap.offset,
+                dx: snap.offset.x,
+                dy: snap.offset.y,
                 guides: snap.guides,
             }),
             event,
@@ -413,16 +437,19 @@ impl Move {
         };
         self.set_draft(None, event);
         !canceled
-            && draft.offset != Point::default()
+            && draft.offset() != Point::default()
             && self.move_by_with(
                 &draft.keys,
-                draft.offset,
+                draft.offset(),
                 Change::new(MoveReason::Drag, Some(Input::Pointer(event))),
             )
     }
 
     fn set_draft(&mut self, draft: Option<MoveDraft>, event: Pointer) {
         self.draft = draft;
+        if let Some(write) = &self.options.draft {
+            write(self.draft.as_ref());
+        }
         if let Some(callback) = &mut self.options.on_draft_change {
             callback(self.draft.as_ref(), event);
         }

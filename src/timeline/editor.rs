@@ -11,7 +11,7 @@ use gpui::{
     canvas, div, point, px, relative, rgb,
 };
 
-use super::{Span, SpanAxis, SpanEdge, SpanTrack, Spans, stack_spans};
+use crate::direct_manipulation::{Span, SpanAxis, SpanEdge, SpanTrack, Spans, stack_spans};
 
 /// A named track in a span editor.
 #[derive(Clone, Debug)]
@@ -173,11 +173,11 @@ impl<T: Clone + 'static> SpanEditor<T> {
             let started = match target {
                 TouchTarget::Track => {
                     this.editor
-                        .track_pointer_down(&geometry, &id, event.start_position)
+                        .track_pointerdown(&geometry, &id, event.start_position)
                 }
                 TouchTarget::Span(edge) => {
                     this.editor
-                        .span_pointer_down(&geometry, &id, edge, event.start_position)
+                        .span_pointerdown(&geometry, &id, edge, event.start_position)
                 }
             };
             drop(geometry);
@@ -517,7 +517,7 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            if this.editor.track_pointer_down(
+                            if this.editor.track_pointerdown(
                                 &geometry.borrow(),
                                 track_id.as_ref(),
                                 event.position,
@@ -579,7 +579,7 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
                                     MouseButton::Left,
                                     cx.listener(
                                         move |this, event: &gpui::MouseDownEvent, window, cx| {
-                                            if this.editor.span_pointer_down(
+                                            if this.editor.span_pointerdown(
                                                 &geometry.borrow(),
                                                 id.as_ref(),
                                                 Some(edge),
@@ -629,7 +629,7 @@ impl<T: Clone + 'static> Render for SpanEditor<T> {
                                         if !down_handle.contains_focused(window, cx) {
                                             down_handle.focus(window, cx);
                                         }
-                                        this.editor.span_pointer_down(
+                                        this.editor.span_pointerdown(
                                             &geometry.borrow(),
                                             id.as_ref(),
                                             None,
@@ -699,7 +699,7 @@ mod tests {
             };
             let editor = cx.new(|cx| {
                 SpanEditor::new(
-                    super::super::create_spans(
+                    crate::direct_manipulation::create_spans(
                         vec![Span {
                             id: "a".into(),
                             track: "track".into(),
@@ -707,7 +707,7 @@ mod tests {
                             end: 15.,
                             data: (),
                         }],
-                        super::super::SpansOptions::default(),
+                        crate::direct_manipulation::SpansOptions::default(),
                     ),
                     vec![SpanTrackItem {
                         id: "track".into(),
@@ -726,7 +726,7 @@ mod tests {
                 let bounds = editor.auto_scroll.as_ref().unwrap().handle.bounds();
                 let origin = point(bounds.left() + px(20.), bounds.top() + px(30.));
                 let pointer = point(origin.x, bounds.bottom() - px(5.));
-                assert!(editor.editor.span_pointer_down(
+                assert!(editor.editor.span_pointerdown(
                     &editor.geometry.borrow(),
                     "a",
                     None,

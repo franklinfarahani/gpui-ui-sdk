@@ -133,22 +133,22 @@ shortcut. Keep the form's `Rc` alive while the editor needs it.
 Mount `overlays::OverlayHost` at the window root. Open dialogs, drawers and
 popovers through that host so it can dismiss nested menus and restore focus.
 
-For a split view, `panes::Resizable::new_with_sizing` combines pixel limits with
-percentage defaults. Percentages refer to the space between splitters.
-Use `with_layout_filter` to reject a resize before the view changes.
+For a split view, compose `resizable::Resizable` with panels and handles.
+Use `on_layout_change` to reject a resize and `on_layout_commit` to save the
+result. A `scroll_area::ScrollAreaViewport` shares its scroll handle with
+nested SDK drag targets.
 
 ### Sliders and custom rendering
 
-For frequency or zoom, give `Slider` or `numeric::RangeSlider` a positive range
-and call `with_scale(number::NumberScale::Log)`. Keyboard steps stay in value
-units. Use `Slider::with_direction` for right-to-left or bottom-to-top movement.
-On a custom track, `number::scrub_to` with `NumberSnap` previews nearby targets.
-Use `number::step_from_key` and `number::step_by` to reach those targets with the keyboard.
+Compose `slider::Slider` with a control, track, indicator and one thumb per
+value. For a range, pass `.default_value([20., 80.])` and give each thumb an
+index. Use `on_value_change` for live feedback and `on_value_commit` for
+completed edits. The gallery supplies its own layout and colors.
 
-For a custom canvas, combine `kernel` controllers with the models.
-`layout::Viewport` converts coordinates and `manipulation` handles drag gestures.
-Pass bounds in the coordinate space each model expects. Use `CanvasView::set_lasso`
-for selection and `CanvasView::set_connection_ports` for connections.
+For a custom canvas, use `canvas::create_viewport` for pan and zoom and
+`canvas::create_connect` for port connections. Supply measured bounds in
+window coordinates. The `direct_manipulation` module provides moving,
+resizing, press and hold, preview and swipe behavior.
 
 ## In-process automation and undo
 

@@ -1532,3 +1532,27 @@ fn kernel_item_parts_require_an_item_from_their_select(cx: &mut TestAppContext) 
         });
     });
 }
+
+#[gpui::test]
+fn select_and_custom_layer_share_escape_and_outside_order(cx: &mut TestAppContext) {
+    use crate::platform::{BindLayerOptions, LayerDismissReason, bind_layer};
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let log = heard.clone();
+    let mut page = mount(cx, move |s| {
+        let log = log.clone();
+        bind_layer(
+            roles(s),
+            BindLayerOptions::new(move |why, _, _| log.borrow_mut().push(why)),
+        )
+    });
+    page.focus_trigger();
+    page.press("down");
+    let item = page.at("select-item-admin");
+    page.cx.simulate_click(item, Modifiers::none());
+    assert!(heard.borrow().is_empty());
+    page.press("down escape");
+    assert!(!page.select.is_open());
+    assert!(heard.borrow().is_empty());
+    page.press("escape");
+    assert_eq!(*heard.borrow(), [LayerDismissReason::EscapeKey]);
+}

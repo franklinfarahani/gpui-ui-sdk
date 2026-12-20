@@ -1,0 +1,746 @@
+use super::*;
+
+#[test]
+fn auto_groups_measured_width_and_controls_align_pages() {
+    let items = [
+        ("a".into(), 0., 60.),
+        ("b".into(), 70., 120.),
+        ("c".into(), 130., 230.),
+        ("d".into(), 240., 280.),
+    ];
+    let options = CarouselOptions {
+        slides_per_page: CarouselSlidesPerPage::Auto,
+        ..Default::default()
+    };
+    assert_eq!(
+        pages(&items, 120., 160., &options),
+        vec![(0..2, 0.), (2..3, 130.), (3..4, 160.)],
+    );
+    let options = CarouselOptions {
+        slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        align: CarouselAlign::Center,
+        ..Default::default()
+    };
+    assert_eq!(
+        pages(&items, 180., 100., &options),
+        vec![(0..2, 0.), (2..4, 100.)],
+    );
+}
+
+#[test]
+fn loop_cannot_go_back_until_the_first_measurement() {
+    let state = CarouselApi::state(&CarouselOptions {
+        r#loop: true,
+        ..Default::default()
+    });
+    assert_eq!(state.page, 1);
+    assert_eq!(state.page_count, None);
+    assert!(state.can_next);
+    assert!(!state.can_previous);
+}
+
+#[test]
+fn grouped_carousel_wraps_and_clamps_after_resize() {
+    let mut options = CarouselOptions {
+        r#loop: true,
+        ..Default::default()
+    };
+    let mut state = CarouselState {
+        page: 1,
+        page_count: Some(2),
+        ..Default::default()
+    };
+    let looping = project(&options, state);
+    assert!(looping.can_previous && looping.can_next);
+    options.r#loop = false;
+    assert!(!project(&options, state).can_previous);
+    state.page = 2;
+    state.page_count = Some(1);
+    let resized = project(&options, state);
+    assert_eq!(resized.page, 1);
+    assert!(!resized.can_next);
+}
+
+use gpui::{Context, ParentElement, Render, Styled, TestAppContext, Window, div, px};
+
+struct Gallery {
+    controller: CarouselController,
+    reasons: Rc<RefCell<Vec<CarouselPageChangeReason>>>,
+    reject: bool,
+    looping: bool,
+    slides_per_page: CarouselSlidesPerPage,
+}
+
+impl Render for Gallery {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        let reasons = self.reasons.clone();
+        let reject = self.reject;
+        Carousel::new(CarouselOptions {
+            controller: Some(self.controller.clone()),
+            slides_per_page: self.slides_per_page,
+            orientation: CarouselOrientation::Vertical,
+            r#loop: self.looping,
+            on_page_change: Some(Rc::new(move |_, event| {
+                reasons.borrow_mut().push(event.reason);
+                if reject {
+                    event.cancel();
+                }
+            })),
+            ..Default::default()
+        })
+        .id("carousel-gallery")
+        .child(
+            CarouselViewport::new().w(px(120.)).h(px(100.)).child(
+                CarouselContent::new()
+                    .id("carousel-content")
+                    .flex()
+                    .flex_col()
+                    .children(["First", "Second", "Third"].map(|name| {
+                        CarouselItem::new(name)
+                            .h(px(50.))
+                            .flex_none()
+                            .child(div().child(name))
+                    })),
+            ),
+        )
+        .child(CarouselPrevious::new().child("Previous"))
+        .child(CarouselNext::new().child("Next"))
+        .child(
+            CarouselIndicatorGroup::new()
+                .child(CarouselIndicator::new().page(1).child("Page 1"))
+                .child(CarouselIndicator::new().page(2).child("Page 2")),
+        )
+    }
+}
+
+#[gpui::test]
+fn carousel_groups_slides_and_wraps_on_the_chosen_axis(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: reasons.clone(),
+            reject: false,
+            looping: true,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    visual.simulate_accessibility_activation();
+    visual.update(|window, app| {
+        window.draw(app).clear(app);
+        window.focus_next(app);
+    });
+    visual.simulate_keystrokes("right");
+    assert_eq!(controller.get_page_count(), Some(2));
+    assert_eq!(controller.get_page(), 1);
+    visual.simulate_keystrokes("up");
+    assert_eq!(controller.get_page(), 2);
+    assert_eq!(
+        reasons.borrow().as_slice(),
+        [CarouselPageChangeReason::ListNavigation]
+    );
+    visual.simulate_keystrokes("down");
+    assert_eq!(controller.get_page(), 1);
+}
+
+#[gpui::test]
+fn carousel_controller_and_controls_report_matching_reasons(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: reasons.clone(),
+            reject: false,
+            looping: false,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    visual.run_until_parked();
+    visual.update(|_, app| {
+        assert!(controller.play(CarouselPlayingOptions::default(), app));
+        assert!(controller.next(CarouselPageOptions::default(), app));
+    });
+    assert_eq!(controller.get_page(), 2);
+    assert!(controller.can_previous());
+    assert!(!controller.can_next());
+    assert!(controller.is_playing());
+    visual.update(|window, app| {
+        let api = controller.0.instance().unwrap();
+        api.context.parts().all("previous")[0]
+            .focus()
+            .focus(window, app);
+    });
+    visual.simulate_keystrokes("enter");
+    visual.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert_eq!(controller.get_page(), 1);
+    assert!(!controller.is_playing());
+    assert_eq!(
+        reasons.borrow().as_slice(),
+        [
+            CarouselPageChangeReason::Imperative,
+            CarouselPageChangeReason::PreviousPress
+        ]
+    );
+}
+
+#[gpui::test]
+fn indicators_expose_selected_tabs_and_follow_keyboard_focus(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: Rc::default(),
+            reject: false,
+            looping: false,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    visual.update(|window, app| window.draw(app).clear(app));
+    visual.run_until_parked();
+    assert_eq!(controller.get_page_count(), Some(2));
+    visual.update(|window, app| {
+        let api = controller.0.instance().unwrap();
+        let handle = api.context.parts().get("indicator", "1").unwrap();
+        handle.focus().focus(window, app);
+        window.draw(app).clear(app);
+        assert!(handle.focus().is_focused(window));
+    });
+    visual.simulate_keystrokes("right");
+    assert_eq!(controller.get_page(), 2);
+    visual.update(|window, _| {
+        let api = controller.0.instance().unwrap();
+        assert!(
+            api.context
+                .parts()
+                .get("indicator", "2")
+                .unwrap()
+                .focus()
+                .is_focused(window)
+        );
+    });
+}
+
+#[gpui::test]
+fn navigation_guard_preserves_page(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: reasons.clone(),
+            reject: true,
+            looping: false,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    visual.run_until_parked();
+    visual.update(|_, app| assert!(!controller.set_page(2, CarouselPageOptions::default(), app)));
+    assert_eq!(controller.get_page(), 1);
+    assert_eq!(
+        reasons.borrow().as_slice(),
+        [CarouselPageChangeReason::Imperative]
+    );
+}
+
+#[test]
+fn wheel_catches_only_the_matching_carousel_axis() {
+    let sideways = gpui::ScrollDelta::Lines(gpui::point(2., 0.));
+    let vertical = gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(30.)));
+    assert!(parts::wheel_matches(
+        sideways,
+        false,
+        CarouselOrientation::Horizontal
+    ));
+    assert!(!parts::wheel_matches(
+        vertical,
+        false,
+        CarouselOrientation::Horizontal
+    ));
+    assert!(parts::wheel_matches(
+        vertical,
+        true,
+        CarouselOrientation::Horizontal
+    ));
+    assert!(!parts::wheel_matches(
+        vertical,
+        true,
+        CarouselOrientation::Vertical
+    ));
+}
+
+#[test]
+fn rotation_resumes_after_a_pause_with_time_left() {
+    let start = Instant::now();
+    let interval = Duration::from_secs(5);
+    let mut clock = RotationClock::default();
+    let (stale, _) = clock.begin(start, interval).unwrap();
+    clock.wait(start + Duration::from_secs(2));
+    assert!(!clock.expire(stale));
+    let (fresh, remaining) = clock
+        .begin(start + Duration::from_secs(8), interval)
+        .unwrap();
+    assert_eq!(remaining, Duration::from_secs(3));
+    assert!(clock.expire(fresh));
+}
+
+#[gpui::test]
+fn carousel_unavailable_control_stays_in_tab_order(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: Rc::default(),
+            reject: false,
+            looping: false,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    visual.run_until_parked();
+    assert!(!controller.can_previous());
+    visual.update(|window, app| {
+        window.focus_next(app);
+        window.focus_next(app);
+        let api = controller.0.instance().unwrap();
+        assert!(
+            api.context.parts().all("previous")[0]
+                .focus()
+                .is_focused(window)
+        );
+    });
+    visual.simulate_keystrokes("enter");
+    assert_eq!(controller.get_page(), 1);
+}
+
+#[gpui::test]
+fn carousel_live_region_is_polite_only_outside_rotation(cx: &mut TestAppContext) {
+    use gpui::accesskit::Live;
+    let controller = create_carousel_controller();
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: Rc::default(),
+            reject: false,
+            looping: false,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    visual.run_until_parked();
+    visual.simulate_accessibility_activation();
+    let mut node = gpui::accesskit::Node::new(Role::Group);
+    for (playing, expected) in [
+        (false, Live::Polite),
+        (true, Live::Off),
+        (false, Live::Polite),
+    ] {
+        let tree = visual.update(|window, app| {
+            let _ = controller.set_playing(playing, CarouselPlayingOptions::default(), app);
+            window.draw(app).clear(app);
+            window.debug_a11y_tree_json().unwrap()
+        });
+        assert!(tree.contains("carousel-content"));
+        parts::content_live(&mut node, controller.is_playing());
+        assert_eq!(node.live(), Some(expected));
+    }
+}
+
+#[gpui::test]
+fn carousel_rotation_waits_for_visible_window(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: reasons.clone(),
+            reject: false,
+            looping: true,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    visual.update(|window, app| {
+        window.activate_window();
+        window.draw(app).clear(app);
+    });
+    visual.simulate_mouse_move(
+        gpui::point(px(-1.), px(-1.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    visual.update(|window, app| {
+        assert!(controller.play(CarouselPlayingOptions::default(), app));
+        window.draw(app).clear(app);
+    });
+    visual.run_until_parked();
+    visual.simulate_mouse_move(
+        gpui::point(px(40.), px(40.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    visual.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    visual.simulate_mouse_move(
+        gpui::point(px(-1.), px(-1.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    visual.executor().advance_clock(Duration::from_secs(9));
+    visual.run_until_parked();
+    assert_eq!(controller.get_page(), 1);
+    visual.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    visual.update(|window, _| window.activate_window());
+    visual.simulate_mouse_move(
+        gpui::point(px(-1.), px(-1.)),
+        None,
+        gpui::Modifiers::default(),
+    );
+    visual.update(|window, app| {
+        window.draw(app).clear(app);
+        let api = controller.0.instance().unwrap();
+        assert!(
+            api.clock.borrow().deadline.is_some(),
+            "active={}, visible={}, paused={}, playing={}, bounds={:?}",
+            window.is_window_active(),
+            window.is_visible(),
+            api.paused.get(),
+            api.is_playing(),
+            api.context
+                .parts()
+                .all("viewport")
+                .first()
+                .and_then(|part| part.bounds()),
+        );
+    });
+    visual.run_until_parked();
+    visual.executor().advance_clock(Duration::from_secs(6));
+    visual.run_until_parked();
+    assert_eq!(controller.get_page(), 2);
+    assert_eq!(
+        reasons.borrow().as_slice(),
+        [CarouselPageChangeReason::Timeout]
+    );
+}
+
+#[gpui::test]
+fn vertical_wheel_scrolls_to_the_nearest_page_after_settling(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: reasons.clone(),
+            reject: false,
+            looping: false,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    visual.update(|window, app| window.draw(app).clear(app));
+    let wheel = gpui::ScrollEvent {
+        position: gpui::point(px(40.), px(40.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-20.))),
+        modifiers: gpui::Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    };
+    visual.simulate_event(wheel.clone());
+    assert_eq!(controller.get_page(), 1);
+    visual.executor().advance_clock(Duration::from_millis(60));
+    visual.simulate_event(wheel);
+    visual.executor().advance_clock(Duration::from_millis(119));
+    visual.run_until_parked();
+    assert_eq!(controller.get_page(), 1);
+    visual.executor().advance_clock(Duration::from_millis(1));
+    visual.run_until_parked();
+    assert_eq!(controller.get_page(), 2);
+    assert_eq!(
+        reasons.borrow().as_slice(),
+        [CarouselPageChangeReason::Scroll]
+    );
+}
+
+fn row(count: usize, width: f32) -> Vec<(SharedString, f32, f32)> {
+    (0..count)
+        .map(|i| {
+            (
+                i.to_string().into(),
+                i as f32 * width,
+                (i + 1) as f32 * width,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn positions_group_slides_at_reachable_offsets() {
+    let options = CarouselOptions::default();
+    let narrow = pages(&row(5, 300.), 300., 1200., &options);
+    assert_eq!(
+        narrow,
+        vec![
+            (0..1, 0.),
+            (1..2, 300.),
+            (2..3, 600.),
+            (3..4, 900.),
+            (4..5, 1200.)
+        ]
+    );
+    let wide = pages(&row(5, 100.), 300., 200., &options);
+    assert_eq!(wide, vec![(0..1, 0.), (1..2, 100.), (2..5, 200.)]);
+    let options = CarouselOptions {
+        slides_per_page: CarouselSlidesPerPage::Fixed(3),
+        ..options
+    };
+    assert_eq!(
+        pages(&row(6, 100.), 300., 300., &options),
+        vec![(0..3, 0.), (3..6, 300.)]
+    );
+}
+
+#[test]
+fn center_and_end_align_against_the_measured_viewport() {
+    let centered = CarouselOptions {
+        align: CarouselAlign::Center,
+        ..Default::default()
+    };
+    let end = CarouselOptions {
+        align: CarouselAlign::End,
+        ..Default::default()
+    };
+    assert_eq!(
+        pages(&row(5, 200.), 300., 700., &centered),
+        vec![
+            (0..1, 0.),
+            (1..2, 150.),
+            (2..3, 350.),
+            (3..4, 550.),
+            (4..5, 700.)
+        ],
+    );
+    assert_eq!(
+        pages(&row(4, 100.), 250., 150., &end),
+        vec![(0..2, 0.), (2..3, 50.), (3..4, 150.)],
+    );
+}
+
+#[test]
+fn nearest_page_uses_the_first_tie_and_handles_no_pages() {
+    let offsets = pages(&row(3, 300.), 300., 600., &CarouselOptions::default());
+    assert_eq!(nearest_page(&offsets, 140.), Some(1));
+    assert_eq!(nearest_page(&offsets, 150.), Some(1));
+    assert_eq!(nearest_page(&offsets, 160.), Some(2));
+    assert_eq!(nearest_page(&offsets, 900.), Some(3));
+    assert_eq!(nearest_page(&[], 10.), None);
+}
+
+#[test]
+fn item_visibility_requires_half_of_the_smaller_extent() {
+    assert!(!slide_in_view(300., 600., 0., 300.));
+    assert!(!slide_in_view(300., 600., 140., 300.));
+    assert!(slide_in_view(300., 600., 150., 300.));
+    assert!(slide_in_view(0., 1000., 500., 300.));
+    assert!(slide_in_view(0., 1000., 850., 300.));
+    assert!(!slide_in_view(0., 1000., 860., 300.));
+}
+
+#[gpui::test]
+fn changing_slides_per_page_rebuilds_native_snap_targets(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let (view, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: Rc::default(),
+            reject: false,
+            looping: false,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    let width_of_first_page = || {
+        let api = controller.0.instance().unwrap();
+        api.geometry.borrow().pages[0].0.len()
+    };
+    visual.update(|window, app| window.draw(app).clear(app));
+    visual.run_until_parked();
+    assert_eq!(width_of_first_page(), 2);
+    view.update(visual, |view, cx| {
+        view.slides_per_page = CarouselSlidesPerPage::Fixed(1);
+        cx.notify();
+    });
+    visual.update(|window, app| window.draw(app).clear(app));
+    visual.run_until_parked();
+    assert_eq!(width_of_first_page(), 1);
+}
+
+fn loop_view(extent: f32, max: f32) -> LoopView {
+    LoopView {
+        extent,
+        max,
+        align: CarouselAlign::Start,
+        per_page: CarouselSlidesPerPage::Fixed(1),
+    }
+}
+
+#[test]
+fn loop_track_reads_rotations_and_rejects_a_layout_that_did_not_rotate() {
+    let mut slides = measured_slides(&row(5, 300.));
+    for (index, slide) in slides.iter_mut().enumerate() {
+        slide.start += 10. * index as f32;
+    }
+    let track = Track::measure(&slides, 0).unwrap();
+    let rotated = track.place(3);
+    assert_eq!(
+        rotated.iter().map(|slide| slide.start).collect::<Vec<_>>(),
+        [620., 930., 1240., 0., 310.]
+    );
+    assert_eq!(Track::measure(&rotated, 3), Some(track));
+    assert!(Track::measure(&slides, 3).is_none());
+    assert!(Track::measure(&slides[..1], 0).is_none());
+}
+
+#[test]
+fn loop_pages_keep_original_order_after_rotation() {
+    let track = Track::measure(&measured_slides(&row(5, 300.)), 0).unwrap();
+    assert_eq!(
+        track.pages(loop_view(300., 1200.), 3),
+        vec![
+            (0..1, 600.),
+            (1..2, 900.),
+            (2..3, 1200.),
+            (3..4, 0.),
+            (4..5, 300.)
+        ],
+    );
+}
+
+#[test]
+fn loop_rotates_at_rest_or_to_keep_the_next_slide_ahead() {
+    let track = Track::measure(&measured_slides(&row(5, 300.)), 0).unwrap();
+    let view = loop_view(300., 1200.);
+    assert_eq!(track.rotate(view, 0., 0, None, false), Some((3, 600.)));
+    assert_eq!(track.rotate(view, 600., 3, None, false), Some((3, 0.)));
+    assert_eq!(
+        track.rotate(view, 1200., 0, Some((0, 1.)), true),
+        Some((2, -600.))
+    );
+    assert_eq!(
+        track.rotate(view, 600., 0, Some((3, 1.)), true),
+        Some((0, 0.))
+    );
+}
+
+#[test]
+fn seamless_loop_requires_one_page_of_scroll_room_on_each_side() {
+    let three = Track::measure(&measured_slides(&row(3, 300.)), 0).unwrap();
+    let two = Track::measure(&measured_slides(&row(2, 300.)), 0).unwrap();
+    let five = Track::measure(&measured_slides(&row(5, 100.)), 0).unwrap();
+    assert!(three.fits(loop_view(300., 600.)));
+    assert!(!two.fits(loop_view(300., 300.)));
+    assert!(five.fits(loop_view(300., 200.)));
+    let small = Track::measure(&measured_slides(&row(2, 100.)), 0).unwrap();
+    assert_eq!(
+        small.rotate(loop_view(300., 0.), 0., 0, Some((1, -1.)), false),
+        None
+    );
+}
+
+#[test]
+fn rotation_ticks_each_interval_and_restarts_for_a_new_page() {
+    let start = Instant::now();
+    let interval = Duration::from_secs(1);
+    let mut clock = RotationClock::default();
+    let (first, _) = clock.begin(start, interval).unwrap();
+    let (second, _) = {
+        assert!(clock.expire(first));
+        clock.begin(start + interval, interval).unwrap()
+    };
+    assert!(clock.expire(second));
+    let (old, _) = clock.begin(start + 2 * interval, interval).unwrap();
+    clock.reset();
+    let new_page = start + Duration::from_millis(2900);
+    let (new, delay) = clock.begin(new_page, interval).unwrap();
+    assert_eq!(delay, interval);
+    assert!(!clock.expire(old));
+    assert_eq!(clock.deadline, Some(new_page + interval));
+    assert!(clock.expire(new));
+}
+
+struct LoopGallery(CarouselController);
+impl Render for LoopGallery {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        Carousel::new(CarouselOptions {
+            controller: Some(self.0.clone()),
+            orientation: CarouselOrientation::Vertical,
+            r#loop: true,
+            ..Default::default()
+        })
+        .id("carousel-loop-gallery")
+        .child(
+            CarouselViewport::new().w(px(140.)).h(px(50.)).child(
+                CarouselContent::new().flex().flex_col().children(
+                    ["One", "Two", "Three", "Four", "Five"]
+                        .map(|name| CarouselItem::new(name).h(px(50.)).flex_none().child(name)),
+                ),
+            ),
+        )
+    }
+}
+
+#[gpui::test]
+fn native_loop_keeps_the_active_slide_in_view_when_rotating(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        LoopGallery(controller.clone())
+    });
+    visual.update(|window, app| window.draw(app).clear(app));
+    visual.run_until_parked();
+    assert_eq!(controller.get_page_count(), Some(5));
+    let assert_slide_at_top = |visual: &mut gpui::VisualTestContext, key| {
+        visual.update(|window, app| {
+            window.draw(app).clear(app);
+            let api = controller.0.instance().unwrap();
+            assert_ne!(api.rotation.get(), 0);
+            let parts = api.context.parts();
+            let viewport = parts.all("viewport")[0].bounds().unwrap();
+            let item = parts.get("item", key).unwrap().bounds().unwrap();
+            assert_eq!(item.origin.y, viewport.origin.y);
+        });
+    };
+    assert_slide_at_top(visual, "One");
+    visual.update(|_, app| assert!(controller.previous(CarouselPageOptions::default(), app)));
+    assert_eq!(controller.get_page(), 5);
+    assert_slide_at_top(visual, "Five");
+}
+
+#[test]
+fn swipe_release_projects_velocity_in_physical_order_and_coasts_in_free_mode() {
+    let pages = vec![(0..1, 100.), (1..2, 200.), (2..3, 0.)];
+    assert_eq!(
+        release_target(&pages, 10., 200., 0., false, false),
+        Some((3, 0.))
+    );
+    assert_eq!(
+        release_target(&pages, 10., 200., 2., false, false),
+        Some((1, 100.))
+    );
+    assert_eq!(
+        release_target(&pages, 10., 200., 2., true, false),
+        Some((2, 200.))
+    );
+    assert_eq!(
+        release_target(&pages, 195., 200., -1., false, false),
+        Some((1, 100.))
+    );
+    let (page, offset) = release_target(&pages, 0., 200., 0.25, false, true).unwrap();
+    assert_eq!(page, 1);
+    assert!((offset - 124.75).abs() < 0.01);
+}

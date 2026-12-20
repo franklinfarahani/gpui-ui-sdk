@@ -72,7 +72,10 @@ impl std::fmt::Debug for BindLayerOptions {
 }
 
 // One layer in the stack, alive while its element renders.
+type NativeHit = Box<dyn Fn(Point<Pixels>, &App) -> bool>;
+
 struct Entry {
+    native: Option<NativeHit>,
     window: WindowId,
     persistent: bool,
     close_on_blur: Cell<bool>,
@@ -82,7 +85,10 @@ struct Entry {
 }
 
 impl Entry {
-    fn holds(&self, at: Point<Pixels>) -> bool {
+    fn holds(&self, at: Point<Pixels>, cx: &App) -> bool {
+        if let Some(hit) = &self.native {
+            return hit(at, cx);
+        }
         self.bounds.get().is_some_and(|bounds| bounds.contains(&at))
             || self
                 .contains
@@ -107,6 +113,65 @@ impl Stack {
             .filter(|entry| entry.window == window)
             .collect()
     }
+}
+
+// Native popups already receive the original key and pointer events. Join
+// their lifetimes to the same stack without installing a second listener
+// that would discard those events or bypass release-to-dismiss.
+pub(crate) struct NativeLayer(Rc<Entry>);
+
+impl std::fmt::Debug for NativeLayer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("NativeLayer").field(&self.0.window).finish()
+    }
+}
+
+impl NativeLayer {
+    pub(crate) fn push(
+        window: &Window,
+        cx: &mut App,
+        hit: impl Fn(Point<Pixels>, &App) -> bool + 'static,
+    ) -> Self {
+        let entry = Rc::new(Entry {
+            window: window.window_handle().window_id(),
+            native: Some(Box::new(hit)),
+            persistent: false,
+            close_on_blur: Cell::default(),
+            bounds: Cell::default(),
+            contains: RefCell::default(),
+            on_dismiss: RefCell::default(),
+        });
+        let stack = cx.default_global::<Stack>();
+        stack.0.retain(|entry| entry.strong_count() > 0);
+        stack.0.push(Rc::downgrade(&entry));
+        Self(entry)
+    }
+
+    pub(crate) fn topmost(&self, cx: &mut App) -> bool {
+        cx.default_global::<Stack>()
+            .live(self.0.window)
+            .iter()
+            .rev()
+            .find(|entry| !entry.persistent)
+            .is_some_and(|entry| Rc::ptr_eq(entry, &self.0))
+    }
+
+    pub(crate) fn covered(&self, at: Point<Pixels>, cx: &mut App) -> bool {
+        covered(&self.0, at, cx)
+    }
+}
+
+fn covered(entry: &Rc<Entry>, at: Point<Pixels>, cx: &mut App) -> bool {
+    let layers = cx.default_global::<Stack>().live(entry.window);
+    let mut above = false;
+    for layer in layers {
+        if Rc::ptr_eq(&layer, entry) {
+            above = true;
+        } else if (above || layer.persistent) && layer.holds(at, cx) {
+            return true;
+        }
+    }
+    false
 }
 
 struct Watch;
@@ -234,6 +299,7 @@ impl Element for Layer {
         let entry = window.with_element_state::<Layered, _>(id, |layered, window| {
             let layered = layered.unwrap_or_else(|| {
                 let entry = Rc::new(Entry {
+                    native: None,
                     window: window_id,
                     persistent,
                     close_on_blur: Cell::new(false),
@@ -295,19 +361,10 @@ impl Element for Layer {
             return;
         };
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Capture || entry.holds(event.position) {
+            if phase != DispatchPhase::Capture || entry.holds(event.position, cx) {
                 return;
             }
-            let layers = cx.default_global::<Stack>().live(entry.window);
-            let Some(at) = layers.iter().position(|layer| Rc::ptr_eq(layer, &entry)) else {
-                return;
-            };
-            // Inside a layer above it, like a menu opened from inside, or
-            // inside a persistent one, like a toast.
-            let held = layers.iter().enumerate().any(|(index, layer)| {
-                (index > at || layer.persistent) && layer.holds(event.position)
-            });
-            if !held {
+            if !covered(&entry, event.position, cx) {
                 dismiss(&entry, LayerDismissReason::OutsidePress, window, cx);
             }
         });

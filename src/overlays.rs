@@ -1453,6 +1453,7 @@ impl Render for Popup {
 
 #[derive(Debug)]
 struct Entry {
+    layer: crate::platform::NativeLayer,
     id: LayerId,
     popup: Entity<Popup>,
     parent: Option<LayerId>,
@@ -1892,7 +1893,20 @@ impl OverlayHost {
                 host.focus_left(id, window, cx)
             });
         });
+        let surface = popup.downgrade();
+        let layer = crate::platform::NativeLayer::push(window, cx, move |at, cx| {
+            surface.upgrade().is_some_and(|popup| {
+                let popup = popup.read(cx);
+                popup.shield()
+                    || popup.is_inside(at)
+                    || popup
+                        .shared_trigger_bounds
+                        .iter()
+                        .any(|bounds| bounds.contains(&at))
+            })
+        });
         self.entries.push(Entry {
+            layer,
             id,
             popup: popup.clone(),
             parent,
@@ -2644,6 +2658,9 @@ impl OverlayHost {
         let mut layers = Vec::new();
         let mut consume = false;
         for entry in self.entries.iter().rev() {
+            if entry.layer.covered(event.position, cx) {
+                break;
+            }
             let popup = entry.popup.read(cx);
             if popup.is_inside(event.position)
                 || popup
@@ -2884,6 +2901,10 @@ impl Render for OverlayHost {
                 }
                 if event.keystroke.key == "escape"
                     && !window.default_prevented()
+                    && this
+                        .entries
+                        .last()
+                        .is_some_and(|entry| entry.layer.topmost(cx))
                     && let Some(id) = this.escape_target(window, cx)
                 {
                     let handled = this

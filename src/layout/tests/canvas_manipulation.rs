@@ -2,7 +2,8 @@ use super::{
     BOX_EDGE_HANDLES, BOX_HANDLE_SIZE, CanvasView, Point, ResizeBox, ResizeHandle, Viewport,
     box_handle_offset,
 };
-use crate::manipulation::{Connect, ConnectRole, PartBounds, Pointer, Rect};
+use crate::canvas::{Connect, ConnectRole};
+use crate::direct_manipulation::{PartBounds, Pointer, Rect};
 use crate::selection::{Lasso, LassoDraft};
 use gpui::{
     Bounds, Context, CursorStyle, Div, FocusHandle, InteractiveElement, Keystroke, MouseButton,
@@ -92,27 +93,19 @@ impl CanvasManipulation {
 impl CanvasView {
     /// Enables rectangle selection on empty-space primary drags. Pass None to restore
     /// the existing empty-space pan or box drawing behavior.
-    pub fn set_lasso(&mut self, lasso: Option<Lasso>, cx: &mut Context<Self>) {
+    pub(super) fn set_lasso(&mut self, lasso: Option<Lasso>, cx: &mut Context<Self>) {
         self.manipulation.lasso = lasso;
         cx.notify();
     }
 
     /// Returns the rectangle selection model, if enabled.
     #[must_use]
-    pub fn lasso(&self) -> Option<&Lasso> {
+    pub(super) fn lasso(&self) -> Option<&Lasso> {
         self.manipulation.lasso.as_ref()
     }
 
-    /// Updates the committed selection after a change elsewhere.
-    pub fn sync_lasso_selection(&mut self, selection: Vec<String>, cx: &mut Context<Self>) {
-        if let Some(lasso) = &mut self.manipulation.lasso {
-            lasso.sync_selection(selection);
-            cx.notify();
-        }
-    }
-
     /// Configures named connection ports with canvas-space hit bounds.
-    pub fn set_connection_ports(
+    pub(super) fn set_connection_ports(
         &mut self,
         mut connect: Option<Connect>,
         ports: impl IntoIterator<Item = (String, ResizeBox)>,
@@ -141,7 +134,7 @@ impl CanvasView {
 
     /// Returns the connection model for the surface, if enabled.
     #[must_use]
-    pub fn connection(&self) -> Option<&Connect> {
+    pub(super) fn connection(&self) -> Option<&Connect> {
         self.manipulation.connect.as_ref()
     }
 
@@ -189,7 +182,7 @@ impl CanvasView {
             }
             ((bounds.left..bounds.right).contains(&screen.x)
                 && (bounds.top..bounds.bottom).contains(&screen.y))
-            .then_some((key.as_str(), ResizeHandle::Move))
+            .then_some((key.as_str(), ResizeHandle::r#move))
         })
     }
 
@@ -202,7 +195,7 @@ impl CanvasView {
         use gpui::TouchPhase;
         let sample = |p| Pointer {
             id: 1,
-            kind: crate::manipulation::PointerKind::Touch,
+            kind: crate::direct_manipulation::PointerKind::Touch,
             ..Pointer::mouse(Self::screen(p), Default::default())
         };
         if event.phase == TouchPhase::Started {
@@ -236,7 +229,8 @@ impl CanvasView {
                 }
             } else if let Some((key, handle)) = self.touch_box_at(press.position) {
                 let key = key.to_owned();
-                if !(self.options.enabled)(&key) || !self.resize.begin(&key, handle, press.position)
+                if !(self.options.enabled)(&key)
+                    || !self.resize.pointerdown(&key, handle, press.position)
                 {
                     return;
                 }
@@ -251,7 +245,7 @@ impl CanvasView {
             } else if let Some(key) = &self.draw_key {
                 self.viewport.set_surface(self.surface.get());
                 if !(self.options.enabled)(key)
-                    || !self.resize.begin_draw(
+                    || !self.resize.surface_pointerdown(
                         key,
                         self.viewport.to_canvas(press.position),
                         press.position,
@@ -279,7 +273,7 @@ impl CanvasView {
                     if let Some(press) = self.resize.press.as_ref() {
                         let delta = event.position - event.start_position;
                         let tap = self.options.content.is_some()
-                            && press.handle == Some(ResizeHandle::Move)
+                            && press.handle == Some(ResizeHandle::r#move)
                             && self.resize.draft().is_none()
                             && delta.x.abs().max(delta.y.abs()) < px(3.);
                         if tap {
@@ -324,7 +318,7 @@ impl CanvasView {
             let Some(view) = view.upgrade() else { return };
             let canvas = view.read(cx);
             if canvas.touch_box_at(Self::screen(position))
-                != Some((key.as_str(), ResizeHandle::Move))
+                != Some((key.as_str(), ResizeHandle::r#move))
                 || canvas.resize.press.is_some()
                 || canvas.manipulation.touch_start.is_some()
             {
@@ -421,8 +415,8 @@ impl CanvasView {
                     .absolute()
                     .left(px(origin.x as f32))
                     .top(px(origin.y as f32))
-                    .w(px((rect.width * transform.zoom()) as f32))
-                    .h(px((rect.height * transform.zoom()) as f32))
+                    .w(px((rect.width * transform.zoom) as f32))
+                    .h(px((rect.height * transform.zoom) as f32))
                     .rounded_full()
                     .border_1()
                     .border_color(rgb(palette.on_highlight))
@@ -526,8 +520,9 @@ pub(super) fn paint_previews(
 mod tests {
     use super::*;
     use crate::{
-        layout::{CanvasResizeOptions, create_resize},
-        manipulation::{ConnectOptions, ConnectReason, create_connect},
+        canvas::{ConnectOptions, ConnectReason, create_connect},
+        direct_manipulation::create_resize,
+        layout::tests::CanvasResizeOptions,
         selection::{LassoOptions, LassoReason, create_lasso},
     };
     use gpui::{Modifiers, TestAppContext};
@@ -552,7 +547,7 @@ mod tests {
     }
 
     fn viewport() -> Viewport {
-        Viewport::new(Point { x: 30., y: 20. }, 2., 0.1, 4.).unwrap()
+        Viewport::checked(Point { x: 30., y: 20. }, 2., 0.1, 4.).unwrap()
     }
 
     #[gpui::test]
@@ -575,7 +570,7 @@ mod tests {
             )
         });
         let input = input.unwrap();
-        let pos = cx.debug_bounds("box-Move").unwrap().origin + point(px(35.), px(16.));
+        let pos = cx.debug_bounds("box-move").unwrap().origin + point(px(35.), px(16.));
         cx.simulate_event(touch(1, Started, pos));
         cx.simulate_event(touch(1, Ended, pos));
         cx.update(|window, app| assert!(input.read(app).focus_handle(app).is_focused(window)));
@@ -607,7 +602,7 @@ mod tests {
                 cx,
             )
         });
-        let body = cx.debug_bounds("box-Move").unwrap().center();
+        let body = cx.debug_bounds("box-move").unwrap().center();
         cx.simulate_event(touch(1, Started, body));
         cx.simulate_event(touch(1, Ended, body));
         assert_eq!(count.get(), 1);
@@ -621,8 +616,9 @@ mod tests {
 
     #[gpui::test]
     fn native_touch_box_edit_keeps_the_first_finger_and_uses_zoom(cx: &mut TestAppContext) {
-        use crate::layout::{
-            CanvasResizeOptions, ResizeChange, ResizePreviewChanged, create_resize,
+        use crate::{
+            direct_manipulation::{ResizeChange, create_resize},
+            layout::tests::{CanvasResizeOptions, ResizePreviewChanged},
         };
         use gpui::TouchPhase::*;
 
@@ -653,7 +649,7 @@ mod tests {
             })
             .detach();
         });
-        let edge = cx.debug_bounds("box-East").expect("east handle").center();
+        let edge = cx.debug_bounds("box-E").expect("east handle").center();
         let resized = edge + point(px(40.), px(10.));
         cx.simulate_event(touch(1, Started, edge));
         cx.simulate_event(touch(1, Moved, resized));
@@ -663,17 +659,14 @@ mod tests {
         cx.simulate_event(touch(3, Started, edge));
         view.read_with(cx, |view, _| {
             assert_eq!(view.resize().boxes()["box"], initial);
-            assert_eq!(
-                view.resize().displayed("box"),
-                Some(rect(35., 40., 80., 50.))
-            );
+            assert_eq!(view.resize().r#box("box"), Some(rect(35., 40., 80., 50.)));
         });
         cx.simulate_event(touch(1, Ended, resized));
         cx.simulate_event(touch(3, Moved, resized + point(px(100.), px(0.))));
         cx.simulate_event(touch(3, Ended, resized));
         assert_eq!(*events.borrow(), ["preview", "preview", "clear", "commit"]);
 
-        let body = cx.debug_bounds("box-Move").expect("box body").center();
+        let body = cx.debug_bounds("box-move").expect("box body").center();
         let moved = body + point(px(-30.), px(24.));
         let resized_box = rect(35., 40., 80., 50.);
         let moved_box = rect(20., 52., 80., 50.);
@@ -681,7 +674,7 @@ mod tests {
         cx.simulate_event(touch(4, Moved, moved));
         view.read_with(cx, |view, _| {
             assert_eq!(view.resize().boxes()["box"], resized_box);
-            assert_eq!(view.resize().displayed("box"), Some(moved_box));
+            assert_eq!(view.resize().r#box("box"), Some(moved_box));
         });
         cx.simulate_event(touch(4, Cancelled, moved));
         cx.simulate_event(touch(4, Ended, moved));
@@ -692,7 +685,7 @@ mod tests {
             ]
         );
         view.read_with(cx, |view, _| {
-            assert_eq!(view.resize().displayed("box"), Some(resized_box));
+            assert_eq!(view.resize().r#box("box"), Some(resized_box));
             assert!(view.resize().draft().is_none());
             assert_eq!(view.viewport.viewport(), viewport());
         });
@@ -724,7 +717,7 @@ mod tests {
 
     #[gpui::test]
     fn native_touch_draw_uses_window_origin_and_zoom(cx: &mut TestAppContext) {
-        use crate::layout::{CanvasResizeOptions, create_resize};
+        use crate::{direct_manipulation::create_resize, layout::tests::CanvasResizeOptions};
         use gpui::TouchPhase::*;
         use gpui::{AppContext, Entity, ParentElement, Styled};
 
@@ -774,7 +767,7 @@ mod tests {
             view.read_with(cx, |view, _| {
                 assert!(!view.resize().boxes().contains_key(key));
                 if key == "drawn" {
-                    assert_eq!(view.resize().displayed(key), expected);
+                    assert_eq!(view.resize().r#box(key), expected);
                 }
             });
             cx.simulate_event(touch(id, phase, end));
@@ -980,7 +973,7 @@ mod tests {
         view.read_with(cx, |view, _| {
             let draft = view.connection().unwrap().draft().unwrap();
             assert_eq!(draft.to.as_deref(), Some("south.in"));
-            assert_eq!(draft.point, CanvasView::screen(south));
+            assert_eq!(draft.point(), CanvasView::screen(south));
         });
         cx.simulate_keystrokes("escape");
         assert!(recorded.borrow().is_empty());
@@ -1004,14 +997,14 @@ mod tests {
         view.read_with(cx, |view, _| {
             let draft = view.connection().unwrap().draft().unwrap();
             assert_eq!(draft.to, None);
-            assert_eq!(draft.point, CanvasView::screen(outside));
+            assert_eq!(draft.point(), CanvasView::screen(outside));
         });
         let near = east - point(px(28.), px(0.));
         cx.simulate_mouse_move(near, left, modifiers);
         view.read_with(cx, |view, _| {
             let connect = view.connection().unwrap();
             assert_eq!(connect.role("east.in"), Some(ConnectRole::Target));
-            assert_eq!(connect.draft().unwrap().point, CanvasView::screen(east));
+            assert_eq!(connect.draft().unwrap().point(), CanvasView::screen(east));
         });
         assert_eq!(recorded.borrow().len(), 1);
         cx.simulate_mouse_up(near, left, modifiers);

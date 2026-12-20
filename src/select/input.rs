@@ -22,7 +22,7 @@ fn used(window: &mut Window, cx: &mut App) {
 }
 
 impl SelectApi {
-    fn on_trigger(&self, position: Point<Pixels>) -> bool {
+    pub(super) fn on_trigger(&self, position: Point<Pixels>) -> bool {
         self.context
             .parts()
             .first("trigger")
@@ -154,7 +154,13 @@ impl SelectApi {
         }
         match key {
             "tab" => self.tab(event, window, cx),
-            "escape" => {
+            "escape"
+                if self
+                    .layer
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|layer| layer.topmost(cx)) =>
+            {
                 self.hide(how(ChangeReason::EscapeKey, Some(input)), true, window, cx);
                 used(window, cx);
             }
@@ -314,7 +320,14 @@ impl SelectApi {
 
     /// A press outside the list closes it. Unless `modal` is off, that is all it does.
     pub(super) fn outside_down(&self, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
-        if !self.is_open() || self.on_trigger(event.position) {
+        if !self.is_open()
+            || self.on_trigger(event.position)
+            || self
+                .layer
+                .borrow()
+                .as_ref()
+                .is_some_and(|layer| layer.covered(event.position, cx))
+        {
             return;
         }
         let modal = self.options().modal != SelectModal::Off;

@@ -1,4 +1,5 @@
 use super::*;
+use crate::direct_manipulation::*;
 use gpui::{
     App, AppContext, Context, Entity, Focusable, InputEvent, InteractiveElement, IntoElement,
     Modifiers, MouseButton, ParentElement, Render, Styled, Subscription, TestAppContext,
@@ -140,7 +141,9 @@ fn repeat_pauses_outside_and_stops_when_callback_refuses(cx: &mut TestAppContext
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let binding = bind_repeat(
             BindRepeatOptions {
-                on_step: Some(Rc::new(move |_, count, _, _| {
+                on_step: Some(Rc::new(move |details, _, _| {
+                    let count = details.count;
+
                     counts.borrow_mut().push(count);
                     count < 2
                 })),
@@ -185,7 +188,7 @@ struct SwipeView {
 impl Render for SwipeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let button = self.row.start.buttons[0].clone();
-        div().w(px(240.0)).child(SwipeActions::row(
+        div().w(px(240.0)).child(SwipeActions::bind_row(
             &self.group,
             "row",
             self.row.clone(),
@@ -473,10 +476,13 @@ fn touch_tap_steps_on_release_and_native_long_press_repeats(cx: &mut TestAppCont
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let binding = bind_repeat(
             BindRepeatOptions {
-                on_step: Some(Rc::new(move |input, count, _, _| {
+                on_step: Some(Rc::new(move |details, _, _| {
+                    let input = details;
+                    let count = details.count;
+
                     counts
                         .borrow_mut()
-                        .push((matches!(input, HoldInput::Touch(_)), count));
+                        .push((matches!(input.event, PressEvent::Touch(_)), count));
                     true
                 })),
                 ..Default::default()
@@ -641,7 +647,7 @@ fn hold_tracks_held_pointer_motion_but_stops_on_blur_and_clear(cx: &mut TestAppC
                     ends.borrow_mut().push((
                         end.held,
                         end.canceled,
-                        matches!(end.end, HoldEnd::Blur),
+                        matches!(end.event, HoldEnd::Blur),
                     ));
                 })),
                 ..Default::default()
@@ -701,7 +707,9 @@ fn repeat_keyboard_timing_and_release_count_use_native_events(cx: &mut TestAppCo
     let (view, cx) = cx.add_window_view(move |window, cx| {
         let binding = bind_repeat(
             BindRepeatOptions {
-                on_step: Some(Rc::new(move |_, count, _, _| {
+                on_step: Some(Rc::new(move |details, _, _| {
+                    let count = details.count;
+
                     counts.borrow_mut().push(count);
                     true
                 })),
@@ -754,13 +762,15 @@ fn repeat_ends_when_the_first_step_moves_focus_for_mouse_or_key(cx: &mut TestApp
     let (view, cx) = cx.add_window_view(move |window, cx| {
         let binding = bind_repeat(
             BindRepeatOptions {
-                on_step: Some(Rc::new(move |_, count, window, cx| {
+                on_step: Some(Rc::new(move |details, window, cx| {
+                    let count = details.count;
+
                     events.borrow_mut().push(count);
                     window.blur(cx);
                     true
                 })),
                 on_end: Some(Rc::new(move |end, _, _| {
-                    assert!(matches!(end.end, HoldEnd::Blur));
+                    assert!(matches!(end.event, HoldEnd::Blur));
                     assert!(end.canceled);
                     ends.borrow_mut().push(end.count + 10);
                 })),
@@ -803,7 +813,9 @@ fn repeat_touch_tap_requires_both_ends_inside_and_scrolling_never_steps(cx: &mut
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let binding = bind_repeat(
             BindRepeatOptions {
-                on_step: Some(Rc::new(move |_, n, _, _| {
+                on_step: Some(Rc::new(move |details, _, _| {
+                    let n = details.count;
+
                     count.borrow_mut().push(n);
                     true
                 })),
@@ -890,7 +902,7 @@ fn repeat_refusal_disabled_and_cleanup_stop_native_pointer_and_key_steps(cx: &mu
             BindRepeatOptions {
                 disabled: Some(Rc::new(move |_| check_disabled.get())),
                 on_press: Some(Rc::new(move |_, _, _| !check_refused.get())),
-                on_step: Some(Rc::new(move |_, _, _, _| {
+                on_step: Some(Rc::new(move |_, _, _| {
                     count.set(count.get() + 1);
                     true
                 })),
@@ -993,7 +1005,7 @@ fn hold_ignores_prevented_keys_and_releases_after_missing_mouse_up(cx: &mut Test
                 })),
                 on_end: Some(Rc::new(move |end, _, _| {
                     ends.borrow_mut()
-                        .push((matches!(end.end, HoldEnd::MouseMove(_)), end.canceled));
+                        .push((matches!(end.event, HoldEnd::MouseMove(_)), end.canceled));
                 })),
                 ..Default::default()
             },
@@ -1041,7 +1053,7 @@ fn hold_cancels_a_key_press_when_its_window_deactivates(cx: &mut TestAppContext)
                 })),
                 on_end: Some(Rc::new(move |end, _, _| {
                     log.borrow_mut()
-                        .push((end.canceled, matches!(end.end, HoldEnd::Blur)));
+                        .push((end.canceled, matches!(end.event, HoldEnd::Blur)));
                 })),
                 ..Default::default()
             },
@@ -1141,13 +1153,13 @@ fn native_touch_hold_uses_elapsed_contact_time_and_cancels_its_timer(cx: &mut Te
                 delay: Duration::from_millis(650),
                 repeat: Some(Duration::from_millis(60)),
                 on_hold: Some(Rc::new(move |input, count, _, _| {
-                    assert!(matches!(input, HoldInput::Touch(_)));
+                    assert!(matches!(input.event, PressEvent::Touch(_)));
                     holds.borrow_mut().push(count);
                     true
                 })),
                 on_end: Some(Rc::new(move |end, _, _| {
                     assert!(end.canceled);
-                    assert!(matches!(end.end, HoldEnd::Touch(_)));
+                    assert!(matches!(end.event, HoldEnd::Touch(_)));
                     ends.borrow_mut().push(0);
                 })),
                 ..Default::default()
@@ -1187,8 +1199,11 @@ fn repeat_mouse_default_delay_interval_and_release_count(cx: &mut TestAppContext
     let (_, cx) = cx.add_window_view(move |window, cx| {
         let binding = bind_repeat(
             BindRepeatOptions {
-                on_step: Some(Rc::new(move |input, count, _, _| {
-                    assert!(matches!(input, HoldInput::Mouse(_)));
+                on_step: Some(Rc::new(move |details, _, _| {
+                    let input = details;
+                    let count = details.count;
+
+                    assert!(matches!(input.event, PressEvent::Mouse(_)));
                     counts.borrow_mut().push(count);
                     true
                 })),
@@ -1245,7 +1260,7 @@ fn hold_keyboard_release_after_delay_never_clicks_and_blurring_step_stops_repeat
                 repeat: Some(Duration::from_millis(10)),
                 disabled: Some(Rc::new(move |_| check_disabled.get())),
                 on_hold: Some(Rc::new(move |input, count, window, cx| {
-                    assert!(matches!(input, HoldInput::Keyboard(_)));
+                    assert!(matches!(input.event, PressEvent::Keyboard(_)));
                     counts.borrow_mut().push(count);
                     if count == 2 {
                         window.blur(cx);
@@ -1354,4 +1369,352 @@ fn findable_panel_shows_again_before_the_next_render(cx: &mut TestAppContext) {
         });
     });
     assert_eq!(reveals.get(), 1);
+}
+
+#[gpui::test]
+fn hold_ignores_refusal_and_secondary_pointer_and_reports_native_phase(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    let clock = cx.background_executor.clone();
+    let refused = Rc::new(Cell::new(true));
+    let presses = Rc::new(RefCell::new(Vec::new()));
+    let held_events = Rc::new(Cell::new(0));
+    let accept = refused.clone();
+    let seen = presses.clone();
+    let held = held_events.clone();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        let binding = bind_hold(
+            BindHoldOptions {
+                delay: Duration::from_millis(800),
+                on_press: Some(Rc::new(move |details, _, _| {
+                    seen.borrow_mut().push(details.input);
+                    !accept.get()
+                })),
+                on_hold: Some(Rc::new(move |_, _, _, _| {
+                    held.set(held.get() + 1);
+                    true
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        let observe = cx.observe(&binding, |_, _, cx| cx.notify());
+        PressView {
+            binding,
+            _observe: observe,
+        }
+    });
+    let point = point(px(20.), px(20.));
+    let phase = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            let binding = view.read(cx).binding.read(cx);
+            (binding.holding(), binding.held())
+        })
+    };
+
+    cx.simulate_mouse_down(point, MouseButton::Right, Default::default());
+    cx.simulate_mouse_up(point, MouseButton::Right, Default::default());
+    assert!(presses.borrow().is_empty());
+    cx.simulate_mouse_down(point, MouseButton::Left, Default::default());
+    assert_eq!(phase(cx), (false, false));
+    cx.simulate_mouse_up(point, MouseButton::Left, Default::default());
+    clock.advance_clock(Duration::from_secs(1));
+    while clock.tick() {}
+    assert_eq!(held_events.get(), 0);
+    assert_eq!(*presses.borrow(), [HoldInput::Mouse]);
+
+    refused.set(false);
+    cx.simulate_mouse_down(point, MouseButton::Left, Default::default());
+    assert_eq!(phase(cx), (true, false));
+    while clock.tick() {}
+    clock.advance_clock(Duration::from_millis(799));
+    while clock.tick() {}
+    assert_eq!(phase(cx), (true, false));
+    clock.advance_clock(Duration::from_millis(1));
+    while clock.tick() {}
+    assert_eq!(phase(cx), (true, true));
+    cx.simulate_mouse_up(point, MouseButton::Left, Default::default());
+    assert_eq!(phase(cx), (false, false));
+    assert_eq!(held_events.get(), 1);
+}
+
+#[gpui::test]
+fn native_touch_scroll_before_pickup_starts_no_hold(cx: &mut TestAppContext) {
+    let clock = cx.background_executor.clone();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let presses = log.clone();
+    let held = log.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let binding = bind_hold(
+            BindHoldOptions {
+                on_press: Some(Rc::new(move |_, _, _| {
+                    presses.borrow_mut().push("start");
+                    true
+                })),
+                on_hold: Some(Rc::new(move |_, _, _, _| {
+                    held.borrow_mut().push("held");
+                    true
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        let observe = cx.observe(&binding, |_, _, cx| cx.notify());
+        PressView {
+            binding,
+            _observe: observe,
+        }
+    });
+    cx.update(|window, cx| {
+        touch(1, TouchPhase::Started, 20., 20., window, cx);
+        touch(1, TouchPhase::Moved, 20., 55., window, cx);
+        touch(1, TouchPhase::Ended, 20., 55., window, cx);
+    });
+    clock.advance_clock(Duration::from_secs(1));
+    while clock.tick() {}
+    assert!(log.borrow().is_empty());
+
+    cx.update(|window, cx| {
+        touch(2, TouchPhase::Started, 20., 80., window, cx);
+        touch(3, TouchPhase::Started, 20., 20., window, cx);
+    });
+    clock.advance_clock(Duration::from_secs(1));
+    while clock.tick() {}
+    cx.update(|window, cx| {
+        touch(3, TouchPhase::Ended, 20., 20., window, cx);
+        touch(2, TouchPhase::Ended, 20., 80., window, cx);
+    });
+    assert!(log.borrow().is_empty());
+}
+
+#[gpui::test]
+fn repeat_standalone_activation_steps_once_with_empty_keys(cx: &mut TestAppContext) {
+    let clock = cx.background_executor.clone();
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let ends = Rc::new(RefCell::new(Vec::new()));
+    let seen = steps.clone();
+    let done = ends.clone();
+    let (view, cx) = cx.add_window_view(move |window, cx| {
+        let binding = bind_repeat(
+            BindRepeatOptions {
+                keys: Vec::new(),
+                on_step: Some(Rc::new(move |details, _, _| {
+                    assert!(matches!(details.event, PressEvent::Click));
+                    seen.borrow_mut().push((details.input, details.count));
+                    true
+                })),
+                on_end: Some(Rc::new(move |details, _, _| {
+                    assert!(matches!(details.event, HoldEnd::Click));
+                    done.borrow_mut().push((details.input, details.count));
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        let observe = cx.observe(&binding, |_, _, cx| cx.notify());
+        PressView {
+            binding,
+            _observe: observe,
+        }
+    });
+    cx.update(|window, cx| {
+        view.read(cx)
+            .binding
+            .read(cx)
+            .focus_handle(cx)
+            .focus(window, cx)
+    });
+    cx.simulate_keystrokes("enter space");
+    assert!(steps.borrow().is_empty());
+    cx.update(|window, cx| {
+        let binding = view.read(cx).binding.clone();
+        binding.update(cx, |binding, cx| binding.activate(window, cx));
+    });
+    clock.advance_clock(Duration::from_secs(1));
+    while clock.tick() {}
+    assert_eq!(*steps.borrow(), [(HoldInput::Click, 1)]);
+    assert_eq!(*ends.borrow(), [(HoldInput::Click, 1)]);
+}
+
+#[gpui::test]
+fn repeat_touch_cancel_stops_after_the_first_contact_step(cx: &mut TestAppContext) {
+    let clock = cx.background_executor.clone();
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let ends = Rc::new(RefCell::new(Vec::new()));
+    let seen = steps.clone();
+    let done = ends.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        let binding = bind_repeat(
+            BindRepeatOptions {
+                repeat: Duration::from_millis(60),
+                on_step: Some(Rc::new(move |details, _, _| {
+                    seen.borrow_mut().push((details.input, details.count));
+                    true
+                })),
+                on_end: Some(Rc::new(move |details, _, _| {
+                    done.borrow_mut().push((details.canceled, details.count));
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        let observe = cx.observe(&binding, |_, _, cx| cx.notify());
+        PressView {
+            binding,
+            _observe: observe,
+        }
+    });
+    cx.update(|window, cx| touch(1, TouchPhase::Started, 20., 20., window, cx));
+    while clock.tick() {}
+    clock.advance_clock(Duration::from_millis(500));
+    while clock.tick() {}
+    assert_eq!(*steps.borrow(), [(HoldInput::Touch, 1)]);
+    cx.update(|window, cx| touch(1, TouchPhase::Cancelled, 20., 20., window, cx));
+    clock.advance_clock(Duration::from_secs(1));
+    while clock.tick() {}
+    assert_eq!(*steps.borrow(), [(HoldInput::Touch, 1)]);
+    assert_eq!(*ends.borrow(), [(true, 1)]);
+}
+
+struct RemovablePress {
+    binding: Entity<PressBinding>,
+    visible: bool,
+}
+
+impl Render for RemovablePress {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().children(self.visible.then(|| {
+            PressBinding::element(&self.binding, "repeat", div().w(px(100.)).h(px(40.)), cx)
+        }))
+    }
+}
+
+#[gpui::test]
+fn repeat_first_step_can_remove_its_handle_without_late_end(cx: &mut TestAppContext) {
+    for keyboard in [false, true] {
+        let clock = cx.background_executor.clone();
+        let steps = Rc::new(Cell::new(0));
+        let ends = Rc::new(Cell::new(0));
+        let stepped = steps.clone();
+        let ended = ends.clone();
+        let (view, visual) = cx.add_window_view(move |window, cx| {
+            let owner = cx.weak_entity();
+            let binding = bind_repeat(
+                BindRepeatOptions {
+                    on_step: Some(Rc::new(move |_, _, app| {
+                        stepped.set(stepped.get() + 1);
+                        let _ = owner.update(app, |view: &mut RemovablePress, cx| {
+                            view.visible = false;
+                            cx.notify();
+                        });
+                        true
+                    })),
+                    on_end: Some(Rc::new(move |_, _, _| ended.set(ended.get() + 1))),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            RemovablePress {
+                binding,
+                visible: true,
+            }
+        });
+        if keyboard {
+            visual.update(|window, app| {
+                view.read(app)
+                    .binding
+                    .read(app)
+                    .focus_handle(app)
+                    .focus(window, app)
+            });
+            visual.simulate_keystrokes("enter");
+        } else {
+            visual.simulate_mouse_down(
+                point(px(20.), px(20.)),
+                MouseButton::Left,
+                Default::default(),
+            );
+        }
+        assert_eq!(steps.get(), 1);
+        visual.update(|window, app| window.simulate_next_frame(app));
+        clock.advance_clock(Duration::from_secs(1));
+        while clock.tick() {}
+        assert_eq!(steps.get(), 1);
+        assert_eq!(ends.get(), 0);
+        assert!(!visual.update(|_, app| view.read(app).binding.read(app).holding()));
+    }
+}
+
+#[gpui::test]
+fn swipe_publishes_drafts_and_only_runs_enabled_full_swipes_on_release(cx: &mut TestAppContext) {
+    let disabled = Rc::new(Cell::new(false));
+    let hits = Rc::new(Cell::new(0));
+    let live = Rc::new(Cell::new(None));
+    let field = Rc::new(RefCell::new(None));
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let enabled = disabled.clone();
+        let calls = hits.clone();
+        let draft = live.clone();
+        let group = create_swipe_actions(
+            SwipeActionsOptions {
+                disabled: Some(Rc::new(move |_, _| enabled.get())),
+                on_full_swipe: Some(Rc::new(move |_, _, _, _, _| {
+                    calls.set(calls.get() + 1);
+                    true
+                })),
+                draft: Some(Rc::new(move |d| draft.set(d.map(|d| d.full)))),
+                key: Some(field.clone()),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        let observe = cx.observe(&group, |_, _, cx| cx.notify());
+        SwipeView {
+            group,
+            row: SwipeRow {
+                key: "row".into(),
+                rtl: false,
+                focus: cx.focus_handle(),
+                start: SwipeStrip {
+                    width: px(80.),
+                    buttons: vec![cx.focus_handle()],
+                },
+                end: Default::default(),
+            },
+            _observe: observe,
+        }
+    });
+    let press = |x| point(px(x), px(20.));
+    for lock in [true, false] {
+        cx.simulate_mouse_down(press(10.), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(press(205.), MouseButton::Left, Modifiers::default());
+        assert_eq!(live.get(), Some(true));
+        assert_eq!(hits.get(), 0);
+        disabled.set(lock);
+        cx.simulate_mouse_up(press(205.), MouseButton::Left, Modifiers::default());
+        assert_eq!(live.get(), None);
+        assert!(field.borrow().is_none());
+        assert_eq!(hits.get(), usize::from(!lock));
+        disabled.set(false);
+    }
+    cx.update(|w, app| {
+        let v = view.read(app);
+        let group = v.group.clone();
+        let row = v.row.clone();
+        group.update(app, |g, cx| {
+            assert!(g.show(&row, SwipeSide::Start, false, w, cx))
+        });
+    });
+    assert_eq!(field.borrow().as_ref().unwrap().side, SwipeSide::Start);
+    cx.simulate_mouse_down(
+        point(px(10.), px(95.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert!(field.borrow().is_none());
 }

@@ -1,7 +1,7 @@
 //! Native popup menus, application menubars, navigation menus and editor suggestions.
 
 use crate::agent::{Control, State, item_index};
-use crate::motion::{BindHoldOptions, HoldInput, PressBinding, bind_hold};
+use crate::direct_manipulation::{BindHoldOptions, PressBinding, PressEvent, bind_hold};
 use crate::navigation::{Item, Orientation};
 use crate::overlays::{DialogPanels, PanelOwner};
 use crate::platform::{ShortcutId, ShortcutOptions, ShortcutPlatform, Shortcuts, shortcut_of};
@@ -1897,12 +1897,12 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                 BindHoldOptions {
                     keys: Vec::new(),
                     on_press: Some(Rc::new(|input, _, _| {
-                        matches!(input, HoldInput::Mouse(_) | HoldInput::Touch(_))
+                        matches!(input.event, PressEvent::Mouse(_) | PressEvent::Touch(_))
                     })),
                     on_hold: Some(Rc::new(move |input, _, window, cx| {
-                        let position = match input {
-                            HoldInput::Mouse(event) => event.position,
-                            HoldInput::Touch(event) => event.position,
+                        let position = match input.event {
+                            PressEvent::Mouse(event) => event.position,
+                            PressEvent::Touch(event) => event.position,
                             _ => return false,
                         };
                         _ = view.update(cx, |menu, cx| {

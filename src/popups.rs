@@ -1,0 +1,803 @@
+//! Popup foundations from upstream `packages/core/src/foundation/popups/create-popup.ts`.
+//!
+//! Create a controller with `create_popup(POPOVER_PRESET, None, None)`,
+//! then compose the trigger and content around the app's own elements.
+//! Native focus handles stand in for DOM selectors. The platform layer
+//! dispatches dismissals and deferred placement replaces a DOM portal.
+
+use crate::kernel::{
+    Cause, ChangeDetails, ChangeReason, ChangeSource, DismissAttemptDetails, DismissAttemptReason,
+    EventDetails, InputEvent, dispatch,
+};
+use crate::platform::{Anchor, LayerDismissReason, Side};
+use futures_channel::oneshot;
+use gpui::{FocusHandle, Window};
+use std::{cell::RefCell, rc::Rc};
+
+mod presets;
+mod sheet;
+mod slots;
+mod warm;
+
+pub use presets::*;
+pub use slots::*;
+
+/// Whether a popup excludes input or contains focus.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Modal {
+    /// Interaction and focus can leave the popup.
+    #[default]
+    None,
+    /// Prevent pointer interaction underneath and trap focus.
+    Full,
+    /// Prevent pointer interaction underneath.
+    Pointer,
+    /// Trap keyboard focus.
+    TrapFocus,
+}
+
+/// How a popup presents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Presentation {
+    /// Positioned against an anchor.
+    #[default]
+    Popover,
+    /// A dialog independent of the anchor.
+    Dialog,
+    /// A sheet against a window edge.
+    Sheet,
+    /// Choose a sheet for a narrow touch viewport. State reports the resolved presentation.
+    Auto,
+}
+
+/// Driver for a drawer gesture.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DrawerDriver {
+    /// Choose the driver appropriate to the pointer.
+    #[default]
+    #[doc(alias = "auto")]
+    Auto,
+    /// Track pointer movement.
+    #[doc(alias = "pointer")]
+    Pointer,
+    /// Track scroll snap points.
+    #[doc(alias = "scroll-snap")]
+    ScrollSnap,
+}
+
+/// Physical or logical edge where a drawer opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawerSide {
+    /// Bottom edge.
+    #[doc(alias = "bottom")]
+    Bottom,
+    /// Block end.
+    #[doc(alias = "end")]
+    End,
+    /// Inline end.
+    #[doc(alias = "inline-end")]
+    InlineEnd,
+    /// Inline start.
+    #[doc(alias = "inline-start")]
+    InlineStart,
+    /// Left edge.
+    #[doc(alias = "left")]
+    Left,
+    /// Right edge.
+    #[doc(alias = "right")]
+    Right,
+    /// Block start.
+    #[doc(alias = "start")]
+    Start,
+    /// Top edge.
+    #[doc(alias = "top")]
+    Top,
+}
+
+/// Per-property keyframes, represented as text as GPUI has no CSS animator.
+pub type DrawerKeyframes = std::collections::BTreeMap<String, Vec<String>>;
+
+/// Whether automatic presentation uses a sheet for these viewport conditions.
+#[must_use]
+#[doc(alias = "matchesSheet")]
+pub fn matches_sheet(viewport_width: gpui::Pixels, coarse_pointer: bool) -> bool {
+    coarse_pointer && viewport_width <= gpui::px(640.)
+}
+
+/// Popup fields embedded in a primitive's state.
+#[derive(Clone, Debug)]
+pub struct PopupState<P = ()> {
+    /// Whether the popup is open.
+    pub open: bool,
+    /// Whether the popup is mounted.
+    pub mounted: bool,
+    /// The active trigger's ID.
+    pub trigger: Option<gpui::SharedString>,
+    /// The active trigger's payload.
+    pub payload: Option<P>,
+    /// Whether a title is registered, or unknown before mounting.
+    pub titled: Option<bool>,
+    /// Whether content has a bound accessible name.
+    pub named: Option<bool>,
+    /// Whether a description is bound.
+    pub described: bool,
+    /// Effective modality.
+    pub modal: Modal,
+    /// Current presentation.
+    pub presentation: Presentation,
+}
+
+/// Initializes a popup's shared state. A controlled value takes precedence.
+#[must_use]
+#[doc(alias = "popupState")]
+pub fn popup_state<P>(open: Option<bool>, default_open: Option<bool>) -> PopupState<P> {
+    let open = open.or(default_open).unwrap_or(false);
+    PopupState {
+        open,
+        mounted: open,
+        trigger: None,
+        payload: None,
+        titled: None,
+        named: None,
+        described: false,
+        modal: Modal::None,
+        presentation: Presentation::Popover,
+    }
+}
+
+/// Metadata for a controller change.
+#[derive(Clone, Debug, Default)]
+pub struct PopupChangeOptions {
+    /// Why the popup changes.
+    pub reason: Option<ChangeReason>,
+    /// The input event that caused the change.
+    pub event: Option<InputEvent>,
+}
+
+/// Options for opening a popup.
+#[derive(Debug)]
+pub struct PopupOpenOptions<P = ()> {
+    /// Why the popup opens.
+    pub reason: Option<ChangeReason>,
+    /// The input event opening the popup.
+    pub event: Option<InputEvent>,
+    /// The payload made available to the content.
+    pub payload: Option<P>,
+    /// Alternate position anchor.
+    pub anchor: Option<Anchor>,
+    /// Sending on this channel requests closure.
+    pub signal: Option<oneshot::Receiver<()>>,
+}
+
+impl<P> Default for PopupOpenOptions<P> {
+    fn default() -> Self {
+        Self {
+            reason: None,
+            event: None,
+            payload: None,
+            anchor: None,
+            signal: None,
+        }
+    }
+}
+
+/// How a popup closed and any result reported by it.
+#[derive(Clone, Debug)]
+pub struct PopupResult<R = String> {
+    /// Why the popup closed.
+    pub reason: ChangeReason,
+    /// Input source that closed the popup.
+    pub source: ChangeSource,
+    /// Value reported by the close action.
+    #[doc(alias = "returnValue")]
+    pub return_value: Option<R>,
+}
+
+/// Options that can change while a popup is mounted.
+#[derive(Clone)]
+pub struct PopupOptions<P = ()> {
+    /// The owner's value for a controlled popup.
+    pub open: Option<bool>,
+    /// Override the preset's modality.
+    pub modal: Option<Modal>,
+    /// Override how the popup presents.
+    pub presentation: Option<Presentation>,
+    /// Detents for sheet presentation. An empty list uses the content extent.
+    pub sheet_snap_points: Vec<crate::motion::SnapPoint>,
+    /// Whether a press popup also opens by hovering.
+    pub open_on_hover: bool,
+    /// Override the delay before hover opening.
+    pub delay: Option<std::time::Duration>,
+    /// Override the delay before hover closure.
+    pub close_delay: Option<std::time::Duration>,
+    /// Suppress interaction-driven opening.
+    pub disabled: bool,
+    /// Whether Escape or an outside press can close the popup.
+    pub dismissible: Option<bool>,
+    /// Reports a proposed open state and can cancel the proposal.
+    pub on_open_change: Option<Rc<OnOpenChange>>,
+    /// Reports a payload proposal and can cancel it.
+    pub on_payload_change: Option<Rc<OnPayloadChange<P>>>,
+    /// Reports a state once mounted or closed.
+    pub on_open_change_complete: Option<Rc<dyn Fn(bool)>>,
+    /// Reports a refused dismissal gesture.
+    pub on_dismiss_attempt: Option<Rc<dyn Fn(DismissAttemptDetails)>>,
+}
+
+/// Cancelable popup open-change callback.
+pub type OnOpenChange = dyn Fn(bool, &mut ChangeDetails<ChangeReason, InputEvent>);
+
+/// Cancelable payload-change callback.
+pub type OnPayloadChange<P> = dyn Fn(Option<&P>, &mut ChangeDetails<ChangeReason, InputEvent>);
+
+impl<P> Default for PopupOptions<P> {
+    fn default() -> Self {
+        Self {
+            open: None,
+            modal: None,
+            presentation: None,
+            sheet_snap_points: Vec::new(),
+            open_on_hover: false,
+            delay: None,
+            close_delay: None,
+            disabled: false,
+            dismissible: None,
+            on_open_change: None,
+            on_payload_change: None,
+            on_open_change_complete: None,
+            on_dismiss_attempt: None,
+        }
+    }
+}
+
+impl<P> std::fmt::Debug for PopupOptions<P> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PopupOptions")
+            .field("open", &self.open)
+            .field("modal", &self.modal)
+            .field("presentation", &self.presentation)
+            .field("disabled", &self.disabled)
+            .field("dismissible", &self.dismissible)
+            .finish_non_exhaustive()
+    }
+}
+
+type Waiter<R> = oneshot::Sender<PopupResult<R>>;
+
+struct Popup<P, R> {
+    state: PopupState<P>,
+    options: PopupOptions<P>,
+    pending_change: Option<PopupResult<R>>,
+    preset: PopupPreset,
+    anchor: Option<Anchor>,
+    title: Option<gpui::SharedString>,
+    description: Option<gpui::SharedString>,
+    trigger_label: Option<gpui::SharedString>,
+    triggers: Vec<std::rc::Weak<slots::TriggerTarget>>,
+    opener: Option<FocusHandle>,
+    trigger_focus: Option<FocusHandle>,
+    waiters: Vec<Waiter<R>>,
+    abort: Vec<gpui::Task<()>>,
+    next_hover: Option<gpui::Task<()>>,
+    content_focus: Option<FocusHandle>,
+    initial_focus_pending: Option<ChangeSource>,
+    opening_reason: ChangeReason,
+    final_focus: PopupFocusTarget,
+    mounts: usize,
+}
+
+impl<P, R> Drop for Popup<P, R> {
+    fn drop(&mut self) {
+        for waiter in self.waiters.drain(..) {
+            let _ = waiter.send(result(ChangeReason::Unmount, None, None));
+        }
+    }
+}
+
+fn result<R>(
+    reason: ChangeReason,
+    event: Option<&InputEvent>,
+    return_value: Option<R>,
+) -> PopupResult<R> {
+    let source = reason.source(event.map(InputEvent::source), Cause::default());
+    PopupResult {
+        reason,
+        source,
+        return_value,
+    }
+}
+
+struct PopupLease<P, R>(std::rc::Weak<RefCell<Popup<P, R>>>);
+
+impl<P, R> Drop for PopupLease<P, R> {
+    fn drop(&mut self) {
+        if let Some(popup) = self.0.upgrade() {
+            let mut popup = popup.borrow_mut();
+            popup.mounts -= 1;
+            if popup.mounts == 0 && popup.state.open {
+                popup.state.open = false;
+                popup.state.mounted = false;
+                popup.content_focus = None;
+                popup.trigger_focus = None;
+                popup.abort.clear();
+                popup.next_hover.take();
+                for waiter in popup.waiters.drain(..) {
+                    let _ = waiter.send(result(ChangeReason::Unmount, None, None));
+                }
+            }
+        }
+    }
+}
+
+/// Imperative access to a popup.
+pub struct PopupController<P = (), R = String>(Rc<RefCell<Popup<P, R>>>);
+
+impl<P, R> Clone for PopupController<P, R> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<P, R> std::fmt::Debug for PopupController<P, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PopupController").finish_non_exhaustive()
+    }
+}
+
+/// Creates the popup behavior for a preset.
+#[must_use]
+#[doc(alias = "createPopup")]
+pub fn create_popup<P, R>(
+    preset: PopupPreset,
+    open: Option<bool>,
+    default_open: Option<bool>,
+) -> PopupController<P, R> {
+    let mut state = popup_state(open, default_open);
+    state.modal = preset.modal.unwrap_or_default();
+    state.presentation = if preset.behavior == PopupBehavior::Dialog {
+        Presentation::Dialog
+    } else {
+        Presentation::Popover
+    };
+    PopupController(Rc::new(RefCell::new(Popup {
+        initial_focus_pending: (state.open && preset.behavior == PopupBehavior::Dialog)
+            .then_some(ChangeSource::Programmatic),
+        opening_reason: ChangeReason::Imperative,
+        state,
+        options: PopupOptions {
+            open,
+            ..PopupOptions::default()
+        },
+        pending_change: None,
+        preset,
+        anchor: None,
+        title: None,
+        description: None,
+        trigger_label: None,
+        triggers: Vec::new(),
+        opener: None,
+        trigger_focus: None,
+        waiters: Vec::new(),
+        abort: Vec::new(),
+        next_hover: None,
+        content_focus: None,
+        final_focus: PopupFocusTarget::Trigger,
+        mounts: 0,
+    })))
+}
+
+impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
+    fn mount(&self) -> PopupLease<P, R> {
+        self.0.borrow_mut().mounts += 1;
+        PopupLease(Rc::downgrade(&self.0))
+    }
+
+    /// Whether the popup is open.
+    #[must_use]
+    #[doc(alias = "isOpen")]
+    pub fn is_open(&self) -> bool {
+        self.0.borrow().state.open
+    }
+
+    /// Current state for a primitive that composes a popup.
+    #[must_use]
+    pub fn state(&self) -> PopupState<P> {
+        self.0.borrow().state.clone()
+    }
+
+    /// The current payload.
+    #[must_use]
+    #[doc(alias = "getPayload")]
+    pub fn get_payload(&self) -> Option<P> {
+        self.0.borrow().state.payload.clone()
+    }
+
+    /// Focuses the last active trigger, or the first registered one.
+    pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
+        let popup = self.0.borrow();
+        let focus = popup
+            .triggers
+            .iter()
+            .filter_map(|weak| weak.upgrade()?.focus.borrow().clone())
+            .min_by_key(|focus| Some(focus) != popup.trigger_focus.as_ref());
+        drop(popup);
+        if let Some(focus) = focus {
+            focus.focus(window, cx);
+        }
+    }
+
+    /// Refreshes live options and reconciles the owner's controlled value.
+    pub fn configure(&self, options: PopupOptions<P>, window: &mut Window, cx: &mut gpui::App) {
+        let mut popup = self.0.borrow_mut();
+        let previous = (popup.state.presentation, popup.state.modal);
+        let presentation = presentation(popup.preset, options.presentation, window);
+        popup.state.presentation = presentation;
+        popup.state.modal = effective_modal(options.modal, presentation, popup.preset);
+        let presentation_changed = previous != (popup.state.presentation, popup.state.modal);
+        let open = options.open;
+        let changed = open.is_some_and(|open| open != popup.state.open);
+        let pending = if changed || open.is_none() {
+            popup.pending_change.take()
+        } else {
+            None
+        };
+        popup.options = options;
+        drop(popup);
+        if let Some(open) = open.filter(|open| *open != self.is_open()) {
+            let outcome = pending.unwrap_or_else(|| result(ChangeReason::Imperative, None, None));
+            self.apply(open, outcome, window, cx);
+        } else if presentation_changed {
+            window.refresh();
+        }
+    }
+
+    /// Sets the open state and reports whether it changed.
+    #[doc(alias = "setOpen")]
+    pub fn set_open(
+        &self,
+        open: bool,
+        options: PopupChangeOptions,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        if !open || self.is_open() {
+            return self.change(open, options, None, window, cx);
+        }
+        let previous = self.get_payload();
+        let payload_options = PopupChangeOptions {
+            reason: Some(ChangeReason::Imperative),
+            event: options.event.clone(),
+        };
+        self.write_payload(None, &payload_options);
+        if self.change(true, options, None, window, cx) {
+            true
+        } else {
+            self.restore_payload(previous, &payload_options);
+            false
+        }
+    }
+
+    /// Toggles the popup.
+    pub fn toggle(
+        &self,
+        options: PopupChangeOptions,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        self.set_open(!self.is_open(), options, window, cx)
+    }
+
+    /// Closes the popup, optionally reporting a value.
+    pub fn close(
+        &self,
+        options: PopupChangeOptions,
+        return_value: Option<R>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        self.change(false, options, return_value, window, cx)
+    }
+
+    /// Opens the popup and returns a future for the next close.
+    pub fn open(
+        &self,
+        mut options: PopupOpenOptions<P>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> impl Future<Output = PopupResult<R>> + use<P, R> {
+        let (send, receive) = oneshot::channel();
+        let already_aborted = options
+            .signal
+            .as_mut()
+            .is_some_and(|signal| matches!(signal.try_recv(), Ok(Some(()))));
+        if !already_aborted {
+            let options_change = PopupChangeOptions {
+                reason: options.reason,
+                event: options.event,
+            };
+            let needs_open = !self.is_open();
+            let previous = self.get_payload();
+            let payload_changed = (needs_open || options.payload.is_some())
+                && self.write_payload(options.payload, &options_change);
+            if !needs_open || self.accepts(true, &options_change) {
+                let mut popup = self.0.borrow_mut();
+                if needs_open || (payload_changed && options.anchor.is_some()) {
+                    popup.anchor = options.anchor;
+                }
+                popup.waiters.push(send);
+                if let Some(signal) = options.signal {
+                    let weak = Rc::downgrade(&self.0);
+                    popup.abort.push(window.spawn(cx, async move |cx| {
+                        if signal.await.is_ok() {
+                            let _ = cx.update(|window, cx| {
+                                if let Some(popup) = weak.upgrade() {
+                                    PopupController(popup).close(
+                                        PopupChangeOptions::default(),
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            });
+                        }
+                    }));
+                }
+                drop(popup);
+                if needs_open {
+                    let opening = result(
+                        options_change.reason.unwrap_or(ChangeReason::Imperative),
+                        options_change.event.as_ref(),
+                        None,
+                    );
+                    self.request(true, opening, window, cx);
+                }
+                window.refresh();
+            } else {
+                self.restore_payload(previous, &options_change);
+            }
+        }
+        async move {
+            receive
+                .await
+                .unwrap_or_else(|_| result(ChangeReason::Imperative, None, None))
+        }
+    }
+
+    fn change(
+        &self,
+        open: bool,
+        options: PopupChangeOptions,
+        return_value: Option<R>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        if self.is_open() == open || !self.accepts(open, &options) {
+            return false;
+        }
+        let reason = options.reason.unwrap_or(ChangeReason::Imperative);
+        let outcome = result(reason, options.event.as_ref(), return_value);
+        self.request(open, outcome, window, cx);
+        true
+    }
+
+    fn request(
+        &self,
+        open: bool,
+        outcome: PopupResult<R>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        let mut popup = self.0.borrow_mut();
+        if popup.options.open.is_some() {
+            popup.pending_change = Some(outcome);
+        } else {
+            drop(popup);
+            self.apply(open, outcome, window, cx);
+        }
+    }
+
+    fn write_payload(&self, payload: Option<P>, options: &PopupChangeOptions) -> bool {
+        let popup = self.0.borrow();
+        if !popup.preset.payload || popup.state.payload == payload {
+            return false;
+        }
+        let callback = popup.options.on_payload_change.clone();
+        drop(popup);
+        if let Some(callback) = callback {
+            let reason = options.reason.unwrap_or(ChangeReason::Imperative);
+            let details = EventDetails {
+                reason,
+                event: options.event.clone(),
+                source: reason.source(
+                    options.event.as_ref().map(InputEvent::source),
+                    Cause::default(),
+                ),
+            };
+            if dispatch(&payload, details, |payload, change| {
+                callback(payload.as_ref(), change)
+            }) {
+                return false;
+            }
+        }
+        self.0.borrow_mut().state.payload = payload;
+        true
+    }
+
+    fn restore_payload(&self, payload: Option<P>, options: &PopupChangeOptions) {
+        if !self.write_payload(payload.clone(), options) {
+            self.0.borrow_mut().state.payload = payload;
+        }
+    }
+
+    fn schedule(
+        &self,
+        delay: std::time::Duration,
+        window: &mut Window,
+        cx: &mut gpui::App,
+        action: impl FnOnce(Self, &mut Window, &mut gpui::App) + 'static,
+    ) {
+        let executor = cx.background_executor().clone();
+        let weak = Rc::downgrade(&self.0);
+        let task = window.spawn(cx, async move |cx| {
+            executor.timer(delay).await;
+            if let Some(popup) = weak.upgrade() {
+                let _ = cx.update(|window, cx| action(Self(popup), window, cx));
+            }
+        });
+        self.0.borrow_mut().next_hover = Some(task);
+    }
+
+    fn accepts(&self, open: bool, options: &PopupChangeOptions) -> bool {
+        let popup = self.0.borrow();
+        let callbacks = popup.options.clone();
+        let dismissible = !popup.preset.dismissal || callbacks.dismissible.unwrap_or(true);
+        drop(popup);
+        let reason = options.reason.unwrap_or(ChangeReason::Imperative);
+        if open
+            && callbacks.disabled
+            && matches!(
+                reason,
+                ChangeReason::TriggerPress | ChangeReason::TriggerHover | ChangeReason::FocusIn
+            )
+        {
+            return false;
+        }
+        if !open
+            && !dismissible
+            && let Ok(reason) = DismissAttemptReason::try_from(reason)
+        {
+            if let Some(callback) = callbacks.on_dismiss_attempt {
+                callback(DismissAttemptDetails {
+                    reason,
+                    event: options.event.clone(),
+                });
+            }
+            return false;
+        }
+        if let Some(callback) = callbacks.on_open_change {
+            let details = EventDetails {
+                reason,
+                event: options.event.clone(),
+                source: reason.source(
+                    options.event.as_ref().map(InputEvent::source),
+                    Cause::default(),
+                ),
+            };
+            if dispatch(&open, details, |open, change| callback(*open, change)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn apply(&self, open: bool, outcome: PopupResult<R>, window: &mut Window, cx: &mut gpui::App) {
+        let mut popup = self.0.borrow_mut();
+        popup.state.open = open;
+        popup.state.mounted = open;
+        if open {
+            popup.opener = window.focused(cx).filter(|focus| {
+                outcome.reason == ChangeReason::Imperative
+                    && !popup.triggers.iter().any(|t| {
+                        t.upgrade()
+                            .is_some_and(|target| target.focus.borrow().as_ref() == Some(focus))
+                    })
+            });
+            popup.opening_reason = outcome.reason;
+            popup.state.presentation =
+                presentation(popup.preset, popup.options.presentation, window);
+            popup.state.modal =
+                effective_modal(popup.options.modal, popup.state.presentation, popup.preset);
+        }
+        popup.initial_focus_pending = (open
+            && !matches!(
+                outcome.reason,
+                ChangeReason::TriggerHover | ChangeReason::FocusIn
+            ))
+        .then_some(outcome.source);
+        let on_complete = popup.options.on_open_change_complete.clone();
+        let reason = outcome.reason;
+        if !open {
+            for waiter in popup.waiters.drain(..) {
+                let _ = waiter.send(outcome.clone());
+            }
+            popup.abort.clear();
+        }
+        let restore = !open
+            && popup
+                .content_focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx));
+        let final_focus = popup.final_focus.clone();
+        let opener = if !open { popup.opener.take() } else { None };
+        drop(popup);
+        if restore {
+            match final_focus {
+                PopupFocusTarget::Auto => {
+                    if let Some(target) = opener {
+                        target.focus(window, cx);
+                    } else {
+                        self.focus(window, cx);
+                    }
+                }
+                PopupFocusTarget::Trigger => self.focus(window, cx),
+                PopupFocusTarget::Handle(focus) => focus.focus(window, cx),
+                PopupFocusTarget::Content | PopupFocusTarget::None => {}
+            }
+        }
+        warm::change(self, open, reason, true, window, cx);
+        if let Some(complete) = on_complete {
+            complete(open);
+        }
+        window.refresh();
+    }
+}
+
+fn effective_modal(
+    setting: Option<Modal>,
+    presentation: Presentation,
+    preset: PopupPreset,
+) -> Modal {
+    setting.unwrap_or_else(|| {
+        if presentation == Presentation::Sheet {
+            Modal::Full
+        } else {
+            preset.modal.unwrap_or_default()
+        }
+    })
+}
+
+fn presentation(
+    preset: PopupPreset,
+    setting: Option<Presentation>,
+    window: &Window,
+) -> Presentation {
+    let default = if preset.behavior == PopupBehavior::Dialog {
+        Presentation::Dialog
+    } else {
+        Presentation::Popover
+    };
+    match setting {
+        Some(Presentation::Auto)
+            if preset.presentation
+                && matches_sheet(window.viewport_size().width, window.last_input_was_touch()) =>
+        {
+            Presentation::Sheet
+        }
+        Some(Presentation::Sheet) if preset.presentation => Presentation::Sheet,
+        Some(Presentation::Dialog) => Presentation::Dialog,
+        Some(Presentation::Popover) => Presentation::Popover,
+        _ => default,
+    }
+}
+
+pub(crate) fn layer_reason(reason: LayerDismissReason) -> ChangeReason {
+    match reason {
+        LayerDismissReason::EscapeKey => ChangeReason::EscapeKey,
+        LayerDismissReason::OutsidePress => ChangeReason::OutsidePress,
+        LayerDismissReason::WindowBlur => ChangeReason::WindowBlur,
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "popups")))]
+mod tests;

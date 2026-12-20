@@ -9,7 +9,7 @@ mod locale;
 mod parse_range;
 mod steps;
 
-pub(crate) use domain::{NumberKey, NumberKeys};
+pub(crate) use domain::NumberKey;
 pub use domain::{NumberScale, NumberScrub, NumberSnap, TrackDirection, wrap};
 pub use locale::{NumberFormatOptions, NumberPart, NumberPartKind, NumberStyle};
 pub use parse_range::parse_range;

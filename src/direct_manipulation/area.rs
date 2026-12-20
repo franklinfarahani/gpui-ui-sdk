@@ -8,12 +8,16 @@ pub type AreaValue = Point;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AreaReason {
     /// A press on the surface.
+    #[doc(alias = "track-press")]
     TrackPress,
     /// Pointer movement during a drag.
+    #[doc(alias = "drag")]
     Drag,
     /// Keyboard navigation.
+    #[doc(alias = "step-key")]
     StepKey,
     /// A programmatic change.
+    #[doc(alias = "imperative")]
     Imperative,
 }
 
@@ -63,6 +67,8 @@ type CommitHandler = Box<dyn FnMut(AreaValue, Change<'_, AreaReason>)>;
 /// Area policy and change callbacks.
 #[derive(Default)]
 pub struct AreaOptions {
+    /// Initial value. Use `Area::sync_value` after an owner update.
+    pub value: AreaValue,
     /// Receives proposed snapped values and may reject them.
     pub set: Option<ChangeHandler<AreaValue, AreaReason>>,
     /// Resolves the horizontal axis. Defaults to a 0–1 range.
@@ -70,8 +76,10 @@ pub struct AreaOptions {
     /// Resolves the vertical axis. Defaults to a 0–1 range.
     pub y: Option<Box<dyn Fn() -> AreaAxis>>,
     /// Formats the accessible two-axis value.
+    #[doc(alias = "valueText")]
     pub value_text: Option<Box<dyn Fn(AreaValue) -> String>>,
     /// Receives completed pointer or keyboard gestures.
+    #[doc(alias = "onCommit")]
     pub on_commit: Option<CommitHandler>,
     /// Resolves whether user interaction is disabled.
     pub disabled: Option<Box<dyn Fn() -> bool>>,
@@ -126,9 +134,10 @@ pub struct Area {
 
 /// Creates an area model from its initial value and interaction policy.
 #[must_use]
-pub fn create_area(value: AreaValue, options: AreaOptions) -> Area {
+#[doc(alias = "createArea")]
+pub fn create_area(options: AreaOptions) -> Area {
     Area {
-        value,
+        value: options.value,
         options,
         disabled: false,
         gesture: None,
@@ -230,7 +239,7 @@ impl Area {
 
     /// Moves the thumb to the press. On acceptance the view should focus its thumb.
     /// Route each press once. A repeated primary press of the same kind recovers a lost release.
-    pub fn pointer_down(&mut self, event: Pointer, area: Rect, rtl: bool) -> bool {
+    pub fn pointerdown(&mut self, event: Pointer, area: Rect, rtl: bool) -> bool {
         if !can_start_or_recover_lost_release(
             self.gesture.as_ref().map(|(gesture, _)| gesture),
             event,
@@ -306,7 +315,7 @@ impl Area {
     }
 
     /// Handles thumb arrow, Page Up/Down, Home and End keys.
-    pub fn key_down(&mut self, event: &Keystroke, rtl: bool, prevented: bool) -> bool {
+    pub fn keydown(&mut self, event: &Keystroke, rtl: bool, prevented: bool) -> bool {
         let mods = event.modifiers;
         if prevented || self.disabled() || mods.alt || mods.control || mods.platform {
             return false;
@@ -350,6 +359,7 @@ impl Area {
 
     /// Thumb position relative to the top and logical leading edge.
     #[must_use]
+    #[doc(alias = "thumbStyle")]
     pub fn thumb_style(&self) -> AreaThumbStyle {
         let fractions = self.fractions();
         AreaThumbStyle {
@@ -361,6 +371,7 @@ impl Area {
 
     /// Accessible slider properties, with x as the numeric axis and both axes in the value text.
     #[must_use]
+    #[doc(alias = "thumbAttrs")]
     pub fn thumb_attrs(&self) -> AreaThumbAttrs {
         let (x, y) = self.axes();
         let disabled = self.disabled();

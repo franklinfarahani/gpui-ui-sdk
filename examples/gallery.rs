@@ -5,7 +5,7 @@ use gpui::{
     rgb,
 };
 use gpui_ui_sdk::{
-    Select, Slider,
+    Select,
     agent::{Access, Agent, Source, Step},
     calendar::{
         Calendar, CalendarDay, CalendarGrid, CalendarHeading, CalendarNext, CalendarPrevious,
@@ -14,10 +14,12 @@ use gpui_ui_sdk::{
     collapsible::{Collapsible, CollapsiblePanel, CollapsibleTrigger},
     controls::CheckState,
     navigation::Item,
-    number::StepRange,
     segmented_control::{
         SegmentedControl, SegmentedControlController, SegmentedControlItem,
         create_segmented_control_controller,
+    },
+    slider::{
+        SliderBinding, SliderControl, SliderIndicator, SliderOptions, SliderThumb, SliderTrack,
     },
     theme::Palette,
 };
@@ -72,7 +74,7 @@ pub(crate) struct Gallery {
     agent: Entity<Agent>,
     assignee: Entity<Select>,
     location: Entity<MeetingFormat>,
-    duration: Entity<Slider>,
+    duration: Entity<SliderBinding>,
     date: std::rc::Rc<std::cell::RefCell<Option<String>>>,
     reminders: bool,
     details: std::rc::Rc<std::cell::Cell<bool>>,
@@ -106,14 +108,41 @@ impl Gallery {
         });
         let location = cx.new(|_| MeetingFormat(create_segmented_control_controller()));
         let duration = cx.new(|cx| {
-            Slider::new(
+            SliderBinding::new(
                 "Duration in minutes",
-                StepRange {
+                SliderOptions {
                     min: 15.,
                     max: 120.,
                     step: 15.,
+                    default_value: Some(45.0.into()),
+                    ..Default::default()
                 },
-                45.,
+                |s| {
+                    s.w_full().child(
+                        SliderControl::new()
+                            .w_full()
+                            .h_7()
+                            .flex()
+                            .items_center()
+                            .child(
+                                SliderTrack::new()
+                                    .relative()
+                                    .w_full()
+                                    .h_1()
+                                    .rounded_full()
+                                    .bg(rgb(0xced4dd))
+                                    .child(SliderIndicator::new().rounded_full().bg(rgb(0x4169a5)))
+                                    .child(
+                                        SliderThumb::new()
+                                            .aria_label("Duration in minutes")
+                                            .size_4()
+                                            .rounded_full()
+                                            .bg(rgb(0x4169a5))
+                                            .cursor_pointer(),
+                                    ),
+                            ),
+                    )
+                },
                 cx,
             )
         });
@@ -226,7 +255,7 @@ impl Render for Gallery {
                 }))
             }));
         let location = FORMATS[self.location.read(cx).selected().unwrap_or_default()];
-        let minutes = self.duration.read(cx).value();
+        let minutes = self.duration.read(cx).get_value().as_ref()[0];
         let summary = format!("{date}   ·   {minutes} min   ·   {location}   ·   {host}");
 
         #[cfg(target_family = "wasm")]
@@ -474,7 +503,7 @@ mod tests {
         let duration = view.read_with(cx, |gallery, cx| {
             assert_eq!(gallery.assignee.read(cx).selected(), Some(0));
             assert_eq!(gallery.location.read(cx).selected(), Some(2));
-            assert_eq!(gallery.duration.read(cx).value(), 60.);
+            assert_eq!(gallery.duration.read(cx).get_value().as_ref()[0], 60.);
             gallery.duration.clone()
         });
         cx.focus(&duration);
@@ -484,7 +513,7 @@ mod tests {
         view.read_with(cx, |gallery, cx| {
             assert_eq!(gallery.assignee.read(cx).selected(), Some(1));
             assert_eq!(gallery.location.read(cx).selected(), Some(0));
-            assert_eq!(gallery.duration.read(cx).value(), 75.);
+            assert_eq!(gallery.duration.read(cx).get_value().as_ref()[0], 75.);
         });
     }
 
@@ -499,7 +528,7 @@ mod tests {
         });
         cx.simulate_keystrokes("tab right");
         view.read_with(cx, |gallery, cx| {
-            assert_eq!(gallery.duration.read(cx).value(), 60.);
+            assert_eq!(gallery.duration.read(cx).get_value().as_ref()[0], 60.);
         });
     }
 

@@ -1834,12 +1834,14 @@ impl<K: Clone + Eq + 'static, O: 'static> Search<K, O> {
         } else {
             let touch = window.last_input_was_touch();
             if let Some(coarse) = self.adaptive_popup {
-                self.input_placement =
-                    if crate::foundation::popup::matches_sheet(window, coarse || touch) {
-                        SearchInputPlacement::SheetHeader
-                    } else {
-                        SearchInputPlacement::Popup
-                    };
+                self.input_placement = if crate::popups::matches_sheet(
+                    window.viewport_size().width,
+                    coarse || touch,
+                ) {
+                    SearchInputPlacement::SheetHeader
+                } else {
+                    SearchInputPlacement::Popup
+                };
             }
             self.set_open(true, cx);
             if self.open {

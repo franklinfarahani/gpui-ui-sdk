@@ -1,5 +1,7 @@
-use super::Listen;
-use super::gesture::{VelocityOptions, VelocityTracker, create_velocity_tracker, rubber_band};
+use crate::motion::Listen;
+use crate::motion::gesture::{
+    VelocityOptions, VelocityTracker, create_velocity_tracker, rubber_band,
+};
 use gpui::{
     AnyElement, App, AppContext, Context, DispatchPhase, Element, ElementId, Entity, FocusHandle,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -17,8 +19,10 @@ const FLICK: f64 = 0.3;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SwipeSide {
     /// Leading actions.
+    #[doc(alias = "start")]
     Start,
     /// Trailing actions.
+    #[doc(alias = "end")]
     End,
 }
 
@@ -56,9 +60,15 @@ type Disabled = Rc<dyn Fn(&str, &App) -> bool>;
 
 /// Configures a group of rows that share one open side.
 pub struct SwipeActionsOptions {
+    /// Native store field for the currently open strip.
+    pub key: Option<Rc<std::cell::RefCell<Option<SwipeOpen>>>>,
+    /// Publishes the transient swipe offset to the owner.
+    pub draft: Option<super::DraftWriter<SwipeDraft>>,
     /// Fraction of row width needed to trigger a full swipe.
+    #[doc(alias = "fullSwipe")]
     pub full_swipe: f64,
     /// Runs a side's first action. True closes the row after the action.
+    #[doc(alias = "onFullSwipe")]
     pub on_full_swipe: Option<FullSwipe>,
     /// Whether a row is disabled.
     pub disabled: Option<Disabled>,
@@ -75,6 +85,8 @@ impl std::fmt::Debug for SwipeActionsOptions {
 impl Default for SwipeActionsOptions {
     fn default() -> Self {
         Self {
+            key: None,
+            draft: None,
             full_swipe: 0.6,
             on_full_swipe: None,
             disabled: None,
@@ -159,6 +171,7 @@ pub struct SwipeActions {
 }
 
 /// Creates a native swipe actions controller for a group of rows.
+#[doc(alias = "createSwipeActions")]
 pub fn create_swipe_actions(
     options: SwipeActionsOptions,
     window: &mut Window,
@@ -168,13 +181,17 @@ pub fn create_swipe_actions(
         let activation =
             cx.observe_window_activation(window, |this: &mut SwipeActions, window, cx| {
                 if !window.is_window_active() && this.drag.take().is_some() {
-                    this.draft = None;
+                    this.publish(None);
                     cx.notify();
                 }
             });
+        let open = options
+            .key
+            .as_ref()
+            .and_then(|field| field.borrow().clone());
         SwipeActions {
             options,
-            open: None,
+            open,
             draft: None,
             drag: None,
             suppress_momentum: None,
@@ -209,7 +226,8 @@ impl SwipeActions {
 
     /// Whether the strip's controls should participate in focus and accessible input.
     #[must_use]
-    pub fn actions_active(&self, row: &SwipeRow, side: SwipeSide) -> bool {
+    #[doc(alias = "actionsAttrs")]
+    pub fn actions_attrs(&self, row: &SwipeRow, side: SwipeSide) -> bool {
         self.shown_side(row) == Some(side)
     }
 
@@ -252,9 +270,22 @@ impl SwipeActions {
             .map(|open| open.side)
     }
 
+    fn publish(&mut self, draft: Option<SwipeDraft>) {
+        if self.draft == draft {
+            return;
+        }
+        self.draft = draft;
+        if let Some(write) = &self.options.draft {
+            write(self.draft.as_ref());
+        }
+    }
+
     fn set_open(&mut self, open: Option<SwipeOpen>, cx: &mut Context<Self>) {
         self.drag = None;
-        self.draft = None;
+        self.publish(None);
+        if let Some(field) = &self.options.key {
+            field.replace(open.clone());
+        }
         self.open = open;
         cx.notify();
     }
@@ -266,7 +297,15 @@ impl SwipeActions {
             .is_some_and(|disabled| disabled(&row.key, cx))
     }
 
-    fn down(&mut self, row: &SwipeRow, width: f64, origin: Point<Pixels>, touch: bool, cx: &App) {
+    /// Starts tracking a press on a measured row.
+    pub fn pointerdown(
+        &mut self,
+        row: &SwipeRow,
+        width: f64,
+        origin: Point<Pixels>,
+        touch: bool,
+        cx: &App,
+    ) {
         if self.drag.is_some()
             || self.disabled(row, cx)
             || (row.start.width <= px(0.0) && row.end.width <= px(0.0))
@@ -296,7 +335,7 @@ impl SwipeActions {
         };
         if !event.dragging() {
             self.drag = None;
-            self.draft = None;
+            self.publish(None);
             cx.notify();
             return false;
         }
@@ -333,11 +372,12 @@ impl SwipeActions {
         let has_full = self.options.on_full_swipe.is_some() && room > 0.0;
         let limit = if has_full { drag.width } else { room };
         let x = raw.signum() * (raw.abs().min(limit) + rubber_band(raw.abs() - limit, drag.width));
-        self.draft = Some(SwipeDraft {
+        let full = has_full && raw.abs() >= drag.width * self.options.full_swipe;
+        self.publish(Some(SwipeDraft {
             key: row.key.clone(),
             x,
-            full: has_full && raw.abs() >= drag.width * self.options.full_swipe,
-        });
+            full,
+        }));
         cx.notify();
     }
 
@@ -366,6 +406,9 @@ impl SwipeActions {
             }
             return false;
         };
+        if let Some(write) = &self.options.draft {
+            write(None);
+        }
         let side = row.side(draft.x);
         if self.disabled(row, cx)
             || (!canceled
@@ -440,7 +483,7 @@ impl SwipeActions {
             if f64::from(delta.x).abs() > f64::from(delta.y).abs()
                 && matches!(event.touch_phase, TouchPhase::Started | TouchPhase::Moved)
             {
-                self.down(row, f64::from(hitbox.bounds.size.width), origin, true, cx);
+                self.pointerdown(row, f64::from(hitbox.bounds.size.width), origin, true, cx);
                 if let Some(drag) = self
                     .drag
                     .as_mut()
@@ -475,7 +518,8 @@ impl SwipeActions {
         true
     }
 
-    fn key(
+    /// Handles the keyboard command for an action row.
+    pub fn keydown(
         &mut self,
         row: &SwipeRow,
         event: &KeyDownEvent,
@@ -519,9 +563,43 @@ impl SwipeActions {
         true
     }
 
+    /// Visual translation and draft state for a row's content.
+    #[must_use]
+    #[doc(alias = "contentAttrs")]
+    pub fn content_attrs(&self, row: &SwipeRow) -> (f64, Option<SwipeSide>, bool, bool) {
+        let x = self.offset(row);
+        let draft = self.draft.as_ref().filter(|draft| draft.key == row.key);
+        (
+            x,
+            (x != 0.).then(|| row.side(x)),
+            draft.is_some(),
+            draft.is_some_and(|draft| draft.full),
+        )
+    }
+
+    /// Positions the supplied actions and reports whether their controls are active.
+    #[doc(alias = "bindActions")]
+    pub fn bind_actions(
+        &self,
+        row: &SwipeRow,
+        side: SwipeSide,
+        actions: impl FnOnce(SwipeSide, bool) -> AnyElement,
+    ) -> AnyElement {
+        let strip = div().absolute().top_0().bottom_0().w(row.strip(side).width);
+        let strip = if row.sign(side) > 0. {
+            strip.left_0()
+        } else {
+            strip.right_0()
+        };
+        strip
+            .child(actions(side, self.actions_attrs(row, side)))
+            .into_any_element()
+    }
+
     /// Builds a row and the action strip revealed underneath it. The strip renderer receives
     /// whether its controls are active, so previews can leave them outside the focus order.
-    pub fn row(
+    #[doc(alias = "bindRow")]
+    pub fn bind_row(
         group: &Entity<Self>,
         id: impl Into<ElementId>,
         row: SwipeRow,
@@ -530,9 +608,8 @@ impl SwipeActions {
         cx: &App,
     ) -> AnyElement {
         let this = group.read(cx);
-        let x = this.offset(&row);
-        let shown = this.shown_side(&row);
-        let visual_side = if x == 0.0 { shown } else { Some(row.side(x)) };
+        let (x, side, _, _) = this.content_attrs(&row);
+        let visual_side = side.or_else(|| this.shown_side(&row));
         let pointer = group.downgrade();
         let key = pointer.clone();
         let key_row = row.clone();
@@ -547,7 +624,7 @@ impl SwipeActions {
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 if !window.default_prevented() {
                     let _ = pointer.update(cx, |this, cx| {
-                        this.down(&down_row, down_width.get(), event.position, false, cx)
+                        this.pointerdown(&down_row, down_width.get(), event.position, false, cx)
                     });
                 }
             });
@@ -560,7 +637,7 @@ impl SwipeActions {
             .on_key_down(move |event, window, cx| {
                 if !window.default_prevented()
                     && key
-                        .update(cx, |this, cx| this.key(&key_row, event, window, cx))
+                        .update(cx, |this, cx| this.keydown(&key_row, event, window, cx))
                         .unwrap_or(false)
                 {
                     window.prevent_default();
@@ -568,13 +645,7 @@ impl SwipeActions {
                 }
             });
         if let Some(side) = visual_side {
-            let mut strip = div().absolute().top_0().bottom_0().w(row.strip(side).width);
-            strip = if row.sign(side) > 0.0 {
-                strip.left_0()
-            } else {
-                strip.right_0()
-            };
-            target = target.child(strip.child(actions(side, shown == Some(side))));
+            target = target.child(this.bind_actions(&row, side, actions));
         }
         let motion = group.downgrade();
         let release = motion.clone();

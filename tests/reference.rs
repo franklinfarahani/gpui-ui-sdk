@@ -274,7 +274,7 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
                 json!(ranges) == case[4] && (fuzzy_score(text, query) - number(3)).abs() < 1e-10
             }
             "spans" => {
-                use gpui_ui_sdk::timeline::{Span, is_span_free, stack_spans};
+                use gpui_ui_sdk::direct_manipulation::{Span, is_span_free, stack_spans};
                 let rows = case[1].as_array().unwrap();
                 let spans: Vec<_> = rows
                     .iter()

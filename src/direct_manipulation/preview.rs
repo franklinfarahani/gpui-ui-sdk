@@ -4,16 +4,22 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewReason {
     /// A pointer pressed or slid over an option.
+    #[doc(alias = "item-hover")]
     ItemHover,
     /// Focus navigated to a new option.
+    #[doc(alias = "list-navigation")]
     ListNavigation,
     /// Escape dismissed the preview.
+    #[doc(alias = "escape-key")]
     EscapeKey,
     /// Focus or a pointer left the options.
+    #[doc(alias = "focus-out")]
     FocusOut,
     /// An option was chosen or pressed.
+    #[doc(alias = "item-press")]
     ItemPress,
     /// Programmatic change.
+    #[doc(alias = "imperative")]
     Imperative,
 }
 
@@ -22,6 +28,12 @@ type PreviewChoice = Box<dyn FnMut(&str, Change<'_, PreviewReason>) -> bool>;
 /// Preview and selection policies.
 #[derive(Default)]
 pub struct PreviewOptions {
+    /// Native store field holding the preview, separate from the chosen value.
+    pub key: Option<std::rc::Rc<std::cell::RefCell<Option<String>>>>,
+    /// Slot whose option bounds are sampled on press.
+    pub slot: Option<crate::kernel::SlotName>,
+    /// Initial chosen key. Use `Preview::sync` after an owner update.
+    pub value: Option<String>,
     /// Receives changes to the preview and may reject them.
     pub set: Option<ChangeHandler<Option<String>, PreviewReason>>,
     /// Receives the chosen key and may reject it.
@@ -53,11 +65,17 @@ pub struct Preview {
 
 /// Creates a preview model with the current chosen option.
 #[must_use]
-pub fn create_preview(value: Option<String>, options: PreviewOptions) -> Preview {
+#[doc(alias = "createPreview")]
+pub fn create_preview(mut options: PreviewOptions) -> Preview {
+    let value = options.value.take();
+    let current = options
+        .key
+        .as_ref()
+        .and_then(|field| field.borrow().clone());
     Preview {
         options,
         value,
-        current: None,
+        current,
         gesture: None,
     }
 }
@@ -76,6 +94,9 @@ impl Preview {
     /// Syncs a choice or preview changed outside this model.
     pub fn sync(&mut self, value: Option<String>, current: Option<String>) {
         self.value = value;
+        if let Some(field) = &self.options.key {
+            field.replace(current.clone());
+        }
         self.current = current;
     }
 
@@ -89,6 +110,9 @@ impl Preview {
     }
 
     fn set(&mut self, next: Option<String>, details: Change<'_, PreviewReason>) -> bool {
+        if let Some(field) = &self.options.key {
+            self.current = field.borrow().clone();
+        }
         if next == self.current
             || self
                 .options
@@ -97,6 +121,9 @@ impl Preview {
                 .is_some_and(|set| !set(next.clone(), details))
         {
             return false;
+        }
+        if let Some(field) = &self.options.key {
+            field.replace(next.clone());
         }
         self.current = next;
         true
@@ -164,6 +191,24 @@ impl Preview {
     #[must_use]
     pub fn dragging(&self) -> bool {
         self.gesture.is_some()
+    }
+
+    /// Starts a scrub using the measured parts of the configured option slot.
+    pub fn pointerdown(&mut self, event: Pointer, key: &str, parts: &crate::kernel::Parts) -> bool {
+        let Some(slot) = self.options.slot else {
+            return false;
+        };
+        let options: Vec<_> = parts
+            .all(slot)
+            .into_iter()
+            .filter_map(|part| {
+                Some(PartBounds {
+                    key: part.key().to_string(),
+                    rect: part.bounds()?.into(),
+                })
+            })
+            .collect();
+        self.pointer_down(event, key, &options)
     }
 
     /// Previews the pressed option and snapshots bounds for scrubbing.

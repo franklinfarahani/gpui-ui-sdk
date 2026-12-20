@@ -1,4 +1,4 @@
-use super::Listen;
+use crate::motion::Listen;
 use gpui::{
     AnyElement, App, AppContext, Context, DispatchPhase, Element, ElementId, Entity, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, LongPressEvent,
@@ -6,12 +6,16 @@ use gpui::{
     StatefulInteractiveElement, Subscription, Task, TouchDragEvent, TouchPhase, Window, accesskit,
     div,
 };
-use std::{rc::Rc, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::{Rc, Weak},
+    time::Duration,
+};
 use web_time::Instant;
 
 /// Native input that initiates a press.
 #[derive(Clone, Debug)]
-pub enum HoldInput {
+pub enum PressEvent {
     /// Primary pointer button.
     Mouse(MouseDownEvent),
     /// A tap recognized by GPUI and dispatched at touch release.
@@ -24,7 +28,7 @@ pub enum HoldInput {
     Click,
 }
 
-impl HoldInput {
+impl PressEvent {
     fn matches_key(&self, key: &str) -> bool {
         matches!(self, Self::Keyboard(event) if event.keystroke.key == key)
     }
@@ -49,13 +53,85 @@ pub enum HoldEnd {
     Click,
 }
 
+/// Source of a hold or repeat press.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HoldInput {
+    /// Mouse button.
+    #[doc(alias = "mouse")]
+    Mouse,
+    /// Touch gesture.
+    #[doc(alias = "touch")]
+    Touch,
+    /// Pen contact reported by a native host.
+    #[doc(alias = "pen")]
+    Pen,
+    /// Focused key press.
+    #[doc(alias = "keyboard")]
+    Keyboard,
+    /// Accessibility or programmatic activation without a native down event.
+    Click,
+}
+
+impl PressEvent {
+    fn input(&self) -> HoldInput {
+        match self {
+            Self::Mouse(_) => HoldInput::Mouse,
+            Self::Touch(_) | Self::Tap(_) => HoldInput::Touch,
+            Self::Keyboard(_) => HoldInput::Keyboard,
+            Self::Click => HoldInput::Click,
+        }
+    }
+}
+
+/// The native event and source of a press.
+#[derive(Clone, Copy, Debug)]
+pub struct HoldDetails<'a> {
+    /// Event that started the press.
+    pub event: &'a PressEvent,
+    /// How this press started.
+    pub input: HoldInput,
+}
+
+impl<'a> From<&'a PressEvent> for HoldDetails<'a> {
+    fn from(event: &'a PressEvent) -> Self {
+        Self {
+            event,
+            input: event.input(),
+        }
+    }
+}
+
+/// The native event and count of a repeat step.
+#[derive(Clone, Copy, Debug)]
+pub struct RepeatDetails<'a> {
+    /// Event behind this step.
+    pub event: &'a PressEvent,
+    /// How this press started.
+    pub input: HoldInput,
+    /// One-based repeat count.
+    pub count: usize,
+}
+
+/// The native event and final count of a repeat press.
+#[derive(Clone, Copy, Debug)]
+pub struct RepeatEndDetails<'a> {
+    /// Event that ended the press.
+    pub event: &'a HoldEnd,
+    /// How this press started.
+    pub input: HoldInput,
+    /// Number of delivered steps.
+    pub count: usize,
+    /// Whether the repeat ended through cancellation.
+    pub canceled: bool,
+}
+
 /// Details of a completed press.
 #[derive(Clone, Debug)]
 pub struct HoldEndDetails {
     /// Input which started the press.
     pub input: HoldInput,
     /// Event which ended the press.
-    pub end: HoldEnd,
+    pub event: HoldEnd,
     /// Whether the hold timer fired.
     pub held: bool,
     /// Whether the press was canceled.
@@ -64,9 +140,11 @@ pub struct HoldEndDetails {
     pub count: usize,
 }
 
-type PressCallback = Rc<dyn Fn(&HoldInput, &mut Window, &mut App) -> bool>;
-type StepCallback = Rc<dyn Fn(&HoldInput, usize, &mut Window, &mut App) -> bool>;
+type PressCallback = Rc<dyn Fn(HoldDetails<'_>, &mut Window, &mut App) -> bool>;
+type StepCallback = Rc<dyn Fn(HoldDetails<'_>, usize, &mut Window, &mut App) -> bool>;
 type EndCallback = Rc<dyn Fn(&HoldEndDetails, &mut Window, &mut App)>;
+type RepeatCallback = Rc<dyn Fn(RepeatDetails<'_>, &mut Window, &mut App) -> bool>;
+type RepeatEndCallback = Rc<dyn Fn(RepeatEndDetails<'_>, &mut Window, &mut App)>;
 type ClickCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 type Disabled = Rc<dyn Fn(&App) -> bool>;
 
@@ -87,10 +165,13 @@ pub struct BindHoldOptions {
     /// Evaluated at press start and at each timer tick.
     pub disabled: Option<Disabled>,
     /// Returns false to refuse the press.
+    #[doc(alias = "onPress")]
     pub on_press: Option<PressCallback>,
     /// Receives the one-based hold count. False stops further ticks.
+    #[doc(alias = "onHold")]
     pub on_hold: Option<StepCallback>,
     /// Called once on release or cancellation.
+    #[doc(alias = "onEnd")]
     pub on_end: Option<EndCallback>,
     /// Called on short release inside or accessible activation.
     pub on_click: Option<ClickCallback>,
@@ -134,11 +215,14 @@ pub struct BindRepeatOptions {
     /// Evaluated at press start and at each repeat.
     pub disabled: Option<Disabled>,
     /// Returns false to refuse the press.
+    #[doc(alias = "onPress")]
     pub on_press: Option<PressCallback>,
     /// Receives the one-based step number. False stops further repetition.
-    pub on_step: Option<StepCallback>,
+    #[doc(alias = "onStep")]
+    pub on_step: Option<RepeatCallback>,
     /// Called once with the interaction's total step count.
-    pub on_end: Option<EndCallback>,
+    #[doc(alias = "onEnd")]
+    pub on_end: Option<RepeatEndCallback>,
 }
 
 impl std::fmt::Debug for BindRepeatOptions {
@@ -167,10 +251,76 @@ impl Default for BindRepeatOptions {
 
 #[derive(Debug)]
 struct Press {
-    input: HoldInput,
+    input: PressEvent,
+    lease: Weak<()>,
     count: usize,
     held: bool,
     inside: bool,
+}
+
+// The native element state stays alive across redraws and cached frames.
+type PressLease = Rc<RefCell<Weak<()>>>;
+
+struct MountedPress {
+    child: AnyElement,
+    id: ElementId,
+    lease: PressLease,
+}
+
+impl Element for MountedPress {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(id) = id {
+            window.with_element_state::<(PressLease, Rc<()>), _>(id, |previous, _| {
+                let (_, token) = previous
+                    .filter(|(owner, _)| Rc::ptr_eq(owner, &self.lease))
+                    .unwrap_or_else(|| (self.lease.clone(), Rc::new(())));
+                self.lease.replace(Rc::downgrade(&token));
+                ((), (self.lease.clone(), token))
+            });
+        }
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
 }
 
 /// Persistent event and timer state for a native hold or repeat binding.
@@ -178,6 +328,7 @@ struct Press {
 pub struct PressBinding {
     options: BindHoldOptions,
     repeats_on_press: bool,
+    lease: PressLease,
     focus: FocusHandle,
     press: Option<Press>,
     timer: Option<Task<()>>,
@@ -188,6 +339,7 @@ pub struct PressBinding {
 }
 
 /// Creates a hold binding. Attach it with `PressBinding::element`.
+#[doc(alias = "bindHold")]
 pub fn bind_hold(
     options: BindHoldOptions,
     window: &mut Window,
@@ -197,6 +349,7 @@ pub fn bind_hold(
 }
 
 /// Creates a repeat binding. Attach it with `PressBinding::element`.
+#[doc(alias = "bindRepeat")]
 pub fn bind_repeat(
     options: BindRepeatOptions,
     window: &mut Window,
@@ -210,8 +363,37 @@ pub fn bind_repeat(
             keys: options.keys,
             disabled: options.disabled,
             on_press: options.on_press,
-            on_hold: options.on_step,
-            on_end: options.on_end,
+            on_hold: options.on_step.map(|step| {
+                Rc::new(
+                    move |details: HoldDetails<'_>, count, window: &mut Window, cx: &mut App| {
+                        step(
+                            RepeatDetails {
+                                event: details.event,
+                                input: details.input,
+                                count,
+                            },
+                            window,
+                            cx,
+                        )
+                    },
+                ) as StepCallback
+            }),
+            on_end: options.on_end.map(|end| {
+                Rc::new(
+                    move |details: &HoldEndDetails, window: &mut Window, cx: &mut App| {
+                        end(
+                            RepeatEndDetails {
+                                event: &details.event,
+                                input: details.input,
+                                count: details.count,
+                                canceled: details.canceled,
+                            },
+                            window,
+                            cx,
+                        );
+                    },
+                ) as EndCallback
+            }),
             on_click: None,
         },
         true,
@@ -264,6 +446,7 @@ fn bind(
         PressBinding {
             options,
             repeats_on_press,
+            lease: PressLease::default(),
             focus,
             press: None,
             timer: None,
@@ -285,13 +468,17 @@ impl PressBinding {
     /// Whether a press is currently tracked.
     #[must_use]
     pub fn holding(&self) -> bool {
-        self.press.is_some()
+        self.press
+            .as_ref()
+            .is_some_and(|press| press.lease.strong_count() > 0)
     }
 
     /// Whether the current press crossed its hold delay.
     #[must_use]
     pub fn held(&self) -> bool {
-        self.press.as_ref().is_some_and(|press| press.held)
+        self.press
+            .as_ref()
+            .is_some_and(|press| press.held && press.lease.strong_count() > 0)
     }
 
     /// Stops the press and timer without an end callback.
@@ -311,13 +498,13 @@ impl PressBinding {
         }
         if self.repeats_on_press {
             if let Some(step) = &self.options.on_hold {
-                step(&HoldInput::Click, 1, window, cx);
+                step((&PressEvent::Click).into(), 1, window, cx);
             }
             if let Some(end) = &self.options.on_end {
                 end(
                     &HoldEndDetails {
                         input: HoldInput::Click,
-                        end: HoldEnd::Click,
+                        event: HoldEnd::Click,
                         count: 1,
                         held: false,
                         canceled: false,
@@ -340,7 +527,7 @@ impl PressBinding {
 
     fn start(
         &mut self,
-        input: HoldInput,
+        input: PressEvent,
         inside: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -351,19 +538,20 @@ impl PressBinding {
                 .options
                 .on_press
                 .as_ref()
-                .is_some_and(|callback| !callback(&input, window, cx))
+                .is_some_and(|callback| !callback((&input).into(), window, cx))
         {
             return false;
         }
         self.focus.focus(window, cx);
         let mut press = Press {
             input,
+            lease: self.lease.borrow().clone(),
             count: 0,
             held: false,
             inside,
         };
-        let touch_held = matches!(press.input, HoldInput::Touch(_));
-        let tap = matches!(press.input, HoldInput::Tap(_));
+        let touch_held = matches!(press.input, PressEvent::Touch(_));
+        let tap = matches!(press.input, PressEvent::Tap(_));
         let elapsed = if touch_held {
             self.touch_started.take().map_or(Duration::ZERO, |started| {
                 cx.background_executor()
@@ -417,6 +605,10 @@ impl PressBinding {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.holding() {
+            self.clear(cx);
+            return false;
+        }
         if !self.focus.is_focused(window) {
             self.finish(HoldEnd::Blur, true, window, cx);
             return false;
@@ -449,16 +641,19 @@ impl PressBinding {
             return false;
         };
         self.timer = None;
+        if press.lease.strong_count() == 0 {
+            return false;
+        }
         if canceled {
             match &press.input {
-                HoldInput::Mouse(_) => self.suppress_release = true,
-                HoldInput::Keyboard(event) if self.focus.is_focused(window) => {
+                PressEvent::Mouse(_) => self.suppress_release = true,
+                PressEvent::Keyboard(event) if self.focus.is_focused(window) => {
                     self.suppressed_key = Some(event.keystroke.key.clone());
                 }
-                HoldInput::Keyboard(_)
-                | HoldInput::Click
-                | HoldInput::Tap(_)
-                | HoldInput::Touch(_) => {}
+                PressEvent::Keyboard(_)
+                | PressEvent::Click
+                | PressEvent::Tap(_)
+                | PressEvent::Touch(_) => {}
             }
         }
         let consume = press.held || canceled || self.repeats_on_press || self.disabled(cx);
@@ -471,7 +666,7 @@ impl PressBinding {
             && !canceled
             && press.inside
             && may_click
-            && matches!(press.input, HoldInput::Tap(_) | HoldInput::Touch(_))
+            && matches!(press.input, PressEvent::Tap(_) | PressEvent::Touch(_))
             && !self.disabled(cx)
         {
             step(&self.options, &mut press, window, cx);
@@ -479,8 +674,8 @@ impl PressBinding {
         if let Some(callback) = &self.options.on_end {
             callback(
                 &HoldEndDetails {
-                    input: press.input,
-                    end,
+                    input: press.input.input(),
+                    event: end,
                     held: press.held,
                     canceled,
                     count: press.count,
@@ -511,7 +706,7 @@ impl PressBinding {
         let Some(press) = &mut self.press else {
             return;
         };
-        let HoldInput::Mouse(down) = &press.input else {
+        let PressEvent::Mouse(down) = &press.input else {
             return;
         };
         press.inside = inside;
@@ -537,8 +732,9 @@ impl PressBinding {
         let key_down = down.clone();
         let key_up = down.clone();
         let activate = down.clone();
+        let id = id.into();
         let target = div()
-            .id(id)
+            .id(id.clone())
             .track_focus(&this.focus.clone().tab_stop(!disabled))
             .role(accesskit::Role::Button)
             .child(content)
@@ -553,9 +749,9 @@ impl PressBinding {
                             if this.touch_started.take().is_none() {
                                 return;
                             }
-                            HoldInput::Tap(event.clone())
+                            PressEvent::Tap(event.clone())
                         } else {
-                            HoldInput::Mouse(event.clone())
+                            PressEvent::Mouse(event.clone())
                         };
                         if !this.holding()
                             && !this.start(input, true, window, cx)
@@ -572,38 +768,37 @@ impl PressBinding {
                 if window.default_prevented() {
                     return;
                 }
-                let _ =
-                    key_down.update(cx, |this, cx| {
-                        let key = &event.keystroke.key;
-                        let modifiers = event.keystroke.modifiers;
-                        let consumed = if this.suppressed_key.as_ref() == Some(key)
-                            || (this.options.keys.contains(key)
-                                && this.press.as_ref().is_some_and(|press| {
-                                    matches!(press.input, HoldInput::Keyboard(_))
-                                })) {
-                            true
-                        } else if !this.focus.is_focused(window)
-                            || event.is_held
-                            || modifiers.alt
-                            || modifiers.control
-                            || modifiers.platform
-                        {
-                            false
-                        } else if this.options.keys.contains(key) {
-                            let started =
-                                this.start(HoldInput::Keyboard(event.clone()), true, window, cx);
-                            if !started && this.repeats_on_press {
-                                this.suppressed_key = Some(key.clone());
-                            }
-                            started || this.repeats_on_press
-                        } else {
-                            false
-                        };
-                        if consumed {
-                            window.prevent_default();
-                            cx.stop_propagation();
+                let _ = key_down.update(cx, |this, cx| {
+                    let key = &event.keystroke.key;
+                    let modifiers = event.keystroke.modifiers;
+                    let consumed = if this.suppressed_key.as_ref() == Some(key)
+                        || (this.options.keys.contains(key)
+                            && this.press.as_ref().is_some_and(|press| {
+                                matches!(press.input, PressEvent::Keyboard(_))
+                            })) {
+                        true
+                    } else if !this.focus.is_focused(window)
+                        || event.is_held
+                        || modifiers.alt
+                        || modifiers.control
+                        || modifiers.platform
+                    {
+                        false
+                    } else if this.options.keys.contains(key) {
+                        let started =
+                            this.start(PressEvent::Keyboard(event.clone()), true, window, cx);
+                        if !started && this.repeats_on_press {
+                            this.suppressed_key = Some(key.clone());
                         }
-                    });
+                        started || this.repeats_on_press
+                    } else {
+                        false
+                    };
+                    if consumed {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                });
             })
             .on_key_up(move |event, window, cx| {
                 let _ = key_up.update(cx, |this, cx| {
@@ -625,7 +820,7 @@ impl PressBinding {
             });
         let motion = binding.downgrade();
         let release = motion.clone();
-        Listen {
+        let child = Listen {
             child: target.into_any_element(),
             listener: Some(Box::new(move |hitbox, window, _| {
                 let bounds = hitbox.bounds;
@@ -663,7 +858,7 @@ impl PressBinding {
                                 && (event.position - event.start_position).magnitude()
                                     <= this.options.tolerance
                                 && this.start(
-                                    HoldInput::Touch(event.clone()),
+                                    PressEvent::Touch(event.clone()),
                                     bounds.contains(&event.position),
                                     window,
                                     cx,
@@ -681,7 +876,7 @@ impl PressBinding {
                     } else if window.has_long_press_capture(&binding) {
                         binding.update(cx, |this, cx| {
                             if let Some(press) = &mut this.press
-                                && matches!(press.input, HoldInput::Touch(_))
+                                && matches!(press.input, PressEvent::Touch(_))
                             {
                                 press.inside = bounds.contains(&event.position);
                                 let canceled = event.phase == TouchPhase::Cancelled
@@ -715,7 +910,7 @@ impl PressBinding {
                     let _ = release.update(cx, |this, cx| {
                         let mut consume = std::mem::take(&mut this.suppress_release);
                         if let Some(press) = &mut this.press
-                            && matches!(press.input, HoldInput::Mouse(_) | HoldInput::Tap(_))
+                            && matches!(press.input, PressEvent::Mouse(_) | PressEvent::Tap(_))
                         {
                             press.inside = bounds.contains(&event.position);
                             consume |= if this.focus.is_focused(window) {
@@ -734,6 +929,12 @@ impl PressBinding {
                 });
             })),
         }
+        .into_any();
+        MountedPress {
+            child,
+            id,
+            lease: this.lease.clone(),
+        }
         .into_any()
     }
 }
@@ -743,5 +944,5 @@ fn step(options: &BindHoldOptions, press: &mut Press, window: &mut Window, cx: &
     options
         .on_hold
         .as_ref()
-        .is_none_or(|callback| callback(&press.input, press.count, window, cx))
+        .is_none_or(|callback| callback((&press.input).into(), press.count, window, cx))
 }

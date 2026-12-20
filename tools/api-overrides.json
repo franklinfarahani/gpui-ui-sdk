@@ -605,6 +605,84 @@
         "id": "segmented-control::SegmentedControlPrimitive.generic"
       },
       "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier to infer a string literal union. Rust takes string-convertible values and has no literal union or runtime carrier."
+    },
+    {
+      "match": {
+        "id": "popups::PopupContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred content in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "slider::slider.input"
+      },
+      "reason": "design.md forced adaptations: GPUI has no hidden HTML inputs. The slider registers a native form control and exposes each numeric range and its actions directly on the indexed thumb."
+    },
+    {
+      "match": {
+        "id": "slider::slider.thumb-input"
+      },
+      "reason": "design.md forced adaptations: GPUI has no hidden HTML inputs. The slider registers a native form control and exposes each numeric range and its actions directly on the indexed thumb."
+    },
+    {
+      "match": {
+        "id": "slider::SliderGeneric"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
+    },
+    {
+      "match": {
+        "id": "slider::SliderGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
+    },
+    {
+      "match": {
+        "id": "slider::SliderGeneric.options"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
+    },
+    {
+      "match": {
+        "id": "slider::SliderGeneric.props"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
+    },
+    {
+      "match": {
+        "id": "slider::SliderGeneric.state"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
+    },
+    {
+      "match": {
+        "id": "slider::SliderGeneric.T"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
+    },
+    {
+      "match": {
+        "id": "slider::SliderGeneric.U"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
+    },
+    {
+      "match": {
+        "id": "slider::SliderPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: The TypeScript renderer uses a type-only carrier for its number or array overload. Rust represents the two cases with SliderValues and has no runtime generic marker."
+    },
+    {
+      "match": {
+        "id": "slider::SliderThumbInputProps"
+      },
+      "reason": "design.md forced adaptations: GPUI has no hidden HTML inputs. The slider registers a native form control and exposes each numeric range and its actions directly on the indexed thumb."
+    },
+    {
+      "match": {
+        "id": "slider::SliderThumbInputProps.index"
+      },
+      "reason": "design.md forced adaptations: GPUI has no hidden HTML inputs. The slider registers a native form control and exposes each numeric range and its actions directly on the indexed thumb."
     }
   ],
   "additions": [
@@ -1811,6 +1889,514 @@
     {
       "path": "segmented_control::SegmentedControlOptions::rtl",
       "reason": "design.md forced adaptations: GPUI exposes no computed text direction to standalone radio controls."
+    },
+    {
+      "path": "canvas::CanvasViewport",
+      "reason": "Rust names the stateful object returned by the factory separately from its options and geometry."
+    },
+    {
+      "path": "canvas::Connect",
+      "reason": "Rust names the stateful object returned by the factory separately from its options and geometry."
+    },
+    {
+      "path": "canvas::ConnectMessage::Cancel",
+      "reason": "Rust needs a named representation for the inline port role, message and viewport change unions."
+    },
+    {
+      "path": "canvas::ConnectMessage::Connect",
+      "reason": "Rust needs a named representation for the inline port role, message and viewport change unions."
+    },
+    {
+      "path": "canvas::ConnectMessage::Start",
+      "reason": "Rust needs a named representation for the inline port role, message and viewport change unions."
+    },
+    {
+      "path": "canvas::ConnectMessage::Target",
+      "reason": "Rust needs a named representation for the inline port role, message and viewport change unions."
+    },
+    {
+      "path": "canvas::ConnectOptions::announce",
+      "reason": "Native views route SDK announcements to the window's accessibility tree. GPUI has no shared DOM live region."
+    },
+    {
+      "path": "canvas::ConnectRole",
+      "reason": "Rust needs a named representation for the inline port role, message and viewport change unions."
+    },
+    {
+      "path": "canvas::ViewportChange",
+      "reason": "Rust needs a named representation for the inline port role, message and viewport change unions."
+    },
+    {
+      "path": "canvas::ViewportKey",
+      "reason": "Rust requires typed read and write callbacks in place of indexing the owner's state by string."
+    },
+    {
+      "path": "canvas::ViewportPadding::bottom",
+      "reason": "The CSS shorthand and per-side insets need a concrete representation in Rust."
+    },
+    {
+      "path": "canvas::ViewportPadding::left",
+      "reason": "The CSS shorthand and per-side insets need a concrete representation in Rust."
+    },
+    {
+      "path": "canvas::ViewportPadding::right",
+      "reason": "The CSS shorthand and per-side insets need a concrete representation in Rust."
+    },
+    {
+      "path": "canvas::ViewportPadding::top",
+      "reason": "The CSS shorthand and per-side insets need a concrete representation in Rust."
+    },
+    {
+      "path": "canvas::ViewportPadding::uniform",
+      "reason": "The CSS shorthand and per-side insets need a concrete representation in Rust."
+    },
+    {
+      "path": "carousel::CarouselSlidesPerPage::Auto",
+      "reason": "Rust represents the number or auto union with a payload variant and an Auto variant."
+    },
+    {
+      "path": "carousel::CarouselSlidesPerPage::Fixed",
+      "reason": "Rust represents the number or auto union with a payload variant and an Auto variant."
+    },
+    {
+      "path": "direct_manipulation::Announce",
+      "reason": "Native views route SDK announcements to the window's accessibility tree. GPUI has no shared DOM live region."
+    },
+    {
+      "path": "direct_manipulation::AnnouncementPriority",
+      "reason": "Native views route SDK announcements to the window's accessibility tree. GPUI has no shared DOM live region."
+    },
+    {
+      "path": "direct_manipulation::Area::cancel",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Area::pointer_move",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Area::pointer_up",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Area::refresh",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Area::set_disabled",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Area::sync_value",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Area::teardown",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Area::value",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::AreaThumbAttrs",
+      "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
+    },
+    {
+      "path": "direct_manipulation::AreaThumbStyle",
+      "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
+    },
+    {
+      "path": "direct_manipulation::BindHoldOptions::on_click",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::Change",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::HoldEnd",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::HoldEndDetails::count",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::HoldInput::Click",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::Input",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::Move",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::MoveBounds",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::MoveDraft::offset",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::MoveOptions::announce",
+      "reason": "Native views route SDK announcements to the window's accessibility tree. GPUI has no shared DOM live region."
+    },
+    {
+      "path": "direct_manipulation::MoveSnap",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::PartBounds",
+      "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
+    },
+    {
+      "path": "direct_manipulation::Pointer",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::PointerKind::Mouse",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::PointerKind::Pen",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::PointerKind::Touch",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::PointerKind::Unknown",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::Positions",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::PressBinding",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::PressEvent",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::Preview",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::PreviewOptions::announce",
+      "reason": "Native views route SDK announcements to the window's accessibility tree. GPUI has no shared DOM live region."
+    },
+    {
+      "path": "direct_manipulation::Rect",
+      "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
+    },
+    {
+      "path": "direct_manipulation::RepeatEndDetails::canceled",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::Resize::announcement",
+      "reason": "Native views route SDK announcements to the window's accessibility tree. GPUI has no shared DOM live region."
+    },
+    {
+      "path": "direct_manipulation::Resize::boxes",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Resize::cancel",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Resize::draft",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Resize::drag",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Resize::finish_drag",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Resize::pointer_move",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::ResizeChange",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::ResizeLimits",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::Span::data",
+      "reason": "A Rust struct needs an explicit generic field to preserve user-defined members of each span."
+    },
+    {
+      "path": "direct_manipulation::SpanAttrs",
+      "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
+    },
+    {
+      "path": "direct_manipulation::SpanAxis",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanChange",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanCommit",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanCreator",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanDisabled",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanEdge",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanInput",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanLabel",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanLane",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanMessageFormatter",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanPatch",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanSetter",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpanStyle",
+      "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
+    },
+    {
+      "path": "direct_manipulation::SpanTrack",
+      "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
+    },
+    {
+      "path": "direct_manipulation::Spans::bind_pointer",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Spans::draft",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Spans::expire_pending",
+      "reason": "The GPUI owner delivers option and value changes and schedules pending drop expiry using its own executor."
+    },
+    {
+      "path": "direct_manipulation::Spans::label",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Spans::options",
+      "reason": "The GPUI owner delivers option and value changes and schedules pending drop expiry using its own executor."
+    },
+    {
+      "path": "direct_manipulation::Spans::options_mut",
+      "reason": "The GPUI owner delivers option and value changes and schedules pending drop expiry using its own executor."
+    },
+    {
+      "path": "direct_manipulation::Spans::pending_deadline",
+      "reason": "The GPUI owner delivers option and value changes and schedules pending drop expiry using its own executor."
+    },
+    {
+      "path": "direct_manipulation::Spans::pointer_held",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Spans::pointer_move",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Spans::pointer_up",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::Spans::set_value",
+      "reason": "The GPUI owner delivers option and value changes and schedules pending drop expiry using its own executor."
+    },
+    {
+      "path": "direct_manipulation::Spans::take_announcement",
+      "reason": "Native views route SDK announcements to the window's accessibility tree. GPUI has no shared DOM live region."
+    },
+    {
+      "path": "direct_manipulation::Spans::value",
+      "reason": "The GPUI owner delivers option and value changes and schedules pending drop expiry using its own executor."
+    },
+    {
+      "path": "direct_manipulation::SpansMessageKind",
+      "reason": "Rust requires a named type for the factory result, callback signature, record or inline union used by this direct manipulation API."
+    },
+    {
+      "path": "direct_manipulation::SpansOptions::rtl",
+      "reason": "GPUI does not expose inherited writing direction, so the caller supplies RTL."
+    },
+    {
+      "path": "direct_manipulation::SwipeActions::draft",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "direct_manipulation::SwipeRelease",
+      "reason": "GPUI delivers mouse, touch, key and accessibility events separately. The native press binding carries the source, elapsed repeats and release or cancellation through the shared callbacks."
+    },
+    {
+      "path": "direct_manipulation::SwipeRow",
+      "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
+    },
+    {
+      "path": "direct_manipulation::SwipeStrip",
+      "reason": "GPUI uses measured bounds, focus handles and typed render state in place of DOM elements, attributes and CSS declarations."
+    },
+    {
+      "path": "direct_manipulation::resize_box",
+      "reason": "GPUI views own input capture and rendering. They feed measured gesture steps to the model and read or clear its transient geometry on release and teardown."
+    },
+    {
+      "path": "popups::Modal::Full",
+      "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."
+    },
+    {
+      "path": "popups::Modal::None",
+      "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."
+    },
+    {
+      "path": "popups::Modal::Pointer",
+      "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."
+    },
+    {
+      "path": "popups::Modal::TrapFocus",
+      "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."
+    },
+    {
+      "path": "popups::OnOpenChange",
+      "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."
+    },
+    {
+      "path": "popups::OnPayloadChange",
+      "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."
+    },
+    {
+      "path": "popups::PopupBehavior",
+      "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."
+    },
+    {
+      "path": "popups::PopupContentProps::label",
+      "reason": "GPUI cannot derive an accessible name by traversing opaque child elements."
+    },
+    {
+      "path": "popups::PopupController::configure",
+      "reason": "GPUI updates retained controllers from the owner on render and reads a typed snapshot to construct the next frame."
+    },
+    {
+      "path": "popups::PopupController::state",
+      "reason": "GPUI updates retained controllers from the owner on render and reads a typed snapshot to construct the next frame."
+    },
+    {
+      "path": "popups::PopupFocusTarget",
+      "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."
+    },
+    {
+      "path": "popups::PopupOptions",
+      "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."
+    },
+    {
+      "path": "popups::PopupTriggerProps::label",
+      "reason": "GPUI cannot derive an accessible name by traversing opaque child elements."
+    },
+    {
+      "path": "popups::Presentation",
+      "reason": "Rust names the renderer's popup configuration, callback types and inline unions for behavior, modality, focus and presentation."
+    },
+    {
+      "path": "resizable::ResizableOrientation",
+      "reason": "Rust represents the inline axis and CSS length unions as enums with explicit units."
+    },
+    {
+      "path": "resizable::ResizablePanelProps::id",
+      "reason": "GPUI has no DOM id to identify a panel across changes in child order and saved layouts."
+    },
+    {
+      "path": "resizable::ResizableSize::Percent",
+      "reason": "Rust represents the inline axis and CSS length unions as enums with explicit units."
+    },
+    {
+      "path": "resizable::ResizableSize::Pixels",
+      "reason": "Rust represents the inline axis and CSS length unions as enums with explicit units."
+    },
+    {
+      "path": "resizable::ResizableSize::Rems",
+      "reason": "Rust represents the inline axis and CSS length unions as enums with explicit units."
+    },
+    {
+      "path": "resizable::ResizableStorage::new",
+      "reason": "Rust needs a constructor for the typed storage callbacks in place of a structural JavaScript object."
+    },
+    {
+      "path": "scroll_area::ScrollAreaOptions::rtl",
+      "reason": "GPUI does not expose inherited writing direction, so the caller supplies RTL."
+    },
+    {
+      "path": "scroll_area::ScrollAreaScrollBehavior",
+      "reason": "GPUI supplies no DOM ScrollBehavior type. A Rust enum selects instant or animated movement."
+    },
+    {
+      "path": "slider::SliderBinding",
+      "reason": "The native agent observes GPUI entities. This entity registers the composed slider and forwards accepted requests and commits."
+    },
+    {
+      "path": "slider::SliderOptions::rtl",
+      "reason": "GPUI does not expose inherited writing direction, so the caller supplies RTL."
+    },
+    {
+      "path": "slider::SliderStore",
+      "reason": "The kernel requires a concrete associated state type distinct from each part's selected state."
+    },
+    {
+      "path": "slider::SliderValueChangeDetails::thumb",
+      "reason": "Rust must declare the thumb index that TypeScript adds to the generic change and commit details."
+    },
+    {
+      "path": "slider::SliderValueCommitDetails::thumb",
+      "reason": "Rust must declare the thumb index that TypeScript adds to the generic change and commit details."
+    },
+    {
+      "path": "slider::SliderValues",
+      "reason": "Rust uses enums for the number or number array overload and the thumb alignment literal union."
+    },
+    {
+      "path": "slider::ThumbAlignment",
+      "reason": "Rust uses enums for the number or number array overload and the thumb alignment literal union."
     }
   ]
 }

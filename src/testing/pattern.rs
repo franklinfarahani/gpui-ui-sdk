@@ -1752,7 +1752,7 @@ mod tests {
     use super::*;
     use crate::{
         number::{StepRange, TrackDirection},
-        slider::Slider,
+        slider::SliderBinding,
         testing::mount,
     };
     use gpui::{
@@ -1829,14 +1829,14 @@ mod tests {
             (Direction::Rtl, TrackDirection::RightToLeft),
         ] {
             let mut view = mount(cx, |_, cx| {
-                Slider::new("Volume", StepRange::new(0., 10., 1.).unwrap(), 5., cx)
-                    .with_direction(track)
+                SliderBinding::sample("Volume", StepRange::new(0., 10., 1.).unwrap(), 5., cx)
+                    .sample_direction(track)
             });
             check_pattern(&mut view, Pattern::Slider, |slider, _, app| {
                 let mut thumb = PatternNode::new("slider", Role::Slider);
                 thumb.name = "Volume".into();
                 thumb.focus = Some(slider.focus_handle(app));
-                thumb.range = Some((0., 10., slider.value()));
+                thumb.range = Some((0., 10., slider.get_value().as_ref()[0]));
                 PatternSnapshot {
                     nodes: vec![thumb],
                     direction,
@@ -1844,7 +1844,7 @@ mod tests {
                 }
             })
             .unwrap();
-            assert_eq!(view.read(|slider, _, _| slider.value()), 5.);
+            assert_eq!(view.read(|slider, _, _| slider.get_value().as_ref()[0]), 5.);
         }
     }
 

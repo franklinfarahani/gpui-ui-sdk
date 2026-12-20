@@ -1,5 +1,5 @@
 use super::DRAG_THRESHOLD;
-use crate::{layout::Point, manipulation::Pointer};
+use crate::{direct_manipulation::Pointer, layout::Point};
 #[derive(Debug)]
 pub(crate) struct Gesture {
     pub(crate) down: Pointer,

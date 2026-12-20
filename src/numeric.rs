@@ -1,12 +1,10 @@
 //! Native numeric controls and locale-aware display and editing.
 mod number_input;
-mod range;
 
 pub use number_input::{
     NumberButtonState, NumberInput, NumberInputChanged, NumberInputCommitted, NumberInputOptions,
     NumberInputReason, NumberInputUpdate, NumberScrubOrientation,
 };
-pub use range::{RangeSlider, RangeSliderChanged, RangeSliderCommitted, RangeSliderOptions};
 
 use crate::number::NumberKey;
 use gpui::Keystroke;

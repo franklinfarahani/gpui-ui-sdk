@@ -16,7 +16,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `avatar` | [`avatar::Avatar`] |
 | `button` | [`button::Button`] |
 | `calendar` | [`calendar::Calendar`] |
-| `carousel` | [`panes::Carousel`] |
+| `carousel` | [`carousel::Carousel`] |
 | `checkbox` | [`checkbox::Checkbox`] |
 | `collapsible` | [`collapsible::Collapsible`] |
 | `color-picker` | [`colors::ColorPicker`] |
@@ -46,12 +46,12 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `progress` | [`progress::Progress`] |
 | `radio` | [`radio::RadioGroup`] |
 | `rating` | [`rating::Rating`] |
-| `resizable` | [`panes::Resizable`] |
-| `scroll-area` | [`panes::ScrollArea`] |
+| `resizable` | [`resizable::Resizable`] |
+| `scroll-area` | [`scroll_area::ScrollArea`] |
 | `segmented-control` | [`segmented_control::SegmentedControl`] |
 | `select` | [`Select`] |
 | `separator` | [`separator::Separator`] |
-| `slider` | [`Slider`] |
+| `slider` | [`slider::Slider`] |
 | `switch` | [`switch::Switch`] |
 | `tabs` | [`ChoiceStyle::Tabs`] |
 | `textarea` | [`input::Textarea`] |
@@ -87,13 +87,13 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `create-transfer` | [`drag_and_drop::create_transfer`] |
 | `bind-drag-preview` | [`drag_and_drop::bind_drag_preview`] |
 | `create-auto-scroll` | [`drag_and_drop::create_auto_scroll`] |
-| `create-move` | [`manipulation::create_move`] |
-| `create-resize` | [`layout::create_resize`] |
-| `create-spans` | [`timeline::create_spans`] |
-| `create-swipe-actions` | [`motion::create_swipe_actions`] |
-| `bind-hold` | [`motion::bind_hold`] |
-| `create-area` | [`manipulation::create_area`] |
-| `create-preview` | [`manipulation::create_preview`] |
+| `create-move` | [`direct_manipulation::create_move`] |
+| `create-resize` | [`direct_manipulation::create_resize`] |
+| `create-spans` | [`direct_manipulation::create_spans`] |
+| `create-swipe-actions` | [`direct_manipulation::create_swipe_actions`] |
+| `bind-hold` | [`direct_manipulation::bind_hold`] |
+| `create-area` | [`direct_manipulation::create_area`] |
+| `create-preview` | [`direct_manipulation::create_preview`] |
 | `create-listbox` | [`ListBox`] |
 | `create-virtualizer` | [`scroll::MeasuredVirtualizer`] |
 | `create-stick-to-bottom` | [`scroll::StickToBottom`] |
@@ -104,13 +104,13 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `bind-panel` | [`motion::bind_panel`] |
 | `animate-in` | [`motion::animate_in`] |
 | `gestures` | [`motion::gesture`] |
-| `create-popup` | [`overlays::Popup`] |
+| `create-popup` | [`popups::create_popup`] |
 | `position` | [`platform::position`] |
 | `bind-layer` | [`platform::bind_layer`] |
 | `create-preference` | [`preferences::Preference`] |
 | `create-color-scheme` | [`preferences::ColorScheme`] |
-| `create-viewport` | [`layout::create_viewport`] |
-| `create-connect` | [`manipulation::create_connect`] |
+| `create-viewport` | [`canvas::create_viewport`] |
+| `create-connect` | [`canvas::create_connect`] |
 
 ### Utilities
 
@@ -137,7 +137,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 - **Automation.** Hosts explicitly register views, section relationships and approval rules. There is no automatic browser discovery. Immediate actions and window tasks have different timing. Pending work can outlive the caller. An unacknowledged controlled update can time out. `seek_in` waits up to one second for each owner acknowledgment. Synchronous selective undo requires immediate acceptance. Observers report applied changes by default. Checkboxes, switches and sliders supply request timing and input details. Password observation requires explicit redacted registration. A replacement view can reuse a retired ref. It cannot inherit a pending approval or an undo request from the original view.
 - **Language and input.** Parsing uses a 33-locale lexicon. Display patterns cover 56 locales. Named time zones use Jiff and its available time zone database. Numeric and date formatting cover a subset of Intl calendars, eras, units, currency names and plurals. Caret behavior in mixed-direction text and platform IME composition need testing outside GPUI's simulated environment.
 - **Interaction.** The host supplies relative deltas and lock-loss notifications for pointer lock. GPUI sets a minimum touch hold delay. The immediate touch handle consumes short taps. Use `DragBinding::touch_hold_handle` to allow clicks and scrolling before pickup. Drawer swipes start on the grip. Canvas edits use one touch at a time. Zoom uses GPUI pinch events. The desktop portal eyedropper requires a Linux portal or a host callback. Screen reader announcements, hardware gestures and camera capture still need device testing.
-- **Component options.** A mapped control can expose fewer event hooks than its web counterpart. Resize events include the interaction reason, layout and commit status. Applications supply sibling trigger bounds for shared popups. Menu, Menubar and Select panels render alongside the dialog’s scrolling content, including submenus beyond its edge. Independently deferred descendants can still escape the modal’s accessibility subtree.
+- **Component options.** A mapped control can expose fewer event hooks than its web counterpart. Resizable reports changes and commits separately. Popup triggers register their measured bounds with their controller. Applications using `OverlayHost` supply sibling trigger bounds themselves. Menu, Menubar and Select panels render alongside the dialog’s scrolling content, including submenus beyond its edge. Independently deferred descendants can still escape the modal’s accessibility subtree.
 
 ### Verification scope
 

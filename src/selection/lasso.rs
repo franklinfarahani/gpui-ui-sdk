@@ -1,12 +1,12 @@
 //! Rectangle selection from `foundation/selection/lasso.ts`.
 
-use crate::drag_and_drop::{Gesture, can_start_or_recover_lost_release};
-use crate::kernel::{Primitive, PrimitiveContext, SlotName, elements};
-use crate::layout::Point;
-use crate::manipulation::{
+use crate::direct_manipulation::{
     Announce, AnnouncementPriority, Change, ChangeHandler, Input, KeyFilter, PartBounds, Pointer,
     Rect, say,
 };
+use crate::drag_and_drop::{Gesture, can_start_or_recover_lost_release};
+use crate::kernel::{Primitive, PrimitiveContext, SlotName, elements};
+use crate::layout::Point;
 use gpui::Keystroke;
 use std::{collections::HashSet, rc::Rc};
 
@@ -113,6 +113,7 @@ pub fn create_lasso(selection: Vec<String>, options: LassoOptions) -> Lasso {
 }
 
 impl Lasso {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "layout")))]
     pub(crate) fn pointer_active(&self) -> bool {
         self.gesture.is_some()
     }

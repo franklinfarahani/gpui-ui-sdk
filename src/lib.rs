@@ -21,6 +21,8 @@ pub mod avatar;
 pub mod basic;
 pub mod button;
 pub mod calendar;
+pub mod canvas;
+pub mod carousel;
 pub mod checkbox;
 pub mod checks;
 pub mod collapsible;
@@ -32,6 +34,8 @@ pub mod crop;
 pub mod date;
 pub mod date_input;
 pub mod dates;
+#[doc(alias = "direct-manipulation")]
+pub mod direct_manipulation;
 pub mod disclosure;
 pub mod drag_and_drop;
 pub mod editors;
@@ -49,7 +53,6 @@ pub mod inputs;
 pub mod kernel;
 pub mod label;
 pub mod layout;
-pub mod manipulation;
 pub mod menus;
 pub mod meter;
 pub mod motion;
@@ -63,16 +66,21 @@ pub mod panes;
 pub mod parts;
 pub mod password_input;
 pub mod platform;
+pub mod popups;
 pub mod preferences;
 pub mod progress;
 pub mod radio;
 pub mod rating;
+pub mod resizable;
 pub mod scroll;
+#[doc(alias = "scroll-area")]
+pub mod scroll_area;
 pub mod search;
 pub mod segmented_control;
 pub mod select;
 pub mod selection;
 pub mod separator;
+pub mod slider;
 pub mod storage;
 pub mod switch;
 #[cfg(any(test, feature = "test-support"))]
@@ -88,12 +96,10 @@ mod calendar_view;
 mod choice;
 mod foundation;
 mod listbox;
-mod slider;
 mod styled_select;
 
 pub use choice::{ChoiceChanged, ChoiceGroup, ChoiceStyle};
 pub use listbox::{ListBox, ListChanged};
-pub use slider::{Slider, ValueChanged, ValueCommitted};
 pub use styled_select::{
     OptionGroup, PickerFilter, PickerInput, PickerOption, Select, SelectInitialFocus,
     SelectLoadMore, SelectQueryChanged, SelectValuesChanged, SelectionChanged, ValuedPickerOption,
