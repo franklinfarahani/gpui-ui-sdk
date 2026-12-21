@@ -410,6 +410,39 @@ impl Component {
             }
             self.state.choice(input)
         };
+        if matches!(self.component.as_str(), "tree" | "waterfall")
+            && matches!(
+                goal.action.as_str(),
+                "setValue" | "setChecked" | "setExpanded" | "expand" | "collapse" | "press"
+            )
+        {
+            // Resolve the same public keys that the native control will apply
+            // before checking per-item marks, including changes to a whole set.
+            let held = match goal.action.as_str() {
+                "setChecked" => self.state.properties.get("checked"),
+                "setExpanded" => self.state.properties.get("expanded"),
+                "setValue" => Some(&self.state.value),
+                _ => None,
+            };
+            let canonical = |value: &Value| {
+                if !value.is_string()
+                    || held.is_some_and(|old| {
+                        old == value || old.as_array().is_some_and(|items| items.contains(value))
+                    })
+                {
+                    Ok(value.clone())
+                } else {
+                    choice(value)
+                }
+            };
+            if let Some(items) = arg.as_array_mut() {
+                for item in items {
+                    *item = canonical(item)?;
+                }
+            } else {
+                *arg = canonical(arg)?;
+            }
+        }
         if goal.action == "setPage"
             && let Some(page) = arg.as_str()
         {
@@ -481,6 +514,36 @@ impl Entry {
             let targeted = request.args.iter().any(|v| contains(v, key));
             let touches = match request.action.as_str() {
                 "setValue" => prior != targeted,
+                "setChecked" | "setExpanded"
+                    if matches!(info.component.as_str(), "tree" | "waterfall") =>
+                {
+                    let field = if request.action == "setChecked" {
+                        "checked"
+                    } else {
+                        "expanded"
+                    };
+                    info.state
+                        .properties
+                        .get(field)
+                        .is_some_and(|old| contains(old, key))
+                        != targeted
+                }
+                "collapseAll" if info.component == "waterfall" => info
+                    .state
+                    .properties
+                    .get("expanded")
+                    .is_some_and(|old| contains(old, key)),
+                "expandAll" if info.component == "waterfall" => {
+                    info.state
+                        .properties
+                        .get("expandableItems")
+                        .is_some_and(|items| contains(items, key))
+                        && !info
+                            .state
+                            .properties
+                            .get("expanded")
+                            .is_some_and(|old| contains(old, key))
+                }
                 "clear" | "closeAll" => prior,
                 "selectAll" | "openAll" => !prior && info.state.enabled(key),
                 "open" | "toggle" if !request.args.is_empty() => {

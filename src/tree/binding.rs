@@ -330,6 +330,13 @@ impl AgentControl for TreeAgentBinding {
         });
         state.actions.clear();
         let choices = api.choices();
+        let disabled: Vec<_> = choices
+            .iter()
+            .filter_map(|(key, _)| (!api.selectable(key)).then_some(key))
+            .collect();
+        state
+            .properties
+            .insert("disabledItems".into(), json!(disabled));
         state.items = choices.iter().map(|(_, label)| label.to_string()).collect();
         state.choice_labels = Some(
             choices

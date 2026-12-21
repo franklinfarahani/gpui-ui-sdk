@@ -1794,7 +1794,11 @@ impl crate::agent::Control for WaterfallAgentBinding {
         });
         crate::agent::State {
             value: json!(api.get_value()),
-            properties: [("expanded".into(), json!(api.get_expanded()))].into(),
+            properties: [
+                ("expanded".into(), json!(api.get_expanded())),
+                ("expandableItems".into(), json!(api.branches())),
+            ]
+            .into(),
             items: choices.iter().map(|(_, label)| label.clone()).collect(),
             choice_labels: Some(choices),
             actions: vec![
@@ -2309,6 +2313,30 @@ mod tests {
         let binding =
             cx.update(|_, cx| cx.new(|_| WaterfallAgentBinding::new("Trace", controller)));
         crate::testing::settle(cx);
+        let registry = cx.new(|_| crate::agent::Agent::new(10));
+        registry.update(cx, |agent, cx| {
+            let target = agent.track(&binding, crate::agent::Access::Interactive, cx);
+            agent
+                .confirm_item(&target, json!("js"), Some("Expand script?".into()), cx)
+                .unwrap();
+            for (action, args) in [
+                ("setExpanded", vec![json!(["JavaScript"])]),
+                ("expand", vec![json!("JavaScript")]),
+                ("expandAll", vec![]),
+            ] {
+                let step = crate::agent::Step {
+                    target: target.clone(),
+                    action: action.into(),
+                    args,
+                };
+                let denied = agent.act(&[step], cx).unwrap_err();
+                assert!(
+                    denied.message.contains("Needs a person"),
+                    "{}",
+                    denied.message
+                );
+            }
+        });
         cx.update(|window, cx| {
             binding.update(cx, |binding, cx| {
                 assert_eq!(binding.inspect().items, ["Page", "JavaScript", "API call"]);

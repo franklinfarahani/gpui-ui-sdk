@@ -2600,11 +2600,19 @@ mod tests {
                 items: vec![TreeItemData {
                     value: "src".into(),
                     label: "Source".into(),
-                    children: Some(vec![TreeItemData {
-                        value: "readme".into(),
-                        label: "Readme".into(),
-                        ..Default::default()
-                    }]),
+                    children: Some(vec![
+                        TreeItemData {
+                            value: "locked".into(),
+                            label: "Locked".into(),
+                            disabled: true,
+                            ..Default::default()
+                        },
+                        TreeItemData {
+                            value: "readme".into(),
+                            label: "Readme".into(),
+                            ..Default::default()
+                        },
+                    ]),
                     ..Default::default()
                 }],
                 ..Default::default()
@@ -2635,6 +2643,35 @@ mod tests {
                 assert!(!errors[0].contains("gone"));
             }
             assert_eq!(controller.get_checked(), [SharedString::from("gone")]);
+        });
+        let public = cx.new(|_| crate::agent::Agent::new(10));
+        public.update(cx, |agent, cx| {
+            let target = agent.track(&binding, crate::agent::Access::Interactive, cx);
+            agent
+                .confirm_item(&target, json!("src"), Some("Allow Source?".into()), cx)
+                .unwrap();
+            let set = |action: &str, arg| crate::agent::Step {
+                target: target.clone(),
+                action: action.into(),
+                args: vec![arg],
+            };
+            for action in ["setChecked", "setExpanded"] {
+                for arg in [json!("Source"), json!(["gone", "Source"])] {
+                    let denied = agent.act(&[set(action, arg)], cx).unwrap_err();
+                    assert!(
+                        denied.message.contains("Needs a person"),
+                        "{}",
+                        denied.message
+                    );
+                }
+            }
+            assert!(
+                agent
+                    .act(&[set("setChecked", json!(["locked"]))], cx)
+                    .is_err()
+            );
+            assert_eq!(controller.get_checked(), [SharedString::from("gone")]);
+            assert!(controller.get_expanded().is_empty());
         });
         binding.update(cx, |binding, cx| {
             for source in [json!("Source"), json!(["Source"])] {
