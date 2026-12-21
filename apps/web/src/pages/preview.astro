@@ -88,7 +88,20 @@
         );
       };
       const { default: init, start } = await import("/wasm/preview.js");
-      await init();
+      // Adjacent demos start together. Fetch and compile once in the host page
+      // so removing the first frame cannot abort another frame's download.
+      // Each frame still gets its own instance, memory and GPUI window.
+      const host = window.frameElement ? parent : window;
+      const moduleKey = Symbol.for("gpui.preview.module");
+      const compiled = (host[moduleKey] ??= host.WebAssembly.compileStreaming(
+        host.fetch("/wasm/preview_bg.wasm"),
+      ));
+      try {
+        await init({ module_or_path: await compiled });
+      } catch (error) {
+        if (host[moduleKey] === compiled) delete host[moduleKey];
+        throw error;
+      }
       start(new URLSearchParams(location.search).get("example") ?? "gallery", ...theme());
     </script>
     <script>

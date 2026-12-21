@@ -74,8 +74,12 @@
 //! # }
 //! ```
 
+mod api;
+mod binding;
+pub use binding::SelectBinding;
 mod core;
 mod input;
+pub use api::*;
 mod slots;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "select")))]
@@ -86,14 +90,15 @@ use crate::lists::{ListEntry, Value};
 pub use core::{
     SelectApi, SelectContentProps, SelectDetails, SelectDismissAttempt, SelectFilter,
     SelectFinalFocus, SelectHighlight, SelectInitialFocus, SelectKey, SelectModal, SelectOptions,
-    SelectPresentation, SelectState,
+    SelectPresentation, SelectSharedOptions, SelectState,
 };
 pub use slots::{
     SelectArrowState, SelectClearProps, SelectClearState, SelectContentState, SelectEmptyState,
-    SelectIconState, SelectInputProps, SelectInputState, SelectItemIconProps,
-    SelectItemIndicatorProps, SelectItemIndicatorState, SelectItemProps, SelectItemState,
-    SelectItemTextState, SelectLabelState, SelectScrollArrowState, SelectSelectAllState,
-    SelectStatusState, SelectTriggerProps, SelectTriggerState, SelectValueProps, SelectValueState,
+    SelectGroupLabelProps, SelectInputProps, SelectInputState, SelectItemIconProps,
+    SelectItemIconState, SelectItemIndicatorProps, SelectItemIndicatorState, SelectItemProps,
+    SelectItemState, SelectItemTextState, SelectLabelState, SelectListState,
+    SelectScrollArrowState, SelectSelectAllState, SelectStatusState, SelectTriggerProps,
+    SelectTriggerState, SelectValueProps, SelectValueState,
 };
 
 use crate::{
@@ -497,6 +502,12 @@ impl<T: 'static, M: 'static> Select<T, M> {
         self.set(|options| options.on_highlight = Some(Rc::new(heard)))
     }
 
+    /// Enable diagnostic output for this root.
+    #[must_use]
+    pub fn debug(self, debug: bool) -> Self {
+        self.set(|options| options.debug = debug)
+    }
+
     /// Whether arrow keys wrap from the last item to the first. They do by default.
     #[must_use]
     pub fn r#loop(self, r#loop: bool) -> Self {
@@ -593,6 +604,7 @@ impl<T: 'static, M: 'static> Select<T, M> {
     #[must_use]
     pub fn controller(mut self, controller: &SelectController<T, M>) -> Self {
         self.options.controller = Some(controller.0.clone());
+        self.options.bindings = controller.1.clone();
         self
     }
 }
@@ -641,23 +653,20 @@ impl<T: 'static, M: 'static> RenderOnce for Select<T, M> {
 #[derive(Debug)]
 pub struct SelectController<T: 'static = SharedString, M: 'static = Single>(
     Controller<SelectApi>,
+    Rc<std::cell::RefCell<Vec<gpui::WeakEntity<SelectBinding>>>>,
     PhantomData<fn() -> (T, M)>,
 );
 
 impl<T: 'static, M: 'static> Clone for SelectController<T, M> {
     fn clone(&self) -> Self {
-        Self(self.0.clone(), PhantomData)
+        Self(self.0.clone(), self.1.clone(), PhantomData)
     }
 }
 
 impl<T: 'static, M: 'static> Default for SelectController<T, M> {
     fn default() -> Self {
-        Self(create_controller(), PhantomData)
+        Self(create_controller(), Default::default(), PhantomData)
     }
-}
-
-fn imperative() -> Interaction {
-    how(ChangeReason::Imperative, None)
 }
 
 // Like upstream popupResult, opening a select can be awaited without
@@ -696,6 +705,39 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
         Self::default()
     }
 
+    /// Read the search field, including controlled updates.
+    #[must_use]
+    #[doc(alias = "getQuery")]
+    pub fn get_query(&self) -> SharedString {
+        self.0.instance().map(|s| s.get_query()).unwrap_or_default()
+    }
+
+    /// Set the search text and highlight the first match.
+    #[doc(alias = "setQuery")]
+    pub fn set_query(
+        &self,
+        query: impl Into<SharedString>,
+        options: SelectChangeOptions<SelectQueryChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.0
+            .for_action("setQuery")
+            .is_some_and(|s| s.set_query(query, options, window, cx))
+    }
+    /// Propose an open state.
+    #[doc(alias = "setOpen")]
+    pub fn set_open(
+        &self,
+        open: bool,
+        options: SelectChangeOptions<SelectOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.0
+            .for_action("setOpen")
+            .is_some_and(|s| s.set_open(open, options, window, cx))
+    }
     /// Whether the list is open.
     #[doc(alias = "isOpen")]
     #[must_use]
@@ -707,58 +749,91 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
     /// with the reason `Unmount` when the select leaves the page.
     pub fn open(
         &self,
+        options: SelectChangeOptions<SelectOpenChangeReason>,
         window: &mut Window,
         cx: &mut App,
     ) -> impl Future<Output = (ChangeReason, ChangeSource)> + ActionResult + use<T, M> {
-        let select = self.0.for_action("open");
-        let closed = select.and_then(|select| {
+        let closed = self.0.for_action("open").and_then(|select| {
             let closed = select.wait();
-            select.show(InitialHighlight::Selected, imperative(), window, cx);
+            select.set_open(true, options, window, cx);
             select.is_open().then_some(closed)
         });
         SelectClosed(closed)
     }
 
-    /// Closes the list. Returns false when that was canceled or it was closed.
-    pub fn close(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.0
-            .for_action("close")
-            .is_some_and(|select| select.hide(imperative(), true, window, cx))
-    }
-
-    /// Opens the list when it is closed, and closes it when it is open.
-    pub fn toggle(&self, window: &mut Window, cx: &mut App) -> bool {
-        if self.is_open() {
-            self.close(window, cx)
-        } else {
-            self.0.for_action("toggle").is_some_and(|select| {
-                select.show(InitialHighlight::Selected, imperative(), window, cx)
-            })
-        }
-    }
-
-    /// Selects nothing. Returns false when nothing changed.
-    pub fn clear(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.set("clear", Vec::new(), window, cx)
-    }
-
-    fn set(
+    /// Close and return focus to the trigger.
+    pub fn close(
         &self,
-        action: &'static str,
-        value: Vec<Value>,
+        options: SelectChangeOptions<SelectOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.set_open(false, options, window, cx)
+    }
+    /// Switch the current open state.
+    pub fn toggle(
+        &self,
+        options: SelectChangeOptions<SelectOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.set_open(!self.is_open(), options, window, cx)
+    }
+    /// Clear the selection if the control is writable.
+    pub fn clear(
+        &self,
+        options: SelectChangeOptions<SelectValueChangeReason>,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
         self.0
-            .for_action(action)
-            .is_some_and(|select| select.set_value(value, imperative(), window, cx))
+            .for_action("clear")
+            .is_some_and(|s| s.clear(options, window, cx))
     }
-
     /// Returns the value to its default, as a form's reset does.
     pub fn reset(&self, window: &mut Window, cx: &mut App) {
         if let Some(select) = self.0.for_action("reset") {
             select.reset(window, cx);
         }
+    }
+
+    /// Check the mounted trigger's native focus handle without moving focus.
+    #[must_use]
+    pub fn trigger_focused(&self, window: &Window, cx: &mut App) -> bool {
+        self.0
+            .instance()
+            .is_some_and(|api| api.focus_of("trigger", "", cx).is_focused(window))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn option_keys_for_test(&self) -> Vec<SharedString> {
+        self.0.instance().map_or_else(Vec::new, |select| {
+            select
+                .rows()
+                .into_iter()
+                .filter(|row| !row.pinned)
+                .map(|row| row.key)
+                .collect()
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn row_focus_for_test(&self, label: &str) -> Option<gpui::FocusHandle> {
+        let select = self.0.instance()?;
+        let row = select
+            .rows()
+            .into_iter()
+            .find(|row| row.label.as_ref() == label)?;
+        let slot = if row.key.starts_with(crate::lists::SELECT_ALL) {
+            "select-all"
+        } else {
+            "item"
+        };
+        select
+            .context
+            .parts()
+            .get(slot, &row.key)
+            .map(|row| row.focus().clone())
     }
 
     /// Moves focus to the trigger.
@@ -772,7 +847,8 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
 impl<T: 'static, M: SelectMode<T>> SelectController<T, M> {
     /// The selected value.
     #[must_use]
-    pub fn value(&self) -> M::Value {
+    #[doc(alias = "getValue")]
+    pub fn get_value(&self) -> M::Value {
         M::read(
             &self
                 .0
@@ -785,8 +861,16 @@ impl<T: 'static, M: SelectMode<T>> SelectController<T, M> {
     /// Selects a value, as a user would. Returns false when nothing changed,
     /// or it was canceled, or the select is disabled or read-only.
     #[doc(alias = "setValue")]
-    pub fn set_value(&self, value: M::Value, window: &mut Window, cx: &mut App) -> bool {
-        self.set("setValue", M::write(value), window, cx)
+    pub fn set_value(
+        &self,
+        value: M::Value,
+        options: SelectChangeOptions<SelectValueChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.0
+            .for_action("setValue")
+            .is_some_and(|s| s.set_value(M::write(value), options, window, cx))
     }
 }
 
@@ -890,8 +974,8 @@ parts! {
 
     /// The options, when the content also holds other parts, such as a search
     /// field. It scrolls instead of the content.
-    SelectList = ListPart { (), SelectContentState, slots::list(),
-        fn children(part: &Part<()>, _: &SelectContentState) -> Option<AnyElement> {
+    SelectList = ListPart { (), SelectListState, slots::list(),
+        fn children(part: &Part<()>, _: &SelectListState) -> Option<AnyElement> {
             Some(data_items(&part.instance.shown_items()?))
         }
     }
@@ -946,7 +1030,7 @@ parts! {
     }
 
     /// An icon inside an item. [`SelectValueIcon`] shows the selected item's.
-    SelectItemIcon = ItemIconPart { SelectItemIconProps, SelectIconState, slots::item_icon(),
+    SelectItemIcon = ItemIconPart { SelectItemIconProps, SelectItemIconState, slots::item_icon(),
         fn bind(part: &Part<SelectItemIconProps>, _: SharedString, _: &mut Window, cx: &mut App) {
             if let (Some(item), Some(icon)) = (part.around.find::<AroundItem>(), &part.props.icon) {
                 let mut icons = part.instance.icons.borrow_mut();
@@ -957,18 +1041,18 @@ parts! {
             }
         }
 
-        fn children(part: &Part<SelectItemIconProps>, _: &SelectIconState) -> Option<AnyElement> {
+        fn children(part: &Part<SelectItemIconProps>, _: &SelectItemIconState) -> Option<AnyElement> {
             part.props.icon.as_ref().map(|icon| icon())
         }
     }
 
     /// The selected item's icon, in the trigger.
-    SelectValueIcon = ValueIconPart { (), SelectIconState, slots::value_icon(),
+    SelectValueIcon = ValueIconPart { (), SelectItemIconState, slots::value_icon(),
         fn bind(part: &Part<()>, _: SharedString, _: &mut Window, _: &mut App) {
             part.instance.shows_icon.set(true);
         }
 
-        fn children(part: &Part<()>, _: &SelectIconState) -> Option<AnyElement> {
+        fn children(part: &Part<()>, _: &SelectItemIconState) -> Option<AnyElement> {
             let value = part.instance.value();
             let icon = part.instance.icons.borrow().get(&part.instance.to_key(value.first()?)).cloned();
             icon.map(|icon| icon())
@@ -984,16 +1068,19 @@ parts! {
     }
 
     /// The text that names the group around it.
-    SelectGroupLabel = GroupLabelPart { (), (), slots::group_label(),
-        fn bind(part: &Part<()>, text: SharedString, _: &mut Window, cx: &mut App) {
-            if let Some(group) = part.around.find::<AroundGroup>() {
+    SelectGroupLabel = GroupLabelPart { SelectGroupLabelProps, (), slots::group_label(),
+        fn bind(part: &Part<SelectGroupLabelProps>, text: SharedString, _: &mut Window, cx: &mut App) {
+            if let Some(group) = part.props.group.clone().or_else(||part.around.find::<AroundGroup>().map(|g|g.0.clone())) {
                 let mut groups = part.instance.groups.borrow_mut();
-                if groups.insert(group.0.clone(), text.clone()) != Some(text) {
+                if groups.insert(group, text.clone()) != Some(text) {
                     part.instance.context.notify(cx);
                 }
             }
         }
     }
+
+    /// The full-window parent around sheet content.
+    SelectViewport = ViewportPart { (), (), SlotDefinition::new("viewport",|_,_:&Part<()>|()).present(|_,p|p.instance.sheet.get()) }
 
     /// A line between items.
     SelectSeparator = SeparatorPart { (), (), slots::separator() }
@@ -1037,9 +1124,16 @@ plain_parts! {
     SelectLabel SelectTrigger SelectValue SelectContent SelectList SelectItemText
     SelectItemIndicator SelectValueIcon SelectGroup SelectGroupLabel SelectSeparator
     SelectEmpty SelectStatus SelectClear SelectArrow SelectSelectAll
-    SelectScrollUpArrow SelectScrollDownArrow
+    SelectScrollUpArrow SelectScrollDownArrow SelectViewport
 }
 
+impl SelectGroupLabel {
+    /// Identify the labelled group.
+    #[must_use]
+    pub fn group(self, id: impl Into<SharedString>) -> Self {
+        self.map_props(|props| props.group = Some(id.into()))
+    }
+}
 impl SelectTrigger {
     /// Stops the trigger from opening the list.
     #[must_use]
@@ -1073,7 +1167,8 @@ impl SelectValue {
 
     /// The words for the labels past `max_labels`.
     #[must_use]
-    pub fn more_label(self, more: impl Fn(usize) -> SharedString + 'static) -> Self {
+    #[doc(alias = "getMoreLabel")]
+    pub fn get_more_label(self, more: impl Fn(usize) -> SharedString + 'static) -> Self {
         self.map_props(|props| props.more_label = Some(Rc::new(more)))
     }
 }
@@ -1325,7 +1420,9 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
         .ensure("trigger", &SharedString::default(), cx);
     let listing = select.clone();
     let sheet = select.sheet.get();
-    PopupElement {
+    let dialog = crate::overlays::DialogPanels::current(window, cx);
+    let popup = PopupElement {
+        owner: dialog.as_ref().map(|dialog| dialog.owner),
         anchor: part
             .props
             .at
@@ -1346,14 +1443,18 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
             let mut built = mount.build(window, cx);
             if sheet {
                 // The full-window viewport a sheet sits in, at its bottom.
-                built = div()
-                    .debug_selector(|| "select-viewport".into())
-                    .w(window.viewport_size().width)
-                    .h(window.viewport_size().height)
-                    .flex()
-                    .flex_col()
-                    .justify_end()
-                    .child(built)
+                built = Scope::current()
+                    .with(listing.clone())
+                    .wrap(
+                        SelectViewport::new()
+                            .debug_selector(|| "select-viewport".into())
+                            .w(window.viewport_size().width)
+                            .h(window.viewport_size().height)
+                            .flex()
+                            .flex_col()
+                            .justify_end()
+                            .child(built),
+                    )
                     .into_any_element();
             }
             if !listing.is_ready()
@@ -1373,8 +1474,15 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
             select.can_show()
         })),
         child: None,
+    };
+    if let Some(dialog) = dialog {
+        // This sibling paints outside the body scroll mask while retaining
+        // the dialog's native accessibility ancestry.
+        dialog.push(popup);
+        Empty.into_any_element()
+    } else {
+        popup.into_popup()
     }
-    .into_popup()
 }
 
 // Opening and closing that an owner or `default_open` asked for has no event

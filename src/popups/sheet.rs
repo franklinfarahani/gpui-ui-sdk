@@ -121,12 +121,45 @@ pub(super) fn bind<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     cx: &mut App,
 ) -> Stateful<Div> {
     let key = SharedString::from(format!("popup-sheet-{:p}", Rc::as_ptr(&controller.0)));
+    let owner = Rc::downgrade(&controller.0);
+    bind_surface(
+        el,
+        key,
+        dismissible,
+        snap_points,
+        window,
+        cx,
+        move |event, window, cx| {
+            if let Some(popup) = owner.upgrade() {
+                PopupController(popup).close(
+                    PopupChangeOptions {
+                        reason: Some(ChangeReason::Swipe),
+                        event: Some(InputEvent::TouchDrag(event.clone())),
+                    },
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        },
+    )
+}
+
+pub(crate) fn bind_surface(
+    el: Stateful<Div>,
+    key: SharedString,
+    dismissible: bool,
+    snap_points: Vec<SnapPoint>,
+    window: &mut Window,
+    cx: &mut App,
+    on_dismiss: impl Fn(&TouchDragEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let surface = window
         .use_keyed_state(key, cx, |_, _| Rc::new(Surface::default()))
         .read(cx)
         .clone();
     let shift = surface.shift.get();
-    let owner = Rc::downgrade(&controller.0);
+    let on_dismiss = Rc::new(on_dismiss);
     el.relative()
         .top(shift)
         .w(window.viewport_size().width)
@@ -141,7 +174,7 @@ pub(super) fn bind<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                     }
                 },
                 move |_, hitbox: Hitbox, window, _| {
-                    let owner = owner.clone();
+                    let on_dismiss = on_dismiss.clone();
                     let surface = surface.clone();
                     window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
                         if phase != DispatchPhase::Bubble || window.default_prevented() {
@@ -154,18 +187,10 @@ pub(super) fn bind<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                             return;
                         }
                         let dismiss = update(&surface, event, window, cx);
-                        if dismiss && let Some(popup) = owner.upgrade() {
+                        if dismiss {
                             // A refused or controlled close leaves the sheet at its resting extent.
                             surface.shift.set(surface.rest_shift());
-                            PopupController(popup).close(
-                                PopupChangeOptions {
-                                    reason: Some(ChangeReason::Swipe),
-                                    event: Some(InputEvent::TouchDrag(event.clone())),
-                                },
-                                None,
-                                window,
-                                cx,
-                            );
+                            on_dismiss(event, window, cx);
                             window.refresh();
                         }
                     });

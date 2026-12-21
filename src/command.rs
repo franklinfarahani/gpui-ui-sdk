@@ -1,0 +1,1664 @@
+//! Command from `components/command/command.ts`.
+//! Use `create_command_controller()` to control a native command palette.
+//! A GPUI entity retains the search editor, scroll handle and pending actions.
+//! Render callbacks replace DOM children and provide owned match segments.
+
+use crate::{
+    kernel::{ChangeSource, InputEvent, PropKind, PropSchema},
+    lists::{AsyncOptionsStatus, ListAnnouncement, describe_list},
+    platform::{ShortcutPlatform, format_shortcut},
+    search::{self, SearchEvent, SearchItem},
+    text::{MatchMode, match_ranges, match_segments},
+};
+use gpui::{prelude::*, *};
+use std::{cell::RefCell, future::Future, pin::Pin, rc::Rc};
+type Engine = search::Command<String>;
+
+/// A command or command page.
+#[derive(Debug, Clone, Default)]
+pub struct CommandDataItem {
+    /// Key sent to the action.
+    pub value: String,
+    /// Searchable label.
+    pub label: SharedString,
+    /// Additional search terms.
+    pub keywords: Vec<String>,
+    /// Skip this item during navigation.
+    pub disabled: bool,
+    /// Accelerator, for example `mod+p`.
+    pub shortcut: Option<String>,
+    /// Child page if any.
+    pub items: Option<CommandData>,
+}
+impl CommandDataItem {
+    /// A command whose label also serves as its value.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        let value = value.into();
+        Self {
+            label: value.clone().into(),
+            value,
+            ..Default::default()
+        }
+    }
+}
+/// The group discriminator in a command data source.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum CommandGroupType {
+    /// A labelled group.
+    #[default]
+    Group,
+}
+/// A group of commands at one level.
+#[derive(Debug, Clone, Default)]
+pub struct CommandDataGroup {
+    /// Group discriminator.
+    pub r#type: CommandGroupType,
+    /// Heading.
+    pub label: SharedString,
+    /// Children, in source order.
+    pub items: Vec<CommandDataItem>,
+}
+/// An entry at a level of the palette.
+#[derive(Debug, Clone)]
+pub enum CommandEntry {
+    /// Command or page.
+    Item(CommandDataItem),
+    /// Labelled section.
+    Group(CommandDataGroup),
+    /// Boundary between adjacent commands.
+    Separator,
+}
+impl From<&str> for CommandEntry {
+    fn from(value: &str) -> Self {
+        Self::Item(CommandDataItem::new(value))
+    }
+}
+impl From<CommandDataItem> for CommandEntry {
+    fn from(value: CommandDataItem) -> Self {
+        Self::Item(value)
+    }
+}
+/// Page data, in source order.
+pub type CommandData = Vec<CommandEntry>;
+fn commands(
+    data: &[CommandEntry],
+) -> impl Iterator<Item = (&CommandDataItem, Option<&SharedString>)> {
+    data.iter().flat_map(|entry| {
+        let (items, group): (&[CommandDataItem], _) = match entry {
+            CommandEntry::Item(item) => (std::slice::from_ref(item), None),
+            CommandEntry::Group(g) => (&g.items, Some(&g.label)),
+            CommandEntry::Separator => (&[], None),
+        };
+        items.iter().map(move |item| (item, group))
+    })
+}
+/// Resolve the page stack one level at a time, searching within groups.
+/// Missing pages leave rendering to composed parts.
+#[must_use]
+#[doc(alias = "pageItems")]
+pub fn page_items<'a>(
+    mut items: Option<&'a CommandData>,
+    pages: &[String],
+) -> Option<&'a CommandData> {
+    for key in pages {
+        items = commands(items?)
+            .filter(|(item, _)| item.value == *key)
+            .last()?
+            .0
+            .items
+            .as_ref();
+    }
+    items
+}
+fn flatten(data: &CommandData, os: OperatingSystem) -> Vec<SearchItem<String>> {
+    commands(data)
+        .map(|(item, group)| SearchItem {
+            key: item.value.clone(),
+            label: item.label.clone(),
+            keywords: item.keywords.clone(),
+            group: group.cloned(),
+            disabled: item.disabled,
+            shortcut: item.shortcut.as_ref().and_then(|key| {
+                Keystroke::parse_with_os(&key.replace("mod+", "secondary-").replace('+', "-"), os)
+                    .ok()
+            }),
+            page: item.items.as_ref().map(|page| flatten(page, os)),
+        })
+        .collect()
+}
+
+/// An initiating event and a typed reason.
+#[derive(Debug, Clone)]
+pub struct CommandChangeOptions<R> {
+    /// Reason override.
+    pub reason: Option<R>,
+    /// Native event.
+    pub event: Option<InputEvent>,
+}
+impl<R> Default for CommandChangeOptions<R> {
+    fn default() -> Self {
+        Self {
+            reason: None,
+            event: None,
+        }
+    }
+}
+/// Information accompanying a command invocation.
+#[derive(Debug, Clone)]
+pub struct CommandActionDetails {
+    /// Original input if available.
+    pub event: Option<InputEvent>,
+    /// Initiating device or caller.
+    pub source: ChangeSource,
+}
+/// The highlighted command and its position in the ranked list.
+#[derive(Debug, Clone)]
+pub struct CommandValueChangeDetails {
+    /// Visible position. None when no command is highlighted.
+    pub index: Option<usize>,
+    /// What moved the highlight.
+    pub reason: CommandValueChangeReason,
+    /// Original event.
+    pub event: Option<InputEvent>,
+}
+/// Why the stack of pages changed: a command opened one, or Backspace or Escape went back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandPagesChangeReason {
+    /// back.
+    #[doc(alias = "back")]
+    Back,
+    /// escape-key.
+    #[doc(alias = "escape-key")]
+    EscapeKey,
+    /// imperative.
+    #[doc(alias = "imperative")]
+    Imperative,
+    /// item-press.
+    #[doc(alias = "item-press")]
+    ItemPress,
+    /// shortcut.
+    #[doc(alias = "shortcut")]
+    Shortcut,
+}
+/// Why the search text changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandQueryChangeReason {
+    /// back.
+    #[doc(alias = "back")]
+    Back,
+    /// escape-key.
+    #[doc(alias = "escape-key")]
+    EscapeKey,
+    /// imperative.
+    #[doc(alias = "imperative")]
+    Imperative,
+    /// input-change.
+    #[doc(alias = "input-change")]
+    InputChange,
+    /// item-press.
+    #[doc(alias = "item-press")]
+    ItemPress,
+    /// shortcut.
+    #[doc(alias = "shortcut")]
+    Shortcut,
+}
+/// Why the highlighted command changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandValueChangeReason {
+    /// back.
+    #[doc(alias = "back")]
+    Back,
+    /// escape-key.
+    #[doc(alias = "escape-key")]
+    EscapeKey,
+    /// imperative.
+    #[doc(alias = "imperative")]
+    Imperative,
+    /// input-change.
+    #[doc(alias = "input-change")]
+    InputChange,
+    /// item-hover.
+    #[doc(alias = "item-hover")]
+    ItemHover,
+    /// item-press.
+    #[doc(alias = "item-press")]
+    ItemPress,
+    /// item-removed.
+    #[doc(alias = "item-removed")]
+    ItemRemoved,
+    /// list-navigation.
+    #[doc(alias = "list-navigation")]
+    ListNavigation,
+    /// shortcut.
+    #[doc(alias = "shortcut")]
+    Shortcut,
+}
+/// Result of an asynchronous command. Failure is exposed on the row.
+pub type CommandTask = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
+type Action = Rc<dyn Fn(&str, &CommandActionDetails) -> CommandTask>;
+type OnValue = Rc<dyn Fn(Option<&str>, &CommandValueChangeDetails)>;
+type OnQuery = Rc<dyn Fn(&str, &CommandChangeOptions<CommandQueryChangeReason>)>;
+type OnPages = Rc<dyn Fn(&[String], &CommandChangeOptions<CommandPagesChangeReason>)>;
+type Announce = Rc<dyn Fn(&ListAnnouncement) -> Option<SharedString>>;
+type Select = Rc<dyn Fn(&CommandActionDetails) -> bool>;
+
+/// Command configuration. Omitted policies use the upstream defaults.
+#[derive(Default, Clone)]
+pub struct CommandOptions {
+    /// Controlled highlight, including an explicit absence.
+    pub value: Option<Option<String>>,
+    /// Initial highlighted key.
+    #[doc(alias = "defaultValue")]
+    pub default_value: Option<Option<String>>,
+    /// Highlight requests.
+    #[doc(alias = "onValueChange")]
+    pub on_value_change: Option<OnValue>,
+    /// Controlled search text.
+    pub query: Option<String>,
+    /// Initial search text.
+    #[doc(alias = "defaultQuery")]
+    pub default_query: String,
+    /// Search text requests.
+    #[doc(alias = "onQueryChange")]
+    pub on_query_change: Option<OnQuery>,
+    /// Controlled page path.
+    pub pages: Option<Vec<String>>,
+    /// Initial path.
+    #[doc(alias = "defaultPages")]
+    pub default_pages: Vec<String>,
+    /// Page navigation requests.
+    #[doc(alias = "onPagesChange")]
+    pub on_pages_change: Option<OnPages>,
+    /// Run the selected command.
+    #[doc(alias = "onAction")]
+    pub on_action: Option<Action>,
+    /// Accessible label for a slow action.
+    #[doc(alias = "pendingAnnouncement")]
+    pub pending_announcement: Option<SharedString>,
+    /// Root data.
+    pub items: CommandData,
+    /// Suggestions for an empty query.
+    #[doc(alias = "emptyItems")]
+    pub empty_items: Option<CommandData>,
+    /// Fuzzy by default.
+    pub filter: Option<MatchMode>,
+    /// Highlight the first enabled result by default.
+    #[doc(alias = "autoHighlight")]
+    pub auto_highlight: Option<bool>,
+    /// Wrap at the ends by default.
+    pub r#loop: Option<bool>,
+    /// Async result state.
+    pub status: AsyncOptionsStatus,
+    /// Request the next page.
+    #[doc(alias = "onLoadMore")]
+    pub on_load_more: Option<Rc<dyn Fn()>>,
+    /// Localized result announcements.
+    pub announcement: Option<Announce>,
+    /// External control.
+    pub controller: Option<CommandController>,
+    /// Enable diagnostics.
+    pub debug: bool,
+}
+impl std::fmt::Debug for CommandOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandOptions")
+            .field("items", &self.items)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+/// State shared by root and page renderers.
+#[derive(Debug, Clone)]
+pub struct CommandState {
+    /// Current page, absent at the root.
+    pub page: Option<String>,
+    /// Results are loading.
+    pub loading: bool,
+}
+/// Editor state.
+#[derive(Debug, Clone)]
+pub struct CommandInputState {
+    /// Active page.
+    pub page: Option<String>,
+}
+/// List state for rendering ranked results.
+#[derive(Debug, Clone)]
+pub struct CommandListState {
+    /// Current data after filtering.
+    pub items: CommandData,
+    /// Loading or failure status.
+    pub status: AsyncOptionsStatus,
+}
+/// Current command state.
+#[derive(Debug, Clone)]
+pub struct CommandItemState {
+    /// Active keyboard or pointer target.
+    pub highlighted: bool,
+    /// Unavailable command.
+    pub disabled: bool,
+    /// An action is in flight.
+    pub pending: bool,
+    /// The latest action failure.
+    pub error: Option<SharedString>,
+}
+/// A command's composition props.
+#[derive(Clone, Default)]
+pub struct CommandItemProps {
+    /// Command key.
+    pub value: String,
+    /// Display text.
+    pub label: SharedString,
+    /// Additional search terms.
+    pub keywords: Vec<String>,
+    /// Unavailable command.
+    pub disabled: bool,
+    /// Keyboard shortcut.
+    pub shortcut: Option<String>,
+    /// Destination page.
+    pub page: Option<String>,
+    /// Owning page.
+    #[doc(alias = "inPage")]
+    pub in_page: Option<String>,
+    /// Group identity.
+    pub group: Option<SharedString>,
+    /// Visible index.
+    pub index: Option<usize>,
+    /// Original command data.
+    pub data: Option<CommandDataItem>,
+    /// Runs before the default action. False cancels it.
+    #[doc(alias = "onSelect")]
+    pub on_select: Option<Select>,
+}
+impl std::fmt::Debug for CommandItemProps {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandItemProps")
+            .field("value", &self.value)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+/// The search matches inside a label.
+#[derive(Debug, Clone)]
+pub struct CommandItemTextState {
+    /// Whether a search term matched.
+    pub matched: bool,
+    /// Runs paired with their match flags.
+    pub segments: Vec<(String, bool)>,
+}
+/// Icon configuration.
+#[derive(Debug, Default, Clone)]
+pub struct CommandItemIconProps {
+    /// Mirror in right-to-left layouts.
+    pub mirror: bool,
+}
+/// Icon state.
+#[derive(Debug, Default, Clone)]
+pub struct CommandItemIconState {
+    /// Whether the icon should be mirrored.
+    pub mirror: bool,
+}
+/// Current result count.
+#[derive(Debug, Clone)]
+pub struct CommandStatusState {
+    /// Number of matches.
+    pub count: usize,
+    /// Loading another page.
+    pub loading: bool,
+    /// Status of the last request.
+    pub status: AsyncOptionsStatus,
+}
+/// State for an empty result.
+#[derive(Debug, Clone)]
+pub struct CommandEmptyState {
+    /// No results match.
+    pub empty: bool,
+    /// More results are pending.
+    pub loading: bool,
+    /// Search text.
+    pub query: SharedString,
+}
+/// A named page.
+#[derive(Debug, Default, Clone)]
+pub struct CommandPageProps {
+    /// None denotes the root.
+    pub value: Option<String>,
+}
+/// A group's accessible heading.
+#[derive(Debug, Clone)]
+pub struct CommandGroupLabelProps {
+    /// Group identity.
+    pub group: SharedString,
+}
+/// Override or inherit a command's shortcut.
+#[derive(Debug, Clone, Default)]
+pub struct CommandShortcutProps {
+    /// Explicit shortcut, before inheritance.
+    pub shortcut: Option<String>,
+}
+/// Platform-specific shortcut hint.
+#[derive(Debug, Clone)]
+pub struct CommandShortcutState {
+    /// Formatted shortcut.
+    pub text: String,
+}
+/// The shortcut part.
+#[derive(Debug)]
+pub struct CommandShortcut;
+impl CommandShortcut {
+    /// An explicit shortcut overrides the item shortcut, including an empty string.
+    #[must_use]
+    pub fn state(
+        props: &CommandShortcutProps,
+        item: &CommandItemProps,
+        platform: ShortcutPlatform,
+    ) -> CommandShortcutState {
+        CommandShortcutState {
+            text: props
+                .shortcut
+                .as_deref()
+                .or(item.shortcut.as_deref())
+                .map_or_else(String::new, |keys| format_shortcut(keys, platform)),
+        }
+    }
+}
+/// The matched-text part.
+#[derive(Debug)]
+pub struct CommandItemText;
+impl CommandItemText {
+    /// Project an item label into matched and unmatched segments.
+    #[must_use]
+    pub fn state(label: &str, query: &str, mode: MatchMode) -> CommandItemTextState {
+        let ranges = match_ranges(label, query, mode);
+        CommandItemTextState {
+            matched: !ranges.is_empty(),
+            segments: match_segments(label, &ranges)
+                .into_iter()
+                .map(|s| (s.text.to_owned(), s.r#match))
+                .collect(),
+        }
+    }
+}
+/// A composable command item.
+#[derive(Debug, Clone)]
+pub struct CommandItem(pub CommandItemProps);
+/// A page with its own items.
+#[derive(Debug, Default, Clone)]
+pub struct CommandPage(pub CommandPageProps, pub Vec<CommandItem>);
+/// A group of commands.
+#[derive(Debug, Clone)]
+pub struct CommandGroup(pub CommandGroupLabel, pub Vec<CommandItem>);
+/// Heading part.
+#[derive(Debug, Clone)]
+pub struct CommandGroupLabel(pub CommandGroupLabelProps);
+/// Icon part.
+#[derive(Debug, Default)]
+pub struct CommandItemIcon(pub CommandItemIconProps);
+impl CommandItemIcon {
+    /// Icon state supplied to the application.
+    #[must_use]
+    pub fn state(&self) -> CommandItemIconState {
+        CommandItemIconState {
+            mirror: self.0.mirror,
+        }
+    }
+}
+/// A separator between adjacent rows.
+#[derive(Debug)]
+pub struct CommandSeparator;
+impl CommandSeparator {
+    /// The application supplies the separator's appearance.
+    #[must_use]
+    pub fn bind(host: Div) -> impl IntoElement {
+        host.id("command-separator").role(Role::Splitter)
+    }
+}
+type Slot<T> = Rc<dyn Fn(&T) -> Div>;
+type RowSlot = Rc<dyn Fn(&CommandItemProps, &CommandItemState) -> AnyElement>;
+type InputSlot = Rc<dyn Fn(&CommandInputState, Entity<crate::text::TextInput>) -> AnyElement>;
+/// List host.
+#[derive(Clone, Default)]
+pub struct CommandList(Option<Slot<CommandListState>>);
+/// Empty-state renderer.
+#[derive(Clone, Default)]
+pub struct CommandEmpty(Option<Slot<CommandEmptyState>>);
+/// Status renderer.
+#[derive(Clone, Default)]
+pub struct CommandStatus(Option<Slot<CommandStatusState>>);
+/// Search editor host.
+#[derive(Clone, Default)]
+pub struct CommandInput(Option<InputSlot>);
+macro_rules! host {
+    ($part:ident,$state:ty) => {
+        impl std::fmt::Debug for $part {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_tuple(stringify!($part))
+                    .field(&self.0.is_some())
+                    .finish()
+            }
+        }
+        impl $part {
+            /// Supply a host for this part.
+            #[must_use]
+            pub fn new(render: impl Fn(&$state) -> Div + 'static) -> Self {
+                Self(Some(Rc::new(render)))
+            }
+        }
+    };
+}
+host!(CommandList, CommandListState);
+host!(CommandEmpty, CommandEmptyState);
+host!(CommandStatus, CommandStatusState);
+impl std::fmt::Debug for CommandInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CommandInput")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+impl CommandInput {
+    /// Place the native editor inside an application host.
+    #[must_use]
+    pub fn new<E: IntoElement>(
+        render: impl Fn(&CommandInputState, Entity<crate::text::TextInput>) -> E + 'static,
+    ) -> Self {
+        Self(Some(Rc::new(move |s, e| render(s, e).into_any_element())))
+    }
+}
+
+/// Command root and native interaction owner.
+pub struct Command {
+    label: SharedString,
+    // Control::inspect has no App. Keep just the active path and query here,
+    // and read choices from the app's existing data on inspection.
+    agent_query: String,
+    agent_pages: Vec<String>,
+    engine: Entity<Engine>,
+    options: CommandOptions,
+    input: CommandInput,
+    list: CommandList,
+    empty: CommandEmpty,
+    status: CommandStatus,
+    item: Option<RowSlot>,
+    details: Rc<RefCell<CommandActionDetails>>,
+    cause: std::cell::Cell<CommandValueChangeReason>,
+    requested_more: bool,
+    virtual_height: Option<Pixels>,
+    virtual_scroll: UniformListScrollHandle,
+    revealed: Option<(usize, String)>,
+    _subscriptions: Vec<Subscription>,
+}
+impl std::fmt::Debug for Command {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Command")
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+impl Command {
+    /// Create a palette from application data.
+    pub fn new(
+        label: impl Into<SharedString>,
+        options: CommandOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let platform = cx.platform_info().os;
+        let label = label.into();
+        let details = Rc::new(RefCell::new(CommandActionDetails {
+            event: None,
+            source: ChangeSource::Programmatic,
+        }));
+        let engine = cx.new(|cx| {
+            let mut engine = Engine::new(
+                label.clone(),
+                flatten(&options.items, platform),
+                search::CommandOptions {
+                    query: options
+                        .query
+                        .clone()
+                        .unwrap_or_else(|| options.default_query.clone()),
+                    pages: options
+                        .pages
+                        .clone()
+                        .unwrap_or_else(|| options.default_pages.clone()),
+                    search: search::SearchOptions {
+                        filter: options.filter,
+                        auto_highlight: Some(if options.auto_highlight.unwrap_or(true) {
+                            search::AutoHighlight::Always
+                        } else {
+                            search::AutoHighlight::None
+                        }),
+                        empty_items: options
+                            .empty_items
+                            .as_ref()
+                            .map(|items| flatten(items, platform)),
+                        looping: options.r#loop.unwrap_or(true),
+                        ..Default::default()
+                    },
+                },
+                window,
+                cx,
+            );
+            engine.controlled_pages = options.pages.is_some();
+            engine.set_status(options.status, options.on_load_more.is_some(), cx);
+            if let Some(query) = options.query.clone() {
+                engine.set_controlled_query(query, cx);
+            }
+            if let Some(value) = options.value.clone() {
+                engine.set_controlled_highlight(value, cx);
+            } else if let Some(value) = options.default_value.clone() {
+                engine.highlighted = value;
+            }
+            if let Some(action) = options.on_action.clone() {
+                let details = details.clone();
+                engine.set_action(move |key| action(&key, &details.borrow()));
+            }
+            engine
+        });
+        let observe = cx.observe(&engine, |this, engine, cx| {
+            this.sync_agent(engine.read(cx));
+            cx.notify();
+        });
+        let listen = cx.subscribe(&engine, |this, e, event: &SearchEvent<String>, cx| {
+            let details = this.details.borrow().clone();
+            let cause = this.cause.get();
+            match event {
+                SearchEvent::QueryChanged(text) => {
+                    if let Some(handler) = &this.options.on_query_change {
+                        handler(
+                            text,
+                            &CommandChangeOptions {
+                                reason: Some(match cause {
+                                    CommandValueChangeReason::Imperative => {
+                                        CommandQueryChangeReason::Imperative
+                                    }
+                                    CommandValueChangeReason::Back => {
+                                        CommandQueryChangeReason::Back
+                                    }
+                                    CommandValueChangeReason::EscapeKey => {
+                                        CommandQueryChangeReason::EscapeKey
+                                    }
+                                    CommandValueChangeReason::ItemPress => {
+                                        CommandQueryChangeReason::ItemPress
+                                    }
+                                    CommandValueChangeReason::Shortcut => {
+                                        CommandQueryChangeReason::Shortcut
+                                    }
+                                    _ => CommandQueryChangeReason::InputChange,
+                                }),
+                                event: details.event,
+                            },
+                        );
+                    }
+                }
+                SearchEvent::PagesChanged(pages) => {
+                    if let Some(handler) = &this.options.on_pages_change {
+                        handler(
+                            pages,
+                            &CommandChangeOptions {
+                                reason: Some(match cause {
+                                    CommandValueChangeReason::Imperative => {
+                                        CommandPagesChangeReason::Imperative
+                                    }
+                                    CommandValueChangeReason::Back => {
+                                        CommandPagesChangeReason::Back
+                                    }
+                                    CommandValueChangeReason::EscapeKey => {
+                                        CommandPagesChangeReason::EscapeKey
+                                    }
+                                    CommandValueChangeReason::Shortcut => {
+                                        CommandPagesChangeReason::Shortcut
+                                    }
+                                    _ => CommandPagesChangeReason::ItemPress,
+                                }),
+                                event: details.event,
+                            },
+                        );
+                    }
+                }
+                SearchEvent::HighlightChanged(key) => {
+                    let rows = e.read(cx).visible();
+                    let index = key
+                        .as_ref()
+                        .and_then(|key| rows.iter().position(|row| &row.key == key));
+                    if let Some(handler) = &this.options.on_value_change {
+                        handler(
+                            key.as_deref(),
+                            &CommandValueChangeDetails {
+                                index,
+                                reason: cause,
+                                event: details.event,
+                            },
+                        );
+                    }
+                    if index.is_some_and(|i| i + 1 == rows.len()) {
+                        this.request_more();
+                    }
+                }
+                SearchEvent::LoadMore => this.request_more(),
+                _ => {}
+            }
+        });
+        if let Some(controller) = &options.controller {
+            controller.0.replace(Some(cx.weak_entity()));
+        }
+        Self {
+            label,
+            agent_query: engine.read(cx).query().to_owned(),
+            agent_pages: engine.read(cx).pages().to_vec(),
+            engine,
+            options,
+            input: CommandInput::default(),
+            list: CommandList::default(),
+            empty: CommandEmpty::default(),
+            status: CommandStatus::default(),
+            item: None,
+            details,
+            cause: std::cell::Cell::new(CommandValueChangeReason::InputChange),
+            requested_more: false,
+            virtual_height: None,
+            virtual_scroll: UniformListScrollHandle::new(),
+            revealed: None,
+            _subscriptions: vec![observe, listen],
+        }
+    }
+    /// Choose the editor host.
+    #[must_use]
+    pub fn input(mut self, input: CommandInput) -> Self {
+        self.input = input;
+        self
+    }
+    /// Choose a list host, including its sizing and layout.
+    #[must_use]
+    pub fn list(mut self, list: CommandList) -> Self {
+        self.list = list;
+        self
+    }
+    /// Supply the result message.
+    #[must_use]
+    pub fn empty(mut self, empty: CommandEmpty) -> Self {
+        self.empty = empty;
+        self
+    }
+    /// Supply the live status.
+    #[must_use]
+    pub fn status(mut self, status: CommandStatus) -> Self {
+        self.status = status;
+        self
+    }
+    /// Supply application-owned row contents.
+    #[must_use]
+    pub fn item<E: IntoElement>(
+        mut self,
+        render: impl Fn(&CommandItemProps, &CommandItemState) -> E + 'static,
+    ) -> Self {
+        self.item = Some(Rc::new(move |p, s| render(p, s).into_any_element()));
+        self
+    }
+    /// Before-action callbacks are shared by keyboard, pointer and controller.
+    #[must_use]
+    pub fn compose(mut self, pages: Vec<CommandPage>, cx: &mut Context<Self>) -> Self {
+        fn data(pages: &[CommandPage], at: Option<&str>, seen: &mut Vec<String>) -> CommandData {
+            let Some(page) = pages.iter().find(|p| p.0.value.as_deref() == at) else {
+                return vec![];
+            };
+            page.1
+                .iter()
+                .map(|CommandItem(item)| {
+                    let items = item.page.as_ref().and_then(|target| {
+                        if seen.contains(target) {
+                            return None;
+                        }
+                        seen.push(target.clone());
+                        let children = data(pages, Some(target), seen);
+                        seen.pop();
+                        Some(children)
+                    });
+                    CommandDataItem {
+                        value: item.value.clone(),
+                        label: item.label.clone(),
+                        keywords: item.keywords.clone(),
+                        shortcut: item.shortcut.clone(),
+                        disabled: item.disabled,
+                        items,
+                    }
+                    .into()
+                })
+                .collect()
+        }
+        let items = data(&pages, None, &mut Vec::new());
+        let rows = flatten(&items, cx.platform_info().os);
+        self.options.items = items;
+        let details = self.details.clone();
+        self.engine.update(cx, |e, cx| {
+            e.set_items(rows, cx);
+            e.set_select_listener(move |event| {
+                if let Some(select) = pages
+                    .iter()
+                    .flat_map(|p| &p.1)
+                    .find(|item| item.0.value == *event.key())
+                    .and_then(|i| i.0.on_select.as_ref())
+                    && !select(&details.borrow())
+                {
+                    event.prevent_default();
+                }
+            });
+        });
+        self
+    }
+    /// Render only the visible commands in a fixed-height viewport.
+    /// Give each item the same height. Grouped commands use their normal layout.
+    #[must_use]
+    pub fn virtualized(mut self, height: Pixels) -> Self {
+        self.virtual_height = Some(height);
+        self
+    }
+
+    /// Replace asynchronous results while retaining the active command if possible.
+    pub fn set_items(
+        &mut self,
+        items: CommandData,
+        status: AsyncOptionsStatus,
+        cx: &mut Context<Self>,
+    ) {
+        self.requested_more = false;
+        self.options.status = status;
+        self.options.items = items;
+        let rows = flatten(&self.options.items, cx.platform_info().os);
+        self.input_event(None);
+        self.cause.set(CommandValueChangeReason::ItemRemoved);
+        self.engine.update(cx, |engine, cx| {
+            engine.set_status(status, self.options.on_load_more.is_some(), cx);
+            engine.set_items(rows, cx);
+        });
+        cx.notify();
+    }
+    /// Apply owner values to a controlled palette without repeating its change requests.
+    pub fn sync(
+        &mut self,
+        value: Option<String>,
+        query: String,
+        pages: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.engine.update(cx, |engine, cx| {
+            if self.options.pages.is_some() {
+                engine.sync_pages(&pages, cx);
+                self.options.pages = Some(pages);
+            }
+            if self.options.query.is_some() {
+                engine.set_controlled_query(query.clone(), cx);
+                self.options.query = Some(query);
+            }
+            if self.options.value.is_some() {
+                engine.set_controlled_highlight(value.clone(), cx);
+                self.options.value = Some(value);
+            }
+        });
+    }
+    fn request_more(&mut self) {
+        if !self.requested_more
+            && self.options.status != AsyncOptionsStatus::Loading
+            && let Some(load) = &self.options.on_load_more
+        {
+            self.requested_more = true;
+            load();
+        }
+    }
+    fn sync_agent(&mut self, engine: &Engine) {
+        engine.query().clone_into(&mut self.agent_query);
+        engine.pages().clone_into(&mut self.agent_pages);
+    }
+
+    fn agent_items(&self) -> impl Iterator<Item = &CommandDataItem> {
+        let source = if self.agent_query.trim().is_empty() && self.agent_pages.is_empty() {
+            self.options
+                .empty_items
+                .as_ref()
+                .unwrap_or(&self.options.items)
+        } else {
+            &self.options.items
+        };
+        page_items(Some(source), &self.agent_pages)
+            .into_iter()
+            .flat_map(|page| commands(page).map(|(item, _)| item))
+    }
+
+    fn input_event(&self, event: Option<InputEvent>) {
+        self.cause.set(match &event {
+            None => CommandValueChangeReason::Imperative,
+            Some(InputEvent::Key(event)) => {
+                let mods = event.keystroke.modifiers;
+                match event.keystroke.key.as_str() {
+                    "escape" => CommandValueChangeReason::EscapeKey,
+
+                    "enter" => CommandValueChangeReason::ItemPress,
+                    "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
+                        CommandValueChangeReason::ListNavigation
+                    }
+                    _ if mods.platform || mods.control || mods.alt => {
+                        CommandValueChangeReason::Shortcut
+                    }
+                    _ => CommandValueChangeReason::InputChange,
+                }
+            }
+            _ => CommandValueChangeReason::ItemPress,
+        });
+        self.details.replace(CommandActionDetails {
+            source: event
+                .as_ref()
+                .map_or(ChangeSource::Programmatic, InputEvent::source),
+            event,
+        });
+    }
+}
+impl Focusable for Command {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.engine.read(cx).focus_handle(cx)
+    }
+}
+impl Render for Command {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let engine = self.engine.read(cx);
+        let page = engine.pages().last().cloned();
+        let rows = engine.visible();
+        let count = rows.len();
+        let loading = self.options.status == AsyncOptionsStatus::Loading;
+        let level = if page.is_none() && engine.query().is_empty() {
+            self.options
+                .empty_items
+                .as_ref()
+                .unwrap_or(&self.options.items)
+        } else {
+            page_items(Some(&self.options.items), engine.pages()).unwrap_or(&self.options.items)
+        };
+        let by_key: std::collections::HashMap<_, _> = commands(level)
+            .map(|(item, _)| (item.value.as_str(), item))
+            .collect();
+        let input = self.input.0.as_ref().map_or_else(
+            || engine.input.clone().into_any_element(),
+            |render| {
+                render(
+                    &CommandInputState { page: page.clone() },
+                    engine.input.clone(),
+                )
+            },
+        );
+        let list = self.list.0.as_ref().map_or_else(div, |render| {
+            render(&CommandListState {
+                status: self.options.status,
+                items: rows
+                    .iter()
+                    .filter_map(|row| {
+                        by_key
+                            .get(row.key.as_str())
+                            .map(|item| CommandEntry::Item((*item).clone()))
+                    })
+                    .collect(),
+            })
+        });
+        let mut list = list.id("command-list").role(Role::ListBox);
+        let virtual_height = self
+            .virtual_height
+            .filter(|_| count > 0 && rows.iter().all(|row| row.group.is_none()));
+        let mut previous = None;
+        let mut reveal = None;
+        let items = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let key = row.key.clone();
+                let pending = engine.is_pending(&key);
+                let state = CommandItemState {
+                    highlighted: engine.highlighted() == Some(&key),
+                    disabled: row.disabled || pending,
+                    pending,
+                    error: engine
+                        .action_error()
+                        .filter(|(k, _)| *k == &key)
+                        .map(|(_, e)| e.to_string().into()),
+                };
+                let data = by_key.get(key.as_str()).copied().cloned();
+                let props = CommandItemProps {
+                    value: key.clone(),
+                    label: row.label.clone(),
+                    keywords: row.keywords.clone(),
+                    disabled: row.disabled,
+                    shortcut: data.as_ref().and_then(|d| d.shortcut.clone()),
+                    group: row.group.clone(),
+                    in_page: page.clone(),
+                    page: row.page.as_ref().map(|_| key.clone()),
+                    index: Some(index),
+                    data,
+                    on_select: None,
+                };
+                let heading = if row.group != previous {
+                    row.group.clone()
+                } else {
+                    None
+                };
+                previous = row.group.clone();
+                if state.highlighted {
+                    reveal = Some((index, key));
+                }
+                (props, state, heading)
+            })
+            .collect::<Vec<_>>();
+        let owner = cx.weak_entity();
+        let renderer = self.item.clone();
+        let draw = move |index: usize| {
+            let (props, state, heading) = &items[index];
+            let heading = heading.clone();
+            let key = props.value.clone();
+            let owner = owner.clone();
+            let click = owner.clone();
+            let content = renderer.as_ref().map_or_else(
+                || props.label.clone().into_any_element(),
+                |render| render(props, state),
+            );
+            let hover = key.clone();
+            div().children(heading).child(
+                div()
+                    .id(("command-item", index))
+                    .role(Role::ListBoxOption)
+                    .aria_label(props.label.clone())
+                    .aria_selected(state.highlighted)
+                    .when(state.highlighted, |d| d.aria_active_descendant())
+                    .when(!state.disabled, |d| {
+                        d.on_hover(move |hovered, _, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                if *hovered {
+                                    this.details.replace(CommandActionDetails {
+                                        source: ChangeSource::Mouse,
+                                        event: None,
+                                    });
+                                    this.cause.set(CommandValueChangeReason::ItemHover);
+                                    this.engine
+                                        .update(cx, |e, cx| e.highlight(Some(hover.clone()), cx));
+                                }
+                            });
+                        })
+                        .on_click(move |event: &ClickEvent, w, cx| {
+                            let _ = click.update(cx, |this, cx| {
+                                this.input_event(Some(InputEvent::Click(event.clone())));
+                                this.engine.update(cx, |e, cx| e.press_command(&key, w, cx));
+                            });
+                        })
+                    })
+                    .child(content),
+            )
+        };
+        if let Some(height) = virtual_height {
+            if self.revealed != reveal
+                && let Some((index, _)) = &reveal
+            {
+                self.virtual_scroll
+                    .scroll_to_item(*index, ScrollStrategy::Nearest);
+            }
+            self.revealed = reveal;
+            list = list.child(
+                uniform_list("command-virtual", count, move |range, _, _| {
+                    range.map(&draw).collect()
+                })
+                .track_scroll(&self.virtual_scroll)
+                .w_full()
+                .h(height),
+            );
+        } else {
+            list = list
+                .overflow_y_scroll()
+                .track_scroll(&engine.scroll)
+                .children((0..count).map(draw));
+        }
+        if count == 0
+            && !loading
+            && let Some(render) = &self.empty.0
+        {
+            list = list.child(render(&CommandEmptyState {
+                empty: true,
+                loading,
+                query: engine.query().to_owned().into(),
+            }));
+        }
+        let status = if let Some(message) = self.options.pending_announcement.clone().filter(|_| {
+            engine
+                .highlighted()
+                .is_some_and(|key| engine.is_pending(key))
+        }) {
+            Some(
+                crate::foundation::forms::announcement("command-pending", message)
+                    .into_any_element(),
+            )
+        } else if let Some(render) = &self.status.0 {
+            Some(
+                render(&CommandStatusState {
+                    count,
+                    loading,
+                    status: self.options.status,
+                })
+                .id("command-status")
+                .role(Role::Status)
+                .into_any_element(),
+            )
+        } else {
+            let change = ListAnnouncement::Results {
+                count,
+                loading,
+                query: engine.query().to_owned().into(),
+            };
+            self.options
+                .announcement
+                .as_ref()
+                .map_or_else(|| describe_list(&change), |say| say(&change))
+                .map(|message| {
+                    crate::foundation::forms::announcement("command-status", message)
+                        .into_any_element()
+                })
+        };
+        div()
+            .id("command")
+            .track_focus(&engine.focus)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                this.input_event(Some(InputEvent::Key(event.clone())));
+                if event.keystroke.key == "backspace" {
+                    this.cause.set(if this.engine.read(cx).query().is_empty() {
+                        CommandValueChangeReason::Back
+                    } else {
+                        CommandValueChangeReason::InputChange
+                    });
+                }
+                this.engine.update(cx, |e, cx| e.key_down(event, w, cx));
+            }))
+            .child(input)
+            .child(list)
+            .children(status)
+    }
+}
+
+/// A weak connection to a palette.
+#[derive(Debug, Clone, Default)]
+pub struct CommandController(Rc<RefCell<Option<WeakEntity<Command>>>>);
+/// Create a controller for use inside or outside the palette.
+#[must_use]
+#[doc(alias = "createCommandController")]
+pub fn create_command_controller() -> CommandController {
+    CommandController::default()
+}
+/// API for a mounted palette.
+#[derive(Debug, Clone)]
+pub struct CommandApi(WeakEntity<Command>);
+impl CommandApi {
+    /// Bind an existing palette.
+    #[must_use]
+    pub fn new(command: &Entity<Command>) -> Self {
+        Self(command.downgrade())
+    }
+    /// Stable native identity.
+    #[must_use]
+    pub fn id(&self) -> EntityId {
+        self.0.entity_id()
+    }
+    fn root(&self) -> Option<Entity<Command>> {
+        self.0.upgrade()
+    }
+}
+impl CommandController {
+    fn root(&self) -> Option<Entity<Command>> {
+        self.0.borrow().as_ref()?.upgrade()
+    }
+}
+macro_rules! methods {
+    ($ty:ty) => {
+        impl $ty {
+            fn engine(&self, cx: &App) -> Option<Entity<Engine>> {
+                let root = self.root()?;
+                Some(root.read(cx).engine.clone())
+            }
+            fn write_target(&self, cx: &App) -> Option<Entity<Engine>> {
+                let root = self.root()?;
+                root.read(cx).input_event(None);
+                Some(root.read(cx).engine.clone())
+            }
+            /// Read the highlighted value.
+            #[must_use]
+            #[doc(alias = "getValue")]
+            pub fn get_value(&self, cx: &App) -> Option<String> {
+                self.engine(cx)?.read(cx).highlighted().cloned()
+            }
+            /// Highlight a command or clear the highlight.
+            #[doc(alias = "setValue")]
+            pub fn set_value(&self, key: Option<String>, cx: &mut App) -> bool {
+                self.write_target(cx).is_some_and(|e| {
+                    e.update(cx, |e, cx| {
+                        if e.highlighted() == key.as_ref() {
+                            return false;
+                        }
+                        e.highlight(key, cx);
+                        true
+                    })
+                })
+            }
+            /// Read the current search text.
+            #[must_use]
+            #[doc(alias = "getQuery")]
+            pub fn get_query(&self, cx: &App) -> String {
+                self.engine(cx)
+                    .map(|e| e.read(cx).query().to_owned())
+                    .unwrap_or_default()
+            }
+            /// Update the search and reconcile the highlight.
+            #[doc(alias = "setQuery")]
+            pub fn set_query(&self, text: impl Into<String>, cx: &mut App) -> bool {
+                let text = text.into();
+                self.write_target(cx).is_some_and(|e| {
+                    e.update(cx, |e, cx| {
+                        if e.query() == text {
+                            return false;
+                        }
+                        e.request_query(text, cx);
+                        true
+                    })
+                })
+            }
+            /// Read the stack of page keys.
+            #[must_use]
+            #[doc(alias = "getPages")]
+            pub fn get_pages(&self, cx: &App) -> Vec<String> {
+                self.engine(cx)
+                    .map(|e| e.read(cx).pages().to_vec())
+                    .unwrap_or_default()
+            }
+            /// Set the current path after validating it.
+            #[doc(alias = "setPages")]
+            pub fn set_pages(&self, pages: &[String], cx: &mut App) -> bool {
+                let Some(root) = self.root() else {
+                    return false;
+                };
+                if self.get_pages(cx) == pages
+                    || page_items(Some(&root.read(cx).options.items), pages).is_none()
+                {
+                    return false;
+                }
+                root.read(cx).input_event(None);
+                root.read(cx)
+                    .engine
+                    .clone()
+                    .update(cx, |e, cx| e.replace_pages(pages, cx));
+                true
+            }
+            /// Open a child page.
+            pub fn push(&self, page: impl Into<String>, cx: &mut App) -> bool {
+                self.write_target(cx)
+                    .is_some_and(|e| e.update(cx, |e, cx| e.push_page(page.into(), cx)))
+            }
+            /// Return to the previous page.
+            pub fn pop(&self, cx: &mut App) -> bool {
+                self.write_target(cx)
+                    .is_some_and(|e| e.update(cx, Engine::pop_page))
+            }
+            /// Run a command even when filtered out.
+            pub fn run(&self, key: &str, cx: &mut App) -> bool {
+                if let Some(root) = self.root() {
+                    root.read(cx).input_event(None);
+                }
+                self.engine(cx)
+                    .is_some_and(|e| e.update(cx, |e, cx| e.run(&key.to_owned(), cx)))
+            }
+            /// Move focus to the editor.
+            pub fn focus(&self, window: &mut Window, cx: &mut App) {
+                if let Some(e) = self.engine(cx) {
+                    e.read(cx).focus_handle(cx).focus(window, cx);
+                }
+            }
+        }
+    };
+}
+methods!(CommandApi);
+methods!(CommandController);
+/// Adapter metadata.
+#[derive(Debug)]
+pub struct CommandPrimitive;
+impl CommandPrimitive {
+    /// Slot names.
+    #[must_use]
+    pub const fn slots() -> [&'static str; 13] {
+        [
+            "root",
+            "input",
+            "list",
+            "item",
+            "item-text",
+            "item-icon",
+            "page",
+            "group",
+            "group-label",
+            "shortcut",
+            "separator",
+            "empty",
+            "status",
+        ]
+    }
+    /// Option schema.
+    #[must_use]
+    pub fn options() -> PropSchema {
+        let mut schema = PropSchema::default();
+        for name in [
+            "value",
+            "defaultValue",
+            "query",
+            "defaultQuery",
+            "status",
+            "pendingAnnouncement",
+        ] {
+            schema = schema.with(name, PropKind::String);
+        }
+        for name in [
+            "items",
+            "emptyItems",
+            "pages",
+            "defaultPages",
+            "filter",
+            "controller",
+            "announcement",
+        ] {
+            schema = schema.with(name, PropKind::Value);
+        }
+        for name in [
+            "onQueryChange",
+            "onValueChange",
+            "onPagesChange",
+            "onAction",
+            "onLoadMore",
+        ] {
+            schema = schema.with(name, PropKind::Callback);
+        }
+        for name in ["autoHighlight", "loop", "debug"] {
+            schema = schema.with(name, PropKind::Boolean);
+        }
+        schema
+    }
+}
+
+impl crate::agent::Control for Command {
+    fn name(&self) -> (&str, &str) {
+        ("command", &self.label)
+    }
+    fn inspect(&self) -> crate::agent::State {
+        use serde_json::json;
+        let mut state = crate::agent::State {
+            value: json!(self.agent_query),
+            actions: vec!["setValue", "press", "run"],
+            ..Default::default()
+        };
+        let mut disabled = Vec::new();
+        let mut choices = Vec::new();
+        for item in self.agent_items() {
+            if item.disabled {
+                disabled.push(&item.value);
+            }
+            choices.push((json!(item.value), item.label.to_string()));
+            state.items.push(item.label.to_string());
+        }
+        state.choice_labels = Some(choices);
+        state
+            .properties
+            .insert("disabledItems".into(), json!(disabled));
+        if !self.agent_pages.is_empty() {
+            state.actions.push("back");
+        }
+        state
+    }
+    fn apply(
+        &mut self,
+        action: &str,
+        args: &[serde_json::Value],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        use serde_json::Value;
+        let engine = self.engine.clone();
+        if engine.read(cx).input.read(cx).is_composing() {
+            return Err("Finish composing before running a command".into());
+        }
+        self.sync_agent(engine.read(cx));
+        self.input_event(None);
+        let accepted = match (action, args) {
+            ("setValue", [Value::String(query)]) => engine.update(cx, |engine, cx| {
+                engine.request_query(query.clone(), cx);
+                true
+            }),
+            ("back", []) => engine.update(cx, Engine::pop_page),
+            ("run", []) => {
+                let key = engine
+                    .read(cx)
+                    .highlighted()
+                    .cloned()
+                    .ok_or("No highlighted command")?;
+                engine.update(cx, |e, cx| e.run(&key, cx))
+            }
+            ("press" | "run", [Value::String(target)]) => {
+                let key = if let Some(item) = self.agent_items().find(|item| item.value == *target)
+                {
+                    item.value.clone()
+                } else {
+                    let needle = crate::fold(target);
+                    let mut choices = self
+                        .agent_items()
+                        .filter(|item| crate::fold(&item.label) == needle);
+                    let item = choices.next().ok_or("Unknown command")?;
+                    if choices.next().is_some() {
+                        return Err("Ambiguous command label".into());
+                    }
+                    item.value.clone()
+                };
+                engine.update(cx, |e, cx| e.run(&key, cx))
+            }
+            _ => return Err("Invalid command action".into()),
+        };
+        self.sync_agent(engine.read(cx));
+        accepted
+            .then_some(())
+            .ok_or_else(|| "Command item is unavailable".into())
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "command")))]
+mod tests {
+    use super::*;
+    use ::core::prelude::v1::test;
+    #[gpui::test]
+    fn agent_runs_a_command_by_label_or_uses_the_highlighted_key(cx: &mut gpui::TestAppContext) {
+        use crate::agent::Control;
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let calls = actions.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Command::new(
+                "Command",
+                CommandOptions {
+                    items: [
+                        ("open", "Open project"),
+                        ("other", "open"),
+                        ("save", "Save project"),
+                    ]
+                    .into_iter()
+                    .map(|(key, label)| {
+                        CommandEntry::Item(CommandDataItem {
+                            value: key.to_owned(),
+                            label: label.into(),
+                            ..Default::default()
+                        })
+                    })
+                    .collect(),
+                    on_action: Some(Rc::new(move |key, _| {
+                        calls.borrow_mut().push(key.to_owned());
+                        Box::pin(async { Ok(()) })
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        view.update(cx, |command, cx| {
+            assert!(
+                command
+                    .apply("run", &[serde_json::json!(["Open project"])], cx)
+                    .is_err()
+            );
+            command
+                .apply("run", &[serde_json::json!("Save project")], cx)
+                .unwrap();
+            command.apply("run", &[], cx).unwrap();
+        });
+        assert_eq!(*actions.borrow(), ["save", "open"]);
+    }
+
+    fn items() -> CommandData {
+        vec![
+            CommandEntry::Group(CommandDataGroup {
+                label: "Settings".into(),
+                items: vec![CommandDataItem {
+                    items: Some(vec!["Billing".into(), "Profile".into()]),
+                    ..CommandDataItem::new("Account")
+                }],
+                ..Default::default()
+            }),
+            "Calendar".into(),
+        ]
+    }
+    #[test]
+    fn resolves_grouped_pages_without_searching_unrelated_levels() {
+        let data = items();
+        assert_eq!(
+            page_items(Some(&data), &["Account".into()]).unwrap().len(),
+            2
+        );
+        assert!(page_items(Some(&data), &["Profile".into()]).is_none());
+        assert!(page_items(None, &[]).is_none());
+    }
+    #[test]
+    fn shortcuts_prefer_the_explicit_slot_keys() {
+        let item = CommandItemProps {
+            shortcut: Some("mod+p".into()),
+            ..Default::default()
+        };
+        let explicit = CommandShortcutProps {
+            shortcut: Some("mod+b".into()),
+        };
+        assert_eq!(
+            CommandShortcut::state(&explicit, &item, ShortcutPlatform::Apple).text,
+            format_shortcut("mod+b", ShortcutPlatform::Apple)
+        );
+        assert_eq!(
+            CommandShortcut::state(&Default::default(), &item, ShortcutPlatform::Other).text,
+            format_shortcut("mod+p", ShortcutPlatform::Other)
+        );
+    }
+    #[gpui::test]
+    fn a_mounted_command_restores_the_parent_search_and_releases_its_controller(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = create_command_controller();
+        let (command, cx) = cx.add_window_view(|w, cx| {
+            Command::new(
+                "Search",
+                CommandOptions {
+                    items: items(),
+                    controller: Some(controller.clone()),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            )
+        });
+        cx.update(|w, cx| controller.focus(w, cx));
+        cx.simulate_input("acc");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(controller.get_query(cx), "acc");
+            assert!(controller.run("Account", cx));
+            assert_eq!(controller.get_pages(cx), ["Account"]);
+            assert_eq!(controller.get_query(cx), "");
+            assert!(controller.pop(cx));
+            assert_eq!(controller.get_query(cx), "acc");
+            assert!(!controller.set_pages(&["missing".into()], cx));
+            assert_eq!(CommandApi::new(&command).get_query(cx), "acc");
+        });
+    }
+
+    #[gpui::test]
+    fn a_filtered_command_list_renders_and_reveals_only_its_window(cx: &mut TestAppContext) {
+        let drawn = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let capture = drawn.clone();
+        let control = create_command_controller();
+        let (_view, cx) = cx.add_window_view(|window, cx| {
+            Command::new(
+                "Search",
+                CommandOptions {
+                    controller: Some(control.clone()),
+                    items: (0..10_000)
+                        .map(|i| CommandDataItem::new(format!("Command {i}")).into())
+                        .collect(),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .virtualized(px(160.))
+            .item(move |row, _| {
+                capture.borrow_mut().push(row.value.clone());
+                div().h(px(32.)).child(row.label.clone())
+            })
+        });
+        cx.update(|w, cx| control.focus(w, cx));
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        assert!(drawn.borrow().len() < 300);
+        assert!(drawn.borrow().iter().any(|key| key == "Command 9999"));
+        drawn.borrow_mut().clear();
+        cx.update(|_, cx| assert!(control.set_query("9999", cx)));
+        cx.run_until_parked();
+        assert!(drawn.borrow().iter().any(|key| key == "Command 9999"));
+    }
+
+    #[gpui::test]
+    fn controlled_command_waits_for_owner_and_reports_imperative_writes(cx: &mut TestAppContext) {
+        let control = create_command_controller();
+        let causes = Rc::new(RefCell::new(Vec::new()));
+        let events = causes.clone();
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            Command::new(
+                "Search",
+                CommandOptions {
+                    controller: Some(control.clone()),
+                    query: Some(String::new()),
+                    pages: Some(Vec::new()),
+                    items: items(),
+                    on_query_change: Some(Rc::new(move |query, why| {
+                        events.borrow_mut().push((query.to_string(), why.reason))
+                    })),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            )
+        });
+        cx.update(|_, cx| {
+            assert!(control.set_query("acc", cx));
+            assert_eq!(control.get_query(cx), "");
+            assert!(control.push("Account", cx));
+            assert!(control.get_pages(cx).is_empty());
+        });
+        assert_eq!(
+            causes.borrow()[0],
+            ("acc".into(), Some(CommandQueryChangeReason::Imperative))
+        );
+        view.update(cx, |cmd, cx| {
+            cmd.sync(None, "bill".into(), vec!["Account".into()], cx)
+        });
+        cx.update(|_, cx| {
+            assert_eq!(control.get_query(cx), "bill");
+            assert_eq!(control.get_pages(cx), ["Account"]);
+        });
+    }
+}

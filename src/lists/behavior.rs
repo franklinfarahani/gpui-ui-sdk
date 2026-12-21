@@ -60,7 +60,7 @@ impl ListFilter {
         }
     }
 
-    fn scorer<'a>(&'a self, query: &'a str) -> impl Fn(&ListItem) -> f64 + 'a {
+    pub(crate) fn scorer<'a>(&'a self, query: &'a str) -> impl Fn(&ListItem) -> f64 + 'a {
         let empty = query.trim().is_empty();
         let search = (!empty && matches!(self, Self::Contains | Self::StartsWith)).then(|| {
             let folder = crate::text::Folder::user();
@@ -220,6 +220,8 @@ struct VisibleData {
 pub struct ListboxBehavior {
     id: SharedString,
     options: ListboxBehaviorOptions,
+    control: ListControlOptions,
+    skip_disabled: bool,
     bound: Vec<Bound>,
     visible: RefCell<Option<VisibleData>>,
     placed: Option<ListMove>,
@@ -242,9 +244,30 @@ pub fn create_listbox(
     options: ListboxBehaviorOptions,
     cx: &mut App,
 ) -> Entity<ListboxBehavior> {
+    create_listbox_with_control(id.into(), options, ListControlOptions::default(), cx)
+}
+
+pub(crate) fn create_listbox_with_control(
+    id: SharedString,
+    options: ListboxBehaviorOptions,
+    control: ListControlOptions,
+    cx: &mut App,
+) -> Entity<ListboxBehavior> {
+    create_filtered_listbox(id, options, control, true, cx)
+}
+
+fn create_filtered_listbox(
+    id: SharedString,
+    options: ListboxBehaviorOptions,
+    control: ListControlOptions,
+    skip_disabled: bool,
+    cx: &mut App,
+) -> Entity<ListboxBehavior> {
     cx.new(|cx| ListboxBehavior {
-        id: id.into(),
+        id,
+        control,
         options,
+        skip_disabled,
         bound: Vec::new(),
         visible: RefCell::default(),
         placed: None,
@@ -357,7 +380,7 @@ impl ListboxBehavior {
             return Some((view.items.clone(), view.rows.clone()));
         }
         let items = filter.filter(&source, &query);
-        let rows: Rc<[Row]> = flatten_data(&items, Value::default_key).into();
+        let rows: Rc<[Row]> = flatten_data(&items, |value| self.control.to_key(value)).into();
         self.visible.replace(Some(VisibleData {
             source,
             query,
@@ -406,6 +429,17 @@ impl ListboxBehavior {
             })
             .collect()
     }
+    pub(crate) fn visible_rows(&self) -> Rc<[Row]> {
+        self.rows()
+    }
+
+    pub(crate) fn value_of(&self, key: &str) -> Option<Value> {
+        self.rows()
+            .iter()
+            .find(|row| row.key == key)
+            .map(|row| row.value.clone())
+    }
+
     /// Number of matches including disabled options.
     #[must_use]
     pub fn count(&self) -> usize {
@@ -451,9 +485,10 @@ impl ListboxBehavior {
         cx: &mut Context<Self>,
     ) {
         let rows = self.rows();
-        let index = key
-            .as_ref()
-            .and_then(|key| rows.iter().position(|row| &row.key == key && !row.disabled));
+        let index = key.as_ref().and_then(|key| {
+            rows.iter()
+                .position(|row| &row.key == key && (!self.skip_disabled || !row.disabled))
+        });
         self.highlight_row(&rows, index, event, window, cx);
     }
 
@@ -494,7 +529,11 @@ impl ListboxBehavior {
             listener(key.as_deref(), ListHighlightDetails { index, event });
         }
         if let (Some(index), Some(end)) = (index, &self.options.on_end)
-            && rows[index + 1..].iter().all(|row| row.disabled)
+            && if self.skip_disabled {
+                rows[index + 1..].iter().all(|row| row.disabled)
+            } else {
+                index + 1 == rows.len()
+            }
         {
             end();
         }
@@ -525,7 +564,7 @@ impl ListboxBehavior {
                 .as_deref()
                 .and_then(|key| rows.iter().position(|row| row.key == key))
         {
-            let enabled = |&j: &usize| !rows[j].disabled;
+            let enabled = |&j: &usize| !self.skip_disabled || !rows[j].disabled;
             if movement == Step::Previous {
                 (0..i).rev().filter(enabled).take(n).last()
             } else {
@@ -535,9 +574,19 @@ impl ListboxBehavior {
         } else if n == 0 {
             None
         } else {
-            step(&rows, key.as_deref(), movement, wrap && n == 1)
-        }
-        .filter(|&i| !rows[i].disabled);
+            step_with_disabled(
+                &rows,
+                key.as_deref(),
+                movement,
+                wrap && n == 1,
+                self.skip_disabled,
+            )
+        };
+        let index = index.filter(|&index| {
+            !self.skip_disabled
+                || !rows[index].disabled
+                || (!wrap && rows.iter().any(|row| !row.disabled))
+        });
         self.highlight_row(&rows, index, event, window, cx);
         self.placed = (!matches!(direction, ListMove::By(_))).then_some(direction);
     }
@@ -648,6 +697,115 @@ mod tests {
                 list.r#move(ListMove::Last, None, window, cx);
                 assert_eq!(list.active_id().as_deref(), Some("p-option-b"));
                 assert_eq!(ends.get(), 1);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn listbox_can_focus_disabled_options_without_choosing_them(cx: &mut TestAppContext) {
+        let (_, visual) = cx.add_window_view(|_, _| Host);
+        visual.update(|window, cx| {
+            let key = Rc::new(RefCell::new(None));
+            let data: ListData = [("apple", false), ("cherry", true), ("éclair", false)]
+                .into_iter()
+                .map(|(key, disabled)| ListItem::new(key, key).disabled(disabled).into())
+                .collect();
+            let list = create_filtered_listbox(
+                "include-disabled".into(),
+                ListboxBehaviorOptions {
+                    key: key.clone(),
+                    items: Some(Rc::new(move || data.clone())),
+                    ..Default::default()
+                },
+                ListControlOptions::default(),
+                false,
+                cx,
+            );
+            list.update(cx, |list, cx| {
+                for (direction, expected) in [
+                    (ListMove::By(1), "apple"),
+                    (ListMove::Last, "éclair"),
+                    (ListMove::By(1), "apple"),
+                    (ListMove::By(-1), "éclair"),
+                    (ListMove::By(-1), "cherry"),
+                ] {
+                    list.r#move(direction, None, window, cx);
+                    assert_eq!(key.borrow().as_deref(), Some(expected));
+                }
+                assert!(list.visible_rows()[1].disabled);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn steps_from_disabled_rows_count_from_their_visible_position(cx: &mut TestAppContext) {
+        let (_, visual) = cx.add_window_view(|_, _| Host);
+        visual.update(|window, cx| {
+            let key = Rc::new(RefCell::new(None));
+            let data: ListData = [
+                ("a", true),
+                ("b", false),
+                ("c", true),
+                ("d", false),
+                ("e", true),
+            ]
+            .into_iter()
+            .map(|(key, disabled)| ListItem::new(key, key).disabled(disabled).into())
+            .collect();
+            let list = create_listbox(
+                "disabled-steps",
+                ListboxBehaviorOptions {
+                    key: key.clone(),
+                    items: Some(Rc::new(move || data.clone())),
+                    r#loop: Some(Rc::new(|| false)),
+                    ..Default::default()
+                },
+                cx,
+            );
+            list.update(cx, |list, cx| {
+                for (from, distance, expected) in [
+                    ("c", -1, "b"),
+                    ("c", 1, "d"),
+                    ("a", -1, "a"),
+                    ("e", 1, "e"),
+                    ("e", 10, "e"),
+                ] {
+                    key.replace(Some(from.into()));
+                    list.r#move(ListMove::By(distance), None, window, cx);
+                    assert_eq!(key.borrow().as_deref(), Some(expected));
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn navigation_has_no_destination_when_every_row_is_disabled(cx: &mut TestAppContext) {
+        let (_, visual) = cx.add_window_view(|_, _| Host);
+        visual.update(|window, cx| {
+            let key = Rc::new(RefCell::new(None));
+            let data: ListData = ["a", "b"]
+                .into_iter()
+                .map(|key| ListItem::new(key, key).disabled(true).into())
+                .collect();
+            let list = create_listbox(
+                "all-disabled",
+                ListboxBehaviorOptions {
+                    key: key.clone(),
+                    items: Some(Rc::new(move || data.clone())),
+                    ..Default::default()
+                },
+                cx,
+            );
+            list.update(cx, |list, cx| {
+                for direction in [
+                    ListMove::First,
+                    ListMove::Last,
+                    ListMove::By(-1),
+                    ListMove::By(10),
+                ] {
+                    list.r#move(direction, None, window, cx);
+                    assert!(key.borrow().is_none());
+                }
             });
         });
     }
@@ -935,6 +1093,19 @@ mod tests {
     }
 
     #[test]
+    fn keywords_match_and_custom_filter_uses_its_own_query() {
+        let mut item = ListItem::new("station", "Zürich");
+        item.keywords.push("Gare".into());
+        assert_eq!(ListFilter::Contains.scorer("uri")(&item), 1.);
+        assert_eq!(ListFilter::StartsWith.scorer("ZUR")(&item), 1.);
+        assert_eq!(ListFilter::StartsWith.scorer("gar")(&item), 1.);
+        assert_eq!(ListFilter::Off.scorer("unrelated")(&item), 1.);
+        let custom = ListFilter::Custom(Rc::new(|_, query| query == "CaseSensitive"));
+        assert_eq!(custom.scorer("casesensitive")(&item), 0.);
+        assert_eq!(custom.scorer("CaseSensitive")(&item), 1.);
+    }
+
+    #[test]
     fn listbox_ranks_groups_and_collapses_separators() {
         let data: ListData = vec![
             "Apple".into(),
@@ -1184,6 +1355,39 @@ mod keyboard_tests {
     use super::*;
     use crate::platform::{ShortcutPlatform, set_platform};
     use gpui::{IntoElement, Keystroke, Render, TestAppContext, div};
+
+    #[test]
+    fn emacs_arrows_map_only_on_macos_with_control_alone() {
+        for (key, step) in [("p", Step::Previous), ("n", Step::Next)] {
+            let control = Modifiers {
+                control: true,
+                ..Default::default()
+            };
+            assert_eq!(arrow_step(key, control, true), Some(step));
+            assert_eq!(arrow_step(key, control, false), None);
+            for modified in [
+                Modifiers::default(),
+                Modifiers {
+                    shift: true,
+                    ..control
+                },
+                Modifiers {
+                    alt: true,
+                    ..control
+                },
+                Modifiers {
+                    platform: true,
+                    ..control
+                },
+                Modifiers {
+                    function: true,
+                    ..control
+                },
+            ] {
+                assert_eq!(arrow_step(key, modified, true), None);
+            }
+        }
+    }
 
     #[test]
     fn command_arrows_step_to_list_edges() {

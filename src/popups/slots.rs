@@ -132,6 +132,8 @@ pub(super) struct TriggerTarget {
     enabled: Cell<bool>,
     pub(super) focus: RefCell<Option<FocusHandle>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    shortcut_registered: Cell<bool>,
+    shortcut_text: Rc<RefCell<Option<SharedString>>>,
 }
 
 struct TriggerBinding<P, R> {
@@ -139,6 +141,7 @@ struct TriggerBinding<P, R> {
     target: Rc<TriggerTarget>,
     focus: Rc<RefCell<Option<FocusAction>>>,
     watches: RefCell<Vec<gpui::Subscription>>,
+    shortcut: RefCell<Option<(SharedString, ShortcutAction)>>,
 }
 
 impl<P, R> Drop for TriggerBinding<P, R> {
@@ -261,6 +264,46 @@ pub fn popup_trigger<P: Clone + PartialEq + 'static, R: Clone + 'static, E>(
 where
     E: gpui::Element + InteractiveElement + ParentElement + Styled,
 {
+    popup_trigger_with_options(
+        controller,
+        id,
+        focus,
+        anchor,
+        props,
+        TriggerInteraction::default(),
+        window,
+        cx,
+        render,
+    )
+}
+
+type ShortcutAction = Rc<dyn Fn(&gpui::KeyDownEvent, &mut Window, &mut App)>;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TriggerInteraction {
+    pub(crate) shortcut: Option<SharedString>,
+    pub(crate) toggleable: bool,
+    pub(crate) close_on_press: bool,
+    pub(crate) hint_keys: Option<SharedString>,
+    pub(crate) description: Option<SharedString>,
+    pub(crate) tooltip_labels_trigger: Option<bool>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn popup_trigger_with_options<P: Clone + PartialEq + 'static, R: Clone + 'static, E>(
+    controller: &PopupController<P, R>,
+    id: SharedString,
+    focus: FocusHandle,
+    anchor: Option<Anchor>,
+    props: PopupTriggerProps<P>,
+    interaction: TriggerInteraction,
+    window: &mut Window,
+    cx: &mut App,
+    render: impl FnOnce(PopupTriggerState) -> E,
+) -> AnyElement
+where
+    E: gpui::Element + InteractiveElement + ParentElement + Styled,
+{
     let mut popup = controller.0.borrow_mut();
     let preset = popup.preset;
     let hover_enabled = preset.hover && (!preset.press || popup.options.open_on_hover);
@@ -290,6 +333,21 @@ where
     if let Some(label) = props.label.clone() {
         el = el.aria_label(label);
     }
+    if let Some(description) = &interaction.description {
+        el = el.aria_description(description.clone());
+    }
+    if let Some(keys) = interaction
+        .shortcut
+        .as_ref()
+        .or(interaction.hint_keys.as_ref())
+    {
+        let platform = if crate::platform::is_apple(cx) {
+            crate::platform::ShortcutPlatform::Apple
+        } else {
+            crate::platform::ShortcutPlatform::Other
+        };
+        el = el.aria_keyshortcuts(crate::platform::aria_keyshortcuts(keys, platform));
+    }
     let binding_id = SharedString::from(format!(
         "popup-trigger-{:p}-{id}",
         Rc::as_ptr(&controller.0)
@@ -308,11 +366,16 @@ where
             target,
             focus: Rc::default(),
             watches: RefCell::default(),
+            shortcut: RefCell::default(),
             mount: controller.mount(),
         }
     });
     let target = binding.read(cx).target.clone();
     target.enabled.set(!disabled);
+    if disabled {
+        binding.read(cx).shortcut.take();
+        target.shortcut_text.take();
+    }
     let previous = target
         .focus
         .replace((!disabled || props.focusable_when_disabled).then(|| focus.clone()));
@@ -348,6 +411,7 @@ where
         return el.into_any_element();
     }
     let lease = Rc::downgrade(&target);
+    let tooltip_toggle = interaction.toggleable;
     let trigger_focus = focus.clone();
     let activate = Rc::new({
         let weak = Rc::downgrade(&controller.0);
@@ -361,14 +425,29 @@ where
             let mut popup = controller.0.borrow_mut();
             let was_open = popup.state.open;
             let active = was_open && popup.state.trigger.as_ref() == Some(&id);
-            let pin_hover = toggle && active && popup.opening_reason == ChangeReason::TriggerHover;
-            let closing = toggle && active && !pin_hover;
+            let close_tooltip = reason == ChangeReason::TriggerPress
+                && popup.preset.behavior == PopupBehavior::Tooltip
+                && !tooltip_toggle;
+            if close_tooltip {
+                popup.next_hover.take();
+                popup.next_focus.take();
+                if !was_open {
+                    return;
+                }
+            }
+            let pin_hover = toggle
+                && active
+                && (popup.preset.behavior != PopupBehavior::Tooltip || tooltip_toggle)
+                && popup.opening_reason == ChangeReason::TriggerHover;
+            let closing = close_tooltip || (toggle && active && !pin_hover);
             if pin_hover {
                 popup.opening_reason = ChangeReason::TriggerPress;
                 popup.next_hover.take();
                 let content = popup.content_focus.clone();
                 drop(popup);
-                if let Some(content) = content {
+                if preset.press
+                    && let Some(content) = content
+                {
                     focus_content(&content, window, cx);
                 }
                 return;
@@ -415,7 +494,63 @@ where
             window.refresh();
         }
     });
-    if preset.press {
+    let previously_registered = binding.read(cx).shortcut.borrow().is_some();
+    if let Some(keys) = interaction.shortcut {
+        let activate_shortcut = activate.clone();
+        binding.read(cx).shortcut.replace(Some((
+            keys,
+            Rc::new(move |event, window, cx| {
+                activate_shortcut(
+                    true,
+                    ChangeReason::Shortcut,
+                    Some(InputEvent::Key(event.clone())),
+                    window,
+                    cx,
+                );
+            }),
+        )));
+        if !previously_registered && !binding.read(cx).target.shortcut_registered.replace(true) {
+            let key_source = binding.downgrade();
+            let action_source = key_source.clone();
+            let keys_cell = target.shortcut_text.clone();
+            let unregister = crate::shortcuts::register_shortcut(
+                crate::shortcuts::ShortcutKeys::Dynamic(Rc::new(move || {
+                    keys_cell.borrow().as_ref().map(ToString::to_string)
+                })),
+                move |event, window, cx| {
+                    let action = action_source.upgrade().and_then(|entity| {
+                        entity
+                            .read(cx)
+                            .shortcut
+                            .borrow()
+                            .as_ref()
+                            .map(|(_, action)| action.clone())
+                    });
+                    if let Some(action) = action {
+                        action(event, window, cx);
+                    }
+                },
+                crate::shortcuts::ShortcutOptions::default(),
+                window,
+                cx,
+            );
+            cx.observe_release(&binding, move |_, cx| unregister(cx))
+                .detach();
+        }
+    } else {
+        binding.read(cx).shortcut.take();
+    }
+    target.shortcut_text.replace(
+        binding
+            .read(cx)
+            .shortcut
+            .borrow()
+            .as_ref()
+            .map(|(keys, _)| keys.clone()),
+    );
+    let tooltip_press = preset.behavior == PopupBehavior::Tooltip
+        && (interaction.toggleable || interaction.close_on_press);
+    if preset.press || tooltip_press {
         let activate_enter = activate.clone();
         let activate_click = activate.clone();
         el = el
@@ -433,8 +568,10 @@ where
                         window,
                         cx,
                     );
-                    window.prevent_default();
-                    cx.stop_propagation();
+                    if preset.press {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
                 }
             })
             .on_click(move |event, window, cx| {
@@ -651,6 +788,18 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     cx: &mut App,
     render: impl Fn(PopupContentState<P>) -> Div + 'static,
 ) -> Option<AnyElement> {
+    popup_content_with_options(controller, focus, props, false, window, cx, render)
+}
+
+pub(crate) fn popup_content_with_options<P: Clone + PartialEq + 'static, R: Clone + 'static>(
+    controller: &PopupController<P, R>,
+    focus: FocusHandle,
+    props: PopupContentProps,
+    inline: bool,
+    window: &mut Window,
+    cx: &mut App,
+    render: impl Fn(PopupContentState<P>) -> Div + 'static,
+) -> Option<AnyElement> {
     let mut popup = controller.0.borrow_mut();
     let state = PopupContentState {
         open: popup.state.open,
@@ -711,9 +860,10 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     let layer_id = SharedString::from(format!("popup-layer-{:p}", Rc::as_ptr(&controller.0)));
     let controller = controller.clone();
     let modal = state.modal;
-    let build = move |window: &mut Window, cx: &mut App| {
+    let build = move |geometry, window: &mut Window, cx: &mut App| {
         {
             let mut popup = controller.0.borrow_mut();
+            popup.geometry = geometry;
             popup.title = None;
             popup.description = None;
         }
@@ -898,6 +1048,9 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             layer
         }
     };
+    if inline && !is_sheet {
+        return Some(build(None, window, cx));
+    }
     if let Some(anchor) = anchor.filter(|_| preset.placement && place_by_anchor) {
         let defaults = PositionOptions::default();
         let options = PositionOptions {
@@ -916,7 +1069,7 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 .id(layer_id)
                 .child(position(
                     anchor,
-                    move |_, window, cx| build(window, cx),
+                    move |geometry, window, cx| build(Some(geometry), window, cx),
                     options,
                     Some(Rc::new(move |window, cx| {
                         anchor_closed.close(
@@ -936,7 +1089,7 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     Some(
         div()
             .id(layer_id)
-            .child(deferred(build(window, cx)))
+            .child(deferred(build(None, window, cx)))
             .into_any_element(),
     )
 }

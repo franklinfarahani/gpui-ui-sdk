@@ -318,21 +318,41 @@ mod tests {
 
     #[gpui::test]
     fn select_reports_open_and_query_without_a_value_or_history_change(cx: &mut TestAppContext) {
-        use crate::{Select, navigation::Item};
+        use crate::select::*;
+        use gpui::ParentElement as _;
+        struct Fruit(SelectController);
+        impl gpui::Render for Fruit {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                Select::new()
+                    .controller(&self.0)
+                    .child(SelectTrigger::new().child("Fruit"))
+                    .child(
+                        SelectContent::new()
+                            .child(SelectInput::new("Filter"))
+                            .child(SelectItem::new("Pear").child("Pear")),
+                    )
+            }
+        }
         let changes = Events::default();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut select = Select::new("Fruit", vec![Item::new("Pear")], None, window, cx);
-            select.enable_search("Filter", true, window, cx);
-            select
-        });
+        let select = SelectController::new();
+        let (_root, cx) = cx.add_window_view(|_, _| Fruit(select.clone()));
+        cx.run_until_parked();
+        let view =
+            cx.update(|window, cx| cx.new(|cx| SelectBinding::new("Fruit", &select, window, cx)));
         let (agent, _sub) = cx.update(|_, cx| {
             let agent = cx.new(|_| Agent::new(10));
             agent.update(cx, |agent, cx| agent.track(&view, Access::Interactive, cx));
             let sub = Agent::subscribe(&agent, Observation::Committed, changes.listener(), cx);
             (agent, sub)
         });
-        cx.update(|window, cx| view.update(cx, |select, cx| select.set_open(true, window, cx)));
-        view.update(cx, |select, cx| select.set_query("Pe", cx));
+        cx.update(|window, cx| select.set_open(true, Default::default(), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| select.set_query("Pe", Default::default(), window, cx));
+        cx.run_until_parked();
         let changes = changes.0.borrow();
         assert_eq!(
             changes.iter().map(|event| event.key).collect::<Vec<_>>(),

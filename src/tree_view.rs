@@ -23,7 +23,7 @@ use std::pin::Pin;
 use web_time::Instant;
 
 /// A labeled node in a native tree.
-pub type TreeItem = crate::collections::TreeNode<SharedString, SharedString>;
+type TreeItem = crate::collections::TreeNode<SharedString, SharedString>;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "tree_view")))]
 fn tree_items_from_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<TreeItem> {
@@ -41,25 +41,25 @@ fn tree_items_from_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Ve
 
 /// Initial values and interaction policy for a tree.
 #[derive(Clone, Debug)]
-pub struct TreeOptions {
+struct TreeOptions {
     /// Selection cardinality, or none for an action-only tree.
-    pub selection: Option<SelectionMode>,
+    selection: Option<SelectionMode>,
     /// Select on keyboard focus movement in single-select mode.
-    pub automatic_activation: bool,
+    automatic_activation: bool,
     /// Allow disabled rows to receive focus.
-    pub focusable_when_disabled: bool,
+    focusable_when_disabled: bool,
     /// Expand or collapse a branch when pressing its row.
-    pub expand_on_press: bool,
+    expand_on_press: bool,
     /// Checkbox strategy, or none to hide checkboxes.
-    pub check_strategy: Option<TreeCheckStrategy>,
+    check_strategy: Option<TreeCheckStrategy>,
     /// Initially selected keys.
-    pub selected: Vec<SharedString>,
+    selected: Vec<SharedString>,
     /// Initially checked keys.
-    pub checked: Vec<SharedString>,
+    checked: Vec<SharedString>,
     /// Initially expanded keys.
-    pub expanded: Vec<SharedString>,
+    expanded: Vec<SharedString>,
     /// Reverse horizontal navigation and indentation.
-    pub rtl: bool,
+    rtl: bool,
 }
 
 impl Default for TreeOptions {
@@ -80,7 +80,7 @@ impl Default for TreeOptions {
 
 /// Observable tree interactions and state changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TreeEvent {
+enum TreeEvent {
     /// Selected keys after a change, or requested keys in a controlled tree.
     Selected(Vec<SharedString>),
     /// Expanded keys after a change, or requested keys in a controlled tree.
@@ -97,7 +97,7 @@ pub enum TreeEvent {
 
 /// How a tree row was activated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TreeActionSource {
+enum TreeActionSource {
     /// A pointer press on the row.
     Pointer,
     /// Enter on the highlighted row.
@@ -110,62 +110,62 @@ pub enum TreeActionSource {
 
 /// Activation details for subscribers that need the input source.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeAction {
+struct TreeAction {
     /// The activated row.
-    pub key: SharedString,
+    key: SharedString,
     /// The input that activated it.
-    pub source: TreeActionSource,
+    source: TreeActionSource,
 }
 
 /// A selection made by automatic keyboard activation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeKeyboardSelection {
+struct TreeKeyboardSelection {
     /// The key selected by the navigation gesture.
-    pub key: SharedString,
+    key: SharedString,
     /// The original keystroke, including when focus had to wait for children.
-    pub keystroke: Keystroke,
+    keystroke: Keystroke,
 }
 
 /// Keyboard navigation to a logical visible row, even if it is not mounted.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeKeyboardHighlight {
+struct TreeKeyboardHighlight {
     /// The newly highlighted row.
-    pub key: SharedString,
+    key: SharedString,
     /// Zero-based index in the full list of visible rows.
-    pub index: usize,
+    index: usize,
     /// The navigation input.
-    pub keystroke: Keystroke,
+    keystroke: Keystroke,
 }
 
 /// State shared by a row and any separately rendered parts of that row.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeItemState {
+struct TreeItemState {
     /// The row label.
-    pub label: SharedString,
+    label: SharedString,
     /// One-based depth.
-    pub level: usize,
+    level: usize,
     /// One-based sibling position and sibling count.
-    pub position: (usize, usize),
+    position: (usize, usize),
     /// Whether expansion and draft order expose the row.
-    pub visible: bool,
+    visible: bool,
     /// Whether this row can have children.
-    pub branch: bool,
+    branch: bool,
     /// Whether this branch is open.
-    pub expanded: bool,
+    expanded: bool,
     /// Whether the row is selected.
-    pub selected: bool,
+    selected: bool,
     /// The effective check state when checking is enabled.
-    pub checked: Option<CheckState>,
+    checked: Option<CheckState>,
     /// Whether keyboard navigation currently targets the row.
-    pub highlighted: bool,
+    highlighted: bool,
     /// Whether the tree or the row disables interaction.
-    pub disabled: bool,
+    disabled: bool,
     /// Whether children are loading.
-    pub loading: bool,
+    loading: bool,
     /// The child-loading error, if any.
-    pub error: Option<SharedString>,
+    error: Option<SharedString>,
     /// Whether the row belongs to the subtree being moved.
-    pub moving: bool,
+    moving: bool,
 }
 
 #[derive(Debug)]
@@ -206,7 +206,7 @@ impl Render for DragLabel {
 }
 
 /// A scrollable tree backed by the shared collection model.
-pub struct Tree {
+struct Tree {
     label: SharedString,
     model: TreeModel<SharedString, SharedString>,
     options: TreeOptions,
@@ -289,7 +289,7 @@ impl EventEmitter<TreeKeyboardHighlight> for Tree {}
 
 impl Tree {
     /// Creates a tree with its initial values and the supplied labels.
-    pub fn new(
+    fn new(
         label: impl Into<SharedString>,
         mut model: TreeModel<SharedString, SharedString>,
         mut options: TreeOptions,
@@ -352,14 +352,14 @@ impl Tree {
 
     /// Returns the committed tree model.
     #[must_use]
-    pub fn model(&self) -> &TreeModel<SharedString, SharedString> {
+    fn model(&self) -> &TreeModel<SharedString, SharedString> {
         &self.model
     }
 
     /// Loads empty branches on demand. The owner supplies rows through
     /// [`Self::set_items`]. Cancelling a request drops its future.
     #[must_use]
-    pub fn with_load_children<F>(mut self, load: impl Fn(SharedString) -> F + 'static) -> Self
+    fn with_load_children<F>(mut self, load: impl Fn(SharedString) -> F + 'static) -> Self
     where
         F: Future<Output = Result<(), SharedString>> + 'static,
     {
@@ -369,13 +369,13 @@ impl Tree {
 
     /// Reports whether the branch has a request in progress.
     #[must_use]
-    pub fn is_loading(&self, key: &SharedString) -> bool {
+    fn is_loading(&self, key: &SharedString) -> bool {
         matches!(self.loads.get(key), Some(ChildrenLoad::Loading(_)))
     }
 
     /// Returns the branch's last load error until a retry starts.
     #[must_use]
-    pub fn load_error(&self, key: &SharedString) -> Option<&SharedString> {
+    fn load_error(&self, key: &SharedString) -> Option<&SharedString> {
         match self.loads.get(key) {
             Some(ChildrenLoad::Failed(error)) => Some(error),
             _ => None,
@@ -384,11 +384,7 @@ impl Tree {
 
     /// Limits the mounted rows for a virtualizing owner. Passing None mounts all visible rows.
     /// Navigation and sibling positions still use the full tree.
-    pub fn set_rendered_keys(
-        &mut self,
-        keys: Option<HashSet<SharedString>>,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_rendered_keys(&mut self, keys: Option<HashSet<SharedString>>, cx: &mut Context<Self>) {
         if self.rendered_keys != keys {
             self.rendered_keys = keys;
             cx.notify();
@@ -403,7 +399,7 @@ impl Tree {
 
     /// Returns a row's state even when it is collapsed or unmounted.
     #[must_use]
-    pub fn item_state(&self, key: &SharedString) -> Option<TreeItemState> {
+    fn item_state(&self, key: &SharedString) -> Option<TreeItemState> {
         let node = self.model.node(key)?;
         let draft = self
             .reorder
@@ -433,7 +429,7 @@ impl Tree {
     }
 
     /// Observes changes to one row. Removed rows report None.
-    pub fn observe_item(
+    fn observe_item(
         tree: &gpui::Entity<Self>,
         key: SharedString,
         cx: &mut App,
@@ -461,7 +457,7 @@ impl Tree {
     ///
     /// Only on a broken internal invariant: the tree's rows are always a valid
     /// depth-first sequence.
-    pub fn set_items(
+    fn set_items(
         &mut self,
         items: impl IntoIterator<Item = TreeItem>,
         cx: &mut Context<Self>,
@@ -636,7 +632,7 @@ impl Tree {
     /// Emits selection requests through `TreeEvent::Selected` until the owner
     /// applies a value through `set_selected`.
     #[must_use]
-    pub fn with_controlled_selection(mut self) -> Self {
+    fn with_controlled_selection(mut self) -> Self {
         self.controlled_selection = true;
         self
     }
@@ -644,14 +640,14 @@ impl Tree {
     /// Emits expansion requests through `TreeEvent::Expanded` until the owner
     /// applies a value through `set_expanded`.
     #[must_use]
-    pub fn with_controlled_expansion(mut self) -> Self {
+    fn with_controlled_expansion(mut self) -> Self {
         self.controlled_expansion = true;
         self
     }
 
     /// Sets the initial current row and opens its ancestors.
     #[must_use]
-    pub fn with_current(mut self, key: SharedString) -> Self {
+    fn with_current(mut self, key: SharedString) -> Self {
         if self.model.node(&key).is_some() && self.focusable_row(&key) {
             for ancestor in self.ancestors(&key) {
                 if self.model.set_expanded(&ancestor, true) {
@@ -666,31 +662,31 @@ impl Tree {
 
     /// Returns the selected keys in selection order.
     #[must_use]
-    pub fn selected(&self) -> &[SharedString] {
+    fn selected(&self) -> &[SharedString] {
         &self.options.selected
     }
 
     /// Returns the checked keys in the configured strategy's representation.
     #[must_use]
-    pub fn checked(&self) -> &[SharedString] {
+    fn checked(&self) -> &[SharedString] {
         &self.options.checked
     }
 
     /// Returns the expanded branches, including branches under a closed ancestor.
     #[must_use]
-    pub fn expanded(&self) -> &[SharedString] {
+    fn expanded(&self) -> &[SharedString] {
         &self.options.expanded
     }
 
     /// Returns the currently highlighted row.
     #[must_use]
-    pub fn highlighted(&self) -> Option<&SharedString> {
+    fn highlighted(&self) -> Option<&SharedString> {
         self.current.as_ref()
     }
 
     /// Returns the derived check state of a node.
     #[must_use]
-    pub fn checked_state(&self, key: &SharedString) -> CheckState {
+    fn checked_state(&self, key: &SharedString) -> CheckState {
         self.options
             .check_strategy
             .and_then(|strategy| {
@@ -703,7 +699,7 @@ impl Tree {
     }
 
     /// Disables user and agent interaction and removes the tree from keyboard navigation.
-    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+    fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         let was_disabled = self.is_disabled();
         self.owner_disabled = disabled;
         self.sync_disabled(was_disabled, cx);
@@ -730,7 +726,7 @@ impl Tree {
     }
 
     /// Allows browsing while preventing selection, checks, activation, and reordering.
-    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+    fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         self.read_only = read_only;
         self.range = None;
         if read_only {
@@ -744,7 +740,7 @@ impl Tree {
     }
 
     /// Sets a branch's expansion and repairs focus when its descendants become hidden.
-    pub fn set_open(&mut self, key: &SharedString, open: bool, cx: &mut Context<Self>) -> bool {
+    fn set_open(&mut self, key: &SharedString, open: bool, cx: &mut Context<Self>) -> bool {
         if !open {
             self.deep.remove(key);
         }
@@ -780,7 +776,7 @@ impl Tree {
     }
 
     /// Replaces the expansion state. In a controlled tree this accepts the owner value.
-    pub fn set_expanded(&mut self, keys: Vec<SharedString>, cx: &mut Context<Self>) {
+    fn set_expanded(&mut self, keys: Vec<SharedString>, cx: &mut Context<Self>) {
         let mut seen = HashSet::new();
         let next: Vec<_> = keys
             .into_iter()
@@ -825,7 +821,7 @@ impl Tree {
     }
 
     /// Opens all known branches in tree order.
-    pub fn expand_all(&mut self, cx: &mut Context<Self>) {
+    fn expand_all(&mut self, cx: &mut Context<Self>) {
         self.deep_all = true;
         let keys = self
             .all_rows()
@@ -840,7 +836,7 @@ impl Tree {
     }
 
     /// Closes every branch.
-    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+    fn collapse_all(&mut self, cx: &mut Context<Self>) {
         self.deep_all = false;
         self.deep.clear();
         if self.controlled_expansion {
@@ -851,7 +847,7 @@ impl Tree {
     }
 
     /// Sets selection by key. In a controlled tree this accepts the owner value.
-    pub fn set_selected(&mut self, keys: Vec<SharedString>, cx: &mut Context<Self>) {
+    fn set_selected(&mut self, keys: Vec<SharedString>, cx: &mut Context<Self>) {
         let mut seen = HashSet::new();
         let limit = match self.options.selection {
             None => 0,
@@ -877,7 +873,7 @@ impl Tree {
     }
 
     /// Sets the checked value.
-    pub fn set_checked(&mut self, keys: Vec<SharedString>, cx: &mut Context<Self>) {
+    fn set_checked(&mut self, keys: Vec<SharedString>, cx: &mut Context<Self>) {
         if self.options.checked != keys {
             self.options.checked = keys;
             cx.emit(TreeEvent::Checked(self.options.checked.clone()));
@@ -886,7 +882,7 @@ impl Tree {
     }
 
     /// Opens a node's ancestors and scrolls to the node.
-    pub fn reveal(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    fn reveal(&mut self, key: &SharedString, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.node(key).is_none() {
             return;
         }
@@ -927,46 +923,9 @@ impl Tree {
     /// Only on a broken internal invariant: the tree's rows are always a valid
     /// depth-first sequence.
     #[must_use]
-    pub fn with_reorder(mut self, max_depth: Option<usize>) -> Self {
+    fn with_reorder(mut self, max_depth: Option<usize>) -> Self {
         self.reorder = Some(create_tree_reorder(self.all_rows(), max_depth).expect("valid model"));
         self
-    }
-
-    /// Installs a validator that can reject a proposed reorder before it commits.
-    #[must_use]
-    pub fn with_reorder_validator(
-        mut self,
-        validator: impl Fn(&[TreeReorderRow<SharedString>], &TreeReordered<SharedString>) -> bool
-        + 'static,
-    ) -> Self {
-        self.validator = Some(Box::new(validator));
-        self
-    }
-
-    /// Moves an enabled subtree before a row, or to the end when no target is supplied.
-    pub fn move_before(
-        &mut self,
-        key: &SharedString,
-        before: Option<&SharedString>,
-        depth: usize,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if !self.editable() || self.disabled(key) {
-            return false;
-        }
-        let Some(reorder) = &mut self.reorder else {
-            return false;
-        };
-        let validator = self.validator.as_ref();
-        let change = reorder.move_before(key, before, depth, |rows, change| {
-            validator.is_none_or(|validate| validate(rows, change))
-        });
-        if let Some(change) = change {
-            self.apply_reorder(change, cx);
-            true
-        } else {
-            false
-        }
     }
 
     fn all_rows(&self) -> Vec<TreeReorderRow<SharedString>> {

@@ -1,0 +1,176 @@
+---
+title: Tooltip
+description: Describe a control without moving focus away from it.
+---
+
+import { Fields, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/tooltip.mdx">UI SDK Tooltip page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  file="examples/demos/tooltip/basic.rs"
+  name="tooltip/basic"
+  height={260}
+  caption="The bookmark button shows its Add to library tooltip."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+Bind a trigger and content to the same `Tooltip` root. Add an arrow if your layout needs one. Use `TooltipShortcut` to show a keyboard hint.
+
+## Usage
+
+<Snippet file="examples/demos/tooltip/basic.rs" item="fn render" />
+
+## Side
+
+The default placement is centered above the trigger. Pass `side` and `align` in `TooltipContentProps` to use another edge or alignment.
+
+<Demo
+  name="tooltip/side"
+  caption="Hover Top, Left, Right and Bottom to see each placement. Near an edge the tooltip can flip to fit."
+/>
+
+## Anchor
+
+Pass a native `Anchor` to keep the tip against specific bounds instead of the trigger’s measured rectangle.
+
+<Demo
+  name="tooltip/anchor"
+  caption="Hover the help button. The tooltip opens below the Webhook URL field and lines up with its start, not with the button."
+/>
+
+## Keyboard Shortcut
+
+The tooltip’s shortcut is a hint. It goes to the trigger’s accessible shortcut label and can be displayed by `TooltipShortcut`. The trigger or its shortcut registry owns activation.
+
+<Demo
+  name="tooltip/shortcut"
+  caption="Hover Save or Share to read its shortcut, then press the button or the keys. The console logs Saved or Shared."
+/>
+
+## Disabled Buttons
+
+Use a tooltip trigger that still receives pointer or keyboard events when the accompanying action is disabled. Give the tooltip explanatory text and leave the button action disabled.
+
+<Demo
+  name="tooltip/disabled-button"
+  caption="Hover or focus Publish to learn what's missing. Type a title, and Publish works and its tooltip goes away."
+/>
+
+## Touch
+
+Enable `toggleable` to make a press show or hide the tooltip. Use this for an information control whose action is to show the tip.
+
+<Demo
+  name="tooltip/toggleable"
+  caption="Press the information button to show the tip. Press again to close it."
+/>
+
+## Keep Open on Press
+
+Set `close_on_press` to false for a tooltip that should stay visible while an action changes its text, such as a copy button.
+
+<Demo
+  name="tooltip/copy"
+  caption="Hover the copy button and press it. The tooltip stays open and changes to Copied."
+/>
+
+## Truncated Text
+
+Render a tooltip when the app detects truncation in the available text layout. Pass the complete text explicitly as the tooltip’s accessible text.
+
+<Demo
+  name="tooltip/truncated"
+  caption="Hover or focus each file. Only names that are cut off open a tooltip."
+/>
+
+## Controlled
+
+Pass the owner’s state in `TooltipOptions::open` and reconcile it through `configure`. The typed callback can refuse a proposed change.
+
+<Demo
+  name="tooltip/controlled"
+  caption="Check Open, or hover Export. The console logs each change and its reason."
+/>
+
+## Shared
+
+Connect multiple triggers to one controller. Each trigger can provide a distinct payload. The content gets the active payload in its render state.
+
+<Demo
+  name="tooltip/shared"
+  caption="Move along Bold, Italic and Underline. One tooltip follows the pointer and shows each button’s label."
+/>
+
+## Animation
+
+Animate the application’s content element. The tooltip reports open and close completion for its own mounted state. The native tooltip unmounts on dismissal.
+
+<Demo
+  name="tooltip/animation"
+  caption="Hover Archive to see the tooltip slide and fade in. Move away to dismiss it. The console logs Opening, Open, Closing and Closed."
+/>
+
+## Delay and Grouping
+
+Tooltips usually open after 600 milliseconds of pointer hover. Keyboard focus opens immediately. The active window shares a short warm period, allowing subsequent hover tips to appear without waiting.
+
+## Offset
+
+Use `side_offset` for the gap and `align_offset` for the shift along the anchor. The default gap is four logical pixels.
+
+## Container
+
+GPUI positions the tooltip within the same window’s deferred layer.
+
+## Custom Rendering
+
+Return your trigger and tooltip elements through the render closures. Supply the text for accessibility explicitly when it lives in a separate renderer.
+
+<Demo
+  name="tooltip/custom-rendering"
+  caption="Hover Changelog. The trigger renders as a link, and its tooltip says where it goes."
+/>
+
+## Styling
+
+Style the tooltip surface, text and optional arrow in the app. Use a focus style appropriate for the trigger control.
+
+## Data Attributes
+
+Use the open, instant, and payload fields in `TooltipContentState`. The trigger and arrow state expose whether the tooltip is open.
+
+## API Reference
+
+### Tooltip
+
+<Fields file="src/tooltip.rs" name="TooltipOptions" />
+
+### Trigger, content and shortcut
+
+<Fields file="src/tooltip.rs" name="TooltipTriggerProps" />
+
+<Fields file="src/tooltip.rs" name="TooltipContentProps" />
+
+<Fields file="src/tooltip.rs" name="TooltipShortcutProps" />
+
+### Reasons
+
+<Variants file="src/tooltip.rs" name="TooltipOpenChangeReason" />
+
+## Accessibility
+
+Use tooltip text as the trigger label for an unnamed icon. On a named trigger, the tooltip normally supplies the accessible description. Set `TooltipOptions::r#type` to choose explicitly. Keep essential instructions available without hover.

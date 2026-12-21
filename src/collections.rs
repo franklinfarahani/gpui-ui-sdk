@@ -268,6 +268,7 @@ impl<K: Clone + Eq + Hash, T> Tree<K, T> {
     /// Toggles a node and returns the checked value for the selected strategy.
     /// Disabled nodes shield their descendants from an ancestor's toggle.
     /// Cascading output follows tree order. Independent output keeps value order.
+    #[cfg(test)]
     pub(crate) fn toggle_checked(
         &self,
         value: &[K],

@@ -146,6 +146,7 @@ test.describe("runtime with a stand-in module", () => {
     await page.waitForTimeout(500);
     most = Math.max(most, await running());
     expect(most).toBeLessThanOrEqual(8);
+    expect(asked.downloads).toBe(1);
     expect(await running()).toBeGreaterThan(0);
     const paused = demos.first();
     await expect(paused).toHaveAttribute("data-state", "paused");

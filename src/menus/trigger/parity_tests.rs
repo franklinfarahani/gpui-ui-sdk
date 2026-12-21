@@ -30,7 +30,7 @@ fn trigger_menu_inserts_a_pending_token_then_applies_the_patch(cx: &mut TestAppC
             .with_token_kind("@", "person")
             .on_select(move |details| {
                 assert_eq!(details.selection.value.as_ref(), "bob");
-                assert_eq!(details.selection.matched.marker.as_ref(), "@");
+                assert_eq!(details.selection.matched.trigger.as_ref(), "@");
                 assert!(details.arguments.is_empty());
                 let pending = pending.borrow_mut().take().unwrap();
                 details.wait_until(async move { pending.await.map_err(|error| error.to_string()) });
@@ -87,10 +87,10 @@ fn trigger_menu_selection_reports_the_value_and_replaces_the_exact_range(cx: &mu
     });
     let selected = edit.borrow_mut().take().unwrap();
     let mut text = "hi @bo".to_owned();
-    text.replace_range(selected.matched.range, &selected.replacement);
+    text.replace_range(selected.matched.range(), &selected.replacement);
     assert_eq!(text, "hi @Bob ");
     assert_eq!(selected.value.as_ref(), "bob");
-    assert_eq!(selected.matched.marker.as_ref(), "@");
+    assert_eq!(selected.matched.trigger.as_ref(), "@");
 }
 
 #[gpui::test]
@@ -100,7 +100,7 @@ fn trigger_menu_prevent_default_leaves_editor_text_untouched(cx: &mut TestAppCon
     let menu = cx.new(|cx| {
         TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
             .with_token_editor(&editor)
-            .on_select(TriggerSelectDetails::prevent_default)
+            .on_select(TriggerMenuSelectDetails::prevent_default)
     });
     editor.update(cx, |editor, cx| {
         assert!(editor.replace_range(0..0, vec![TokenSegment::Text("@bo".into())], cx));
@@ -126,10 +126,12 @@ fn trigger_menu_caps_items_across_group_boundaries(cx: &mut TestAppContext) {
             "@",
             vec![
                 TriggerSuggestionGroup {
+                    r#type: crate::lists::GroupType::Group,
                     label: "Team".into(),
                     items: items[..2].to_vec(),
                 },
                 TriggerSuggestionGroup {
+                    r#type: crate::lists::GroupType::Group,
                     label: "Guests".into(),
                     items: items[1..].to_vec(),
                 },
@@ -371,4 +373,91 @@ fn trigger_menu_follows_its_editor_again_after_reattaching(cx: &mut TestAppConte
     menu.update(cx, |menu, cx| menu.follow_token_editor(Some(&editor), cx));
     cx.simulate_input("a");
     assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+}
+
+#[gpui::test]
+fn configured_trigger_menu_filters_keywords_and_preserves_refused_escape(cx: &mut TestAppContext) {
+    use crate::trigger_menu::{TriggerMenuOptions, create_trigger_menu_controller};
+    let attempts = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let observed = attempts.clone();
+    let controller = create_trigger_menu_controller();
+    let handle = controller.clone();
+    let (menu, cx) = cx.add_window_view(|window, cx| {
+        let mut ada = TriggerSuggestion::new("ada", "Ada Lovelace");
+        ada.keywords.push("Analyst".into());
+        TriggerMenu::from_options(
+            "People",
+            cx.focus_handle(),
+            TriggerMenuOptions {
+                triggers: vec![TriggerDefinition::new("@", vec![ada])],
+                dismissible: false,
+                on_dismiss_attempt: Some(Rc::new(move |details| {
+                    observed.borrow_mut().push(details)
+                })),
+                controller: Some(handle),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    menu.update(cx, |menu, cx| {
+        menu.update_editor("@anal", 5..5, Bounds::default(), cx);
+        assert!(menu.is_open());
+        assert_eq!(menu.enabled().next(), Some(0));
+        assert!(menu.handle_key(&Keystroke::parse("escape").unwrap(), cx));
+        assert!(menu.is_open());
+    });
+    assert_eq!(attempts.borrow().len(), 1);
+    assert_eq!(
+        attempts.borrow()[0].reason,
+        crate::kernel::DismissAttemptReason::EscapeKey
+    );
+    assert!(matches!(
+        attempts.borrow()[0].event,
+        Some(crate::kernel::InputEvent::Key(_))
+    ));
+    cx.update(|_, cx| controller.close(cx));
+    menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
+}
+
+#[gpui::test]
+fn trigger_virtual_list_reveals_last_of_ten_thousand_without_mounting_all_rows(
+    cx: &mut TestAppContext,
+) {
+    let renders = Rc::new(std::cell::Cell::new(0));
+    let rendered = renders.clone();
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        TriggerMenu::new(
+            "Issues",
+            vec![TriggerDefinition::new(
+                "#",
+                (1..=10_000)
+                    .map(|id| TriggerSuggestion::new(format!("issue-{id}"), format!("Issue {id}")))
+                    .collect(),
+            )],
+            cx.focus_handle(),
+        )
+        .with_virtualized_rows(px(32.))
+        .parts(TriggerMenuParts {
+            list: Rc::new(|| div().w(px(200.))),
+            item: Rc::new(move |item, _| {
+                rendered.set(rendered.get() + 1);
+                div().child(item.label.clone())
+            }),
+            ..Default::default()
+        })
+    });
+    menu.update(cx, |menu, cx| type_at_end(menu, "#", cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(cx.debug_bounds("trigger-suggestion-0").is_some());
+    assert!(cx.debug_bounds("trigger-suggestion-9999").is_none());
+    menu.update(cx, |menu, cx| {
+        assert!(menu.handle_key(&Keystroke::parse("up").unwrap(), cx));
+        assert_eq!(menu.active, Some(9999));
+    });
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(cx.debug_bounds("trigger-suggestion-9999").is_some());
+    assert!(cx.debug_bounds("trigger-suggestion-0").is_none());
+    assert!(renders.get() < 100, "only viewport rows should render");
 }

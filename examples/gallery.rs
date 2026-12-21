@@ -1,11 +1,9 @@
 //! A gallery window that shows every demo, as the docs site does.
 
 use gpui::{
-    App, Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, Window, div, prelude::*, px,
-    rgb,
+    App, Context, Entity, FontWeight, KeyDownEvent, Role, Window, div, prelude::*, px, rgb,
 };
 use gpui_ui_sdk::{
-    Select,
     agent::{Access, Agent, Source, Step},
     calendar::{
         Calendar, CalendarDay, CalendarGrid, CalendarHeading, CalendarNext, CalendarPrevious,
@@ -13,16 +11,28 @@ use gpui_ui_sdk::{
     },
     collapsible::{Collapsible, CollapsiblePanel, CollapsibleTrigger},
     controls::CheckState,
-    navigation::Item,
+    lists::ListItem,
     segmented_control::{
         SegmentedControl, SegmentedControlController, SegmentedControlItem,
         create_segmented_control_controller,
+    },
+    select::{
+        Select, SelectBinding, SelectContent, SelectController, SelectItem, SelectTrigger,
+        SelectValue,
     },
     slider::{
         SliderBinding, SliderControl, SliderIndicator, SliderOptions, SliderThumb, SliderTrack,
     },
     theme::Palette,
 };
+
+const HOSTS: [&str; 5] = [
+    "Ada Lovelace",
+    "Grace Hopper",
+    "Alan Turing",
+    "Margaret Hamilton",
+    "Katherine Johnson",
+];
 
 const FORMATS: [&str; 3] = ["Remote", "In person", "Hybrid"];
 
@@ -72,7 +82,9 @@ impl gpui_ui_sdk::agent::Control for MeetingFormat {
 
 pub(crate) struct Gallery {
     agent: Entity<Agent>,
-    assignee: Entity<Select>,
+    assignee: SelectController,
+    initial_focus: bool,
+    host_binding: Entity<SelectBinding>,
     location: Entity<MeetingFormat>,
     duration: Entity<SliderBinding>,
     date: std::rc::Rc<std::cell::RefCell<Option<String>>>,
@@ -94,18 +106,8 @@ fn install_palette(window: &Window, cx: &mut App) {
 
 impl Gallery {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let assignee = cx.new(|cx| {
-            let mut items = [
-                "Ada Lovelace",
-                "Grace Hopper",
-                "Alan Turing",
-                "Margaret Hamilton",
-                "Katherine Johnson",
-            ]
-            .map(Item::new);
-            items[2].disabled = true;
-            Select::new("Host", items.into(), Some(1), window, cx)
-        });
+        let assignee = SelectController::new();
+        let host_binding = cx.new(|cx| SelectBinding::new("Host", &assignee, window, cx));
         let location = cx.new(|_| MeetingFormat(create_segmented_control_controller()));
         let duration = cx.new(|cx| {
             SliderBinding::new(
@@ -147,21 +149,17 @@ impl Gallery {
             )
         });
         let date = std::rc::Rc::new(std::cell::RefCell::new(Some("2026-12-15".to_owned())));
-        let agent = cx.new(|cx| {
-            let mut agent = Agent::new(64);
-            agent.track(&assignee, Access::Interactive, cx);
-            agent.track(&location, Access::Interactive, cx);
-            agent.track(&duration, Access::Interactive, cx);
-            agent
-        });
+        let agent = cx.new(|_| Agent::new(64));
         cx.observe(&agent, |_, _, cx| cx.notify()).detach();
-        cx.observe(&assignee, |_, _, cx| cx.notify()).detach();
+        cx.observe(&host_binding, |_, _, cx| cx.notify()).detach();
         cx.observe(&duration, |_, _, cx| cx.notify()).detach();
         cx.observe(&location, |_, _, cx| cx.notify()).detach();
-        window.focus(&assignee.focus_handle(cx), cx);
+
         Self {
             agent,
             assignee,
+            initial_focus: true,
+            host_binding,
             location,
             duration,
             date,
@@ -182,8 +180,11 @@ impl Gallery {
             action: "setValue".into(),
             args: vec![value],
         });
-        self.agent.update(cx, |agent, cx| {
-            agent.act(&steps, cx).expect("preset values are available");
+        let agent = self.agent.clone();
+        cx.defer(move |cx| {
+            agent.update(cx, |agent, cx| {
+                agent.act(&steps, cx).expect("preset values are available");
+            })
         });
     }
 }
@@ -191,11 +192,24 @@ impl Gallery {
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
-        let host = self
-            .assignee
-            .read(cx)
-            .value()
-            .map_or("Unassigned", |v| v.label.as_str());
+        if std::mem::take(&mut self.initial_focus) {
+            let focus = self.assignee.clone();
+            let agent = self.agent.clone();
+            let host = self.host_binding.clone();
+            let location = self.location.clone();
+            let duration = self.duration.clone();
+            window.defer(cx, move |window, cx| {
+                focus.focus(window, cx);
+                // Snapshot the controls only once their initial values are mounted.
+                agent.update(cx, |agent, cx| {
+                    agent.track(&host, Access::Interactive, cx);
+                    agent.track(&location, Access::Interactive, cx);
+                    agent.track(&duration, Access::Interactive, cx);
+                });
+            });
+        }
+        let selected = self.assignee.get_value();
+        let host = selected.as_deref().unwrap_or(HOSTS[1]);
         let date = self
             .date
             .borrow()
@@ -306,8 +320,10 @@ impl Render for Gallery {
                         .focus(|s| s.bg(rgb(palette.track)))
                         .child("Undo preset")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.agent
-                                .update(cx, |agent, cx| agent.undo_source(Source::Agent, cx));
+                            let agent = this.agent.clone();
+                            cx.defer(move |cx| {
+                                agent.update(cx, |agent, cx| agent.undo_source(Source::Agent, cx));
+                            });
                         })),
                 )
             });
@@ -321,7 +337,48 @@ impl Render for Gallery {
             .max_w(px(306.))
             .flex_none()
             .child(caption(palette, "Host"))
-            .child(self.assignee.clone())
+            .child(
+                Select::new()
+                    .controller(&self.assignee)
+                    .default_value(HOSTS[1])
+                    .items(HOSTS.map(|name| ListItem::new(name, name).disabled(name == HOSTS[2])))
+                    .child(
+                        SelectTrigger::new()
+                            .aria_label("Host")
+                            .flex()
+                            .justify_between()
+                            .px_3()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(palette.track))
+                            .bg(rgb(palette.surface))
+                            .child(SelectValue::new())
+                            .child("▾"),
+                    )
+                    .child(
+                        SelectContent::new()
+                            .p_1()
+                            .rounded_md()
+                            .bg(rgb(palette.surface))
+                            .border_1()
+                            .border_color(rgb(palette.track))
+                            .children(HOSTS.map(|name| {
+                                SelectItem::new(name)
+                                    .label(name)
+                                    .disabled(name == HOSTS[2])
+                                    .px_3()
+                                    .py_2()
+                                    .with_state(move |row, state| {
+                                        row.when(state.highlighted, |row| {
+                                            row.bg(rgb(palette.highlight))
+                                        })
+                                        .when(state.disabled, |row| row.opacity(0.5))
+                                    })
+                                    .child(name)
+                            })),
+                    ),
+            )
             .child(caption(palette, "Meeting format"))
             .child(
                 SegmentedControl::new()
@@ -501,7 +558,7 @@ mod tests {
         let apply = cx.debug_bounds("apply-preset").unwrap().center();
         cx.simulate_click(apply, Default::default());
         let duration = view.read_with(cx, |gallery, cx| {
-            assert_eq!(gallery.assignee.read(cx).selected(), Some(0));
+            assert_eq!(gallery.assignee.get_value().as_deref(), Some(HOSTS[0]));
             assert_eq!(gallery.location.read(cx).selected(), Some(2));
             assert_eq!(gallery.duration.read(cx).get_value().as_ref()[0], 60.);
             gallery.duration.clone()
@@ -511,7 +568,7 @@ mod tests {
         let undo = cx.debug_bounds("undo-preset").unwrap().center();
         cx.simulate_click(undo, Default::default());
         view.read_with(cx, |gallery, cx| {
-            assert_eq!(gallery.assignee.read(cx).selected(), Some(1));
+            assert_eq!(gallery.assignee.get_value().as_deref(), Some(HOSTS[1]));
             assert_eq!(gallery.location.read(cx).selected(), Some(0));
             assert_eq!(gallery.duration.read(cx).get_value().as_ref()[0], 75.);
         });
@@ -522,8 +579,8 @@ mod tests {
         let (view, cx) = cx.add_window_view(Gallery::new);
         cx.simulate_keystrokes("down down tab right");
         view.read_with(cx, |gallery, cx| {
-            assert_eq!(gallery.assignee.read(cx).highlighted(), None);
-            assert_eq!(gallery.assignee.read(cx).selected(), Some(1));
+            assert!(!gallery.assignee.is_open());
+            assert_eq!(gallery.assignee.get_value().as_deref(), Some(HOSTS[1]));
             assert_eq!(gallery.location.read(cx).selected(), Some(1));
         });
         cx.simulate_keystrokes("tab right");

@@ -442,7 +442,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         self.focus.focus(window, cx);
     }
 
-    fn committed_value(&self) -> &str {
+    pub(crate) fn committed_value(&self) -> &str {
         if let Some(composition) = &self.composition {
             &composition.before.text
         } else {

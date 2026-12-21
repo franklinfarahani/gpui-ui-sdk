@@ -1,5 +1,5 @@
 use super::*;
-use crate::button::{AgentButton, ButtonActionEvent};
+use crate::button::{AgentButton, ButtonActionEvent, DefaultActivation};
 use gpui::px;
 
 fn accessibility_nodes(visual: &mut VisualTestContext) -> Vec<Value> {
@@ -173,146 +173,6 @@ fn button_pending_announcement_respects_settlement_silence_and_removal(cx: &mut 
 }
 
 #[gpui::test]
-fn toggle_click_reports_native_source_and_cancel_preserves_the_pressed_state(
-    cx: &mut TestAppContext,
-) {
-    use std::cell::Cell;
-
-    let requests = Rc::new(RefCell::new(Vec::new()));
-    let cancel = Rc::new(Cell::new(true));
-    let (view, visual) = cx.add_window_view(|_, cx| {
-        Toggle::new("Bold", ToggleState::Off, cx).with_change_handler(false, {
-            let requests = requests.clone();
-            let cancel = cancel.clone();
-            move |request, _| {
-                requests.borrow_mut().push((
-                    request.next.0,
-                    matches!(request.source, Some(ClickEvent::Mouse(_))),
-                ));
-                if cancel.get() {
-                    request.cancel();
-                }
-            }
-        })
-    });
-    visual.simulate_accessibility_activation();
-    visual.simulate_click(gpui::point(px(10.), px(10.)), gpui::Modifiers::default());
-    assert_eq!(
-        view.read_with(visual, |view, _| view.state()),
-        ToggleState::Off
-    );
-    cancel.set(false);
-    visual.simulate_click(gpui::point(px(10.), px(10.)), gpui::Modifiers::default());
-    assert_eq!(
-        view.read_with(visual, |view, _| view.state()),
-        ToggleState::On
-    );
-    assert!(
-        accessibility_nodes(visual)
-            .iter()
-            .any(|node| node["label"] == "Bold" && node["toggled"] == "True")
-    );
-    view.update(visual, |view, cx| view.set_disabled(true, true, cx));
-    keys(visual, "enter");
-    assert_eq!(
-        *requests.borrow(),
-        [(ToggleState::On, true), (ToggleState::On, true)]
-    );
-}
-
-#[gpui::test]
-fn toggle_item_hears_before_group_and_either_can_veto(cx: &mut TestAppContext) {
-    use std::cell::Cell;
-    let calls = Rc::new(RefCell::new(Vec::new()));
-    let veto = Rc::new(Cell::new(1));
-    let (view, visual) = cx.add_window_view(|_, cx| {
-        let item = GroupItem::new("center", "Center").with_on_pressed_change({
-            let calls = calls.clone();
-            let veto = veto.clone();
-            move |request, _| {
-                assert_eq!(request.next.0, ToggleState::On);
-                calls.borrow_mut().push("item");
-                if veto.get() == 1 {
-                    request.cancel();
-                }
-            }
-        });
-        let mut group = ToggleGroup::new(
-            "Align",
-            vec![GroupItem::new("left", "Left"), item],
-            false,
-            true,
-            cx,
-        )
-        .with_change_handler(false, {
-            let calls = calls.clone();
-            let veto = veto.clone();
-            move |request, _| {
-                assert_eq!(request.next.0, [SharedString::from("center")]);
-                calls.borrow_mut().push("group");
-                if veto.get() == 2 {
-                    request.cancel();
-                }
-            }
-        });
-        group.set_pressed(["left".into()], cx);
-        group
-    });
-    visual.focus(&view);
-    keys(visual, "right enter");
-    assert_eq!(*calls.borrow(), ["item"]);
-    assert_eq!(
-        view.read_with(visual, |view, _| view.pressed()),
-        [SharedString::from("left")]
-    );
-    veto.set(2);
-    keys(visual, "enter");
-    assert_eq!(*calls.borrow(), ["item", "item", "group"]);
-    assert_eq!(
-        view.read_with(visual, |view, _| view.pressed()),
-        [SharedString::from("left")]
-    );
-    veto.set(0);
-    keys(visual, "enter");
-    assert_eq!(*calls.borrow(), ["item", "item", "group", "item", "group"]);
-    assert_eq!(
-        view.read_with(visual, |view, _| view.pressed()),
-        [SharedString::from("center")]
-    );
-}
-
-#[gpui::test]
-fn toggle_group_tab_stop_prefers_pressed_enabled_and_values_follow_item_order(
-    cx: &mut TestAppContext,
-) {
-    let view = cx.new(|cx| {
-        ToggleGroup::new(
-            "Format",
-            vec![
-                GroupItem::new("bold", "Bold").disabled(true),
-                GroupItem::new("italic", "Italic"),
-                GroupItem::new("underline", "Underline"),
-            ],
-            true,
-            true,
-            cx,
-        )
-    });
-    view.update(cx, |view, cx| {
-        assert_eq!(view.stop(), Some(1));
-        view.set_pressed(["underline".into(), "bold".into()], cx);
-        assert_eq!(
-            view.pressed(),
-            [SharedString::from("bold"), "underline".into()]
-        );
-        assert_eq!(view.stop(), Some(2));
-        view.set_disabled(true, cx);
-        assert_eq!(view.stop(), Some(0));
-        assert!(!view.request_toggle(2, None, cx));
-    });
-}
-
-#[gpui::test]
 fn collapsible_mount_and_keyboard_lifecycle(cx: &mut TestAppContext) {
     use std::cell::Cell;
     for keep_mounted in [false, true] {
@@ -376,44 +236,6 @@ fn collapsible_mount_and_keyboard_lifecycle(cx: &mut TestAppContext) {
         keys(visual, "enter");
         assert_eq!(*requests.borrow(), [(true, true), (false, false)]);
     }
-}
-
-#[gpui::test]
-fn toggle_group_keeps_values_without_items_after_visible_values(cx: &mut TestAppContext) {
-    let group = cx.new(|cx| {
-        ToggleGroup::new(
-            "Format",
-            vec![
-                GroupItem::new("bold", "Bold"),
-                GroupItem::new("italic", "Italic"),
-                GroupItem::new("underline", "Underline"),
-            ],
-            true,
-            true,
-            cx,
-        )
-    });
-    group.update(cx, |group, cx| {
-        group.set_values(["gone".into(), "underline".into(), "bold".into()], cx);
-        assert_eq!(
-            group.pressed(),
-            [
-                SharedString::from("bold"),
-                "underline".into(),
-                "gone".into()
-            ]
-        );
-        assert!(group.request_toggle(1, None, cx));
-        assert_eq!(
-            group.pressed(),
-            [
-                SharedString::from("bold"),
-                "italic".into(),
-                "underline".into(),
-                "gone".into()
-            ]
-        );
-    });
 }
 
 #[gpui::test]

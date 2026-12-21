@@ -1,18 +1,86 @@
 //! Select mounted in a test window.
 
-use gpui::{Entity, TestAppContext, VisualContext, VisualTestContext};
+use gpui::{Context, Entity, TestAppContext, VisualTestContext, Window, div, prelude::*};
 #[cfg(debug_assertions)]
 use gpui::{Modifiers, point, px};
-use gpui_ui_sdk::{Select, navigation::Item};
+use gpui_ui_sdk::select::*;
 
-fn setup(cx: &mut TestAppContext) -> (Entity<Select>, &mut VisualTestContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut items = ["Ada", "Grace", "Giorgio", "Émilie"].map(Item::new);
-        items[1].disabled = true;
-        Select::new("Assignee", items.into(), Some(0), window, cx)
+struct Fixture {
+    label: &'static str,
+    names: Vec<&'static str>,
+    disabled: Option<usize>,
+    initial: Option<usize>,
+    controller: SelectController<usize>,
+    highlight: Option<usize>,
+}
+
+impl Fixture {
+    fn highlighted(&self) -> Option<usize> {
+        self.highlight.filter(|_| self.controller.is_open())
+    }
+    fn selected(&self) -> Option<usize> {
+        self.controller.get_value()
+    }
+}
+
+impl Render for Fixture {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let owner = cx.weak_entity();
+        div().size_full().child(
+            Select::of::<usize>()
+                .controller(&self.controller)
+                .default_value(self.initial)
+                .on_highlight(move |_, event, _, cx| {
+                    let _ = owner.update(cx, |view, _| view.highlight = event.index);
+                })
+                .child(
+                    SelectTrigger::new()
+                        .aria_label(self.label)
+                        .child(SelectValue::new().placeholder(self.label)),
+                )
+                .child(
+                    SelectContent::new().children(self.names.iter().enumerate().map(
+                        |(index, &name)| {
+                            SelectItem::new(index)
+                                .label(name)
+                                .disabled(self.disabled == Some(index))
+                                .child(name)
+                        },
+                    )),
+                ),
+        )
+    }
+}
+
+fn mount<'a>(
+    cx: &'a mut TestAppContext,
+    label: &'static str,
+    names: Vec<&'static str>,
+    disabled: Option<usize>,
+    initial: Option<usize>,
+) -> (Entity<Fixture>, &'a mut VisualTestContext) {
+    let controller = SelectController::new();
+    let (view, cx) = cx.add_window_view(|_, _| Fixture {
+        label,
+        names,
+        disabled,
+        initial,
+        controller: controller.clone(),
+        highlight: None,
     });
-    cx.focus(&view);
+    cx.run_until_parked();
+    cx.update(|window, cx| controller.focus(window, cx));
     (view, cx)
+}
+
+fn setup(cx: &mut TestAppContext) -> (Entity<Fixture>, &mut VisualTestContext) {
+    mount(
+        cx,
+        "Assignee",
+        vec!["Ada", "Grace", "Giorgio", "Émilie"],
+        Some(1),
+        Some(0),
+    )
 }
 
 #[gpui::test]
@@ -45,11 +113,13 @@ fn preview_cancel_commit_and_typeahead(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn space_extends_a_matching_prefix_or_commits_the_highlight(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let items = ["Ada", "Giorgio", "New York", "New Orleans"].map(Item::new);
-        Select::new("Destination", items.into(), None, window, cx)
-    });
-    cx.focus(&view);
+    let (view, cx) = mount(
+        cx,
+        "Destination",
+        vec!["Ada", "Giorgio", "New York", "New Orleans"],
+        None,
+        None,
+    );
     cx.simulate_keystrokes("down g space");
     view.read_with(cx, |s, _| {
         assert_eq!(s.selected(), Some(1));
@@ -64,9 +134,7 @@ fn space_extends_a_matching_prefix_or_commits_the_highlight(cx: &mut TestAppCont
 
 #[gpui::test]
 fn disabled_and_empty_options_are_inert(cx: &mut TestAppContext) {
-    let (view, cx) =
-        cx.add_window_view(|window, cx| Select::new("Empty", vec![], None, window, cx));
-    cx.focus(&view);
+    let (view, cx) = mount(cx, "Empty", vec![], None, None);
     cx.simulate_keystrokes("down enter home up a");
     view.read_with(cx, |s, _| {
         assert_eq!(s.highlighted(), None);
@@ -80,10 +148,10 @@ fn pointer_selection_and_outside_dismissal(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx);
     let trigger = cx.debug_bounds("select-trigger").unwrap().center();
     cx.simulate_click(trigger, Modifiers::default());
-    let disabled = cx.debug_bounds("select-option-1").unwrap().center();
+    let disabled = cx.debug_bounds("select-item-1").unwrap().center();
     cx.simulate_click(disabled, Modifiers::default());
     view.read_with(cx, |s, _| assert_eq!(s.selected(), Some(0)));
-    let option = cx.debug_bounds("select-option-2").unwrap().center();
+    let option = cx.debug_bounds("select-item-2").unwrap().center();
     cx.simulate_click(option, Modifiers::default());
     view.read_with(cx, |s, _| {
         assert_eq!(s.selected(), Some(2));

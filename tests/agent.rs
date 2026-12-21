@@ -2,12 +2,108 @@
 
 use gpui::{AppContext, TestAppContext};
 use gpui_ui_sdk::{
-    Select,
     agent::{Access, Agent, Query, Source, State, Step},
-    navigation::Item,
+    select::{
+        Select, SelectBinding, SelectContent, SelectController, SelectItem, SelectTrigger,
+        SelectValue,
+    },
     slider::{SliderBinding, SliderOptions},
 };
 use serde_json::{Value, json};
+
+#[derive(Clone)]
+struct Choice {
+    value: Value,
+    label: String,
+    disabled: bool,
+}
+
+impl gpui_ui_sdk::kernel::ItemKey for Choice {
+    fn item_key(&self) -> gpui::SharedString {
+        self.value
+            .as_str()
+            .or_else(|| self.value["id"].as_str())
+            .map_or_else(|| self.value.to_string().into(), gpui::SharedString::new)
+    }
+}
+
+struct Picker {
+    choices: Vec<Choice>,
+    controller: SelectController<Choice>,
+    binding: gpui::Entity<SelectBinding>,
+    selected: Option<usize>,
+    controlled: bool,
+}
+
+impl gpui::Render for Picker {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::prelude::*;
+        let initial = self.selected.map(|i| self.choices[i].clone());
+        Select::of::<Choice>()
+            .controller(&self.controller)
+            .items(self.choices.iter().map(|c| {
+                gpui_ui_sdk::lists::ListItem::new(c.clone(), c.label.clone()).disabled(c.disabled)
+            }))
+            .when_else(
+                self.controlled,
+                |s| s.value(initial.clone()),
+                |s| s.default_value(initial.clone()),
+            )
+            .child(SelectTrigger::new().child(SelectValue::new()))
+            .child(SelectContent::new().children(self.choices.iter().map(|c| {
+                SelectItem::new(c.clone())
+                    .disabled(c.disabled)
+                    .label(c.label.clone())
+                    .child(c.label.clone())
+            })))
+    }
+}
+
+fn numbered_choices(labels: impl IntoIterator<Item = impl Into<String>>) -> Vec<Choice> {
+    labels
+        .into_iter()
+        .enumerate()
+        .map(|(i, label)| Choice {
+            value: json!(i),
+            label: label.into(),
+            disabled: false,
+        })
+        .collect()
+}
+
+fn picker<'a>(
+    cx: &'a mut TestAppContext,
+    label: &'static str,
+    choices: Vec<Choice>,
+    selected: Option<usize>,
+    controlled: bool,
+) -> (
+    gpui::Entity<SelectBinding>,
+    SelectController<Choice>,
+    &'a mut gpui::VisualTestContext,
+) {
+    let controller = SelectController::new();
+    let (view, cx) = cx.add_window_view(|window, cx| Picker {
+        choices,
+        selected,
+        controlled,
+        controller: controller.clone(),
+        binding: cx.new(|cx| {
+            SelectBinding::new(label, &controller, window, cx)
+                .with_item_value(|c: &Choice| c.value.clone())
+        }),
+    });
+    cx.run_until_parked();
+    (
+        view.read_with(cx, |view, _| view.binding.clone()),
+        controller,
+        cx,
+    )
+}
 
 fn step(target: &str, action: &str, value: Value) -> Step {
     Step {
@@ -18,12 +114,139 @@ fn step(target: &str, action: &str, value: Value) -> Step {
 }
 
 #[gpui::test]
-fn native_steps_validate_stop_and_restore(cx: &mut TestAppContext) {
-    let (select, cx) = cx.add_window_view(|window, cx| {
-        let mut items = ["Ada", "Edsger", "Émilie"].map(Item::new);
-        items[1].disabled = true;
-        Select::new("Host", items.into(), Some(0), window, cx)
+fn agent_chooses_keyed_select_values_and_rejects_disabled_options(cx: &mut TestAppContext) {
+    let standard = json!({"id":"standard","name":"Standard"});
+    let express = json!({"id":"express","name":"Express"});
+    let (view, controller, cx) = picker(
+        cx,
+        "Shipping",
+        vec![
+            Choice {
+                value: standard.clone(),
+                label: "Standard delivery".into(),
+                disabled: false,
+            },
+            Choice {
+                value: express.clone(),
+                label: "Express delivery".into(),
+                disabled: false,
+            },
+            Choice {
+                value: json!({"id":"unavailable"}),
+                label: "Unavailable".into(),
+                disabled: true,
+            },
+        ],
+        None,
+        false,
+    );
+    let agent = cx.new(|_| Agent::new(8));
+    agent.update(cx, |agent, cx| {
+        agent.track(&view, Access::Interactive, cx);
+        let snapshot = agent.snapshot(cx);
+        assert_eq!(
+            snapshot[0].state.items,
+            ["Standard delivery", "Express delivery", "Unavailable"]
+        );
+        assert_eq!(
+            snapshot[0].state.choice_labels.as_ref().unwrap()[1],
+            (json!("express"), "Express delivery".into())
+        );
+        assert_eq!(
+            snapshot[0].state.properties["disabledItems"],
+            json!(["unavailable"])
+        );
     });
+    let step = |action: &str, value| Step {
+        target: "Shipping".into(),
+        action: action.into(),
+        args: vec![value],
+    };
+    for (input, expected, value) in [
+        (json!("express"), json!("Express delivery"), express),
+        (
+            json!("Standard delivery"),
+            json!("standard"),
+            standard.clone(),
+        ),
+    ] {
+        agent.update(cx, |agent, cx| {
+            agent
+                .act(&[step("setValue", input), step("expect", expected)], cx)
+                .unwrap();
+        });
+        assert_eq!(controller.get_value().unwrap().value, value);
+        assert!(!controller.is_open());
+    }
+    agent.update(cx, |agent, cx| {
+        for value in [json!("unavailable"), json!("Unavailable")] {
+            assert!(
+                agent
+                    .act(&[step("setValue", value)], cx)
+                    .unwrap_err()
+                    .message
+                    .contains("disabled")
+            );
+        }
+    });
+    agent.update(cx, |agent, cx| {
+        let error = agent
+            .act(&[step("setValue", json!("Tokyo"))], cx)
+            .unwrap_err();
+        assert!(error.message.contains("Standard delivery"));
+        assert!(error.message.contains("Express delivery"));
+        agent
+            .act(&[step("setValue", json!("standard"))], cx)
+            .unwrap();
+    });
+}
+
+#[gpui::test]
+fn agent_preserves_numeric_value_types_and_resolves_labels(cx: &mut TestAppContext) {
+    let choices = [
+        (json!(1), "One seat"),
+        (json!("02"), "Two seats"),
+        (json!(2), "Two seats, sold out"),
+        (json!(-1), "Negative"),
+        (json!(0.25), "Quarter"),
+    ]
+    .into_iter()
+    .map(|(value, label)| Choice {
+        disabled: value == json!(2),
+        value,
+        label: label.into(),
+    })
+    .collect();
+    let (view, controller, cx) = picker(cx, "Seats", choices, None, false);
+    let agent = cx.new(|_| Agent::new(8));
+    agent.update(cx, |agent, cx| {
+        agent.track(&view, Access::Interactive, cx);
+        for (input, expected) in [
+            ("Negative", json!(-1)),
+            ("Quarter", json!(0.25)),
+            ("Two seats", json!("02")),
+            ("One seat", json!(1)),
+            ("1", json!(1)),
+        ] {
+            agent
+                .act(
+                    &[
+                        step("Seats", "setValue", json!(input)),
+                        step("Seats", "expect", expected.clone()),
+                    ],
+                    cx,
+                )
+                .unwrap();
+            assert_eq!(controller.get_value().unwrap().value, expected);
+        }
+    });
+}
+
+#[gpui::test]
+fn native_steps_validate_stop_and_restore(cx: &mut TestAppContext) {
+    let mut items = numbered_choices(["Ada", "Edsger", "Émilie"]);
+    items[1].disabled = true;
+    let (select, controller, cx) = picker(cx, "Host", items, Some(0), false);
     let slider = cx.new(|cx| {
         SliderBinding::new(
             "Volume",
@@ -59,14 +282,23 @@ fn native_steps_validate_stop_and_restore(cx: &mut TestAppContext) {
             .unwrap_err();
         assert_eq!(error.step, 5);
         assert_eq!(slider.read(cx).get_value().as_ref()[0], 6.);
-        assert_eq!(select.read(cx).selected(), Some(2));
+        assert_eq!(
+            controller.get_value().and_then(|c| c.value.as_u64()),
+            Some(2)
+        );
         assert_eq!(agent.history().1, 2);
         assert_eq!(agent.history().0[0].source, Source::Agent);
         agent.seek(0, cx).unwrap();
-        assert_eq!(select.read(cx).selected(), Some(0));
+        assert_eq!(
+            controller.get_value().and_then(|c| c.value.as_u64()),
+            Some(0)
+        );
         assert_eq!(slider.read(cx).get_value().as_ref()[0], 2.);
         agent.seek(1, cx).unwrap();
-        assert_eq!(select.read(cx).selected(), Some(2));
+        assert_eq!(
+            controller.get_value().and_then(|c| c.value.as_u64()),
+            Some(2)
+        );
     });
     slider.update(cx, |s, cx| s.set_value(4., cx));
     cx.run_until_parked();
@@ -284,18 +516,20 @@ fn rejected_restore_rolls_back_the_clamped_value(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn combo_expectations_match_keys_instead_of_indices(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::search::{Combobox, ComboboxOptions, SearchItem};
-    let (combo, cx) = cx.add_window_view(|window, cx| {
-        Combobox::new(
-            "Pick",
-            vec![SearchItem::new(1, "One"), SearchItem::new(2, "Two")],
-            ComboboxOptions {
-                selected: vec![1],
-                ..Default::default()
-            },
-            window,
-            cx,
-        )
+    use gpui_ui_sdk::agent::Control;
+    use gpui_ui_sdk::{
+        combobox::{Combobox, ComboboxOptions, ComboboxSelection},
+        lists::ListItem,
+    };
+    let (combo, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default();
+        options.label = Some("Pick".into());
+        options.items = std::rc::Rc::from([
+            ListItem::new("first", "One").into(),
+            ListItem::new("second", "Two").into(),
+        ]);
+        options.default_value = Some(ComboboxSelection::Single(Some("first".into())));
+        Combobox::new(options, cx)
     });
     let registry = cx.new(|cx| {
         let mut agent = Agent::new(8);
@@ -308,13 +542,23 @@ fn combo_expectations_match_keys_instead_of_indices(cx: &mut TestAppContext) {
                 &[
                     step("combobox", "expect", json!("One")),
                     step("combobox", "expect", json!("Two")),
-                    step("combobox", "setValue", json!(2)),
+                    step("combobox", "setValue", json!("second")),
                 ],
                 cx,
             )
             .unwrap_err();
         assert_eq!(error.step, 1);
-        assert_eq!(combo.read(cx).selected(), &[1]);
+        assert_eq!(combo.read(cx).inspect().value, json!("first"));
+        agent
+            .act(
+                &[
+                    step("combobox", "setValue", json!("second")),
+                    step("combobox", "expect", json!("Two")),
+                ],
+                cx,
+            )
+            .unwrap();
+        assert_eq!(combo.read(cx).inspect().value, json!("second"));
     });
 }
 
@@ -511,17 +755,13 @@ fn malformed_batches_are_atomic_but_runtime_errors_keep_successes(cx: &mut TestA
 
 #[gpui::test]
 fn query_pages_keep_original_keys_and_snapshot_hides_long_lists(cx: &mut TestAppContext) {
-    let (select, cx) = cx.add_window_view(|window, cx| {
-        Select::new(
-            "Country",
-            (1..=70)
-                .map(|i| Item::new(format!("Country {i}")))
-                .collect(),
-            None,
-            window,
-            cx,
-        )
-    });
+    let (select, _, cx) = picker(
+        cx,
+        "Country",
+        numbered_choices((1..=70).map(|i| format!("Country {i}"))),
+        None,
+        false,
+    );
     let agent = cx.new(|cx| {
         let mut a = Agent::new(0);
         a.track(&select, Access::Interactive, cx);
@@ -691,27 +931,69 @@ async fn window_actions_wait_for_success_and_stop_on_error(cx: &mut TestAppConte
         assert!(!button.read_with(cx, |b, _| b.is_pending()));
     }
 }
+use gpui_ui_sdk::tabs::{
+    Tabs, TabsBinding, TabsList, TabsOptions, TabsTab, TabsTabProps, create_tabs_controller,
+};
+
+struct TabPage {
+    labels: &'static [&'static str],
+    options: TabsOptions,
+    binding: gpui::Entity<TabsBinding>,
+}
+impl gpui::Render for TabPage {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::ParentElement as _;
+        Tabs::with_options(self.options.clone()).child(TabsList::with_props(()).children(
+            self.labels.iter().map(|&name| {
+                TabsTab::with_props(TabsTabProps {
+                    value: name.into(),
+                    disabled: false,
+                })
+                .child(name)
+            }),
+        ))
+    }
+}
+fn mount_tabs<'a>(
+    cx: &'a mut TestAppContext,
+    label: &'static str,
+    labels: &'static [&'static str],
+    controlled: bool,
+) -> (
+    gpui::Entity<TabPage>,
+    gpui::Entity<TabsBinding>,
+    &'a mut gpui::VisualTestContext,
+) {
+    let controller = create_tabs_controller();
+    let (root, cx) = cx.add_window_view(|window, cx| TabPage {
+        labels,
+        options: TabsOptions {
+            value: controlled.then(|| Some(labels[0].into())),
+            controller: Some(controller.clone()),
+            ..Default::default()
+        },
+        binding: cx.new(|cx| TabsBinding::new(label, &controller, window, cx)),
+    });
+    cx.run_until_parked();
+    let binding = root.read_with(cx, |view, _| view.binding.clone());
+    (root, binding, cx)
+}
 #[gpui::test]
 async fn queued_actions_wait_for_delayed_tabs_and_cancel_cleanly(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{ChoiceGroup, ChoiceStyle, checks::AgentSwitch};
+    use gpui_ui_sdk::checks::AgentSwitch;
     let clock = cx.executor();
-    let (tabs, cx) = cx.add_window_view(|_, cx| {
-        ChoiceGroup::new(
-            "Tabs",
-            ["Main", "Details"].map(Item::new).into(),
-            ChoiceStyle::Tabs,
-            0,
-            cx,
-        )
-        .controlled(true)
-    });
+    let (page, tabs, cx) = mount_tabs(cx, "Tabs", &["Main", "Details"], true);
     let child = cx.new(|cx| AgentSwitch::new("Enabled", Default::default(), cx));
     let registry = cx.new(|cx| {
         let mut agent = Agent::new(10);
         let parent = agent.track(&tabs, Access::Interactive, cx);
         let id = agent.track(&child, Access::Interactive, cx);
         agent
-            .place_behind(&id, &parent, json!(1), "Details", cx)
+            .place_behind(&id, &parent, json!("Details"), "Details", cx)
             .unwrap();
         agent
     });
@@ -734,10 +1016,15 @@ async fn queued_actions_wait_for_delayed_tabs_and_cancel_cleanly(cx: &mut TestAp
     drop(canceled);
     clock.advance_clock(std::time::Duration::from_millis(100));
     assert!(!child.read_with(cx, |s, _| s.checked()));
-    tabs.update(cx, |tabs, cx| tabs.set_value(Some(1), cx));
+    page.update(cx, |page, cx| {
+        page.options.value = Some(Some("Details".into()));
+        cx.notify();
+    });
+    cx.run_until_parked();
     clock.advance_clock(std::time::Duration::from_millis(20));
     cx.run_until_parked();
-    assert_eq!(first.await["ok"], true);
+    let first = first.await;
+    assert_eq!(first["ok"], true, "{first}");
     assert_eq!(last.await["ok"], true);
     registry.read_with(cx, |agent, _| {
         let (history, count) = agent.history();
@@ -891,10 +1178,7 @@ async fn pending_menu_actions_release_the_queue_without_canceling_work(cx: &mut 
 
 #[gpui::test]
 fn clear_requires_acknowledgment_and_slider_goals_are_sorted(cx: &mut TestAppContext) {
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        Select::new("Name", vec![Item::new("A")], Some(0), window, cx)
-            .with_value_change_handler(true, |_, _, _| {})
-    });
+    let (view, _, cx) = picker(cx, "Name", numbered_choices(["A"]), Some(0), true);
     let slider = cx.new(|cx| {
         SliderBinding::new(
             "Range",
@@ -1048,39 +1332,140 @@ async fn delayed_toggle_and_disclosure_acknowledgments_keep_the_action_source(
 }
 
 #[gpui::test]
-async fn keyed_group_actions_wait_for_the_requested_item(cx: &mut TestAppContext) {
+async fn native_toggle_waits_for_owner_acknowledgment(cx: &mut TestAppContext) {
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
     use gpui_ui_sdk::{
-        basic::{Accordion, AccordionItem, GroupItem, ToggleGroup},
-        controls::AccordionMode,
+        kernel::ChangeSource,
+        toggle::{
+            Toggle, ToggleAgentBinding, ToggleOptions, TogglePressedState, create_toggle_controller,
+        },
     };
+    use std::{cell::Cell, rc::Rc, time::Duration};
+
+    struct ToggleView(ToggleOptions);
+    impl Render for ToggleView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Toggle::with_options(self.0.clone()).child("Enabled")
+        }
+    }
     let clock = cx.executor();
-    let (accordion, cx) = cx.add_window_view(|_, cx| {
-        Accordion::new(
-            "Status",
-            vec![
-                AccordionItem::new("a", "Active", |_, _| gpui::div()),
-                AccordionItem::new("b", "Active", |_, _| gpui::div()).disabled(),
-                AccordionItem::new("c", "Other", |_, _| gpui::div()),
-            ],
-            AccordionMode::Multiple,
-            cx,
-        )
-        .with_change_handler(true, |_, _| {})
+    let controller = create_toggle_controller();
+    let requested = Rc::new(Cell::new(None));
+    let changes = requested.clone();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        ToggleView(ToggleOptions {
+            controller: Some(controller.clone()),
+            pressed: Some(TogglePressedState::Mixed),
+            on_pressed_change: Some(Rc::new(move |pressed, details, _, _| {
+                assert_eq!(details.source, ChangeSource::Agent);
+                changes.set(Some(pressed));
+            })),
+            ..Default::default()
+        })
     });
-    let group = cx.new(|cx| {
-        ToggleGroup::new(
-            "Filter",
-            vec![GroupItem::new("p", "Pinned")],
-            true,
-            true,
-            cx,
+    let binding = cx.new(|_| ToggleAgentBinding::new("Enabled", controller.clone()));
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::new(4);
+        agent.track(&binding, Access::Interactive, cx);
+        agent
+    });
+    let steps = json!({"steps":[
+        {"ref":"Enabled","action":"expect","args":["mixed"]},
+        {"ref":"Enabled","action":"toggle"},
+        {"ref":"Enabled","action":"expect","args":[true]}
+    ]});
+    let task =
+        cx.update(|window, cx| agent.update(cx, |a, cx| a.call_in("act", &steps, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(requested.get(), Some(true));
+    assert!(controller.state().unwrap().mixed);
+    view.update(cx, |view, cx| {
+        view.0.pressed = Some(TogglePressedState::True);
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    clock.advance_clock(Duration::from_millis(20));
+    cx.run_until_parked();
+    let result = task.await;
+    assert_eq!(result["ok"], true, "{result}");
+    agent.read_with(cx, |agent, _| {
+        let (history, count) = agent.history();
+        assert_eq!(count, 1);
+        assert_eq!(history[0].source, Source::Agent);
+    });
+}
+
+#[gpui::test]
+async fn keyed_group_actions_wait_for_the_requested_item(cx: &mut TestAppContext) {
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
+    use gpui_ui_sdk::{
+        basic::{Accordion, AccordionItem},
+        controls::AccordionMode,
+        navigation::Item,
+        toggle::{
+            Toggle, ToggleGroup, ToggleGroupAgentBinding, ToggleGroupOptions, ToggleOptions,
+            create_toggle_group_controller,
+        },
+    };
+    struct GroupView(gpui::Entity<Accordion>, ToggleGroupOptions);
+    impl Render for GroupView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div().child(self.0.clone()).child(
+                ToggleGroup::with_options(self.1.clone()).child(
+                    Toggle::with_options(ToggleOptions {
+                        value: Some("p".into()),
+                        ..Default::default()
+                    })
+                    .child("Pinned"),
+                ),
+            )
+        }
+    }
+    let clock = cx.executor();
+    let controller = create_toggle_group_controller();
+    let (group, cx) = cx.add_window_view(|_, cx| {
+        let accordion = cx.new(|cx| {
+            Accordion::new(
+                "Status",
+                vec![
+                    AccordionItem::new("a", "Active", |_, _| gpui::div()),
+                    AccordionItem::new("b", "Active", |_, _| gpui::div()).disabled(),
+                    AccordionItem::new("c", "Other", |_, _| gpui::div()),
+                ],
+                AccordionMode::Multiple,
+                cx,
+            )
+            .with_change_handler(true, |_, _| {})
+        });
+        GroupView(
+            accordion,
+            ToggleGroupOptions {
+                value: Some(vec![]),
+                multiple: true,
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
         )
-        .with_change_handler(true, |_, _| {})
+    });
+    cx.run_until_parked();
+    let accordion = group.read_with(cx, |view, _| view.0.clone());
+    let binding = cx.new(|_| {
+        ToggleGroupAgentBinding::new(
+            "Filter",
+            controller,
+            [(
+                "p".into(),
+                Item {
+                    label: "Pinned".into(),
+                    disabled: false,
+                },
+            )],
+        )
     });
     let agent = cx.new(|cx| {
         let mut agent = Agent::new(4);
         agent.track(&accordion, Access::Interactive, cx);
-        agent.track(&group, Access::Interactive, cx);
+        agent.track(&binding, Access::Interactive, cx);
         agent
     });
     let steps = json!({"steps":[
@@ -1104,10 +1489,16 @@ async fn keyed_group_actions_wait_for_the_requested_item(cx: &mut TestAppContext
         clock.advance_clock(std::time::Duration::from_millis(20));
         cx.run_until_parked();
     }
-    group.update(cx, |v, cx| v.set_pressed(["p".into()], cx));
+    group.update(cx, |view, cx| {
+        view.1.value = Some(vec!["p".into()]);
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
     clock.advance_clock(std::time::Duration::from_millis(20));
     cx.run_until_parked();
-    assert_eq!(task.await["ok"], true);
+    let result = task.await;
+    assert_eq!(result["ok"], true, "{result}");
     agent.read_with(cx, |a, _| {
         let (history, count) = a.history();
         assert_eq!(count, 4);
@@ -1116,72 +1507,98 @@ async fn keyed_group_actions_wait_for_the_requested_item(cx: &mut TestAppContext
 }
 #[gpui::test]
 fn marked_choices_cover_selection_removal_and_bulk_actions(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{ListBox, navigation::SelectionMode};
-    let list = cx.new(|cx| {
-        ListBox::new(
-            "Mail recipients",
-            ["Ada", "Grace", "Barbara"].map(Item::new).into(),
-            SelectionMode::Multiple,
-            cx,
-        )
+    use gpui::{IntoElement, ParentElement as _, Render, Window};
+    use gpui_ui_sdk::listbox::{
+        Listbox, ListboxAgentBinding, ListboxController, ListboxItem, ListboxOptions, ListboxValue,
+        create_listbox_controller,
+    };
+    struct Recipients(ListboxController);
+    impl Render for Recipients {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let mut options = ListboxOptions::default();
+            options.multiple = true;
+            Listbox::with_options(options)
+                .aria_label("Mail recipients")
+                .controller(self.0.clone())
+                .children(
+                    [("ada", "Ada"), ("grace", "Grace"), ("barbara", "Barbara")]
+                        .map(|(key, label)| ListboxItem::new(key).child(label)),
+                )
+        }
+    }
+    let controller = create_listbox_controller();
+    let (_, cx) = cx.add_window_view(|_, _| Recipients(controller.clone()));
+    cx.run_until_parked();
+    let list = cx.update(|_, cx| {
+        cx.new(|_| ListboxAgentBinding::new("Mail recipients", controller.clone()))
     });
-    let registry = cx.new(|cx| {
-        let mut a = Agent::new(8);
-        let id = a.track(&list, Access::Interactive, cx);
-        a.confirm_item(&id, json!(1), Some("External".into()), cx)
-            .unwrap();
-        a.confirm_item(&id, json!(2), Some("Private".into()), cx)
-            .unwrap();
-        a
+    let registry = cx.update(|_, cx| {
+        cx.new(|cx| {
+            let mut a = Agent::new(8);
+            let id = a.track(&list, Access::Interactive, cx);
+            a.confirm_item(&id, json!("grace"), Some("External".into()), cx)
+                .unwrap();
+            a.confirm_item(&id, json!("barbara"), Some("Private".into()), cx)
+                .unwrap();
+            a
+        })
     });
-    registry.update(cx, |a, cx| {
-        let assign = |value| step("recipients", "setValue", value);
-        let all = Step {
-            target: "Mail".into(),
-            action: "selectAll".into(),
-            args: vec![],
-        };
-        assert!(a.act(&[all], cx).is_err());
-        assert!(a.act(&[assign(json!(["Ada", "Grace"]))], cx).is_err());
-        assert!(list.read(cx).selected().is_empty());
-        a.act_with(
-            &[assign(json!("Grace"))],
-            |info, _| info.confirm.as_deref() == Some("External"),
-            cx,
-        )
-        .unwrap();
-        assert_eq!(list.read(cx).selected(), &[1]);
-        assert!(a.act(&[assign(json!(["Ada"]))], cx).is_err());
-        assert!(
-            a.act(
-                &[Step {
-                    target: "Mail".into(),
-                    action: "clear".into(),
-                    args: vec![]
-                }],
-                cx
+    cx.update(|_, cx| {
+        registry.update(cx, |a, cx| {
+            let assign = |value| step("recipients", "setValue", value);
+            let all = Step {
+                target: "Mail".into(),
+                action: "selectAll".into(),
+                args: vec![],
+            };
+            assert!(a.act(&[all], cx).is_err());
+            assert!(a.act(&[assign(json!(["Ada", "Grace"]))], cx).is_err());
+            assert_eq!(controller.get_value(), Some(ListboxValue::Multiple(vec![])));
+            a.act_with(
+                &[assign(json!("Grace"))],
+                |info, _| info.confirm.as_deref() == Some("External"),
+                cx,
             )
-            .is_err()
-        );
-        a.act_with(
-            &[assign(json!("Barbara"))],
-            |info, _| info.confirm.as_deref() == Some("External\nPrivate"),
-            cx,
-        )
-        .unwrap();
-        assert_eq!(list.read(cx).selected(), &[2]);
-        assert!(a.seek(0, cx).is_err());
-        let rows = a.query(
-            &Query {
-                text: "bar".into(),
-                ..Default::default()
-            },
-            cx,
-        );
-        assert_eq!(
-            rows[0].state.choice_labels,
-            Some(vec![(json!(2), "Barbara".to_string())])
-        );
+            .unwrap();
+            assert_eq!(
+                controller.get_value(),
+                Some(ListboxValue::Multiple(vec!["grace".into()]))
+            );
+            assert!(a.act(&[assign(json!(["Ada"]))], cx).is_err());
+            assert!(
+                a.act(
+                    &[Step {
+                        target: "Mail".into(),
+                        action: "clear".into(),
+                        args: vec![]
+                    }],
+                    cx
+                )
+                .is_err()
+            );
+            a.act_with(
+                &[assign(json!("Barbara"))],
+                |info, _| info.confirm.as_deref() == Some("External\nPrivate"),
+                cx,
+            )
+            .unwrap();
+            assert_eq!(
+                controller.get_value(),
+                Some(ListboxValue::Multiple(vec!["barbara".into()]))
+            );
+            assert!(a.seek(0, cx).is_err());
+            let rows = a.query(
+                &Query {
+                    text: "bar".into(),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(
+                rows[0].state.choice_labels,
+                Some(vec![(json!("barbara"), "Barbara".to_string())])
+            );
+        })
     });
 }
 
@@ -1291,9 +1708,12 @@ fn tool_coercion_and_word_targets_respect_native_types(cx: &mut TestAppContext) 
 #[gpui::test]
 fn group_approval_uses_effective_selection_and_canonical_keys(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
-        ChoiceGroup, ChoiceStyle,
         basic::{Accordion, AccordionItem},
         controls::AccordionMode,
+        radio::{
+            Radio, RadioGroup, RadioGroupBinding, RadioGroupController,
+            create_radio_group_controller,
+        },
     };
     let group = cx.new(|cx| {
         Accordion::new(
@@ -1306,22 +1726,31 @@ fn group_approval_uses_effective_selection_and_canonical_keys(cx: &mut TestAppCo
             cx,
         )
     });
-    let radio = cx.new(|cx| {
-        ChoiceGroup::new(
-            "Visibility",
-            ["Visible", "Restricted"].map(Item::new).into(),
-            ChoiceStyle::Radio,
-            0,
-            cx,
-        )
-    });
+    struct Visibility(RadioGroupController);
+    impl gpui::Render for Visibility {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::ParentElement;
+            RadioGroup::new()
+                .controller(&self.0)
+                .default_value("Visible")
+                .children(["Visible", "Restricted"].map(|key| Radio::new(key).child(key)))
+        }
+    }
+    let controller = create_radio_group_controller();
+    let (_, cx) = cx.add_window_view(|_, _| Visibility(controller.clone()));
+    cx.run_until_parked();
+    let radio = cx.new(|_| RadioGroupBinding::new("Visibility", &controller));
     let registry = cx.new(|cx| {
         let mut a = Agent::new(10);
         let id = a.track(&group, Access::Interactive, cx);
         a.confirm_item(&id, json!("private"), Some("Restricted".into()), cx)
             .unwrap();
         let id = a.track(&radio, Access::Interactive, cx);
-        a.confirm_item(&id, json!(1), Some("Change access".into()), cx)
+        a.confirm_item(&id, json!("Restricted"), Some("Change access".into()), cx)
             .unwrap();
         a
     });
@@ -1332,7 +1761,7 @@ fn group_approval_uses_effective_selection_and_canonical_keys(cx: &mut TestAppCo
             a.act(&[step("Visibility", "setValue", json!("Restricted"))], cx)
                 .is_err()
         );
-        assert_eq!(radio.read(cx).selected(), Some(0));
+        assert_eq!(controller.get_value().as_deref(), Some("Visible"));
         a.act_with(
             &[step("Folders", "setValue", json!("Confidential"))],
             |info, _| info.confirm.as_deref() == Some("Restricted"),
@@ -1743,22 +2172,16 @@ fn long_agent_results_prefer_touched_rows_and_bound_retained_fields(cx: &mut Tes
 #[gpui::test]
 fn agent_names_closed_places_and_tracks_rows_across_navigation(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
-        ChoiceGroup, ChoiceStyle,
         basic::{Accordion, AccordionItem},
         checks::AgentSwitch,
         controls::AccordionMode,
     };
-    let tabs = cx.new(|cx| {
-        ChoiceGroup::new(
-            "Settings",
-            ["General", "Members", "Notifications"]
-                .map(Item::new)
-                .into(),
-            ChoiceStyle::Tabs,
-            0,
-            cx,
-        )
-    });
+    let (_page, tabs, cx) = mount_tabs(
+        cx,
+        "Settings",
+        &["General", "Members", "Notifications"],
+        false,
+    );
     let section = cx.new(|cx| {
         Accordion::new(
             "Channels",
@@ -1777,11 +2200,11 @@ fn agent_names_closed_places_and_tracks_rows_across_navigation(cx: &mut TestAppC
         let mut a = Agent::new(0);
         let parent = a.track(&tabs, Access::Interactive, cx);
         let child = a.track(&section, Access::Interactive, cx);
-        a.place_behind(&child, &parent, json!(2), "Notifications", cx)
+        a.place_behind(&child, &parent, json!("Notifications"), "Notifications", cx)
             .unwrap();
         for (index, row) in rows.iter().enumerate() {
             let id = a.track_in_row(row, Access::Interactive, &format!("Member {index}"), cx);
-            a.place_behind(&id, &parent, json!(1), "Members", cx)
+            a.place_behind(&id, &parent, json!("Members"), "Members", cx)
                 .unwrap();
         }
         a
@@ -1816,23 +2239,24 @@ fn agent_names_closed_places_and_tracks_rows_across_navigation(cx: &mut TestAppC
 
 #[gpui::test]
 fn object_choices_are_resolved_before_item_confirmation(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{PickerOption, ValuedPickerOption};
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut picker = Select::new("City", vec![], None, window, cx);
-        let mut disabled = PickerOption::new("fra", "Frankfurt");
-        disabled.disabled = true;
-        picker.set_valued_options(
-            vec![
-                ValuedPickerOption::new(
-                    PickerOption::new("tyo", "Tokyo"),
-                    json!({"id":"tyo","other":2}),
-                ),
-                ValuedPickerOption::new(disabled, json!({"id":"fra"})),
-            ],
-            cx,
-        );
-        picker
-    });
+    let (view, controller, cx) = picker(
+        cx,
+        "City",
+        vec![
+            Choice {
+                value: json!({"id":"tyo","other":2}),
+                label: "Tokyo".into(),
+                disabled: false,
+            },
+            Choice {
+                value: json!({"id":"fra"}),
+                label: "Frankfurt".into(),
+                disabled: true,
+            },
+        ],
+        None,
+        false,
+    );
     let registry = cx.new(|cx| {
         let mut a = Agent::new(5);
         a.track(&view, Access::Interactive, cx);
@@ -1843,7 +2267,7 @@ fn object_choices_are_resolved_before_item_confirmation(cx: &mut TestAppContext)
             .unwrap();
         let request = step("City", "setValue", json!({"other":2,"id":"tyo"}));
         assert!(a.act(std::slice::from_ref(&request), cx).is_err());
-        assert_eq!(view.read(cx).selected(), None);
+        assert!(controller.get_value().is_none());
         a.act_with(
             &[request],
             |info, goal| info.confirm.is_some() && goal.args == [json!("tyo")],
@@ -1858,7 +2282,7 @@ fn object_choices_are_resolved_before_item_confirmation(cx: &mut TestAppContext)
                     .is_err()
             );
         }
-        assert_eq!(view.read(cx).selected(), Some(0));
+        assert_eq!(controller.get_value().unwrap().value["id"], "tyo");
         assert!(
             !a.call("snapshot", &json!({}), cx)
                 .to_string()
@@ -2034,18 +2458,13 @@ fn section_words_resolve_nested_controls_without_acting_on_similar_rows(cx: &mut
 
 #[gpui::test]
 fn agent_reports_tab_and_section_reveals_before_the_target_edit(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{ChoiceGroup, ChoiceStyle, basic::Collapsible, checks::AgentSwitch};
-    let tabs = cx.new(|cx| {
-        ChoiceGroup::new(
-            "Settings",
-            ["General", "Members", "Notifications"]
-                .map(Item::new)
-                .into(),
-            ChoiceStyle::Tabs,
-            0,
-            cx,
-        )
-    });
+    use gpui_ui_sdk::{basic::Collapsible, checks::AgentSwitch};
+    let (_page, tabs, cx) = mount_tabs(
+        cx,
+        "Settings",
+        &["General", "Members", "Notifications"],
+        false,
+    );
     let section = cx.new(|cx| Collapsible::new("Email", false, |_, _| gpui::div(), cx));
     let invite = cx.new(|cx| AgentSwitch::new("Invite only", Default::default(), cx));
     let digest = cx.new(|cx| AgentSwitch::new("Weekly digest", Default::default(), cx));
@@ -2055,9 +2474,9 @@ fn agent_reports_tab_and_section_reveals_before_the_target_edit(cx: &mut TestApp
         let invite = a.track(&invite, Access::Interactive, cx);
         let tab = a.track(&tabs, Access::Interactive, cx);
         let section = a.track(&section, Access::Interactive, cx);
-        a.place_behind(&invite, &tab, json!(1), "Members", cx)
+        a.place_behind(&invite, &tab, json!("Members"), "Members", cx)
             .unwrap();
-        a.place_behind(&section, &tab, json!(2), "Notifications", cx)
+        a.place_behind(&section, &tab, json!("Notifications"), "Notifications", cx)
             .unwrap();
         a.place_behind(&digest, &section, json!(true), "Email", cx)
             .unwrap();

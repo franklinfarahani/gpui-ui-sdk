@@ -314,16 +314,7 @@ pub enum TokenSegment {
     Token(Token),
 }
 
-/// The behavior of a deletion key next to a token.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TokenDeletion {
-    /// Remove the token in one press.
-    Whole,
-    /// Select the token first. A second press removes it.
-    Select,
-    /// Replace the token with its trigger prefix and label.
-    Revert,
-}
+use crate::token_input::TokenDeletion;
 
 /// The outcome of a token editor deletion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

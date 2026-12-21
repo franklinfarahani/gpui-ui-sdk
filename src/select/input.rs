@@ -102,7 +102,7 @@ impl SelectApi {
         };
         let value = self.rows()[found].value.clone();
         let event = InputEvent::Key(event.clone());
-        self.set_value(
+        self.request_value(
             vec![value],
             how(ChangeReason::ListNavigation, Some(event)),
             window,
@@ -201,18 +201,16 @@ impl SelectApi {
     // native select. GPUI leaves Tab to the app, so this moves focus itself.
     fn tab(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
         let content = self.focus_of("content", "", cx);
-        let held = window.focused(cx);
+        // Tab owns this focus-out request. The watcher is reattached by the
+        // open content on the next frame if its owner retains that content.
+        self.focus_out.take();
         self.focus(window, cx);
         let input = InputEvent::Key(event.clone());
         self.hide(how(ChangeReason::FocusOut, Some(input)), false, window, cx);
-        if self.is_open() {
-            // Its owner kept it open, so focus stays in it.
-            if let Some(held) = held {
-                held.focus(window, cx);
-            }
-            return used(window, cx);
-        }
         DialogPanels::tab_from_trigger(&content, event, window, cx);
+        if self.is_open() {
+            self.context.notify(cx);
+        }
     }
 
     /// Opens on press, like a native select.
@@ -223,7 +221,11 @@ impl SelectApi {
         // GPUI focuses what is pressed unless the press is claimed.
         window.prevent_default();
         let input = InputEvent::MouseDown(event.clone());
-        let how = how(ChangeReason::TriggerPress, Some(input));
+        let mut how = how(ChangeReason::TriggerPress, Some(input));
+        // GPUI delivers a completed tap as a mouse down/up pair.
+        if window.last_input_was_touch() {
+            how.source = crate::kernel::ChangeSource::Touch;
+        }
         if self.is_open() {
             self.hide(how, true, window, cx);
             return;

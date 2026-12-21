@@ -1,0 +1,3171 @@
+//! Upstream `packages/core/src/components/combobox/combobox.ts`.
+//!
+//! Mount a `Combobox::new(options, cx)` in a GPUI entity and supply its parts
+//! with `set_parts`. The native Input owns IME and focus, and the popup uses
+//! the measured input bounds as its anchor.
+
+mod agent;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "combobox")))]
+mod cases;
+mod chips;
+mod form;
+mod parts;
+mod reasons;
+pub use chips::ComboboxChipsOverflowProps;
+pub use parts::*;
+pub use reasons::*;
+
+use crate::{
+    input::{Input, InputController, create_input_controller},
+    kernel::{
+        ChangeDetails, ChangeOptions, ChangeReason, DismissAttemptDetails, InputEvent, dispatch,
+    },
+    lists::{
+        AsyncOptions, AsyncOptionsStatus, ListAnnouncement, ListControlOptions, ListData,
+        ListEntry, ListFilter, ListFocus, ListHighlightDetails, ListMove, ListboxBehavior,
+        ListboxBehaviorOptions, Value, create_listbox_with_control,
+    },
+    platform::{Anchor, VirtualAnchor},
+    popups::{
+        Modal, POPOVER_PRESET, PopupChangeOptions, PopupContentProps, PopupController,
+        PopupFocusTarget, PopupOptions, Presentation, create_popup, popup_content,
+    },
+};
+use gpui::{
+    App, Bounds, Context, Div, Entity, FocusHandle, KeyDownEvent, MouseButton, Pixels, Render,
+    Role, ScrollHandle, ScrollStrategy, SharedString, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, canvas, div, prelude::*,
+};
+use std::{
+    cell::{Cell, RefCell},
+    fmt,
+    ops::{Deref, DerefMut},
+    rc::Rc,
+    time::Duration,
+};
+
+/// The value of the combobox.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ComboboxSelection {
+    /// A selection in single mode.
+    Single(Option<Value>),
+    /// Selection in order in multiple mode.
+    Multiple(Vec<Value>),
+}
+
+impl ComboboxSelection {
+    fn values(&self) -> &[Value] {
+        match self {
+            Self::Single(value) => value.as_slice(),
+            Self::Multiple(values) => values,
+        }
+    }
+}
+
+/// Options supplied to an imperative change.
+pub type ComboboxChangeOptions<Reason = ChangeReason> = ChangeOptions<Reason>;
+
+type OnChange<T> = Rc<dyn Fn(&T, &mut ChangeDetails<ChangeReason, InputEvent>)>;
+type OnHighlight = Rc<dyn Fn(Option<&Value>, ListHighlightDetails)>;
+type ItemTextRender = dyn Fn(ComboboxItemState, ComboboxItemTextState) -> Div;
+type GroupRender = dyn Fn(SharedString) -> Div;
+type SelectAllRender = dyn Fn(ComboboxSelectAllState) -> Div;
+type CreateRender = Rc<dyn Fn(ComboboxCreateState) -> Div>;
+type ChipRender = Rc<dyn Fn(ComboboxChipState, ComboboxChipRemove) -> Div>;
+type ChipRemoveHandler = dyn Fn(Option<InputEvent>, &mut Window, &mut App);
+type HighlightQueue = Rc<RefCell<Vec<(Option<SharedString>, ListHighlightDetails)>>>;
+
+/// The automatic highlight policy.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ComboboxAutoHighlight {
+    /// Start without a highlight.
+    #[default]
+    Off,
+    /// Highlight the first matching result while typing.
+    OnQuery,
+    /// Also highlight the selected option or the first option on open.
+    Always,
+    /// Highlight the selected option on open when one exists.
+    Selected,
+}
+impl From<bool> for ComboboxAutoHighlight {
+    fn from(highlight: bool) -> Self {
+        if highlight { Self::OnQuery } else { Self::Off }
+    }
+}
+
+/// Modal behavior of the popup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ComboboxModal {
+    /// The page remains interactive.
+    None,
+    /// The popup excludes pointer interactions outside it.
+    Pointer,
+    /// The popup excludes input and traps focus.
+    Full,
+}
+impl From<ComboboxModal> for Modal {
+    fn from(modal: ComboboxModal) -> Self {
+        match modal {
+            ComboboxModal::None => Self::None,
+            ComboboxModal::Pointer => Self::Pointer,
+            ComboboxModal::Full => Self::Full,
+        }
+    }
+}
+
+/// How the native popup is presented.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ComboboxPresentation {
+    /// Position the list against the field.
+    Popover,
+    /// Show an edge-attached sheet.
+    Sheet,
+    /// Use a sheet where the native viewport calls for one.
+    Auto,
+}
+impl From<ComboboxPresentation> for Presentation {
+    fn from(presentation: ComboboxPresentation) -> Self {
+        match presentation {
+            ComboboxPresentation::Popover => Self::Popover,
+            ComboboxPresentation::Sheet => Self::Sheet,
+            ComboboxPresentation::Auto => Self::Auto,
+        }
+    }
+}
+
+type ItemText = dyn Fn(&Value) -> SharedString;
+type ItemEquality = dyn Fn(&Value, &Value) -> bool;
+type Announcement = dyn Fn(&ListAnnouncement) -> Option<SharedString>;
+
+pub(crate) type SubmitText = dyn Fn(&SharedString, Option<InputEvent>);
+
+/// Options shared by single and multiple comboboxes.
+#[derive(Clone)]
+pub struct ComboboxSharedOptions {
+    /// Reads and writes this combobox while mounted.
+    pub controller: Option<ComboboxController>,
+    /// Data shown in the list.
+    pub items: ListData,
+    /// Data shown for an empty query.
+    #[doc(alias = "emptyItems")]
+    pub empty_items: Option<ListData>,
+    /// The search strategy.
+    pub filter: ListFilter,
+    /// The controlled input query.
+    pub query: Option<SharedString>,
+    /// The initial uncontrolled query.
+    #[doc(alias = "defaultQuery")]
+    pub default_query: Option<SharedString>,
+    /// The controlled open state.
+    pub open: Option<bool>,
+    /// Whether the list starts open.
+    #[doc(alias = "defaultOpen")]
+    pub default_open: bool,
+    /// Selection limit in multiple mode.
+    #[doc(alias = "maxSelected")]
+    pub max_selected: Option<usize>,
+    /// Whether navigation wraps.
+    pub r#loop: bool,
+    /// Disable editing and selection.
+    pub disabled: bool,
+    /// Keep the field focusable while preventing edits.
+    #[doc(alias = "readOnly")]
+    pub read_only: bool,
+    /// Give the editable field its accessible name.
+    pub label: Option<SharedString>,
+    /// Give the editable field its placeholder.
+    pub placeholder: Option<SharedString>,
+    /// Receives text edits before they apply.
+    #[doc(alias = "onQueryChange")]
+    pub on_query_change: Option<OnChange<SharedString>>,
+    /// Receives open proposals before they apply.
+    #[doc(alias = "onOpenChange")]
+    pub on_open_change: Option<OnChange<bool>>,
+    /// Receives the active value and its data index.
+    #[doc(alias = "onHighlight")]
+    pub on_highlight: Option<OnHighlight>,
+    /// Controls automatic highlighting while opening and editing.
+    #[doc(alias = "autoHighlight")]
+    pub auto_highlight: ComboboxAutoHighlight,
+    /// Keeps the query when picking an item in multiple mode.
+    #[doc(alias = "keepQuery")]
+    pub keep_query: bool,
+    /// Accepts unmatched text values.
+    #[doc(alias = "allowCustomValue")]
+    pub allow_custom_value: bool,
+    /// Shows a pending message for prolonged creation.
+    #[doc(alias = "pendingAnnouncement")]
+    pub pending_announcement: Option<SharedString>,
+    /// Customizes what screen readers hear when the result count changes.
+    pub announcement: Option<Rc<Announcement>>,
+    /// Status of application-owned loading.
+    pub status: AsyncOptionsStatus,
+    /// Selects pointer or full modal behavior.
+    pub modal: Option<ComboboxModal>,
+    /// Sheet, popover or adaptive presentation.
+    pub presentation: Option<ComboboxPresentation>,
+    /// Whether dismissal by outside press or Escape is allowed.
+    pub dismissible: Option<bool>,
+    /// Called at the end of open or close presentation.
+    #[doc(alias = "onOpenChangeComplete")]
+    pub on_open_change_complete: Option<Rc<dyn Fn(bool)>>,
+    /// Notifies the app when the last enabled result is reached.
+    #[doc(alias = "onLoadMore")]
+    pub on_load_more: Option<Rc<dyn Fn()>>,
+    /// Called when a dismissal is refused.
+    #[doc(alias = "onDismissAttempt")]
+    pub on_dismiss_attempt: Option<Rc<dyn Fn(DismissAttemptDetails)>>,
+    /// Subject to native primitive diagnostics.
+    pub debug: bool,
+    /// The key for an application value.
+    #[doc(alias = "itemToValue")]
+    pub item_to_value: Option<Rc<ItemText>>,
+    /// The display label for an application value.
+    #[doc(alias = "itemToLabel")]
+    pub item_to_label: Option<Rc<ItemText>>,
+    /// Compares an item with the selected value.
+    #[doc(alias = "isItemEqualToValue")]
+    pub is_item_equal_to_value: Option<Rc<ItemEquality>>,
+    /// Whether a native form needs a selected value.
+    pub required: bool,
+    /// The native form submission name.
+    pub name: Option<SharedString>,
+    /// ID of a native form outside this combobox.
+    pub form: Option<SharedString>,
+}
+
+impl Default for ComboboxSharedOptions {
+    fn default() -> Self {
+        Self {
+            controller: None,
+            items: Rc::from([]),
+            empty_items: None,
+            filter: ListFilter::Contains,
+            query: None,
+            default_query: None,
+            open: None,
+            default_open: false,
+            max_selected: None,
+            r#loop: true,
+            disabled: false,
+            read_only: false,
+            label: None,
+            placeholder: None,
+            on_query_change: None,
+            on_open_change: None,
+            on_highlight: None,
+            auto_highlight: ComboboxAutoHighlight::Off,
+            keep_query: false,
+            allow_custom_value: false,
+            pending_announcement: None,
+            announcement: None,
+            status: AsyncOptionsStatus::Idle,
+            modal: None,
+            presentation: None,
+            dismissible: None,
+            on_open_change_complete: None,
+            on_load_more: None,
+            on_dismiss_attempt: None,
+            debug: false,
+            item_to_value: None,
+            item_to_label: None,
+            is_item_equal_to_value: None,
+            required: false,
+            name: None,
+            form: None,
+        }
+    }
+}
+
+impl fmt::Debug for ComboboxSharedOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ComboboxSharedOptions")
+            .field("open", &self.open)
+            .field("auto_highlight", &self.auto_highlight)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Controlled and initial values, data, and native interactions.
+#[derive(Clone, Default)]
+pub struct ComboboxOptions {
+    /// Options common to either selection mode.
+    pub shared: ComboboxSharedOptions,
+    /// The controlled selection.
+    pub value: Option<ComboboxSelection>,
+    /// The initial uncontrolled selection.
+    #[doc(alias = "defaultValue")]
+    pub default_value: Option<ComboboxSelection>,
+    /// Selects whether multiple values are allowed.
+    pub multiple: bool,
+    control: ListControlOptions,
+    on_value_change: Option<OnChange<ComboboxSelection>>,
+    pub(crate) text_value: bool,
+    pub(crate) on_text_change: Option<crate::autocomplete::ValueChange>,
+    pub(crate) inline_complete: bool,
+    pub(crate) open_on_focus: bool,
+    pub(crate) submit: Option<Rc<SubmitText>>,
+    pub(crate) submit_on_select: bool,
+}
+
+impl Deref for ComboboxOptions {
+    type Target = ComboboxSharedOptions;
+
+    fn deref(&self) -> &Self::Target {
+        &self.shared
+    }
+}
+impl DerefMut for ComboboxOptions {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.shared
+    }
+}
+
+impl fmt::Debug for ComboboxOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ComboboxOptions")
+            .field("multiple", &self.multiple)
+            .field("disabled", &self.disabled)
+            .field("read_only", &self.read_only)
+            .finish_non_exhaustive()
+    }
+}
+
+macro_rules! shared_option_builders {
+    ($($(#[$attr:meta])* $name:ident: $ty:ty => $doc:literal),+ $(,)?) => {
+        impl ComboboxOptions {
+            $(
+                $(#[$attr])*
+                #[doc = $doc]
+                #[must_use]
+                pub fn $name(mut self, value: $ty) -> Self {
+                    self.shared.$name = value;
+                    self
+                }
+            )+
+        }
+    };
+}
+
+shared_option_builders!(
+    #[doc(alias = "allowCustomValue")]
+    allow_custom_value: bool => "Accepts unmatched text as an application string value.",
+    #[doc(alias = "autoHighlight")]
+    auto_highlight: ComboboxAutoHighlight => "Selects a highlight policy.",
+    controller: Option<ComboboxController> => "Attaches a controller to this root.",
+    debug: bool => "Enables diagnostic reporting for this root.",
+    #[doc(alias = "defaultOpen")]
+    default_open: bool => "Sets the initial uncontrolled popup state.",
+    #[doc(alias = "defaultQuery")]
+    default_query: Option<SharedString> => "Sets the initial uncontrolled query.",
+    disabled: bool => "Disables the input and options.",
+    dismissible: Option<bool> => "Controls Escape and outside-press dismissal.",
+    #[doc(alias = "emptyItems")]
+    empty_items: Option<ListData> => "Sets the data shown while the editor is empty.",
+    filter: ListFilter => "Applies a query filter.",
+    form: Option<SharedString> => "Associates this field with a named native form.",
+    items: ListData => "Supplies the result data.",
+    #[doc(alias = "keepQuery")]
+    keep_query: bool => "Keeps the typed query after a choice in multiple mode.",
+    r#loop: bool => "Wraps navigation across the list ends.",
+    modal: Option<ComboboxModal> => "Configures the popup's modality.",
+    name: Option<SharedString> => "Sets the native form name.",
+    #[doc(alias = "pendingAnnouncement")]
+    pending_announcement: Option<SharedString> => "Sets the text announced during prolonged creation.",
+    presentation: Option<ComboboxPresentation> => "Selects the native popup presentation.",
+    #[doc(alias = "readOnly")]
+    read_only: bool => "Prevents edits while keeping focus available.",
+    required: bool => "Requires a selected value before native form submission.",
+    status: AsyncOptionsStatus => "Sets the application's async result status.",
+);
+
+impl ComboboxOptions {
+    /// Sets the selection limit in multiple mode.
+    #[must_use]
+    #[doc(alias = "maxSelected")]
+    pub fn max_selected(mut self, limit: usize) -> Self {
+        self.shared.max_selected = Some(limit);
+        self
+    }
+
+    /// Supplies the owner's query.
+    #[must_use]
+    pub fn query(mut self, query: impl Into<SharedString>) -> Self {
+        self.shared.query = Some(query.into());
+        self
+    }
+
+    /// Derives the identifying key of the application value.
+    #[must_use]
+    #[doc(alias = "itemToValue")]
+    pub fn item_to_value(mut self, key: impl Fn(&Value) -> SharedString + 'static) -> Self {
+        self.shared.item_to_value = Some(Rc::new(key));
+        self
+    }
+
+    /// Derives the label of a selected value.
+    #[must_use]
+    #[doc(alias = "itemToLabel")]
+    pub fn item_to_label(mut self, label: impl Fn(&Value) -> SharedString + 'static) -> Self {
+        self.shared.item_to_label = Some(Rc::new(label));
+        self
+    }
+
+    /// Compares a rendered item with a selected value.
+    #[must_use]
+    #[doc(alias = "isItemEqualToValue")]
+    pub fn is_item_equal_to_value(
+        mut self,
+        equal: impl Fn(&Value, &Value) -> bool + 'static,
+    ) -> Self {
+        self.shared.is_item_equal_to_value = Some(Rc::new(equal));
+        self
+    }
+
+    /// Maps result and removal announcements to the app's language.
+    #[must_use]
+    pub fn announcement(
+        mut self,
+        announce: impl Fn(&ListAnnouncement) -> Option<SharedString> + 'static,
+    ) -> Self {
+        self.shared.announcement = Some(Rc::new(announce));
+        self
+    }
+
+    /// Receives native open and close completions.
+    #[must_use]
+    #[doc(alias = "onOpenChangeComplete")]
+    pub fn on_open_change_complete(mut self, complete: impl Fn(bool) + 'static) -> Self {
+        self.shared.on_open_change_complete = Some(Rc::new(complete));
+        self
+    }
+
+    /// Receives refused outside and Escape dismissal attempts.
+    #[must_use]
+    #[doc(alias = "onDismissAttempt")]
+    pub fn on_dismiss_attempt(
+        mut self,
+        attempted: impl Fn(DismissAttemptDetails) + 'static,
+    ) -> Self {
+        self.shared.on_dismiss_attempt = Some(Rc::new(attempted));
+        self
+    }
+
+    /// Requests more data when navigation reaches the last enabled result.
+    #[must_use]
+    #[doc(alias = "onLoadMore")]
+    pub fn on_load_more(mut self, load_more: impl Fn() + 'static) -> Self {
+        self.shared.on_load_more = Some(Rc::new(load_more));
+        self
+    }
+
+    /// Observes and can cancel selection requests.
+    #[must_use]
+    #[doc(alias = "onValueChange")]
+    pub fn on_value_change(
+        mut self,
+        callback: impl Fn(&ComboboxSelection, &mut ChangeDetails<ChangeReason, InputEvent>) + 'static,
+    ) -> Self {
+        self.on_value_change = Some(Rc::new(callback));
+        self
+    }
+
+    /// Observes and can cancel edit requests.
+    #[must_use]
+    #[doc(alias = "onQueryChange")]
+    pub fn on_query_change(
+        mut self,
+        callback: impl Fn(&SharedString, &mut ChangeDetails<ChangeReason, InputEvent>) + 'static,
+    ) -> Self {
+        self.on_query_change = Some(Rc::new(callback));
+        self
+    }
+
+    /// Observes and can cancel opening and closing.
+    #[must_use]
+    #[doc(alias = "onOpenChange")]
+    pub fn on_open_change(
+        mut self,
+        callback: impl Fn(&bool, &mut ChangeDetails<ChangeReason, InputEvent>) + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(callback));
+        self
+    }
+
+    /// Observes the highlighted value and its data index.
+    #[must_use]
+    #[doc(alias = "onHighlight")]
+    pub fn on_highlight(
+        mut self,
+        callback: impl Fn(Option<&Value>, ListHighlightDetails) + 'static,
+    ) -> Self {
+        self.on_highlight = Some(Rc::new(callback));
+        self
+    }
+}
+
+/// The visual state of one combobox option.
+#[derive(Clone, Debug)]
+pub struct ComboboxItemState {
+    /// Item text.
+    pub label: SharedString,
+    /// Selection compared using the root's equality callback.
+    pub selected: bool,
+    /// Whether the item is highlighted.
+    pub highlighted: bool,
+    /// Whether selection is unavailable.
+    pub disabled: bool,
+    /// Whether the maximum number of selections has been reached.
+    #[doc(alias = "maxReached")]
+    pub max_reached: bool,
+}
+
+/// An item selected in a multiple combobox.
+#[derive(Clone, Debug)]
+pub struct ComboboxChipState {
+    /// The underlying application value.
+    pub value: Value,
+    /// Label resolved by the root's list callbacks.
+    pub label: SharedString,
+    /// Whether the chip cannot be removed.
+    pub disabled: bool,
+}
+
+/// Binds the remove action inside a selected chip.
+#[derive(Clone)]
+pub struct ComboboxChipRemove {
+    disabled: bool,
+    remove: Rc<ChipRemoveHandler>,
+}
+
+impl fmt::Debug for ComboboxChipRemove {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ComboboxChipRemove")
+            .field("disabled", &self.disabled)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ComboboxChipRemove {
+    /// Connects a removal control drawn by the app.
+    #[must_use]
+    pub fn bind(self, element: Div, label: impl Into<SharedString>) -> gpui::AnyElement {
+        let remove = self.remove;
+        element
+            .id("remove")
+            .role(Role::Button)
+            .aria_label(label.into())
+            .when(!self.disabled, |element| {
+                element
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |event, window, cx| {
+                        (remove)(Some(InputEvent::Click(event.clone())), window, cx)
+                    })
+            })
+            .into_any_element()
+    }
+}
+
+/// The editable field's location.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ComboboxInputPlacement {
+    /// The native editor is the popup anchor.
+    #[default]
+    Anchor,
+    /// Move the editor into the popup header in every presentation.
+    Popup,
+    /// Move it into the popup header only in sheet presentation.
+    Sheet,
+}
+
+type TriggerRender = dyn Fn(ComboboxTriggerState, crate::button::Button) -> Div;
+
+/// App-supplied presentation of the editable field, popup and items.
+#[derive(Clone)]
+pub struct ComboboxParts {
+    /// Whether the native editor lives in the anchor or the popup header.
+    pub input_placement: ComboboxInputPlacement,
+    /// Draws the collapsed anchor when the editor is in the popup.
+    pub trigger: Option<Rc<TriggerRender>>,
+    /// Styles or wraps the native editable field.
+    pub input: Rc<dyn Fn(Input) -> Div>,
+    /// Draws a selectable row covering the enabled results.
+    pub select_all: Option<Rc<SelectAllRender>>,
+    /// Creates a choice from unmatched text.
+    pub create: Option<(ComboboxCreateProps, CreateRender)>,
+    /// Container for the chips and editor when a chip renderer is supplied.
+    pub chips: Rc<dyn Fn() -> Div>,
+    /// Reverses the chip navigation axis when the app lays out right-to-left.
+    pub rtl: bool,
+    /// Collapses the chip display to fit the anchor's measured width.
+    pub chips_overflow: Option<ComboboxChipsOverflowProps>,
+    /// Shows a selected chip, with an optional remove control.
+    pub chip: Option<ChipRender>,
+    /// Shows a message when the list is empty.
+    pub empty: Rc<dyn Fn() -> Div>,
+    /// Draws the empty message using the current result state.
+    pub empty_with_state: Option<Rc<dyn Fn(ComboboxEmptyState) -> Div>>,
+    /// Positions and mounts popup content.
+    pub content_props: ComboboxContentProps,
+    /// Viewport height when only visible ungrouped, uniform-height options should mount.
+    pub virtualized_height: Option<Pixels>,
+    /// Draws the heading supplied by a data group.
+    pub group_label: Rc<GroupRender>,
+    /// Draws the separator supplied by the list data.
+    pub separator: Rc<dyn Fn() -> Div>,
+    /// Explicit results summary. Suppresses the separate live announcement.
+    pub status: Option<Rc<dyn Fn(ComboboxStatusState) -> Div>>,
+    /// Styles the scrollable results container.
+    pub content: Rc<dyn Fn() -> Div>,
+    /// Renders an option with its matched text fragments.
+    pub item_text: Option<Rc<ItemTextRender>>,
+    /// Renders a result with its current state.
+    pub item: Rc<dyn Fn(ComboboxItemState) -> Div>,
+}
+
+impl fmt::Debug for ComboboxParts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ComboboxParts").finish_non_exhaustive()
+    }
+}
+
+impl Default for ComboboxParts {
+    fn default() -> Self {
+        Self {
+            input_placement: ComboboxInputPlacement::Anchor,
+            trigger: None,
+            input: Rc::new(|input| div().child(input)),
+            empty: Rc::new(div),
+            empty_with_state: None,
+            select_all: None,
+            create: None,
+            chips: Rc::new(div),
+            rtl: false,
+            chips_overflow: None,
+            chip: None,
+            content_props: ComboboxContentProps::default(),
+            virtualized_height: None,
+            group_label: Rc::new(|label| div().child(label)),
+            separator: Rc::new(div),
+            status: None,
+            content: Rc::new(div),
+            item: Rc::new(|state| div().child(state.label)),
+            item_text: None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ComboboxData {
+    items: ListData,
+    empty_items: Option<ListData>,
+}
+
+struct LoadMore {
+    data: Rc<RefCell<ComboboxData>>,
+    query: Rc<RefCell<SharedString>>,
+    requested: RefCell<Option<(ListData, SharedString)>>,
+    status: Cell<AsyncOptionsStatus>,
+    callback: Rc<dyn Fn()>,
+}
+
+impl fmt::Debug for LoadMore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoadMore")
+            .field("status", &self.status.get())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LoadMore {
+    fn request(&self) -> bool {
+        let status = self.status.get();
+        if status == AsyncOptionsStatus::Loading {
+            return false;
+        }
+        let current = (
+            self.data.borrow().items.clone(),
+            self.query.borrow().clone(),
+        );
+        if self
+            .requested
+            .borrow()
+            .as_ref()
+            .is_some_and(|(items, query)| Rc::ptr_eq(items, &current.0) && query == &current.1)
+            && status != AsyncOptionsStatus::Error
+        {
+            return false;
+        }
+        self.requested.replace(Some(current));
+        (self.callback)();
+        true
+    }
+}
+
+/// A native combobox root. It owns the editable Input and the shared list engine.
+#[derive(Debug)]
+pub struct ComboboxApi {
+    options: ComboboxOptions,
+    field: crate::field::FieldProps,
+    bound_to_form: bool,
+    native_form: std::rc::Weak<crate::kernel::PrimitiveInstance<crate::form::FormApi>>,
+    id: SharedString,
+    parts: ComboboxParts,
+    popup: PopupController<(), ()>,
+    list: Entity<ListboxBehavior>,
+    input: InputController,
+    editor: Option<Entity<crate::text::TextInput>>,
+    trigger_focus: FocusHandle,
+    query: Rc<RefCell<SharedString>>,
+    dirty: Rc<Cell<bool>>,
+    composition: Rc<RefCell<Option<(SharedString, bool)>>>,
+    composition_watch: Option<Subscription>,
+    pending_close: Rc<RefCell<Option<ComboboxChangeOptions>>>,
+    cleared_value: Option<Value>,
+    data: Rc<RefCell<ComboboxData>>,
+    filter: Rc<RefCell<ListFilter>>,
+    load_more: Option<Rc<LoadMore>>,
+    source: Option<(Entity<AsyncOptions<ListEntry>>, Subscription)>,
+    more_requested: Rc<Cell<bool>>,
+    selected: ComboboxSelection,
+    highlights: HighlightQueue,
+    highlight: Rc<RefCell<Option<SharedString>>>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    content_focus: FocusHandle,
+    root_focus: FocusHandle,
+    focus_watch: Option<Subscription>,
+    blur_watch: Option<Subscription>,
+    editor_blur_watch: Option<Subscription>,
+    announce_task: Option<Task<()>>,
+    create_task: Option<Task<()>>,
+    pending_announcement: Option<Task<()>>,
+    create_error: Option<SharedString>,
+    create_highlighted: bool,
+    select_all_highlighted: bool,
+    popup_epoch: Rc<Cell<u64>>,
+    scroll: ScrollHandle,
+    virtual_scroll: UniformListScrollHandle,
+    chip_measurements: Rc<chips::ChipMeasurements>,
+    chip_focus: RefCell<std::collections::HashMap<SharedString, FocusHandle>>,
+}
+
+/// The mounted unstyled combobox root.
+pub type Combobox = ComboboxApi;
+
+impl ComboboxApi {
+    /// Starts the native combobox. Mount the root by rendering its GPUI entity.
+    pub fn new(mut options: ComboboxOptions, cx: &mut Context<Self>) -> Self {
+        options.control = ListControlOptions {
+            item_to_value: options.item_to_value.clone(),
+            item_to_label: options.item_to_label.clone(),
+            is_item_equal_to_value: options.is_item_equal_to_value.clone(),
+        };
+        let id: SharedString = format!("combobox-{:?}", cx.entity_id()).into();
+        if let Some(controller) = &options.controller {
+            controller.0.replace(Some(cx.weak_entity()));
+        }
+        let selected = options
+            .value
+            .clone()
+            .or_else(|| options.default_value.clone())
+            .unwrap_or_else(|| {
+                if options.multiple {
+                    ComboboxSelection::Multiple(Vec::new())
+                } else {
+                    ComboboxSelection::Single(None)
+                }
+            });
+        let query = Rc::new(RefCell::new(
+            options
+                .query
+                .clone()
+                .or_else(|| options.default_query.clone())
+                .or_else(|| {
+                    if options.multiple {
+                        return None;
+                    }
+                    let value = selected.values().first()?;
+                    Some(value_label(&options, value))
+                })
+                .unwrap_or_default(),
+        ));
+        let dirty = Rc::new(Cell::new(
+            options.text_value
+                || options.multiple
+                || options.query.is_some()
+                || options.default_query.is_some(),
+        ));
+        let data = Rc::new(RefCell::new(ComboboxData {
+            items: options.items.clone(),
+            empty_items: options.empty_items.clone(),
+        }));
+        let composition: Rc<RefCell<Option<(SharedString, bool)>>> = Rc::default();
+        let highlight = Rc::new(RefCell::new(None));
+        let highlights = Rc::new(RefCell::new(Vec::new()));
+        let events = highlights.clone();
+        let filter = Rc::new(RefCell::new(options.filter.clone()));
+        let load_more = options.on_load_more.as_ref().map(|callback| {
+            Rc::new(LoadMore {
+                data: data.clone(),
+                query: query.clone(),
+                requested: RefCell::default(),
+                status: Cell::new(options.status),
+                callback: callback.clone(),
+            })
+        });
+        let more_requested = Rc::new(Cell::new(false));
+        let list = create_listbox_with_control(
+            id.clone(),
+            ListboxBehaviorOptions {
+                key: highlight.clone(),
+                focus: ListFocus::Virtual,
+                items: Some(Rc::new({
+                    let data = data.clone();
+                    let query = query.clone();
+                    let composition = composition.clone();
+                    move || {
+                        let data = data.borrow();
+                        let empty_query = composition
+                            .borrow()
+                            .as_ref()
+                            .map_or_else(|| query.borrow().trim().is_empty(), |(_, empty)| *empty);
+                        if empty_query && let Some(empty) = &data.empty_items {
+                            return empty.clone();
+                        }
+                        data.items.clone()
+                    }
+                })),
+                filter: Some(Rc::new({
+                    let filter = filter.clone();
+                    move || filter.borrow().clone()
+                })),
+                query: Some(Rc::new({
+                    let query = query.clone();
+                    let dirty = dirty.clone();
+                    let composition = composition.clone();
+                    move || {
+                        if let Some((before, _)) = composition.borrow().as_ref() {
+                            return before.clone();
+                        }
+                        if dirty.get() {
+                            query.borrow().clone()
+                        } else {
+                            SharedString::default()
+                        }
+                    }
+                })),
+                r#loop: Some(Rc::new({
+                    let wrap = options.r#loop;
+                    move || wrap
+                })),
+                on_end: Some(Rc::new({
+                    let requested = more_requested.clone();
+                    move || requested.set(true)
+                })),
+                on_highlight: Some(Rc::new(move |key, details| {
+                    events
+                        .borrow_mut()
+                        .push((key.map(|key| key.to_owned().into()), details));
+                })),
+            },
+            options.control.clone(),
+            cx,
+        );
+        let content_focus = cx.focus_handle();
+        let scroll = ScrollHandle::new();
+        list.update(cx, |engine, _| {
+            engine.connect(content_focus.clone(), scroll.clone())
+        });
+        Self {
+            popup: create_popup(POPOVER_PRESET, options.open, Some(options.default_open)),
+            input: create_input_controller(),
+            editor: None,
+            trigger_focus: cx.focus_handle(),
+            parts: ComboboxParts::default(),
+            options,
+            field: crate::field::FieldProps::default(),
+            bound_to_form: false,
+            native_form: std::rc::Weak::new(),
+            id,
+            list,
+            query,
+            dirty,
+            composition,
+            composition_watch: None,
+            pending_close: Rc::default(),
+            cleared_value: None,
+            data,
+            filter,
+            load_more,
+            source: None,
+            more_requested,
+            selected,
+            highlight,
+            highlights,
+            bounds: Rc::default(),
+            content_focus,
+            root_focus: cx.focus_handle(),
+            focus_watch: None,
+            blur_watch: None,
+            editor_blur_watch: None,
+            announce_task: None,
+            create_task: None,
+            pending_announcement: None,
+            create_error: None,
+            create_highlighted: false,
+            select_all_highlighted: false,
+            popup_epoch: Rc::default(),
+            scroll,
+            virtual_scroll: UniformListScrollHandle::new(),
+            chip_measurements: Rc::default(),
+            chip_focus: RefCell::default(),
+        }
+    }
+
+    /// Supplies the app's render functions.
+    pub fn set_parts(&mut self, parts: ComboboxParts, cx: &mut Context<Self>) {
+        self.parts = parts;
+        cx.notify();
+    }
+
+    pub(crate) fn is_disabled(&self) -> bool {
+        self.options.disabled || self.field.disabled
+    }
+
+    /// The instance identifier.
+    #[must_use]
+    pub fn id(&self) -> &SharedString {
+        &self.id
+    }
+
+    /// Requests dismissal of the popup.
+    pub fn close(&self, options: ComboboxChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+        self.set_open(false, options, window, cx)
+    }
+
+    /// Requests opening the list and resolves on the next close.
+    pub fn open(
+        &self,
+        options: crate::popups::PopupOpenOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl std::future::Future<Output = crate::popups::PopupResult<()>> + use<> {
+        self.popup.open(options, window, cx)
+    }
+
+    /// Requests the opposite popup state.
+    pub fn toggle(
+        &self,
+        options: ComboboxChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.set_open(!self.is_open(), options, window, cx)
+    }
+
+    /// Clears the selected values and the editable query.
+    pub fn clear(
+        &mut self,
+        options: ComboboxChangeOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.cleared_value = None;
+        let had_value = !self.selected.values().is_empty();
+        let empty = match self.selected {
+            ComboboxSelection::Single(_) => ComboboxSelection::Single(None),
+            ComboboxSelection::Multiple(_) => ComboboxSelection::Multiple(Vec::new()),
+        };
+        if had_value && !self.set_value(empty, options.clone(), cx) {
+            return false;
+        }
+        let had_query = !self.query.borrow().is_empty();
+        let cleared_query =
+            had_query && self.set_query(SharedString::default(), options, window, cx);
+        had_value || cleared_query
+    }
+
+    /// Highlights a matching option without selecting it.
+    pub fn highlight(
+        &self,
+        value: Option<&Value>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_open() {
+            return false;
+        }
+        let key = value.map(|value| self.options.control.to_key(value));
+        let before = self.highlight.borrow().clone();
+        if key.as_ref().is_some_and(|key| {
+            !self
+                .list
+                .read(cx)
+                .visible_rows()
+                .iter()
+                .any(|row| &row.key == key && !self.item_state(row).disabled)
+        }) {
+            return false;
+        }
+        self.list
+            .update(cx, |list, cx| list.highlight(key, None, window, cx));
+        self.emit_highlights(cx);
+        cx.notify();
+        *self.highlight.borrow() != before
+    }
+
+    /// Reads the current value.
+    #[must_use]
+    #[doc(alias = "getValue")]
+    pub fn get_value(&self) -> &ComboboxSelection {
+        &self.selected
+    }
+
+    /// Reads the editable query.
+    #[must_use]
+    #[doc(alias = "getQuery")]
+    pub fn get_query(&self) -> SharedString {
+        self.query.borrow().clone()
+    }
+
+    /// Whether the popup is open.
+    #[must_use]
+    #[doc(alias = "isOpen")]
+    pub fn is_open(&self) -> bool {
+        self.popup.is_open()
+    }
+
+    pub(crate) fn read_only(&self) -> bool {
+        self.options.read_only
+    }
+
+    pub(crate) fn input_controller(&self) -> InputController {
+        self.input.clone()
+    }
+
+    /// Focuses the native editable field.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if self.popup_editor() && !self.is_open() {
+            self.trigger_focus.focus(window, cx);
+        } else {
+            self.input.focus(window, cx);
+        }
+    }
+
+    /// Opens or closes the popup.
+    #[doc(alias = "setOpen")]
+    pub fn set_open(
+        &self,
+        open: bool,
+        details: ComboboxChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if open && self.is_disabled() {
+            return false;
+        }
+        let changed = self.popup.set_open(
+            open,
+            PopupChangeOptions {
+                reason: details.reason,
+                event: details.event.clone(),
+            },
+            window,
+            cx,
+        );
+        if changed && open && self.is_open() {
+            self.initial_highlight(details.event, window, cx);
+        }
+        changed
+    }
+
+    fn initial_highlight(&self, event: Option<InputEvent>, window: &mut Window, cx: &mut App) {
+        let scope = self.options.auto_highlight;
+        let while_typing = scope == ComboboxAutoHighlight::OnQuery
+            && self.dirty.get()
+            && !self.get_query().trim().is_empty();
+        if !while_typing
+            && !matches!(
+                scope,
+                ComboboxAutoHighlight::Always | ComboboxAutoHighlight::Selected
+            )
+        {
+            return;
+        }
+        let selected = self
+            .selected
+            .values()
+            .first()
+            .map(|value| self.options.control.to_key(value));
+        self.list.update(cx, |list, cx| {
+            if let Some(key) = selected
+                && list
+                    .visible_rows()
+                    .iter()
+                    .any(|row| row.key == key && !row.disabled)
+            {
+                list.highlight(Some(key), event, window, cx);
+            } else if scope == ComboboxAutoHighlight::Always || while_typing {
+                list.r#move(ListMove::First, event, window, cx);
+            }
+        });
+        self.dispatch_highlights(cx);
+    }
+
+    /// Applies the owner's controlled values without issuing a new request.
+    pub fn sync(
+        &mut self,
+        value: Option<ComboboxSelection>,
+        query: Option<SharedString>,
+        open: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query_changed = query
+            .as_ref()
+            .is_some_and(|query| *query != self.get_query());
+        if let Some(value) = &value {
+            let selected_changed = self.selected != *value;
+            self.selected = value.clone();
+            if selected_changed
+                && query.is_none()
+                && !self.options.multiple
+                && !self.options.text_value
+            {
+                let label = self
+                    .selected
+                    .values()
+                    .first()
+                    .map(|value| value_label(&self.options, value))
+                    .unwrap_or_default();
+                self.query.replace(label);
+                self.dirty.set(false);
+            }
+        }
+        if let Some(query) = &query {
+            self.dirty.set(true);
+            self.query.replace(query.clone());
+        }
+        self.options.value = value;
+        self.options.query = query;
+        self.options.open = open;
+        let was_open = self.is_open();
+        self.configure(window, cx);
+        if !was_open && self.is_open() {
+            self.initial_highlight(None, window, cx);
+        }
+        self.list.update(cx, |list, cx| {
+            if query_changed
+                && matches!(
+                    self.options.auto_highlight,
+                    ComboboxAutoHighlight::OnQuery | ComboboxAutoHighlight::Always
+                )
+            {
+                list.r#move(ListMove::First, None, window, cx);
+            } else {
+                list.refresh(window, cx);
+            }
+        });
+        self.emit_highlights(cx);
+        cx.notify();
+    }
+
+    /// Updates suggestions while retaining an unfinished query.
+    pub fn set_items(&mut self, items: ListData, window: &mut Window, cx: &mut Context<Self>) {
+        self.options.items = items.clone();
+        self.data.borrow_mut().items = items;
+        if !self.dirty.get()
+            && self.options.query.is_none()
+            && let Some(value) = self.selected.values().first()
+        {
+            self.query.replace(value_label(&self.options, value));
+        }
+        self.list.update(cx, |list, cx| list.refresh(window, cx));
+        self.emit_highlights(cx);
+        if self
+            .input
+            .editor()
+            .is_some_and(|input| input.read(cx).has_preview())
+        {
+            self.preview(false, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Changes the native filter while keeping the current query.
+    pub fn set_filter(&mut self, filter: ListFilter, window: &mut Window, cx: &mut Context<Self>) {
+        self.options.filter = filter.clone();
+        self.filter.replace(filter);
+        self.list.update(cx, |list, cx| list.refresh(window, cx));
+        self.emit_highlights(cx);
+        cx.notify();
+    }
+
+    /// Connects a shared async source to the editor's active query.
+    pub fn connect_options(
+        &mut self,
+        source: Entity<AsyncOptions<ListEntry>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.weak_entity();
+        let subscription = window.observe(&source, cx, move |_, window, cx| {
+            _ = weak.update(cx, |combo, cx| combo.refresh_source(window, cx));
+        });
+        self.source = Some((source.clone(), subscription));
+        let query = self.get_query();
+        let controlled = self.dirty.get();
+        source.update(cx, |source, cx| {
+            source.set_query(
+                if controlled {
+                    query.to_string()
+                } else {
+                    String::new()
+                },
+                false,
+                cx,
+            );
+        });
+        self.refresh_source(window, cx);
+    }
+
+    fn refresh_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((source, _)) = &self.source else {
+            return;
+        };
+        let source = source.read(cx);
+        let state = source.get_state();
+        let query = self.get_query();
+        if state.query != if self.dirty.get() { query.as_ref() } else { "" } {
+            return;
+        }
+        let status = state.status;
+        let items = source.current_items().to_vec().into();
+        self.set_status(status, cx);
+        self.set_items(items, window, cx);
+        if self.options.inline_complete && status == AsyncOptionsStatus::Idle {
+            self.preview(false, window, cx);
+        }
+    }
+
+    fn request_more(&self, cx: &mut Context<Self>) {
+        if let Some((source, _)) = &self.source {
+            if source.read(cx).get_state().has_more {
+                source.update(cx, |source, cx| source.load_more(cx));
+            }
+        } else if let Some(loader) = &self.load_more {
+            loader.request();
+        }
+    }
+
+    /// Reflects the application's latest async loading state.
+    pub fn set_status(&mut self, status: AsyncOptionsStatus, cx: &mut Context<Self>) {
+        if self.options.status != status {
+            self.options.status = status;
+            if let Some(loader) = &self.load_more {
+                loader.status.set(status);
+            }
+            if self.is_open() {
+                self.schedule_result_announcement(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn configure(&self, window: &mut Window, cx: &mut App) {
+        let on_open_change = self.options.on_open_change.clone();
+        let pending = self.pending_close.clone();
+        let complete = self.options.on_open_change_complete.clone();
+        let epoch = self.popup_epoch.clone();
+        self.popup.configure(
+            PopupOptions {
+                open: self.options.open,
+                modal: self.options.modal.map(Into::into),
+                presentation: self.options.presentation.map(Into::into),
+                dismissible: self.options.dismissible,
+                on_open_change_complete: Some(Rc::new(move |open| {
+                    if !open {
+                        epoch.set(epoch.get().wrapping_add(1));
+                    }
+                    if let Some(complete) = &complete {
+                        complete(open);
+                    }
+                })),
+                on_dismiss_attempt: self.options.on_dismiss_attempt.clone(),
+                disabled: self.is_disabled(),
+                on_open_change: Some(Rc::new(move |open, details| {
+                    if let Some(callback) = &on_open_change {
+                        callback(&open, details);
+                    }
+                    if !details.canceled() {
+                        pending.replace((!open).then(|| ComboboxChangeOptions {
+                            reason: Some(details.reason),
+                            event: details.event.clone(),
+                        }));
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Proposes a new selected value.
+    #[doc(alias = "setValue")]
+    pub fn set_value(
+        &mut self,
+        value: ComboboxSelection,
+        how: ComboboxChangeOptions,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let equal = self.selected.values().len() == value.values().len()
+            && self
+                .selected
+                .values()
+                .iter()
+                .zip(value.values())
+                .all(|(old, new)| self.options.control.equal(old, new));
+        let reset = matches!(
+            how.reason,
+            Some(ChangeReason::Reset | ChangeReason::Restore)
+        );
+        if ((!reset) && (self.is_disabled() || self.options.read_only))
+            || equal
+            || self.options.multiple != matches!(value, ComboboxSelection::Multiple(_))
+            || self
+                .options
+                .max_selected
+                .is_some_and(|max| self.options.multiple && value.values().len() > max)
+        {
+            return false;
+        }
+        let interaction = how.resolve(ChangeReason::Imperative);
+        if dispatch(&value, interaction.clone(), |value, details| {
+            if let Some(callback) = &self.options.on_value_change {
+                callback(value, details);
+            }
+        }) {
+            return false;
+        }
+        if self.options.value.is_none() {
+            self.selected = value;
+            if !self.options.multiple
+                && matches!(
+                    interaction.reason,
+                    ChangeReason::Imperative | ChangeReason::Restore
+                )
+                && let Some(new) = self.selected.values().first()
+            {
+                let label = value_label(&self.options, new);
+                if label != self.get_query()
+                    && !dispatch(&label, interaction, |query, details| {
+                        if let Some(callback) = &self.options.on_query_change {
+                            callback(query, details);
+                        }
+                    })
+                    && self.options.query.is_none()
+                {
+                    self.query.replace(label);
+                    self.dirty.set(false);
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// Proposes a new query and refreshes the shared filtered list when accepted.
+    #[doc(alias = "setQuery")]
+    pub fn set_query(
+        &mut self,
+        value: impl Into<SharedString>,
+        how: ComboboxChangeOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.change_query(value.into(), None, how, window, cx)
+    }
+
+    fn change_query(
+        &mut self,
+        value: SharedString,
+        item: Option<crate::autocomplete::AutocompleteSuggestion>,
+        how: ComboboxChangeOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if how.reason != Some(ChangeReason::Reset) && (self.is_disabled() || self.options.read_only)
+        {
+            return false;
+        }
+        if value == self.get_query() {
+            return true;
+        }
+        let reason = how.reason;
+        let composing = self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).is_composing());
+        if dispatch(
+            &value,
+            how.resolve(ChangeReason::Imperative),
+            |value, details| {
+                if let Some(callback) = &self.options.on_text_change {
+                    let mut text = crate::autocomplete::AutocompleteValueChangeDetails {
+                        change: details.clone(),
+                        item,
+                        composing,
+                    };
+                    callback(value, &mut text);
+                    if text.canceled() {
+                        details.cancel();
+                    }
+                }
+                if let Some(callback) = &self.options.on_query_change {
+                    callback(value, details);
+                }
+            },
+        ) {
+            return false;
+        }
+        if composing && self.composition.borrow().is_none() {
+            let previous = self.get_query();
+            let filter = if self.dirty.get() {
+                previous.clone()
+            } else {
+                SharedString::default()
+            };
+            self.composition
+                .replace(Some((filter, previous.trim().is_empty())));
+        }
+        if !composing
+            && reason == Some(ChangeReason::InputChange)
+            && value.is_empty()
+            && !self.options.multiple
+            && !self.options.text_value
+            && (self.parts.input_placement != ComboboxInputPlacement::Popup
+                || self.popup.state().presentation == Presentation::Sheet)
+            && let ComboboxSelection::Single(Some(previous)) = &self.selected
+        {
+            let previous = previous.clone();
+            if self.set_value(
+                ComboboxSelection::Single(None),
+                ComboboxChangeOptions {
+                    reason,
+                    event: None,
+                },
+                cx,
+            ) {
+                self.cleared_value = Some(previous);
+            }
+        }
+        if self.options.query.is_none() {
+            self.dirty.set(
+                self.options.multiple
+                    || self.options.text_value
+                    || reason != Some(ChangeReason::ItemPress),
+            );
+            self.query.replace(value);
+            self.create_error = None;
+            self.create_highlighted = false;
+            self.select_all_highlighted = false;
+            if composing {
+                cx.notify();
+                return true;
+            }
+            self.composition.take();
+            if let Some((source, _)) = &self.source {
+                let query = self.get_query().to_string();
+                source.update(cx, |source, cx| source.set_query(query, false, cx));
+                self.refresh_source(window, cx);
+            }
+            self.list.update(cx, |list, cx| {
+                if matches!(
+                    self.options.auto_highlight,
+                    ComboboxAutoHighlight::OnQuery | ComboboxAutoHighlight::Always
+                ) {
+                    list.r#move(ListMove::First, None, window, cx);
+                } else {
+                    list.refresh(window, cx);
+                }
+            });
+            self.emit_highlights(cx);
+            self.schedule_result_announcement(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    fn announce(&self, message: ListAnnouncement, cx: &mut App) {
+        let text = match &self.options.announcement {
+            Some(announce) => announce(&message),
+            None => crate::lists::describe_list(&message),
+        };
+        if let Some(text) = text {
+            crate::platform::announce(text, Default::default(), cx);
+        }
+    }
+
+    fn schedule_result_announcement(&mut self, cx: &mut Context<Self>) {
+        self.announce_task = Some(cx.spawn(async |combo, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
+            _ = combo.update(cx, |combo, cx| {
+                if combo.is_open() && combo.parts.status.is_none() {
+                    combo.announce(
+                        ListAnnouncement::Results {
+                            count: combo.list.read(cx).count(),
+                            query: combo.get_query(),
+                            loading: combo.options.status == AsyncOptionsStatus::Loading,
+                        },
+                        cx,
+                    );
+                }
+            });
+        }));
+    }
+
+    /// Reads the highlighted application value.
+    #[must_use]
+    #[doc(alias = "getHighlighted")]
+    pub fn get_highlighted(&self, cx: &App) -> Option<Value> {
+        let key = self.highlight.borrow().clone()?;
+        self.list.read(cx).value_of(&key)
+    }
+
+    fn emit_highlights(&self, cx: &mut Context<Self>) {
+        if self.more_requested.replace(false) {
+            self.request_more(cx);
+        }
+        self.dispatch_highlights(cx);
+    }
+
+    fn dispatch_highlights(&self, cx: &App) {
+        for (key, details) in self.highlights.take() {
+            if self.parts.virtualized_height.is_some()
+                && !matches!(
+                    details.event,
+                    Some(InputEvent::MouseMove(_) | InputEvent::Click(_))
+                )
+                && let Some(index) = details.index
+            {
+                self.virtual_scroll
+                    .scroll_to_item(index, ScrollStrategy::Nearest);
+            }
+            if let Some(listener) = &self.options.on_highlight {
+                let value = key.and_then(|key| self.list.read(cx).value_of(&key));
+                listener(value.as_ref(), details);
+            }
+        }
+    }
+
+    fn item_state(&self, row: &crate::lists::Row) -> ComboboxItemState {
+        let selected = self
+            .options
+            .control
+            .selected(self.selected.values(), &row.value);
+        let at_limit = self.options.multiple
+            && self
+                .options
+                .max_selected
+                .is_some_and(|max| self.selected.values().len() >= max);
+        ComboboxItemState {
+            label: row.label.clone(),
+            selected,
+            highlighted: self.highlight.borrow().as_ref() == Some(&row.key),
+            disabled: self.is_disabled()
+                || self.options.read_only
+                || row.disabled
+                || (!selected && at_limit),
+            max_reached: at_limit,
+        }
+    }
+
+    fn popup_editor(&self) -> bool {
+        self.parts.input_placement == ComboboxInputPlacement::Popup
+            || self.popup.state().presentation == Presentation::Sheet
+    }
+
+    fn editor_element(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl Fn() -> Div + use<> {
+        let state = ComboboxInputState {
+            disabled: self.is_disabled(),
+            open: self.is_open(),
+            read_only: self.options.read_only,
+            required: self.options.required,
+        };
+        let text = self
+            .editor
+            .get_or_insert_with(|| cx.new(|cx| crate::text::TextInput::new("", window, cx).bare()))
+            .clone();
+        if self.editor_blur_watch.is_none() {
+            let focus = text.read(cx).focus().clone();
+            self.editor_blur_watch =
+                Some(cx.on_focus_out(&focus, window, |combo, _, window, cx| {
+                    combo.focus_out(window, cx)
+                }));
+        }
+        if self.composition_watch.is_none() {
+            let owner = cx.weak_entity();
+            self.composition_watch = Some(window.observe(&text, cx, move |text, window, cx| {
+                if !text.read(cx).is_composing() {
+                    _ = owner.update(cx, |combo, cx| {
+                        if combo.composition.take().is_some() {
+                            if let Some((source, _)) = &combo.source {
+                                let query = combo.get_query().to_string();
+                                source.update(cx, |source, cx| source.set_query(query, false, cx));
+                                combo.refresh_source(window, cx);
+                            }
+                            combo.list.update(cx, |list, cx| {
+                                if matches!(
+                                    combo.options.auto_highlight,
+                                    ComboboxAutoHighlight::OnQuery | ComboboxAutoHighlight::Always
+                                ) {
+                                    list.r#move(ListMove::First, None, window, cx);
+                                } else {
+                                    list.refresh(window, cx);
+                                }
+                            });
+                            combo.emit_highlights(cx);
+                            combo.schedule_result_announcement(cx);
+                            cx.notify();
+                        }
+                    });
+                }
+            }));
+        }
+        let query = self.get_query();
+        let controller = self.input.clone();
+        let render = self.parts.input.clone();
+        let owner = cx.weak_entity();
+        let label = self
+            .options
+            .label
+            .clone()
+            .or_else(|| self.field.label.clone());
+        let placeholder = self.options.placeholder.clone();
+        let embed = !self.options.text_value || self.bound_to_form;
+        let name = self.options.name.clone();
+        let form = self.options.form.clone();
+        move || {
+            let observed = owner.clone();
+            render(
+                ComboboxInput::bind(Input::new(), state)
+                    .native_editor(text.clone())
+                    .controller(&controller)
+                    .value(query.clone())
+                    .when_some(label.clone(), |input, label| input.aria_label(label))
+                    .when_some(placeholder.clone(), |input, placeholder| {
+                        input.placeholder(placeholder)
+                    })
+                    .when(embed, Input::embedded)
+                    .when_some(name.clone(), |input, name| input.name(name))
+                    .when_some(form.clone(), |input, form| input.form(form))
+                    .on_value_change(move |query, proposed, window, cx| {
+                        let accepted = observed
+                            .update(cx, |combo, cx| {
+                                let accepted = combo.set_query(
+                                    query.clone(),
+                                    ComboboxChangeOptions {
+                                        reason: Some(ChangeReason::InputChange),
+                                        event: proposed.event.clone(),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                                if accepted {
+                                    combo.set_open(
+                                        true,
+                                        ComboboxChangeOptions {
+                                            reason: Some(ChangeReason::InputChange),
+                                            event: proposed.event.clone(),
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                    if combo.options.inline_complete {
+                                        cx.defer_in(window, |combo, window, cx| {
+                                            combo.preview(false, window, cx);
+                                            cx.notify();
+                                        });
+                                    }
+                                }
+                                accepted
+                            })
+                            .unwrap_or(false);
+                        if !accepted {
+                            proposed.cancel();
+                        }
+                    }),
+            )
+        }
+    }
+
+    fn trigger_element(&self, cx: &Context<Self>) -> Div {
+        let owner = cx.weak_entity();
+        let state = ComboboxTriggerState {
+            disabled: self.is_disabled(),
+            open: self.is_open(),
+            read_only: self.options.read_only,
+            required: self.options.required,
+        };
+        let label = self
+            .options
+            .label
+            .clone()
+            .or_else(|| self.field.label.clone())
+            .unwrap_or_else(|| "Combobox".into());
+        let trigger_focus = self.trigger_focus.clone();
+        let button = crate::button::Button::new()
+            .aria_label(label)
+            .disabled(state.disabled)
+            .on_click(move |_, window, cx| {
+                _ = owner.update(cx, |combo, cx| {
+                    combo.toggle(
+                        ComboboxChangeOptions {
+                            reason: Some(ChangeReason::TriggerPress),
+                            event: None,
+                        },
+                        window,
+                        cx,
+                    );
+                });
+            });
+        let visual = if let Some(render) = &self.parts.trigger {
+            render(state, button)
+        } else {
+            let value = self
+                .selected
+                .values()
+                .first()
+                .map(|value| value_label(&self.options, value))
+                .or_else(|| self.options.placeholder.clone())
+                .unwrap_or_else(|| "Choose an option".into());
+            div().child(button.child(value))
+        };
+        div().child(
+            div()
+                .id("combobox-anchor")
+                .track_focus(&trigger_focus)
+                .tab_stop(false)
+                .child(visual),
+        )
+    }
+
+    fn focus_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_open() && !self.root_focus.contains_focused(window, cx) {
+            self.set_open(
+                false,
+                ComboboxChangeOptions {
+                    reason: Some(ChangeReason::FocusOut),
+                    event: None,
+                },
+                window,
+                cx,
+            );
+            self.reconcile_closed(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn reconcile_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_open() {
+            return;
+        }
+        let Some(details) = self.pending_close.take() else {
+            return;
+        };
+        self.list
+            .update(cx, |list, cx| list.highlight(None, None, window, cx));
+        self.emit_highlights(cx);
+        self.select_all_highlighted = false;
+        self.create_highlighted = false;
+        if self.options.multiple || self.options.text_value {
+            return;
+        }
+        let previous = self.cleared_value.take();
+        if details.reason == Some(ChangeReason::EscapeKey)
+            && self.selected.values().is_empty()
+            && let Some(previous) = previous
+        {
+            self.set_value(
+                ComboboxSelection::Single(Some(previous)),
+                details.clone(),
+                cx,
+            );
+        } else if self.options.allow_custom_value
+            && details.reason != Some(ChangeReason::EscapeKey)
+            && self.dirty.get()
+        {
+            let query = self.get_query();
+            if !query.trim().is_empty() {
+                self.set_value(
+                    ComboboxSelection::Single(Some(query.into())),
+                    details.clone(),
+                    cx,
+                );
+            }
+        }
+        let label = self
+            .selected
+            .values()
+            .first()
+            .map(|value| value_label(&self.options, value))
+            .unwrap_or_default();
+        self.set_query(label, details, window, cx);
+        if let Some(editor) = &self.editor {
+            let query = self.get_query();
+            editor.update(cx, |editor, cx| {
+                editor.set_controlled_value(Some(&query), cx);
+            });
+        }
+        self.dirty.set(self.options.query.is_some());
+    }
+
+    fn submit_form(&self, window: &mut Window, cx: &mut App) {
+        let form = self.native_form.clone();
+        if form.strong_count() > 0 {
+            window.defer(cx, move |window, cx| {
+                if let Some(form) = form.upgrade() {
+                    form.submit_implicitly(window, cx);
+                }
+            });
+        }
+    }
+
+    fn choose(
+        &mut self,
+        value: Value,
+        event: Option<InputEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.options.text_value {
+            let query = value_label(&self.options, &value);
+            let how = ComboboxChangeOptions {
+                reason: Some(ChangeReason::ItemPress),
+                event,
+            };
+            let item = crate::autocomplete::AutocompleteSuggestion {
+                value: self.options.control.to_key(&value),
+                label: query.clone(),
+            };
+            if self.change_query(query.clone(), Some(item), how.clone(), window, cx) {
+                self.set_open(false, how.clone(), window, cx);
+                if self.options.submit_on_select {
+                    if let Some(submit) = &self.options.submit {
+                        submit(&query, how.event);
+                    }
+                    self.submit_form(window, cx);
+                }
+            }
+            self.focus(window, cx);
+            return;
+        }
+        let already_selected = !self.options.multiple
+            && self
+                .options
+                .control
+                .selected(self.selected.values(), &value);
+        let next = if self.options.multiple {
+            let mut values = self.selected.values().to_vec();
+            if let Some(i) = values
+                .iter()
+                .position(|old| self.options.control.equal(&value, old))
+            {
+                values.remove(i);
+            } else {
+                values.push(value.clone());
+            }
+            ComboboxSelection::Multiple(values)
+        } else {
+            ComboboxSelection::Single(Some(value.clone()))
+        };
+        let how = ComboboxChangeOptions {
+            reason: Some(ChangeReason::ItemPress),
+            event,
+        };
+        let accepted = already_selected || self.set_value(next, how.clone(), cx);
+        if self.options.multiple {
+            if accepted && !self.options.keep_query {
+                self.set_query(SharedString::default(), how, window, cx);
+            }
+        } else {
+            let label = if accepted {
+                value_label(&self.options, &value)
+            } else {
+                self.selected
+                    .values()
+                    .first()
+                    .map(|value| value_label(&self.options, value))
+                    .unwrap_or_default()
+            };
+            self.set_query(label, how.clone(), window, cx);
+            self.set_open(false, how, window, cx);
+        }
+        if accepted {
+            self.cleared_value = None;
+        }
+        self.focus(window, cx);
+    }
+
+    fn toggle_all(&mut self, cx: &mut Context<Self>) {
+        let state = ComboboxSelectAll::state(self, cx);
+        if state.disabled {
+            return;
+        }
+        let rows = self.list.read(cx).visible_rows();
+        let enabled = rows.iter().filter(|row| !row.disabled);
+        let mut values = self.selected.values().to_vec();
+        if state.checked {
+            values.retain(|value| {
+                !enabled
+                    .clone()
+                    .any(|row| self.options.control.equal(&row.value, value))
+            });
+        } else {
+            let max = self.options.max_selected.unwrap_or(usize::MAX);
+            for row in enabled {
+                if values.len() == max {
+                    break;
+                }
+                if !self.options.control.selected(&values, &row.value) {
+                    values.push(row.value.clone());
+                }
+            }
+        }
+        self.set_value(ComboboxSelection::Multiple(values), Default::default(), cx);
+    }
+
+    fn create_state(&self, cx: &App) -> Option<ComboboxCreateState> {
+        let (props, _) = self.parts.create.as_ref()?;
+        if self.is_disabled()
+            || self.options.read_only
+            || self
+                .options
+                .max_selected
+                .is_some_and(|max| self.options.multiple && self.selected.values().len() >= max)
+        {
+            return None;
+        }
+        let query = self.get_query();
+        let exact_match = self
+            .list
+            .read(cx)
+            .visible_rows()
+            .iter()
+            .any(|row| crate::fold(&row.label) == crate::fold(query.trim()));
+        (self.create_task.is_some() || ComboboxCreate::present(props, &query, exact_match)).then(
+            || ComboboxCreateState {
+                query: query.trim().to_owned().into(),
+                highlighted: self.create_highlighted,
+                pending: self.create_task.is_some(),
+                error: self.create_error.clone(),
+            },
+        )
+    }
+
+    fn create(&mut self, event: Option<InputEvent>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.create_state(cx).filter(|state| !state.pending) else {
+            return;
+        };
+        let Some((props, _)) = &self.parts.create else {
+            return;
+        };
+        let query = state.query;
+        let started = self.popup_epoch.get();
+        let future = (props.on_create)(query.clone());
+        self.create_error = None;
+        self.pending_announcement = Some(cx.spawn(async |combo, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            _ = combo.update(cx, |combo, cx| {
+                let message = combo
+                    .options
+                    .pending_announcement
+                    .clone()
+                    .unwrap_or_else(|| "Loading".into());
+                crate::platform::announce(message, Default::default(), cx);
+            });
+        }));
+        self.create_task = Some(cx.spawn_in(window, async move |combo, cx| {
+            let created = future.await;
+            _ = combo.update_in(cx, |combo, window, cx| {
+                combo.create_task.take();
+                combo.pending_announcement.take();
+                match created {
+                    Err(error) => combo.create_error = Some(error),
+                    Ok(None) => {}
+                    Ok(Some(value))
+                        if combo.popup_epoch.get() == started
+                            && combo.get_query().trim() == query.as_ref() =>
+                    {
+                        combo.choose(value, event, window, cx);
+                    }
+                    Ok(Some(value)) => {
+                        let next = if combo.options.multiple {
+                            let mut values = combo.selected.values().to_vec();
+                            if !combo.options.control.selected(&values, &value) {
+                                values.push(value);
+                            }
+                            ComboboxSelection::Multiple(values)
+                        } else {
+                            ComboboxSelection::Single(Some(value))
+                        };
+                        combo.set_value(
+                            next,
+                            ComboboxChangeOptions {
+                                reason: Some(ChangeReason::ItemPress),
+                                event,
+                            },
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn remove_chip(&mut self, value: &Value, event: Option<InputEvent>, cx: &mut Context<Self>) {
+        let ComboboxSelection::Multiple(mut values) = self.selected.clone() else {
+            return;
+        };
+        values.retain(|item| !self.options.control.equal(item, value));
+        if self.set_value(
+            ComboboxSelection::Multiple(values),
+            ComboboxChangeOptions {
+                reason: Some(ChangeReason::RemovePress),
+                event,
+            },
+            cx,
+        ) {
+            self.announce(
+                ListAnnouncement::Removed {
+                    label: value_label(&self.options, value),
+                },
+                cx,
+            );
+        }
+    }
+
+    fn preview(&self, highlighted_only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.get_query();
+        if !self.options.inline_complete
+            || !self.is_open()
+            || query.is_empty()
+            || query.trim() != query.as_ref()
+        {
+            return;
+        }
+        let Some(input) = self.input.editor() else {
+            return;
+        };
+        let highlighted = self.highlight.borrow().clone();
+        let candidate = self
+            .list
+            .read(cx)
+            .visible_rows()
+            .iter()
+            .filter(|row| {
+                !row.disabled && (!highlighted_only || highlighted.as_ref() == Some(&row.key))
+            })
+            .find_map(|row| {
+                let prefix = crate::text::match_ranges(
+                    &row.label,
+                    &query,
+                    crate::text::MatchMode::StartsWith,
+                )
+                .into_iter()
+                .next()?;
+                (prefix.start == 0).then(|| (row.key.clone(), row.label[prefix.end..].to_owned()))
+            });
+        if let Some((key, suffix)) = candidate {
+            input.update(cx, |input, cx| input.preview_suffix(&suffix, cx));
+            self.list
+                .update(cx, |list, cx| list.highlight(Some(key), None, window, cx));
+            self.emit_highlights(cx);
+        } else {
+            input.update(cx, |input, cx| input.clear_preview(cx));
+        }
+    }
+
+    fn inline_key(
+        &self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.modifiers.modified() {
+            return false;
+        }
+        let Some(input) = self
+            .input
+            .editor()
+            .filter(|input| input.read(cx).has_preview())
+        else {
+            return false;
+        };
+        match event.keystroke.key.as_str() {
+            "right" | "end" => input.update(cx, |input, cx| input.accept_preview(cx)),
+            "escape" | "backspace" | "delete" => {
+                input.update(cx, |input, cx| input.clear_preview(cx))
+            }
+            _ => return false,
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        true
+    }
+
+    fn highlight_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.create_highlighted {
+            self.select_all_highlighted = false;
+            self.create_highlighted = true;
+            self.list
+                .update(cx, |list, cx| list.highlight(None, None, window, cx));
+            self.emit_highlights(cx);
+            self.scroll.scroll_to_item(self.list.read(cx).count());
+            cx.notify();
+        }
+    }
+
+    fn highlight_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.select_all_highlighted {
+            self.select_all_highlighted = true;
+            self.create_highlighted = false;
+            self.list
+                .update(cx, |list, cx| list.highlight(None, None, window, cx));
+            self.emit_highlights(cx);
+            self.scroll.set_offset(gpui::Point::default());
+            cx.notify();
+        }
+    }
+
+    fn navigate_select_all(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        if !matches!(key, "down" | "up")
+            || self.parts.select_all.is_none()
+            || ComboboxSelectAll::state(self, cx).disabled
+        {
+            return false;
+        }
+        if self.select_all_highlighted {
+            if key == "down" || self.options.r#loop {
+                self.select_all_highlighted = false;
+                let direction = if key == "up" {
+                    ListMove::Last
+                } else {
+                    ListMove::First
+                };
+                self.list.update(cx, |list, cx| {
+                    list.r#move(direction, Some(InputEvent::Key(event.clone())), window, cx);
+                });
+                self.emit_highlights(cx);
+            }
+            true
+        } else if key == "up"
+            && self
+                .list
+                .read(cx)
+                .visible_rows()
+                .iter()
+                .find(|row| !row.disabled)
+                .is_some_and(|row| Some(&row.key) == self.highlight.borrow().as_ref())
+        {
+            self.highlight_all(window, cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn navigate_create(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let key = event.keystroke.key.as_str();
+        if !matches!(key, "down" | "up") || self.create_state(cx).is_none() {
+            return false;
+        }
+        if self.create_highlighted {
+            if key == "up" || self.options.r#loop {
+                self.create_highlighted = false;
+                let direction = if key == "up" {
+                    ListMove::Last
+                } else {
+                    ListMove::First
+                };
+                self.list.update(cx, |list, cx| {
+                    list.r#move(direction, Some(InputEvent::Key(event.clone())), window, cx);
+                });
+                self.emit_highlights(cx);
+            }
+            return true;
+        }
+        let rows = self.list.read(cx).visible_rows();
+        let last = rows.iter().rfind(|row| !row.disabled);
+        if (key == "down"
+            && last.is_some_and(|row| Some(&row.key) == self.highlight.borrow().as_ref()))
+            || last.is_none()
+        {
+            self.highlight_create(window, cx);
+            return true;
+        }
+        false
+    }
+
+    fn chip_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.parts.chip.is_none() || event.keystroke.modifiers.modified() {
+            return false;
+        }
+        let toward = if self.parts.rtl { "right" } else { "left" };
+        let away = if self.parts.rtl { "left" } else { "right" };
+        let key = event.keystroke.key.as_str();
+        let visible = {
+            let focus = self.chip_focus.borrow();
+            self.selected
+                .values()
+                .iter()
+                .filter_map(|value| {
+                    let key = self.options.control.to_key(value);
+                    focus
+                        .get(&key)
+                        .filter(|focus| focus.is_rendered(window))
+                        .map(|focus| (value.clone(), focus.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        if let Some(current) = visible
+            .iter()
+            .position(|(_, focus)| focus.is_focused(window))
+        {
+            match key {
+                "backspace" | "delete" => {
+                    self.remove_chip(
+                        &visible[current].0,
+                        Some(InputEvent::Key(event.clone())),
+                        cx,
+                    );
+                    if current > 0 {
+                        visible[current - 1].1.focus(window, cx);
+                    } else {
+                        self.focus(window, cx);
+                    }
+                }
+                _ if key == toward => visible[current.saturating_sub(1)].1.focus(window, cx),
+                _ if key == away => {
+                    if let Some((_, focus)) = visible.get(current + 1) {
+                        focus.focus(window, cx);
+                    } else {
+                        self.focus(window, cx);
+                    }
+                }
+                _ => return false,
+            }
+        } else if key == toward
+            && self.editor.as_ref().is_some_and(|editor| {
+                let field = editor.read(cx);
+                field.focus().is_focused(window) && field.caret_at_start()
+            })
+        {
+            let Some((_, last)) = visible.last() else {
+                return false;
+            };
+            last.focus(window, cx);
+        } else {
+            return false;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        true
+    }
+
+    fn keydown(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_disabled()
+            || self.options.read_only
+            || self
+                .input
+                .editor()
+                .is_some_and(|input| input.read(cx).is_composing())
+            || self.inline_key(event, window, cx)
+            || self.chip_key(event, window, cx)
+        {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let input = Some(InputEvent::Key(event.clone()));
+        match key {
+            "enter" if self.is_open() && self.select_all_highlighted && !event.is_held => {
+                self.toggle_all(cx);
+            }
+            "enter" | "space"
+                if self.popup_editor()
+                    && !self.is_open()
+                    && self.trigger_focus.is_focused(window)
+                    && !event.is_held =>
+            {
+                self.set_open(
+                    true,
+                    ComboboxChangeOptions {
+                        reason: Some(ChangeReason::TriggerPress),
+                        event: input,
+                    },
+                    window,
+                    cx,
+                );
+            }
+            "enter"
+                if self.options.text_value
+                    && !event.is_held
+                    && self.get_highlighted(cx).is_none() =>
+            {
+                self.set_open(
+                    false,
+                    ComboboxChangeOptions {
+                        reason: Some(ChangeReason::InputCommit),
+                        event: input.clone(),
+                    },
+                    window,
+                    cx,
+                );
+                if let Some(submit) = &self.options.submit {
+                    submit(&self.get_query(), input);
+                }
+                if self.bound_to_form {
+                    self.submit_form(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+                // The standalone native Input can submit its own form.
+                return;
+            }
+            "enter"
+                if self.is_open()
+                    && !event.is_held
+                    && (self.create_highlighted || self.get_highlighted(cx).is_none())
+                    && self.create_state(cx).is_some() =>
+            {
+                self.create(input, window, cx);
+            }
+            "enter"
+                if self.options.allow_custom_value
+                    && (!self.is_open() || self.get_highlighted(cx).is_none())
+                    && !self.get_query().trim().is_empty()
+                    && !event.is_held =>
+            {
+                let value = self.get_query();
+                self.choose(Value::from(value), input, window, cx);
+            }
+            "backspace" if self.options.multiple && self.query.borrow().is_empty() => {
+                let Some(value) = self.selected.values().last().cloned() else {
+                    return;
+                };
+                self.remove_chip(&value, input, cx);
+            }
+            "enter" if self.is_open() && !event.is_held => {
+                let Some(value) = self.get_highlighted(cx) else {
+                    return;
+                };
+                self.choose(value, input, window, cx);
+            }
+            "down" | "up" if !self.is_open() => {
+                if !self.set_open(
+                    true,
+                    ComboboxChangeOptions {
+                        reason: Some(ChangeReason::TriggerPress),
+                        event: input.clone(),
+                    },
+                    window,
+                    cx,
+                ) {
+                    return;
+                }
+                let selected = self
+                    .selected
+                    .values()
+                    .first()
+                    .map(|value| self.options.control.to_key(value));
+                self.list.update(cx, |list, cx| {
+                    if let Some(key) = selected
+                        && list
+                            .visible_rows()
+                            .iter()
+                            .any(|row| row.key == key && !row.disabled)
+                    {
+                        list.highlight(Some(key), input, window, cx);
+                    } else {
+                        let direction = if key == "down" {
+                            ListMove::First
+                        } else {
+                            ListMove::Last
+                        };
+                        list.r#move(direction, input, window, cx);
+                    }
+                });
+            }
+            _ if self.is_open() && self.navigate_select_all(event, window, cx) => {}
+            _ if self.is_open() && self.navigate_create(event, window, cx) => {}
+            _ if self.is_open() => {
+                if crate::lists::arrow_step(
+                    key,
+                    event.keystroke.modifiers,
+                    crate::platform::is_apple(cx),
+                )
+                .is_none()
+                    && !matches!(key, "pageup" | "pagedown")
+                {
+                    return;
+                }
+                self.list
+                    .update(cx, |list, cx| list.keydown(event, window, cx));
+            }
+            _ => return,
+        }
+        self.emit_highlights(cx);
+        self.preview(true, window, cx);
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
+/// A handle that attaches to its mounted combobox.
+#[derive(Clone, Debug, Default)]
+pub struct ComboboxController(Rc<RefCell<Option<WeakEntity<Combobox>>>>);
+
+/// Creates a controller without mounting a combobox yet.
+#[must_use]
+#[doc(alias = "createComboboxController")]
+pub fn create_combobox_controller() -> ComboboxController {
+    ComboboxController::default()
+}
+
+impl ComboboxController {
+    fn entity(&self) -> Option<Entity<Combobox>> {
+        self.0.borrow().as_ref()?.upgrade()
+    }
+
+    /// Reads the selected value.
+    #[must_use]
+    #[doc(alias = "getValue")]
+    pub fn get_value(&self, cx: &App) -> Option<ComboboxSelection> {
+        Some(self.entity()?.read(cx).get_value().clone())
+    }
+
+    /// Reads the editable query.
+    #[must_use]
+    #[doc(alias = "getQuery")]
+    pub fn get_query(&self, cx: &App) -> Option<SharedString> {
+        Some(self.entity()?.read(cx).get_query())
+    }
+
+    /// Reads the highlighted value.
+    #[must_use]
+    #[doc(alias = "getHighlighted")]
+    pub fn get_highlighted(&self, cx: &App) -> Option<Value> {
+        self.entity()?.read(cx).get_highlighted(cx)
+    }
+
+    /// Reads the open state.
+    #[must_use]
+    #[doc(alias = "isOpen")]
+    pub fn is_open(&self, cx: &App) -> bool {
+        self.entity().is_some_and(|combo| combo.read(cx).is_open())
+    }
+
+    /// Focuses the native input of the mounted combobox.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(input) = self.entity().map(|combo| combo.read(cx).input_controller()) {
+            input.focus(window, cx);
+        }
+    }
+
+    /// Proposes a selected value.
+    #[doc(alias = "setValue")]
+    pub fn set_value(
+        &self,
+        value: ComboboxSelection,
+        options: ComboboxChangeOptions,
+        cx: &mut App,
+    ) -> bool {
+        self.entity()
+            .is_some_and(|combo| combo.update(cx, |combo, cx| combo.set_value(value, options, cx)))
+    }
+
+    /// Proposes a query.
+    #[doc(alias = "setQuery")]
+    pub fn set_query(
+        &self,
+        value: impl Into<SharedString>,
+        options: ComboboxChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.entity().is_some_and(|combo| {
+            combo.update(cx, |combo, cx| combo.set_query(value, options, window, cx))
+        })
+    }
+
+    /// Highlights a matching option.
+    pub fn highlight(&self, value: Option<&Value>, window: &mut Window, cx: &mut App) -> bool {
+        self.entity()
+            .is_some_and(|combo| combo.update(cx, |combo, cx| combo.highlight(value, window, cx)))
+    }
+
+    /// Clears the value and input.
+    pub fn clear(&self, options: ComboboxChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+        self.entity()
+            .is_some_and(|combo| combo.update(cx, |combo, cx| combo.clear(options, window, cx)))
+    }
+
+    /// Requests the popup state.
+    #[doc(alias = "setOpen")]
+    pub fn set_open(
+        &self,
+        open: bool,
+        options: ComboboxChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.entity().is_some_and(|combo| {
+            combo.update(cx, |combo, cx| combo.set_open(open, options, window, cx))
+        })
+    }
+
+    /// Requests opening and resolves when the popup next closes.
+    pub fn open(
+        &self,
+        options: crate::popups::PopupOpenOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl std::future::Future<Output = crate::popups::PopupResult<()>> + use<> {
+        let future = self
+            .entity()
+            .map(|combo| combo.update(cx, |combo, cx| combo.open(options, window, cx)));
+        async move {
+            if let Some(future) = future {
+                future.await
+            } else {
+                crate::popups::PopupResult {
+                    reason: ChangeReason::Unmount,
+                    return_value: None,
+                    source: crate::kernel::ChangeSource::Programmatic,
+                }
+            }
+        }
+    }
+
+    /// Requests popup dismissal.
+    pub fn close(&self, options: ComboboxChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+        self.set_open(false, options, window, cx)
+    }
+
+    /// Requests the opposite popup state.
+    pub fn toggle(
+        &self,
+        options: ComboboxChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let open = self.is_open(cx);
+        self.set_open(!open, options, window, cx)
+    }
+}
+
+fn value_label(options: &ComboboxOptions, value: &Value) -> SharedString {
+    options
+        .control
+        .label(value, || {
+            use crate::lists::ListEntry;
+            options.items.iter().find_map(|entry| {
+                let items = match entry {
+                    ListEntry::Item(item) => std::slice::from_ref(item),
+                    ListEntry::Group { items, .. } => items.as_slice(),
+                    ListEntry::Separator => &[],
+                };
+                items
+                    .iter()
+                    .find(|item| options.control.equal(&item.value, value))
+                    .map(|item| item.label.clone())
+            })
+        })
+        .unwrap_or_else(|| options.control.fallback(value))
+}
+
+#[derive(Clone, Default)]
+struct Decorations {
+    group_label: Option<SharedString>,
+    separator: bool,
+}
+
+fn result_decorations(data: &[crate::lists::ListEntry]) -> Vec<Decorations> {
+    use crate::lists::ListEntry;
+    let mut separator = false;
+    let mut rows = Vec::new();
+    for entry in data {
+        match entry {
+            ListEntry::Item(_) => rows.push(Decorations {
+                group_label: None,
+                separator: std::mem::take(&mut separator),
+            }),
+            ListEntry::Group { label, items } => {
+                for index in 0..items.len() {
+                    rows.push(Decorations {
+                        group_label: (index == 0 && !label.is_empty()).then(|| label.clone()),
+                        separator: std::mem::take(&mut separator),
+                    });
+                }
+            }
+            ListEntry::Separator => separator = true,
+        }
+    }
+    rows
+}
+
+#[derive(Clone)]
+struct ResultRow {
+    key: SharedString,
+    value: Value,
+    state: ComboboxItemState,
+    decorations: Decorations,
+}
+
+#[derive(Clone)]
+struct RowRenderer {
+    owner: WeakEntity<Combobox>,
+    item: Rc<dyn Fn(ComboboxItemState) -> Div>,
+    item_text: Option<Rc<ItemTextRender>>,
+    query: SharedString,
+    match_mode: crate::text::MatchMode,
+    group_label: Rc<GroupRender>,
+    separator: Rc<dyn Fn() -> Div>,
+}
+
+impl RowRenderer {
+    fn draw(&self, row: ResultRow) -> Div {
+        let click = self.owner.clone();
+        let hover = self.owner.clone();
+        let key = row.key.clone();
+        let item_visual = if let Some(render) = &self.item_text {
+            render(
+                row.state.clone(),
+                ComboboxItemText::state(&row.state.label, &self.query, self.match_mode),
+            )
+        } else {
+            (self.item)(row.state.clone())
+        };
+        let item = ComboboxItem::bind(item_visual, row.key, &row.state)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .when(!row.state.disabled, |item| {
+                item.on_mouse_move(move |event, window, cx| {
+                    _ = hover.update(cx, |combo, cx| {
+                        if combo.create_highlighted
+                            || combo.select_all_highlighted
+                            || combo.highlight.borrow().as_ref() != Some(&key)
+                        {
+                            combo.create_highlighted = false;
+                            combo.select_all_highlighted = false;
+                            combo.list.update(cx, |list, cx| {
+                                list.highlight(
+                                    Some(key.clone()),
+                                    Some(InputEvent::MouseMove(event.clone())),
+                                    window,
+                                    cx,
+                                );
+                            });
+                            combo.emit_highlights(cx);
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_click(move |event, window, cx| {
+                    _ = click.update(cx, |combo, cx| {
+                        combo.choose(
+                            row.value.clone(),
+                            Some(InputEvent::Click(event.clone())),
+                            window,
+                            cx,
+                        );
+                    });
+                })
+            });
+        div()
+            .when(row.decorations.separator, |row| {
+                row.child(ComboboxSeparator::bind((self.separator)()))
+            })
+            .when_some(row.decorations.group_label, |row, label| {
+                row.child(ComboboxGroupLabel::bind((self.group_label)(label)))
+            })
+            .child(item)
+    }
+}
+
+impl Render for Combobox {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.configure(window, cx);
+        self.reconcile_closed(window, cx);
+        if self.blur_watch.is_none() {
+            self.blur_watch =
+                Some(
+                    cx.on_focus_out(&self.root_focus, window, |combo, event, window, cx| {
+                        let editor_blurred = combo.editor.as_ref().is_some_and(|editor| {
+                            event.blurred.upgrade().as_ref() == Some(editor.read(cx).focus())
+                        });
+                        if !editor_blurred {
+                            combo.focus_out(window, cx);
+                        }
+                    }),
+                );
+        }
+        if self.options.open_on_focus && self.focus_watch.is_none() {
+            self.focus_watch =
+                Some(
+                    cx.on_focus_in(&self.root_focus, window, |combo, window, cx| {
+                        if !combo.is_disabled() && !combo.options.read_only {
+                            combo.set_open(
+                                true,
+                                ComboboxChangeOptions {
+                                    reason: Some(ChangeReason::FocusIn),
+                                    event: None,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+                );
+        }
+        let open = self.is_open();
+        let popup_editor = self.popup_editor();
+        let editor = self.editor_element(window, cx);
+        let bounds = self.bounds.clone();
+        let tracks_width = self.parts.chips_overflow.is_some();
+        let measured = canvas(
+            move |bounds_now, window, _| {
+                let old = bounds.replace(bounds_now);
+                if tracks_width && old.size.width != bounds_now.size.width {
+                    window.refresh();
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let field = if popup_editor {
+            self.trigger_element(cx).into_any_element()
+        } else if self.parts.chip.is_some() {
+            ComboboxChips::bind((self.parts.chips)())
+                .children(self.chip_elements(cx))
+                .child(editor())
+                .into_any_element()
+        } else {
+            editor().into_any_element()
+        };
+        let mut root = div()
+            .id(("combobox", cx.entity_id()))
+            .track_focus(&self.root_focus)
+            .relative()
+            .role(Role::ComboBox)
+            .aria_expanded(open)
+            .child(measured)
+            .child(field)
+            .capture_key_down(
+                cx.listener(|this, event, window, cx| this.keydown(event, window, cx)),
+            );
+        if open || self.parts.content_props.keep_mounted {
+            let content = self.parts.content.clone();
+            let empty = self.parts.empty.clone();
+            let empty_with_state = self.parts.empty_with_state.clone();
+            let owner = cx.weak_entity();
+            let list = self.list.read(cx);
+            let rows = list.visible_rows();
+            let decorations = result_decorations(&list.items());
+            let states: Rc<[_]> = rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| ResultRow {
+                    key: row.key.clone(),
+                    value: row.value.clone(),
+                    state: self.item_state(row),
+                    decorations: decorations.get(index).cloned().unwrap_or_default(),
+                })
+                .collect::<Vec<_>>()
+                .into();
+            let status = self.parts.status.clone();
+            let select_all = self
+                .parts
+                .select_all
+                .as_ref()
+                .map(|render| (ComboboxSelectAll::state(self, cx), render.clone()));
+            let query = self.get_query();
+            let create = self.create_state(cx).and_then(|state| {
+                self.parts
+                    .create
+                    .as_ref()
+                    .map(|(_, render)| (state, render.clone()))
+            });
+            let draw_row = RowRenderer {
+                owner: owner.clone(),
+                item: self.parts.item.clone(),
+                item_text: self.parts.item_text.clone(),
+                query: query.clone(),
+                match_mode: if matches!(self.options.filter, ListFilter::StartsWith) {
+                    crate::text::MatchMode::StartsWith
+                } else {
+                    crate::text::MatchMode::Contains
+                },
+                group_label: self.parts.group_label.clone(),
+                separator: self.parts.separator.clone(),
+            };
+            let popup = ComboboxContent::bind(self, window, cx, {
+                let scroll = self.scroll.clone();
+                let virtual_scroll = self.virtual_scroll.clone();
+                let request_on_scroll = self.load_more.is_some() || self.source.is_some();
+                let virtual_height = self.parts.virtualized_height.filter(|_| {
+                    decorations
+                        .iter()
+                        .all(|row| !row.separator && row.group_label.is_none())
+                });
+                move |content_state| {
+                    let status_state = ComboboxStatusState {
+                        count: states.len(),
+                        loading: content_state.status == AsyncOptionsStatus::Loading,
+                        status: content_state.status,
+                    };
+                    let scroll_to_watch = if virtual_height.is_some() {
+                        virtual_scroll.0.borrow().base_handle.clone()
+                    } else {
+                        scroll.clone()
+                    };
+                    let mut list_surface = content();
+                    if request_on_scroll {
+                        let owner = owner.clone();
+                        list_surface
+                            .interactivity()
+                            .on_scroll(move |_, window, cx| {
+                                let owner = owner.clone();
+                                let handle = scroll_to_watch.clone();
+                                window.defer(cx, move |_, cx| {
+                                    let end = handle.max_offset().y;
+                                    if end > gpui::px(0.) && -handle.offset().y >= end {
+                                        _ = owner.update(cx, |combo, cx| {
+                                            combo.request_more(cx);
+                                            cx.notify();
+                                        });
+                                    }
+                                });
+                            });
+                    }
+                    let list = match virtual_height {
+                        Some(height) if !states.is_empty() => {
+                            let visible_rows = states.clone();
+                            let draw = draw_row.clone();
+                            list_surface
+                                .child(
+                                    gpui::uniform_list(
+                                        "combobox-virtual-list",
+                                        states.len(),
+                                        move |range, _, _| {
+                                            visible_rows[range]
+                                                .iter()
+                                                .cloned()
+                                                .map(|row| draw.draw(row))
+                                                .collect()
+                                        },
+                                    )
+                                    .h(height)
+                                    .w_full()
+                                    .track_scroll(&virtual_scroll),
+                                )
+                                .into_any_element()
+                        }
+                        _ => ComboboxList::bind(list_surface, &scroll)
+                            .when(states.is_empty() && create.is_none(), |list| {
+                                list.child(empty_with_state.as_ref().map_or_else(
+                                    || empty(),
+                                    |render| {
+                                        render(ComboboxEmptyState {
+                                            empty: true,
+                                            loading: status_state.loading,
+                                            query: query.clone(),
+                                        })
+                                    },
+                                ))
+                            })
+                            .children(states.iter().cloned().map(|row| draw_row.draw(row)))
+                            .into_any_element(),
+                    };
+                    div()
+                        .when(popup_editor && content_state.open, |popup| {
+                            popup.child(ComboboxHeader::bind(editor()))
+                        })
+                        .when_some(select_all.clone(), |popup, (state, render)| {
+                            let click = owner.clone();
+                            let hover = owner.clone();
+                            popup.child(
+                                render(state)
+                                    .id("combobox-select-all")
+                                    .role(Role::ListBoxOption)
+                                    .aria_selected(state.checked)
+                                    .when(state.highlighted, |row| row.aria_active_descendant())
+                                    .when(!state.disabled, |row| {
+                                        row.on_mouse_move(move |_, window, cx| {
+                                            _ = hover.update(cx, |combo, cx| {
+                                                combo.highlight_all(window, cx)
+                                            });
+                                        })
+                                        .on_click(
+                                            move |_, _, cx| {
+                                                _ = click
+                                                    .update(cx, |combo, cx| combo.toggle_all(cx));
+                                            },
+                                        )
+                                    }),
+                            )
+                        })
+                        .child(list)
+                        .when_some(create.clone(), |popup, (state, render)| {
+                            let click = owner.clone();
+                            let hover = owner.clone();
+                            popup.child(ComboboxCreate::bind(&state, render(state.clone())).when(
+                                !state.pending,
+                                |item| {
+                                    item.on_mouse_move(move |_, window, cx| {
+                                        _ = hover.update(cx, |combo, cx| {
+                                            combo.highlight_create(window, cx)
+                                        });
+                                    })
+                                    .on_click(
+                                        move |event, window, cx| {
+                                            _ = click.update(cx, |combo, cx| {
+                                                combo.create(
+                                                    Some(InputEvent::Click(event.clone())),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        },
+                                    )
+                                },
+                            ))
+                        })
+                        .when_some(status.clone(), |popup, status| {
+                            popup.child(ComboboxStatus::bind(status_state, |state| status(state)))
+                        })
+                }
+            });
+            if let Some(content) = popup {
+                root = root.child(content);
+            }
+        }
+        root
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "combobox")))]
+mod tests {
+    use super::*;
+    use crate::lists::ListItem;
+    use gpui::TestAppContext;
+
+    #[derive(Clone, Debug)]
+    struct City(u32, &'static str);
+
+    impl crate::kernel::ItemKey for City {
+        fn item_key(&self) -> SharedString {
+            panic!("the combobox supplies the key callback")
+        }
+    }
+
+    #[gpui::test]
+    fn ime_keeps_the_previous_filter_until_composition_commits(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        let (combo, cx) = cx.add_window_view(|_, cx| {
+            Combobox::new(
+                ComboboxOptions::default().items(Rc::from([
+                    ListItem::new("zurich", "Zürich").into(),
+                    ListItem::new("tokyo", "東京").into(),
+                    ListItem::new("osaka", "大阪").into(),
+                ])),
+                cx,
+            )
+        });
+        combo.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+        let editor = combo.read_with(cx, |combo, _| combo.editor.clone().unwrap());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_and_mark_text_in_range(None, "とうk", None, window, cx);
+            editor.replace_and_mark_text_in_range(None, "東京", None, window, cx);
+        });
+        combo.read_with(cx, |combo, cx| {
+            assert_eq!(editor.read(cx).value(), "東京");
+            assert_eq!(combo.list.read(cx).count(), 3);
+        });
+        editor.update_in(cx, |editor, window, cx| editor.unmark_text(window, cx));
+        cx.run_until_parked();
+        combo.read_with(cx, |combo, cx| {
+            assert_eq!(combo.get_query(), "東京");
+            let rows = combo.list.read(cx).visible_rows();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].key, "tokyo");
+        });
+        combo.update_in(cx, |combo, window, cx| {
+            combo.set_query("z", Default::default(), window, cx);
+        });
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_and_mark_text_in_range(Some(0..1), "z¨", None, window, cx);
+        });
+        combo.read_with(cx, |combo, cx| {
+            let rows = combo.list.read(cx).visible_rows();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].key, "zurich");
+        });
+    }
+
+    #[gpui::test]
+    fn popup_keeps_one_native_editor_when_the_header_mounts(cx: &mut TestAppContext) {
+        let (combo, cx) = cx.add_window_view(|_, cx| {
+            let mut combo = Combobox::new(ComboboxOptions::default(), cx);
+            combo.set_parts(
+                ComboboxParts {
+                    input_placement: ComboboxInputPlacement::Popup,
+                    ..Default::default()
+                },
+                cx,
+            );
+            combo
+        });
+        let editor = combo.read_with(cx, |combo, _| combo.editor.as_ref().unwrap().entity_id());
+        combo.update_in(cx, |combo, window, cx| {
+            combo.set_open(true, Default::default(), window, cx);
+        });
+        cx.run_until_parked();
+        combo.read_with(cx, |combo, _| {
+            assert!(combo.is_open());
+            assert_eq!(combo.input.editor().unwrap().entity_id(), editor);
+        });
+    }
+
+    #[gpui::test]
+    fn virtualized_results_render_a_small_window_of_the_data(cx: &mut TestAppContext) {
+        let mounted = Rc::new(Cell::new(0));
+        let count = mounted.clone();
+        let (_, cx) = cx.add_window_view(move |_, cx| {
+            let options = ComboboxOptions::default().default_open(true).items(
+                (0..10_000)
+                    .map(|index| ListItem::new(index.to_string(), format!("Item {index}")).into())
+                    .collect::<Vec<_>>()
+                    .into(),
+            );
+            let mut combo = Combobox::new(options, cx);
+            combo.set_parts(
+                ComboboxParts {
+                    virtualized_height: Some(gpui::px(160.)),
+                    item: Rc::new(move |state| {
+                        count.set(count.get() + 1);
+                        div().h(gpui::px(32.)).child(state.label)
+                    }),
+                    ..Default::default()
+                },
+                cx,
+            );
+            combo
+        });
+        cx.run_until_parked();
+        assert!((1..200).contains(&mounted.get()));
+    }
+
+    #[gpui::test]
+    fn choosing_a_multiple_value_preserves_the_query_when_requested(cx: &mut TestAppContext) {
+        let (combo, cx) = cx.add_window_view(|_, cx| {
+            let mut options = ComboboxOptions::default().keep_query(true);
+            options.multiple = true;
+            options.items = Rc::from([
+                ListItem::new("apple", "Apple").into(),
+                ListItem::new("apricot", "Apricot").into(),
+            ]);
+            Combobox::new(options, cx)
+        });
+        combo.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+        cx.simulate_keystrokes("a p down enter");
+        combo.read_with(cx, |combo, _| {
+            assert!(combo.is_open());
+            assert_eq!(combo.get_query(), "ap");
+            assert_eq!(combo.get_value().values(), &[Value::from("apple")]);
+        });
+    }
+
+    #[gpui::test]
+    fn creating_an_unmatched_value_selects_the_returned_item(cx: &mut TestAppContext) {
+        let (combo, cx) = cx.add_window_view(|_, cx| {
+            let mut combo = Combobox::new(ComboboxOptions::default(), cx);
+            combo.set_parts(
+                ComboboxParts {
+                    create: Some((
+                        ComboboxCreateProps {
+                            min_length: 2,
+                            on_create: Rc::new(|query| {
+                                Box::pin(async move { Ok(Some(Value::from(query))) })
+                            }),
+                        },
+                        Rc::new(|state| div().child(state.query)),
+                    )),
+                    ..Default::default()
+                },
+                cx,
+            );
+            combo
+        });
+        combo.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+        cx.simulate_keystrokes("n e w enter");
+        cx.run_until_parked();
+        combo.read_with(cx, |combo, _| {
+            assert_eq!(combo.get_value().values(), &[Value::from("new")]);
+            assert!(!combo.is_open());
+        });
+    }
+
+    #[gpui::test]
+    fn combobox_filters_and_selects_application_values_with_native_input(cx: &mut TestAppContext) {
+        let (combo, cx) = cx.add_window_view(|_, cx| {
+            let mut options = ComboboxOptions::default()
+                .item_to_value(|value| value.get::<City>().unwrap().0.to_string().into())
+                .item_to_label(|value| value.get::<City>().unwrap().1.into())
+                .is_item_equal_to_value(|a, b| {
+                    a.get::<City>().unwrap().0 == b.get::<City>().unwrap().0
+                });
+            options.items = Rc::from([
+                ListItem::new(City(1, "Vancouver"), "Vancouver").into(),
+                ListItem::new(City(2, "Victoria"), "Victoria").into(),
+            ]);
+            Combobox::new(options, cx)
+        });
+        combo.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+        cx.simulate_keystrokes("v i down enter");
+        combo.read_with(cx, |combo, cx| {
+            assert!(!combo.is_open());
+            assert_eq!(combo.get_query().as_ref(), "Victoria");
+            assert_eq!(combo.get_value().values()[0].get::<City>().unwrap().0, 2);
+            assert_eq!(combo.list.read(cx).count(), 2);
+        });
+    }
+}

@@ -1,18 +1,17 @@
-//! Native GPUI editors for verification codes and atomic inline tokens.
+//! Native GPUI verification code editor and shared text geometry.
 
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, Role, SharedString, UTF16Selection,
-    Window, canvas, div, prelude::*, px, rgb,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels,
+    Point, Render, Role, SharedString, UTF16Selection, Window, canvas, div, prelude::*, px,
 };
 use std::ops::Range;
 
-fn utf16_offset(text: &str, scalar: usize) -> usize {
+pub(crate) fn utf16_offset(text: &str, scalar: usize) -> usize {
     text.chars().take(scalar).map(char::len_utf16).sum()
 }
 
-fn scalar_offset(text: &str, utf16: usize, round_up: bool) -> usize {
+pub(crate) fn scalar_offset(text: &str, utf16: usize, round_up: bool) -> usize {
     let mut offset = 0;
     for (index, ch) in text.chars().enumerate() {
         if utf16 <= offset {
@@ -26,7 +25,7 @@ fn scalar_offset(text: &str, utf16: usize, round_up: bool) -> usize {
     text.chars().count()
 }
 
-fn scalar_range(text: &str, range: Range<usize>) -> Range<usize> {
+pub(crate) fn scalar_range(text: &str, range: Range<usize>) -> Range<usize> {
     let start = scalar_offset(text, range.start, false);
     let end = if range.is_empty() {
         start
@@ -36,7 +35,10 @@ fn scalar_range(text: &str, range: Range<usize>) -> Range<usize> {
     start..end
 }
 
-fn input_surface<T: EntityInputHandler>(entity: Entity<T>, focus: FocusHandle) -> impl IntoElement {
+pub(crate) fn input_surface<T: EntityInputHandler>(
+    entity: Entity<T>,
+    focus: FocusHandle,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, cx| {
@@ -179,9 +181,7 @@ macro_rules! native_input {
     };
 }
 
-mod codec;
-pub use codec::TokenCodec;
 mod otp;
-mod token;
+
+pub(crate) use native_input;
 pub use otp::*;
-pub use token::*;

@@ -34,11 +34,11 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(button("Open and Wait").on_click({
                     let status = status.clone();
                     move |_, window, cx| {
-                        let closed = status.open(window, cx);
+                        let closed = status.open(Default::default(), window, cx);
                         let status = status.clone();
                         cx.spawn(async move |_| {
                             let (reason, _) = closed.await;
-                            let value = status.value();
+                            let value = status.get_value();
                             log(format!(
                                 "Closed by {}, with {}",
                                 reason.as_str(),
@@ -51,13 +51,13 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .child(button("Mark Done").on_click({
                     let status = status.clone();
                     move |_, window, cx| {
-                        status.set_value(Some("done".into()), window, cx);
+                        status.set_value(Some("done".into()), Default::default(), window, cx);
                     }
                 }))
                 .child(button("Clear").on_click({
                     let status = status.clone();
                     move |_, window, cx| {
-                        status.clear(window, cx);
+                        status.clear(Default::default(), window, cx);
                     }
                 }))
                 .child(button("Focus").on_click({

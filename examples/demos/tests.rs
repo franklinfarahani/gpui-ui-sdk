@@ -592,3 +592,26 @@ fn image_cropper_avatar_zooms_and_saves_the_circular_crop(cx: &mut TestAppContex
     press("tab tab enter", cx);
     assert!(cx.debug_bounds("saved-avatar").is_some());
 }
+
+#[gpui::test]
+fn select_animation_reports_both_transitions(cx: &mut TestAppContext) {
+    let cx = mount("select/animation", cx);
+    press("tab enter", cx);
+    wait(200, cx);
+    press("escape", cx);
+    wait(200, cx);
+    assert_eq!(LOGGED.take(), ["Finished opening", "Finished closing"]);
+}
+#[gpui::test]
+fn select_container_keeps_the_popup_interactive(cx: &mut TestAppContext) {
+    let cx = mount("select/container", cx);
+    assert_eq!(value(cx), "Inter");
+    press("tab enter down enter", cx);
+    assert_eq!(value(cx), "Geist");
+}
+#[gpui::test]
+fn select_positioning_exposes_both_controls_and_the_font(cx: &mut TestAppContext) {
+    let cx = mount("select/positioning", cx);
+    assert_eq!(nodes("ComboBox", cx).len(), 3);
+    assert_eq!(nodes("CheckBox", cx).len(), 1);
+}

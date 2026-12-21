@@ -1,0 +1,252 @@
+---
+title: Tree
+description: Browse a hierarchy of files, pages, or choices with expandable branches.
+---
+
+import { Fields, Methods, Reasons } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/tree.mdx">UI SDK Tree page</Upstream> at <Revision of="upstream" />.
+
+Use a tree to browse related files or choices. A branch contains a group of child rows and may expand or collapse.
+
+<Demo
+  name="tree/demo"
+  caption="Expand components to see its files. Use the arrow keys to move between rows and open or close branches."
+/>
+
+## Installation
+
+Use the SDK with GPUI.
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Tree
+└── TreeItem
+    ├── TreeLabel
+    ├── TreeIndicator
+    ├── TreeCheckbox
+    └── TreeGroup
+```
+
+## Usage
+
+```rust
+use gpui::{IntoElement, ParentElement as _};
+use gpui_ui_sdk::tree::{Tree, TreeItem, TreeItemProps, TreeLabel};
+
+fn files() -> impl IntoElement {
+    Tree::new().aria_label("Files").child(
+        TreeItem::with_props(TreeItemProps {
+            value: "README.md".into(),
+            ..Default::default()
+        })
+        .child(TreeLabel::with_props(()).child("README.md")),
+    )
+}
+```
+
+## Items as Data
+
+Pass nested `lists::TreeItemData` to the root. The shared collection provides level, branch state and visible rows.
+
+## File Paths
+
+Pass slash-separated `paths`, or call `lists::tree_from_paths` to prepare tree data for a custom renderer.
+
+<Demo
+  name="tree/paths"
+  caption="Arrow down to package.json, then press Enter. It shows a spinner while it opens, then the console logs Opened package.json."
+/>
+
+## Selection
+
+Use `TreeMode::Single` for one selected row, or `TreeMode::None` for an action-only hierarchy.
+
+## Multiple Selection
+
+Use `TreeMode::Multiple` to let rows toggle independently.
+
+<Demo
+  name="tree/multiple"
+  caption="Cmd-click or Ctrl-click Archive to add it to the selection. Shift-click or Shift+Arrow extends a range, and the console logs what's selected."
+/>
+
+## Checkboxes
+
+Enable `checkable` and put `TreeCheckbox` inside the row. The shared check strategy determines how a branch cascades to its children and when it is mixed.
+
+<Demo
+  name="tree/checkboxes"
+  caption="Press Space on Vue, then on Frontend. Frontend is mixed while only some of its items are checked, and the console logs the trunk strategy's values."
+/>
+
+## Links
+
+Use `on_action` to route an activated item through the owning app. Its details carry the native event and input source.
+
+<Demo
+  name="tree/links"
+  caption="Choose Dialog. The current-page marker moves to it, and you stay on this docs page."
+/>
+
+## Disabled
+
+Set `disabled` on the tree or individual item. A disabled row stays focusable for assistive technology by default. Set `focusable_when_disabled` to `false` to skip disabled rows.
+
+<Demo
+  name="tree/disabled"
+  caption="Arrow through Enterprise while Focusable when disabled is on. Turn it off and the same arrow keys skip disabled items."
+/>
+
+## Loading Children
+
+Supply `load_children` for an empty branch that loads on demand. Publish the updated item data from the application. The branch opens after a successful task and can retry after failure.
+
+<Demo
+  name="tree/lazy"
+  caption="Expand users to load its files. Archive fails on its first attempt and shows a retry icon. Expand it again to load it."
+/>
+
+## Virtualized
+
+Use `lists::visible_tree_rows` to calculate the rows in order. `on_highlight` provides the visible index so a virtualized renderer can scroll to the intended row.
+
+## Find in Page
+
+GPUI does not expose the browser's hidden-until-found behavior. An app search can reveal a result through the tree controller.
+
+## Animation
+
+Set `TreeGroupProps.motion` to a native `PresenceMotion` to animate the group’s measured height. A kept group stays mounted after its exit finishes.
+
+## Controlled
+
+Pass controlled `value`, `expanded` or `checked` values. Apply the proposed values through the respective callbacks.
+
+For subtree reordering, pass a shared `TreeReorder` model in `TreeOptions.reorder` and keep it for the life of the mounted tree. Supply the app’s rows in depth-first order. Use the model’s draft and commit callbacks to render the new order and persist the change.
+
+## Controller
+
+Create a controller with `create_tree_controller()` to drive selection, expansion, checking and focus.
+
+A Tree inside a named Field submits its selected keys in order. Set `TreeOptions.name` to supply a name directly. Use `TreeAgentBinding` with the mounted controller to expose the tree’s actions to the agent registry.
+
+<Demo
+  name="tree/controller"
+  caption="Press Find Two-Factor to open Account and Security, then select and focus Two-factor authentication. Collapse All closes every branch."
+/>
+
+## Custom Rendering
+
+Apply part props to your custom GPUI element. The native handles retain keyboard and accessibility behavior.
+
+## Styling
+
+Read state from the parts. The app sets indentation, layout and paint.
+
+### TreeItem
+
+Use `level` to indent the row and `selected` to style selection.
+
+### TreeGroup
+
+Lay out child rows of a branch. Set `keep_mounted` when child state should survive a collapse.
+
+## Data Attributes
+
+GPUI exposes the corresponding values in typed part state instead of HTML attributes.
+
+### TreeItem
+
+Read `level`, `branch`, `expanded`, `selected`, `disabled`, `current`, `checked`, `loading`, `failed` and `pending`.
+
+### TreeItemLabel
+
+The label uses its row's state.
+
+### TreeItemIndicator
+
+Use the row's `expanded` state to orient the indicator.
+
+### TreeItemCheckbox
+
+Use the row's checked state to depict checked, unchecked and mixed.
+
+### TreeGroup
+
+Read `level` and `expanded`.
+
+## API Reference
+
+Builder and controller methods use Rust names. Callbacks report typed reasons and native GPUI events.
+
+### Tree
+
+<Fields file="src/tree.rs" name="TreeOptions" />
+
+### TreeItem
+
+<Fields file="src/tree.rs" name="TreeItemProps" />
+
+### TreeGroup
+
+<Fields file="src/tree.rs" name="TreeGroupProps" />
+
+### Items as Data
+
+### State
+
+<Fields file="src/tree.rs" name="TreeState" />
+
+<Fields file="src/tree.rs" name="TreeItemState" />
+
+<Fields file="src/tree.rs" name="TreeGroupState" />
+
+### Reasons
+
+<Reasons
+  names={["item-press", "trigger-press", "list-navigation", "imperative"]}
+  label="TreeExpandedChangeReason"
+  file="src/tree.rs"
+  of="TreeExpandedChangeReason"
+/>
+
+<Reasons
+  names={["item-press", "list-navigation", "imperative"]}
+  label="TreeValueChangeReason"
+  file="src/tree.rs"
+  of="TreeValueChangeReason"
+/>
+
+<Reasons
+  names={["item-press", "imperative"]}
+  label="TreeCheckedChangeReason"
+  file="src/tree.rs"
+  of="TreeCheckedChangeReason"
+/>
+
+### Controller
+
+<Methods file="src/tree.rs" of="TreeController" />
+
+## Accessibility
+
+Name the tree and each row. The native tree, tree item and checkbox roles provide the underlying structure.
+
+### Keyboard
+
+Up and Down move between visible rows. Right opens a branch or enters its children. Left closes an open branch or returns to its parent.
+
+### Tested Behavior
+
+Mounted tests exercise opening a branch, moving into it and returning to close it. They also check keyboard and pointer reordering, agent actions, form submission and reset.

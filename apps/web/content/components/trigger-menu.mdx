@@ -1,0 +1,174 @@
+---
+title: Trigger Menu
+description: Show editor suggestions after a marker such as @ or /.
+---
+
+import { Fields, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/trigger-menu.mdx">UI SDK Trigger Menu page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  file="examples/demos/trigger_menu/demo.rs"
+  name="trigger-menu/demo"
+  height={260}
+  caption="Type @ and a name in Message. Use the arrow keys and Enter to insert a person."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+Bind the trigger menu to an editor. `TriggerMenuParts` supplies the suggestion list and row elements, plus the group label, empty state, argument hint and status elements.
+
+## Usage
+
+<Snippet file="examples/demos/trigger_menu/demo.rs" item="fn example" />
+
+## Trigger Menu or Token Input
+
+Trigger Menu detects markers and offers suggestions. Token Input represents choices as atomic editor tokens and handles normal editing, clipboard and undo operations.
+
+## Triggers as Data
+
+Create rules with `TriggerDefinition` and give them data items or a loader. Use `with_data` to supply ordered items, strings, groups and separators.
+
+<Demo
+  name="trigger-menu/data"
+  caption="Type @ for people, / at the start for commands, or # to load channels."
+/>
+
+## Commands with Arguments
+
+Add `TriggerArgument` entries to a suggestion to collect additional values in order. An argument can have suggestions or accept free text. The selection callback receives the chosen argument values.
+
+<Demo
+  name="trigger-menu/commands"
+  caption="Type /status, then press Tab to choose a status and an optional time, and Enter to finish. Choose /away to send it at once. The console logs each command."
+/>
+
+## Icons
+
+Render icons with the app’s suggestion item closure. Keep the item’s text label available to accessibility and filtering.
+
+<Demo
+  name="trigger-menu/icons"
+  caption="Type / to open the commands, then type re to narrow them. Each icon sits before its name, and filtering ignores it."
+/>
+
+## Loading Items
+
+Use `with_loader` for asynchronous results. Superseding a query cancels its task, and the previous results stay in the list while the next query loads within the same trigger. Use the application’s status renderer to show loading or failure.
+
+<Demo
+  name="trigger-menu/async"
+  caption="Type # and a channel name. The list says it's loading, and older results fade while newer ones load."
+/>
+
+## Virtualized
+
+Use `with_virtualized_rows` for long lists with one row height. The native uniform list mounts nearby rows and scrolls to the highlighted index. Grouped entries use the regular list so headings can have their own heights.
+
+<Demo
+  name="trigger-menu/virtualized"
+  caption="Type # to list 10,000 issues. Press Up to wrap to Issue 10000, or type 42 to narrow the list."
+/>
+
+## Custom Items
+
+The item renderer receives suggestion data and its highlighted and disabled state. Use that state to present consistent hover and selection styling.
+
+<Demo
+  name="trigger-menu/custom-items"
+  caption="Type @ and the start of a first name to insert it, or choose Notify everyone here to insert @here. Deactivated people can't be chosen."
+/>
+
+## Input
+
+Attach a native Token Input with `follow_token_editor` or provide a text editor adapter. Keep editor keystrokes on the editor and forward menu navigation keys.
+
+<Demo
+  name="trigger-menu/input"
+  caption="Type @ in the empty task. Nothing is highlighted until you press ArrowDown, then Enter assigns the person."
+/>
+
+## Positioning
+
+The caret rectangle is in native window coordinates. A text editor adapter supplies those bounds. If providing editor snapshots yourself, include the caret rectangle in `update_editor`.
+
+<Demo
+  name="trigger-menu/positioning"
+  caption="Type @ in the comment. The list opens above the field, lined up with its label."
+/>
+
+## Controlled
+
+Pass the open state in `TriggerMenuOptions`. Apply updates with `set_controlled_open`. A suggestion list still requires a matching trigger at the caret.
+
+<Demo
+  name="trigger-menu/controlled"
+  caption="Type @ and a name, press Escape, then Control+J to reopen the list. The console logs each callback with its reason."
+/>
+
+## Controller
+
+Create a handle with `create_trigger_menu_controller` and pass it to the root. It can open a match, dismiss it, focus the editor, choose a value, and insert text or a token.
+
+<Demo
+  name="trigger-menu/controller"
+  caption="Press Mention to insert @ and open the list. Insert Date writes today’s date into the editor."
+/>
+
+## Any Editor
+
+Implement `TextEditorAdapter` to provide selection, text, caret geometry, replacement and submission. The menu follows changes until another editor attaches.
+
+<Demo
+  name="trigger-menu/editor"
+  caption="Type @ in the notes, a textarea connected through an editor adapter, and choose a person."
+/>
+
+## Undo
+
+Token Input replaces the trigger and query in one editor edit. A native text editor adapter should apply its replacement as one undo step.
+
+## Custom Rendering
+
+Supply GPUI elements with `TriggerMenuParts`. The native binding supplies option semantics and interaction.
+
+## Styling
+
+Style the list, items and argument hint in app renderers. Highlight the active suggestion while preserving focus in the editor.
+
+## Data Attributes
+
+The row renderer gets `TriggerMenuItemState`. Use its typed flags for highlighted and disabled styles. Open and query state are available from the controller.
+
+## API Reference
+
+### Trigger Menu
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuOptions" />
+
+### Matching and items
+
+<Fields file="src/trigger_menu.rs" name="TriggerRule" />
+
+<Fields file="src/menus/trigger.rs" name="TriggerSuggestion" />
+
+### Reasons
+
+<Variants file="src/trigger_menu.rs" name="TriggerMenuOpenChangeReason" />
+
+## Accessibility
+
+Label the editor and give each suggestion a unique spoken label. Arrow keys move the highlight without moving editor focus. Enter chooses a suggestion and Escape dismisses the menu when dismissal is enabled.

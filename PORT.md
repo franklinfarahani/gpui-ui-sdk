@@ -12,7 +12,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | --- | --- |
 | `accordion` | [`accordion::Accordion`] |
 | `alert-dialog` | [`overlays::AlertDialog`] |
-| `autocomplete` | [`search::Autocomplete`] |
+| `autocomplete` | [`autocomplete::Autocomplete`] |
 | `avatar` | [`avatar::Avatar`] |
 | `button` | [`button::Button`] |
 | `calendar` | [`calendar::Calendar`] |
@@ -20,8 +20,8 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `checkbox` | [`checkbox::Checkbox`] |
 | `collapsible` | [`collapsible::Collapsible`] |
 | `color-picker` | [`color_picker::ColorPicker`] |
-| `combobox` | [`search::Combobox`] |
-| `command` | [`search::Command`] |
+| `combobox` | [`combobox::Combobox`] |
+| `command` | [`command::Command`] |
 | `date-input` | [`date_input::DateInput`] |
 | `date-picker` | [`date_picker::DatePicker`] |
 | `dialog` | [`overlays::Dialog`] |
@@ -32,16 +32,16 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `image-cropper` | [`image_cropper::ImageCropper`] |
 | `input` | [`input::Input`] |
 | `label` | [`label::Label`] |
-| `listbox` | [`ListBox`] |
-| `menu` | [`menus::Menu`] |
+| `listbox` | [`listbox::Listbox`] |
+| `menu` | [`menu::Menu`] |
 | `menubar` | [`menubar::Menubar`] |
 | `meter` | [`meter::Meter`] |
-| `navigation-menu` | [`menus::NavigationMenu`] |
+| `navigation-menu` | [`navigation_menu::NavigationMenu`] |
 | `number-input` | [`number_input::NumberInput`] |
 | `otp-input` | [`otp_input::OtpInput`] |
 | `pagination` | [`pagination::Pagination`] |
 | `password-input` | [`password_input::PasswordInput`] |
-| `popover` | [`overlays::Popover`] |
+| `popover` | [`popover::Popover`] |
 | `preferences` | [`preferences::Preference`] |
 | `progress` | [`progress::Progress`] |
 | `radio` | [`radio::RadioGroup`] |
@@ -49,22 +49,22 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `resizable` | [`resizable::Resizable`] |
 | `scroll-area` | [`scroll_area::ScrollArea`] |
 | `segmented-control` | [`segmented_control::SegmentedControl`] |
-| `select` | [`Select`] |
+| `select` | [`select::Select`] |
 | `separator` | [`separator::Separator`] |
 | `slider` | [`slider::Slider`] |
 | `switch` | [`switch::Switch`] |
-| `tabs` | [`ChoiceStyle::Tabs`] |
+| `tabs` | [`tabs::Tabs`] |
 | `textarea` | [`input::Textarea`] |
 | `time-input` | [`date_input::TimeInput`] |
 | `timeline` | [`timeline::Timeline`] |
 | `toast` | [`feedback::Toast`] |
-| `toggle` | [`basic::Toggle`] |
-| `token-input` | [`editors::TokenInput`] |
+| `toggle` | [`toggle::Toggle`] |
+| `token-input` | [`token_input::TokenInput`] |
 | `toolbar` | [`toolbar::Toolbar`] |
-| `tooltip` | [`feedback::Tooltip`] |
-| `tree` | [`tree_view::Tree`] |
-| `trigger-menu` | [`menus::TriggerMenu`] |
-| `waterfall` | [`panes::Waterfall`] |
+| `tooltip` | [`tooltip::Tooltip`] |
+| `tree` | [`tree::Tree`] |
+| `trigger-menu` | [`trigger_menu::TriggerMenu`] |
+| `waterfall` | [`waterfall::Waterfall`] |
 
 ### Behaviors
 
@@ -116,16 +116,16 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 
 | Upstream | Rust API |
 | --- | --- |
-| `agent` | [`agent::Agent`] |
+| `agent` | [`page::create_agent`] |
 | `async-options` | [`lists::AsyncOptions`] |
 | `color` | [`color::Color`] |
 | `date` | [`date`] |
 | `gesture` | [`motion::gesture`] |
-| `history` | [`agent::Agent::seek`] |
+| `history` | [`page::create_history`] |
 | `image` | [`image::crop_image`] |
 | `number` | [`number::NumberFormat`] |
-| `observe` | [`agent::observe`] |
-| `overlays` | [`overlays::OverlayHost`] |
+| `observe` | [`page::observe`] |
+| `overlays` | [`page::create_overlays`] |
 | `primitive` | [`kernel::Primitive`] |
 | `testing` | [`testing::mount`](#testing-support) |
 | `text-match` | [`text::match_ranges`] |

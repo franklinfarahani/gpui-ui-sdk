@@ -17,6 +17,7 @@ const _: &str = env!("GPUI_SDK_TEST_MODULES");
 
 pub mod accordion;
 pub mod agent;
+pub mod autocomplete;
 pub mod avatar;
 pub mod basic;
 pub mod button;
@@ -30,6 +31,8 @@ pub mod collections;
 pub mod color;
 #[doc(alias = "color-picker")]
 pub mod color_picker;
+pub mod combobox;
+pub mod command;
 pub mod controls;
 pub mod date;
 pub mod date_input;
@@ -60,21 +63,25 @@ pub mod kernel;
 pub mod label;
 pub mod layout;
 pub mod lists;
+pub mod menu;
 pub mod menubar;
 pub mod menus;
 pub mod meter;
 pub mod motion;
 pub mod navigation;
+#[doc(alias = "navigation-menu")]
+pub mod navigation_menu;
 pub mod number;
 #[doc(alias = "number-input")]
 pub mod number_input;
 pub mod otp_input;
 pub mod overlays;
+pub mod page;
 pub mod pagination;
-pub mod panes;
 pub mod parts;
 pub mod password_input;
 pub mod platform;
+pub mod popover;
 pub mod popups;
 pub mod preferences;
 pub mod progress;
@@ -84,7 +91,7 @@ pub mod resizable;
 pub mod scroll;
 #[doc(alias = "scroll-area")]
 pub mod scroll_area;
-pub mod search;
+mod search;
 pub mod segmented_control;
 pub mod select;
 pub mod selection;
@@ -93,27 +100,28 @@ pub mod shortcuts;
 pub mod slider;
 pub mod storage;
 pub mod switch;
+pub mod tabs;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod text;
 pub mod theme;
 pub mod timeline;
+pub mod toggle;
+#[doc(alias = "token-input")]
+pub mod token_input;
 pub mod toolbar;
-pub mod tree_view;
+pub mod tooltip;
+pub mod tree;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "tree_view")))]
+mod tree_view;
+#[doc(alias = "trigger-menu")]
+pub mod trigger_menu;
+pub mod waterfall;
 pub mod widgets;
 
-mod choice;
 mod foundation;
-mod listbox;
-mod styled_select;
+pub mod listbox;
 
-pub use choice::{ChoiceChanged, ChoiceGroup, ChoiceStyle};
-pub use listbox::{ListBox, ListChanged};
-pub use styled_select::{
-    OptionGroup, PickerFilter, PickerInput, PickerOption, Select, SelectInitialFocus,
-    SelectLoadMore, SelectQueryChanged, SelectValuesChanged, SelectionChanged, ValuedPickerOption,
-    popup,
-};
 pub use time;
 
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};

@@ -1,0 +1,142 @@
+---
+title: Token Input
+description: Mix editable text with tokens for files, people, tags, and other references.
+---
+
+import { Fields } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/token-input.mdx">UI SDK Token Input guide</Upstream> at <Revision of="upstream" />.
+
+Token Input combines editable text with atomic items such as a person, a file or a command. The editor preserves token identity when moving through text and undoing edits.
+
+<Demo
+  name="token-input/demo"
+  caption="Type @ and choose a person with the arrow keys and Enter. Remove a token with Backspace, or press its remove button."
+/>
+
+## Installation
+
+Add the SDK and GPUI to your Rust project as described in [Getting started](/).
+
+## Composition
+
+Bind an editor with `TokenInput::bind` and mount `TokenInputEditor` in a form or a field. Customize tokens and their removal controls separately.
+
+## Usage
+
+<Snippet file="examples/demos/token_input/demo.rs" item="fn example" />
+
+## Token Input or Trigger Menu
+
+Token Input owns the document. [Trigger Menu](/components/trigger-menu/) can suggest a replacement for a range such as a partial mention.
+
+## Prompt Input
+
+Give file and skill suggestions separate trigger definitions. The file trigger matches `@` at a word boundary. The skill trigger matches `/` at the start of the prompt. Add a required `TriggerArgument` to a skill such as search. The menu collects its argument before the editor handles the submit shortcut.
+
+Use `wait_until` when a selected file needs to resolve asynchronously. The editor retains the original token identity while the request finishes.
+
+<Demo
+  name="token-input/prompt-input"
+  caption="Type @ for files or / at the start for skills. For /search, enter a query and press Enter to insert the command. Press Enter again to send, and the console logs the message."
+/>
+
+## Deleting Tokens
+
+Set `TokenDeletion::Whole` for one press, `Select` for a two-step deletion, or `Revert` to put the trigger and label back as text.
+
+<Demo
+  name="token-input/deletion"
+  caption="Choose a Backspace behavior, click just after routes.ts, and press Backspace. Undo to try another behavior."
+/>
+
+## Codec
+
+Use `to_text` for serialization, `from_text` for parsing and `to_label` for visible text. A custom codec controls token formatting and escaping in the surrounding text.
+
+<Demo
+  name="token-input/codec"
+  caption="Edit the message. The console logs it in the custom format, with each mention as &lt;@id&gt;."
+/>
+
+## Form
+
+Set a name and render the editor part inside the form. The field submits codec text, honors required validation and resets to the initial document.
+
+<Demo
+  name="token-input/form"
+  caption="Press Submit to log the prompt's serialized value. Try Disabled and Read-only, then Reset."
+/>
+
+## Controlled
+
+Supply `value` to let the owner accept edits. Apply an accepted proposal through `TokenInput::set_controlled_value`. The value callback receives the edit reason and the tokens removed by the proposal.
+
+<Demo
+  name="token-input/controlled"
+  caption="Type, add a file with @, or remove a token. The console logs the value and the reason for each change."
+/>
+
+## Controller
+
+Pass a controller from `create_token_input_controller()`. Use a token ID to remove or update a specific occurrence. Undo and redo operate on the same mounted document.
+
+<Demo
+  name="token-input/controller"
+  caption="Attach a file and watch it load. Show the first token's full path or remove it, then use Undo or Clear."
+/>
+
+## Submit Shortcut
+
+Choose Enter or the platform modifier plus Enter. Shift+Enter inserts a line break. A completion menu gets the first chance to handle Enter.
+
+<Demo
+  name="token-input/submit-shortcut"
+  caption="Write a message. Enter adds a line and Command+Enter on a Mac or Control+Enter elsewhere sends it to the console."
+/>
+
+## Custom Rendering
+
+Render a token with `TokenInputToken::bind`. Add a remove action with `TokenInputTokenRemove::bind` if it should be available by pointer.
+
+## Styling
+
+Style the editor wrapper and supply token elements for selected and pending states.
+
+## Data Attributes
+
+The native editor and token renderers expose typed state. Check the editor’s read-only flag before displaying editing actions.
+
+## API Reference
+
+### TokenInputOptions
+
+<Fields file="src/token_input/api.rs" name="TokenInputOptions" />
+
+### TokenInputEditorProps
+
+<Fields file="src/token_input/api.rs" name="TokenInputEditorProps" />
+
+### TokenInputEditorState
+
+<Fields file="src/token_input/api.rs" name="TokenInputEditorState" />
+
+### TokenInputTokenState
+
+<Fields file="src/token_input/api.rs" name="TokenInputTokenState" />
+
+### TokenInputValueChangeDetails
+
+<Fields file="src/token_input/api.rs" name="TokenInputValueChangeDetails" />
+
+### TokenCodec
+
+<Fields file="src/token_input/codec.rs" name="TokenCodec" />
+
+## Accessibility
+
+Keep a visible label for the editor and name each remove button. Provide a spoken description for tokens whose label alone is ambiguous.

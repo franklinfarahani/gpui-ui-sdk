@@ -25,13 +25,14 @@ pub(super) fn accepts(query: &str, rule: &TriggerDefinition, pattern: fn(char) -
         && query.encode_utf16().count() <= rule.max_length
         && query.chars().all(|ch| {
             if ch == ' ' {
-                rule.max_words != Some(1) && rule.max_words != Some(0)
+                rule.spaces.max_words() != Some(1) && rule.spaces.max_words() != Some(0)
             } else {
                 pattern(normalized(ch))
             }
         })
         && rule
-            .max_words
+            .spaces
+            .max_words()
             .is_none_or(|max| query.trim_end_matches(' ').split(' ').count() <= max)
 }
 
@@ -53,7 +54,7 @@ fn look_behind(rules: &[TriggerDefinition]) -> usize {
         .iter()
         .map(|rule| {
             rule.max_length
-                .saturating_add(rule.marker.encode_utf16().count())
+                .saturating_add(rule.r#char.encode_utf16().count())
         })
         .max()
         .unwrap_or(0)
@@ -76,11 +77,11 @@ pub(super) fn find(
             break;
         }
         for (id, rule) in rules.iter().enumerate() {
-            if rule.marker.is_empty() {
+            if rule.r#char.is_empty() {
                 continue;
             }
             let mut suffix = before[start..].chars();
-            if !rule.marker.chars().all(|ch| {
+            if !rule.r#char.chars().all(|ch| {
                 suffix
                     .next()
                     .is_some_and(|next| normalized(next) == normalized(ch))
@@ -89,16 +90,18 @@ pub(super) fn find(
             }
             let query = suffix.as_str();
             let pattern = patterns
-                .get(&rule.marker)
+                .get(&rule.r#char)
                 .copied()
+                .or(rule.pattern)
                 .unwrap_or(default_pattern);
             if accepts(query, rule, pattern) && at_boundary(&before[..start], offset, rule.boundary)
             {
                 return Some((
                     id,
                     TriggerMatch {
-                        marker: rule.marker.clone(),
-                        range: offset + start..offset + caret,
+                        trigger: rule.r#char.clone(),
+                        start: offset + start,
+                        end: offset + caret,
                         query: query.to_owned(),
                     },
                 ));
@@ -106,11 +109,12 @@ pub(super) fn find(
         }
         let ch = normalized(ch);
         if !rules.iter().any(|rule| {
-            rule.marker.chars().any(|part| normalized(part) == ch)
-                || (ch == ' ' && !matches!(rule.max_words, Some(0 | 1)))
+            rule.r#char.chars().any(|part| normalized(part) == ch)
+                || (ch == ' ' && !matches!(rule.spaces.max_words(), Some(0 | 1)))
                 || patterns
-                    .get(&rule.marker)
+                    .get(&rule.r#char)
                     .copied()
+                    .or(rule.pattern)
                     .unwrap_or(default_pattern)(ch)
         }) {
             break;
@@ -166,9 +170,9 @@ mod tests {
         find(text, text.len(), offset, rules, &HashMap::new()).map(|(_, m)| {
             format!(
                 "{}{}@{}",
-                m.marker,
+                m.trigger,
                 m.query,
-                text[..m.range.start - offset].encode_utf16().count() + offset
+                text[..m.start - offset].encode_utf16().count() + offset
             )
         })
     }
@@ -226,7 +230,7 @@ mod tests {
     #[test]
     fn trigger_match_phrases_and_lengths() {
         let mut mention = rule("@");
-        mention.max_words = None;
+        mention.spaces = crate::trigger_menu::TriggerSpaces::Allow;
         for (text, expected) in [
             ("@next wed", Some("@next wed@0")),
             ("@next ", Some("@next @0")),
@@ -237,7 +241,7 @@ mod tests {
                 expected
             );
         }
-        mention.max_words = Some(2);
+        mention.spaces = crate::trigger_menu::TriggerSpaces::Words(2);
         for (text, expected) in [
             ("@a b", Some("@a b@0")),
             ("@a b ", Some("@a b @0")),
@@ -272,12 +276,15 @@ mod tests {
             ("#".into(), lower as fn(char) -> bool),
         ]);
         assert_eq!(
-            find("x -a", 4, 0, &[rule("-")], &patterns).unwrap().1.range,
+            find("x -a", 4, 0, &[rule("-")], &patterns)
+                .unwrap()
+                .1
+                .range(),
             2..4
         );
         for _ in 0..2 {
             let matched = find("#abc", 4, 0, &[rule("#")], &patterns).unwrap().1;
-            assert_eq!((matched.range, matched.query.as_str()), (0..4, "abc"));
+            assert_eq!((matched.range(), matched.query.as_str()), (0..4, "abc"));
         }
         assert!(find("#ab2", 4, 0, &[rule("#")], &patterns).is_none());
     }

@@ -2,10 +2,15 @@
 
 use super::step;
 use crate::text::{Token, TokenPatch};
+use crate::trigger_menu::{
+    OnTriggerMenuHighlight, OnTriggerMenuOpenChange, OnTriggerMenuQueryChange,
+    TriggerMenuChangeOptions, TriggerMenuController, TriggerMenuItemState,
+    TriggerMenuOpenChangeReason, TriggerMenuOptions, TriggerMenuParts,
+    TriggerMenuQueryChangeReason,
+};
 use crate::{
-    editors::{TokenChanged, TokenEdit, TokenInput},
-    fold,
     lists::AsyncOptionsStatus,
+    token_input::{TokenChanged, TokenEdit, TokenInput},
 };
 use gpui::{
     AccessibleAction, Animation, AnimationExt, App, Bounds, Context, Entity, EventEmitter,
@@ -25,13 +30,17 @@ use std::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TriggerBoundary {
     /// At the start of the editor.
+    #[doc(alias = "start")]
     Start,
     /// At the start of any line.
+    #[doc(alias = "line")]
     Line,
     /// After whitespace, an opening delimiter, or an inline token.
     #[default]
+    #[doc(alias = "word")]
     Word,
     /// At any character boundary.
+    #[doc(alias = "anywhere")]
     Anywhere,
 }
 
@@ -40,10 +49,13 @@ pub enum TriggerBoundary {
 pub enum TriggerAfter {
     /// Insert and let the user keep composing.
     #[default]
+    #[doc(alias = "compose")]
     Compose,
     /// Keep offering the same trigger's suggestions after insertion.
+    #[doc(alias = "continue")]
     Continue,
     /// Insert and request submission, except when chosen with Tab.
+    #[doc(alias = "submit")]
     Submit,
 }
 
@@ -60,6 +72,10 @@ pub struct TriggerSuggestion {
     pub disabled: bool,
     /// Behavior after selection.
     pub after: TriggerAfter,
+    /// Additional words used to find this suggestion.
+    pub keywords: Vec<SharedString>,
+    /// Arguments requested in order when an item represents a command.
+    pub arguments: Vec<TriggerArgument>,
 }
 
 impl TriggerSuggestion {
@@ -71,13 +87,17 @@ impl TriggerSuggestion {
             insert: None,
             disabled: false,
             after: TriggerAfter::Compose,
+            keywords: Vec::new(),
+            arguments: Vec::new(),
         }
     }
 }
 
 /// Suggestions displayed under a common heading.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct TriggerSuggestionGroup {
+    /// Identifies this entry as a group in typed data.
+    pub r#type: crate::lists::GroupType,
     /// The heading displayed above the group's visible suggestions.
     pub label: SharedString,
     /// Suggestions in this group.
@@ -85,33 +105,82 @@ pub struct TriggerSuggestionGroup {
 }
 
 /// Defines a trigger and the suggestions available for it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct TriggerDefinition {
     /// Text opening the suggestions, such as `@` or `[[`.
-    pub marker: SharedString,
+    pub r#char: SharedString,
     /// Boundary required before the marker.
     pub boundary: TriggerBoundary,
     /// Maximum query length in UTF-16 code units.
+    #[doc(alias = "maxLength")]
     pub max_length: usize,
-    /// Maximum number of space-separated words, or no limit.
-    pub max_words: Option<usize>,
+    /// Whether a match can span multiple words.
+    pub spaces: crate::trigger_menu::TriggerSpaces,
+    /// Optional stateless query character predicate.
+    pub pattern: Option<fn(char) -> bool>,
+    /// Token type used when choosing a suggestion.
+    pub r#type: SharedString,
+    /// How data narrows as the query changes.
+    pub filter: crate::lists::ListFilter,
+    /// Optional insertion supplied by this rule.
+    pub insert: Option<Rc<crate::trigger_menu::TriggerInsert>>,
     /// Maximum number of visible suggestions.
+    #[doc(alias = "maxVisible")]
     pub max_visible: Option<usize>,
     /// Suggestions filtered by label.
     pub items: Vec<TriggerSuggestion>,
 }
 
 impl TriggerDefinition {
-    /// Creates a word-boundary trigger accepting a single query word.
-    pub fn new(marker: impl Into<SharedString>, items: Vec<TriggerSuggestion>) -> Self {
+    /// Creates a trigger from a reusable matching rule and static suggestions.
+    #[must_use]
+    pub fn from_rule(
+        rule: &crate::trigger_menu::TriggerRule,
+        items: Vec<TriggerSuggestion>,
+    ) -> Self {
         Self {
-            marker: marker.into(),
-            boundary: TriggerBoundary::Word,
-            max_length: 50,
-            max_words: Some(1),
+            r#char: rule.r#char.clone(),
+            boundary: rule.boundary,
+            max_length: rule.max_length,
+            spaces: rule.spaces,
+            pattern: rule.pattern,
+            r#type: "mention".into(),
+            filter: crate::lists::ListFilter::Contains,
+            insert: None,
             max_visible: None,
             items,
         }
+    }
+
+    /// Creates a word-boundary trigger accepting a single query word.
+    pub fn new(marker: impl Into<SharedString>, items: Vec<TriggerSuggestion>) -> Self {
+        Self {
+            r#char: marker.into(),
+            boundary: TriggerBoundary::Word,
+            max_length: 50,
+            spaces: crate::trigger_menu::TriggerSpaces::Disallow,
+            pattern: None,
+            r#type: "mention".into(),
+            filter: crate::lists::ListFilter::Contains,
+            insert: None,
+            max_visible: None,
+            items,
+        }
+    }
+}
+
+impl std::fmt::Debug for TriggerDefinition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TriggerDefinition")
+            .field("char", &self.r#char)
+            .field("boundary", &self.boundary)
+            .field("spaces", &self.spaces)
+            .field("max_length", &self.max_length)
+            .field("max_visible", &self.max_visible)
+            .field("type", &self.r#type)
+            .field("filter", &self.filter)
+            .field("items", &self.items)
+            .finish_non_exhaustive()
     }
 }
 
@@ -119,11 +188,21 @@ impl TriggerDefinition {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TriggerMatch {
     /// Trigger text.
-    pub marker: SharedString,
-    /// UTF-8 byte range of the trigger and query.
-    pub range: Range<usize>,
+    pub trigger: SharedString,
+    /// UTF-8 byte offset where the trigger starts.
+    pub start: usize,
+    /// UTF-8 byte offset immediately after the query.
+    pub end: usize,
     /// Text after the trigger and before the caret.
     pub query: String,
+}
+
+impl TriggerMatch {
+    /// The UTF-8 byte range of the trigger and query.
+    #[must_use]
+    pub fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
 }
 
 /// An editor edit requested when a suggestion is selected.
@@ -140,21 +219,32 @@ pub struct TriggerSelected {
 }
 
 type PendingToken = Pin<Box<dyn Future<Output = Result<TokenPatch, String>>>>;
-type SelectHandler = Rc<dyn Fn(&mut TriggerSelectDetails)>;
+type SelectHandler = Rc<dyn Fn(&mut TriggerMenuSelectDetails)>;
 
 /// A selection before the default editor insertion.
-pub struct TriggerSelectDetails {
+pub struct TriggerMenuSelectDetails {
     /// The edit that would be applied by default.
     pub selection: TriggerSelected,
     /// Accepted command arguments.
     pub arguments: BTreeMap<String, String>,
+    /// The marker that opened the menu.
+    pub trigger: SharedString,
+    /// The selected item.
+    pub item: TriggerSuggestion,
+    /// The editor range that will be replaced.
+    pub r#match: TriggerMatch,
+    /// The initiating input event.
+    pub event: Option<crate::kernel::InputEvent>,
+    /// How the item was selected.
+    pub source: crate::kernel::ChangeSource,
     prevented: bool,
+    replacement: Option<crate::text::EditorContent>,
     pending: Option<PendingToken>,
 }
 
-impl std::fmt::Debug for TriggerSelectDetails {
+impl std::fmt::Debug for TriggerMenuSelectDetails {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TriggerSelectDetails")
+        f.debug_struct("TriggerMenuSelectDetails")
             .field("selection", &self.selection)
             .field("arguments", &self.arguments)
             .field("prevented", &self.prevented)
@@ -162,13 +252,27 @@ impl std::fmt::Debug for TriggerSelectDetails {
     }
 }
 
-impl TriggerSelectDetails {
+impl TriggerMenuSelectDetails {
     /// Leaves the matched text in place when the menu closes.
+    #[doc(alias = "preventDefault")]
     pub fn prevent_default(&mut self) {
         self.prevented = true;
     }
 
+    /// Whether the default insertion has been prevented or replaced.
+    #[must_use]
+    #[doc(alias = "defaultPrevented")]
+    pub fn default_prevented(&self) -> bool {
+        self.prevented || self.replacement.is_some()
+    }
+
+    /// Replaces the active match with caller-provided text or a token.
+    pub fn insert(&mut self, content: impl Into<crate::text::EditorContent>) {
+        self.replacement = Some(content.into());
+    }
+
     /// Resolves a token's metadata after the token is inserted.
+    #[doc(alias = "waitUntil")]
     pub fn wait_until(
         &mut self,
         resolve: impl Future<Output = Result<TokenPatch, String>> + 'static,
@@ -189,6 +293,7 @@ pub struct TriggerArgument {
     /// Suggestions, or none for a free-text argument.
     pub items: Option<Vec<TriggerSuggestion>>,
     /// Whether unmatched typed text can supply the value.
+    #[doc(alias = "allowCustomValue")]
     pub allow_custom_value: bool,
 }
 
@@ -244,7 +349,7 @@ impl Command {
     }
 
     fn start(&self) -> usize {
-        self.matched.range.start + self.frames.last().unwrap().prefix.len()
+        self.matched.start + self.frames.last().unwrap().prefix.len()
     }
 }
 
@@ -272,8 +377,7 @@ mod matching;
 mod parity_tests;
 use matching::{Dismissed, accepts, default_pattern, find, snapshot_edit};
 
-type TriggerLoad = Pin<Box<dyn Future<Output = Result<Vec<TriggerSuggestion>, SharedString>>>>;
-type TriggerLoader = Rc<dyn Fn(String) -> TriggerLoad>;
+type TriggerLoader = crate::trigger_menu::TriggerItemsLoader;
 
 #[derive(Debug)]
 struct TriggerExit {
@@ -288,12 +392,28 @@ struct TriggerExit {
 /// alongside the editor to render suggestions without transferring focus.
 pub struct TriggerMenu {
     label: SharedString,
+    parts: Option<TriggerMenuParts>,
+    content: Option<crate::trigger_menu::TriggerMenuContent>,
+    list: Option<crate::trigger_menu::TriggerMenuList>,
+    item_select:
+        HashMap<(SharedString, SharedString), Rc<crate::trigger_menu::OnTriggerMenuSelect>>,
+    dismissible: bool,
+    on_dismiss_attempt: Option<Rc<dyn Fn(crate::kernel::DismissAttemptDetails)>>,
+    on_open_change: Option<Rc<OnTriggerMenuOpenChange>>,
+    on_open_change_complete: Option<Rc<dyn Fn(bool)>>,
+    on_query_change: Option<Rc<OnTriggerMenuQueryChange>>,
+    on_highlight: Option<Rc<OnTriggerMenuHighlight>>,
+    rejected_open: bool,
+    pending_announcement: SharedString,
+    pending_status: Vec<std::rc::Weak<std::cell::Cell<bool>>>,
+    shortcut: SharedString,
     command_arguments: HashMap<(SharedString, SharedString), Vec<TriggerArgument>>,
     command: Option<Command>,
     rules: Vec<TriggerDefinition>,
     loaders: HashMap<SharedString, TriggerLoader>,
     load_task: Option<Task<()>>,
     groups: HashMap<SharedString, Vec<(Range<usize>, SharedString)>>,
+    separators: HashMap<SharedString, Vec<usize>>,
     empty_part: Option<bool>,
     unindexed: HashSet<SharedString>,
     unfiltered: HashSet<SharedString>,
@@ -303,10 +423,13 @@ pub struct TriggerMenu {
     exit: Option<TriggerExit>,
     exit_task: Option<Task<()>>,
     load_status: AsyncOptionsStatus,
+    load_level: Option<(usize, usize)>,
     load_error: Option<SharedString>,
     external_status: AsyncOptionsStatus,
     token_editor: Option<WeakEntity<TokenInput>>,
     editor_subscription: Option<Subscription>,
+    external_editor: Option<Rc<dyn crate::text::TextEditorAdapter>>,
+    external_window: Option<gpui::AnyWindowHandle>,
     token_kinds: HashMap<SharedString, SharedString>,
     on_select: Option<SelectHandler>,
     matched: Option<(usize, TriggerMatch)>,
@@ -320,6 +443,7 @@ pub struct TriggerMenu {
     active: Option<usize>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    virtual_rows: Option<(Pixels, gpui::UniformListScrollHandle)>,
     wrap: bool,
     auto_highlight: bool,
     announce_highlight: bool,
@@ -387,12 +511,27 @@ impl TriggerMenu {
     ) -> Self {
         Self {
             label: label.into(),
+            parts: None,
+            content: None,
+            list: None,
+            item_select: HashMap::new(),
+            dismissible: true,
+            on_dismiss_attempt: None,
+            on_open_change: None,
+            on_open_change_complete: None,
+            on_query_change: None,
+            on_highlight: None,
+            rejected_open: false,
+            pending_announcement: "Loading".into(),
+            pending_status: Vec::new(),
+            shortcut: "ctrl+space".into(),
             command_arguments: HashMap::new(),
             command: None,
             rules,
             loaders: HashMap::new(),
             load_task: None,
             groups: HashMap::new(),
+            separators: HashMap::new(),
             empty_part: None,
             unindexed: HashSet::new(),
             unfiltered: HashSet::new(),
@@ -402,10 +541,13 @@ impl TriggerMenu {
             exit: None,
             exit_task: None,
             load_status: AsyncOptionsStatus::Idle,
+            load_level: None,
             load_error: None,
             external_status: AsyncOptionsStatus::Idle,
             token_editor: None,
             editor_subscription: None,
+            external_editor: None,
+            external_window: None,
             token_kinds: HashMap::new(),
             on_select: None,
             matched: None,
@@ -419,6 +561,7 @@ impl TriggerMenu {
             active: None,
             focus,
             scroll: ScrollHandle::new(),
+            virtual_rows: None,
             wrap: true,
             auto_highlight: true,
             announce_highlight: false,
@@ -431,7 +574,7 @@ impl TriggerMenu {
         if let Some(rule) = self
             .rules
             .iter_mut()
-            .find(|rule| rule.marker.as_ref() == marker)
+            .find(|rule| rule.r#char.as_ref() == marker)
         {
             rule.items.clear();
             let headings = groups
@@ -442,8 +585,155 @@ impl TriggerMenu {
                     (start..rule.items.len(), group.label)
                 })
                 .collect();
-            self.groups.insert(rule.marker.clone(), headings);
+            self.groups.insert(rule.r#char.clone(), headings);
         }
+        self
+    }
+
+    /// Creates a native suggestion menu using app-owned elements.
+    pub fn from_options(
+        label: impl Into<SharedString>,
+        focus: FocusHandle,
+        options: TriggerMenuOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        if options.debug && options.triggers.iter().any(|rule| rule.r#char.is_empty()) {
+            eprintln!("TriggerMenu: a trigger with empty marker text cannot match");
+        }
+        let mut menu = Self::new(label, options.triggers, focus).parts(TriggerMenuParts::default());
+        menu.pending_announcement = options.pending_announcement;
+        menu.controlled_open = options.open;
+        menu.dismissible = options.dismissible;
+        menu.on_dismiss_attempt = options.on_dismiss_attempt;
+        menu.on_open_change = options.on_open_change;
+        menu.on_open_change_complete = options.on_open_change_complete;
+        menu.on_query_change = options.on_query_change;
+        menu.on_highlight = options.on_highlight;
+        menu.on_select = options.on_select;
+        menu.external_status = options.status;
+        menu.auto_highlight = options.auto_highlight;
+        menu.wrap = options.r#loop;
+        menu.shortcut = options.shortcut;
+        menu.empty_part = Some(true);
+        if let Some(controller) = options.controller {
+            menu = menu.controller(controller, cx);
+        }
+        if let Some(editor) = options.editor {
+            menu.follow_editor(editor, window, cx);
+        }
+        menu
+    }
+
+    /// Sets the app element, native position and lifetime of the content.
+    #[must_use]
+    pub fn content(mut self, content: crate::trigger_menu::TriggerMenuContent) -> Self {
+        self.content = Some(content);
+        self
+    }
+
+    /// Replaces the app's suggestion-list element.
+    #[must_use]
+    pub fn list(mut self, list: crate::trigger_menu::TriggerMenuList) -> Self {
+        self.list = Some(list);
+        self
+    }
+
+    /// Supplies app-defined rows for a marker, ordered by their explicit indexes.
+    #[must_use]
+    pub fn items(
+        mut self,
+        marker: &str,
+        items: impl IntoIterator<Item = crate::trigger_menu::TriggerMenuItem>,
+    ) -> Self {
+        let Some(rule) = self
+            .rules
+            .iter_mut()
+            .find(|rule| rule.r#char.as_ref() == marker)
+        else {
+            return self;
+        };
+        let mut items = items.into_iter().map(|item| item.0).collect::<Vec<_>>();
+        items.sort_by_key(|item| item.index.unwrap_or(usize::MAX));
+        self.item_select
+            .retain(|(trigger, _), _| trigger.as_ref() != marker);
+        self.groups.remove(marker);
+        self.separators.remove(marker);
+        rule.items = items
+            .into_iter()
+            .map(|props| {
+                let mut item = TriggerSuggestion::new(props.value, props.label);
+                item.disabled = props.disabled;
+                item.keywords = props.keywords;
+                if let Some(callback) = props.on_select {
+                    self.item_select
+                        .insert((rule.r#char.clone(), item.value.clone()), callback);
+                }
+                item
+            })
+            .collect();
+        self
+    }
+
+    /// Supplies unstyled app elements for the menu's slots.
+    #[must_use]
+    pub fn parts(mut self, parts: TriggerMenuParts) -> Self {
+        self.parts = Some(parts);
+        self
+    }
+
+    /// Connects a controller to this menu's entity.
+    #[must_use]
+    pub fn controller(self, controller: TriggerMenuController, cx: &mut Context<Self>) -> Self {
+        controller.0.replace(Some(cx.weak_entity()));
+        self
+    }
+
+    /// Supplies a rule's query predicate.
+    #[must_use]
+    pub fn with_rule_pattern(mut self, rule: &crate::trigger_menu::TriggerRule) -> Self {
+        if let Some(pattern) = rule.pattern {
+            self.patterns.insert(rule.r#char.clone(), pattern);
+        }
+        self
+    }
+
+    /// Sets a marker's data entries, including optional groups and separators.
+    #[must_use]
+    pub fn with_data(mut self, marker: &str, data: crate::trigger_menu::TriggerMenuData) -> Self {
+        use crate::trigger_menu::TriggerMenuDataEntry;
+        let Some(rule) = self
+            .rules
+            .iter_mut()
+            .find(|rule| rule.r#char.as_ref() == marker)
+        else {
+            return self;
+        };
+        let mut items = Vec::new();
+        let mut groups = Vec::new();
+        let mut separators = Vec::new();
+        for entry in data {
+            match entry {
+                TriggerMenuDataEntry::Item(item) => items.push(item),
+                TriggerMenuDataEntry::Text(text) => {
+                    items.push(TriggerSuggestion::new(text.clone(), text))
+                }
+                TriggerMenuDataEntry::Group(group) => {
+                    let start = items.len();
+                    items.extend(group.items);
+                    if items.len() != start {
+                        groups.push((start..items.len(), group.label));
+                    }
+                }
+                TriggerMenuDataEntry::Separator if !items.is_empty() => {
+                    separators.push(items.len())
+                }
+                TriggerMenuDataEntry::Separator => {}
+            }
+        }
+        rule.items = items;
+        self.groups.insert(rule.r#char.clone(), groups);
+        self.separators.insert(rule.r#char.clone(), separators);
         self
     }
 
@@ -503,6 +793,7 @@ impl TriggerMenu {
         let previous = self.matched().cloned();
         let exit = self.exit_snapshot();
         self.controlled_open = Some(open);
+        self.rejected_open = false;
         self.update_exit(exit, cx);
         let current = self.matched().cloned();
         if previous != current {
@@ -511,12 +802,26 @@ impl TriggerMenu {
         cx.notify();
     }
 
-    fn sync_open_request(&mut self, cx: &mut Context<Self>) {
+    fn sync_open_request(&mut self, preapproved: bool, cx: &mut Context<Self>) {
         let open = self.wants_open();
         if open != self.requested_open {
             self.requested_open = open;
+            self.rejected_open = open
+                && !preapproved
+                && self.refuses_open_change(
+                    true,
+                    TriggerMenuChangeOptions {
+                        reason: Some(TriggerMenuOpenChangeReason::InputChange),
+                        event: None,
+                    },
+                );
+            if self.rejected_open {
+                return;
+            }
             if self.controlled_open.is_some() {
                 cx.emit(TriggerOpenRequested(open));
+            } else if let Some(complete) = &self.on_open_change_complete {
+                complete(open);
             }
         }
     }
@@ -530,6 +835,80 @@ impl TriggerMenu {
     ) -> Self {
         self.patterns.insert(marker.into(), pattern);
         self
+    }
+
+    pub(crate) fn editor_focus(&self, cx: &App) -> FocusHandle {
+        self.external_editor
+            .as_ref()
+            .and_then(|editor| editor.element(cx))
+            .unwrap_or_else(|| self.focus.clone())
+    }
+
+    /// Follows a native text editor adapter until another editor is attached.
+    pub fn follow_editor(
+        &mut self,
+        editor: Rc<dyn crate::text::TextEditorAdapter>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_subscription.take();
+        self.token_editor = None;
+        self.external_window = Some(window.window_handle());
+        self.external_editor = Some(editor.clone());
+        let handle = window.window_handle();
+        let menu = cx.weak_entity();
+        self.editor_subscription = editor.subscribe(
+            Box::new(move |change, cx| {
+                let menu = menu.clone();
+                cx.defer(move |cx| {
+                    _ = handle.update(cx, |_, window, cx| {
+                        _ = menu.update(cx, |menu, cx| {
+                            if let Some(editor) = &menu.external_editor
+                                && !editor.composing(cx)
+                            {
+                                let user = matches!(
+                                    change,
+                                    crate::text::EditorChange::Input { user: true, .. }
+                                        | crate::text::EditorChange::CompositionEnd
+                                );
+                                menu.sync_external_editor(window, user, cx);
+                            }
+                        });
+                    });
+                });
+            }),
+            cx,
+        );
+        self.sync_external_editor(window, false, cx);
+    }
+
+    fn sync_external_editor(&mut self, window: &Window, user_edit: bool, cx: &mut Context<Self>) {
+        let Some(editor) = &self.external_editor else {
+            return;
+        };
+        let Some((selection, (text, 0))) =
+            editor
+                .selection(window, cx)
+                .zip(editor.text_before(usize::MAX, window, cx))
+        else {
+            self.dismiss_with_options(
+                TriggerMenuChangeOptions {
+                    reason: Some(TriggerMenuOpenChangeReason::FocusOut),
+                    event: None,
+                },
+                cx,
+            );
+            return;
+        };
+        let bounds = editor
+            .rect_at(selection.end, cx)
+            .map_or(self.anchor, |rect| {
+                Bounds::new(
+                    gpui::point(rect.x, rect.y),
+                    gpui::size(rect.width, rect.height),
+                )
+            });
+        self.sync_editor(&text, selection.start..selection.end, bounds, user_edit, cx);
     }
 
     /// Applies token selections directly to this editor. Continue forwarding editor snapshots and keys.
@@ -546,6 +925,8 @@ impl TriggerMenu {
         cx: &mut Context<Self>,
     ) {
         self.editor_subscription.take();
+        self.external_editor = None;
+        self.external_window = None;
         self.dismiss(cx);
         self.command = None;
         self.continuation = None;
@@ -588,7 +969,7 @@ impl TriggerMenu {
         self.sync_editor(
             &text,
             byte_at(selection.start)..byte_at(selection.end),
-            self.anchor,
+            editor.caret_bounds().unwrap_or(self.anchor),
             user_edit,
             cx,
         );
@@ -607,7 +988,8 @@ impl TriggerMenu {
 
     /// Handles a selection before its default insertion, with optional asynchronous token resolution.
     #[must_use]
-    pub fn on_select(mut self, handler: impl Fn(&mut TriggerSelectDetails) + 'static) -> Self {
+    #[doc(alias = "onSelect")]
+    pub fn on_select(mut self, handler: impl Fn(&mut TriggerMenuSelectDetails) + 'static) -> Self {
         self.on_select = Some(Rc::new(handler));
         self
     }
@@ -617,7 +999,7 @@ impl TriggerMenu {
         let previous = self.matched().cloned();
         let exit = self.exit_snapshot();
         self.external_status = status;
-        self.sync_open_request(cx);
+        self.sync_open_request(false, cx);
         self.update_exit(exit, cx);
         let current = self.matched().cloned();
         if previous != current {
@@ -653,19 +1035,24 @@ impl TriggerMenu {
     }
 
     fn start_load(&mut self, cx: &mut Context<Self>) {
+        let previous_level = self.load_level;
         self.cancel_load();
         let Some((id, expected)) = self.candidate().cloned() else {
             return;
         };
         let Some(loader) = self
             .loaders
-            .get(&expected.marker)
+            .get(&expected.trigger)
             .filter(|_| self.command.is_none())
             .cloned()
         else {
             return;
         };
-        self.rules[id].items.clear();
+        let level = (id, expected.start);
+        if previous_level != Some(level) {
+            self.rules[id].items.clear();
+        }
+        self.load_level = Some(level);
         self.load_status = AsyncOptionsStatus::Loading;
         let debounce = cx.background_executor().timer(Duration::from_millis(150));
         self.load_task = Some(cx.spawn(async move |view, cx| {
@@ -696,6 +1083,7 @@ impl TriggerMenu {
     fn cancel_load(&mut self) {
         self.load_task.take();
         self.load_status = AsyncOptionsStatus::Idle;
+        self.load_level = None;
         self.load_error = None;
     }
 
@@ -704,6 +1092,13 @@ impl TriggerMenu {
     pub fn with_keyboard_options(mut self, wrap: bool, auto_highlight: bool) -> Self {
         self.wrap = wrap;
         self.auto_highlight = auto_highlight;
+        self
+    }
+
+    /// Uses a native uniform list for ungrouped suggestions. Rows share one height.
+    #[must_use]
+    pub fn with_virtualized_rows(mut self, row_height: Pixels) -> Self {
+        self.virtual_rows = Some((row_height.max(px(1.)), gpui::UniformListScrollHandle::new()));
         self
     }
 
@@ -768,7 +1163,7 @@ impl TriggerMenu {
 
     fn argument_match(&mut self, text: &str, caret: usize) -> Option<(usize, TriggerMatch)> {
         let command = self.command.as_mut()?;
-        let typed = text.get(command.matched.range.start..caret)?;
+        let typed = text.get(command.matched.start..caret)?;
         while !typed.starts_with(&command.frames.last()?.prefix) {
             command.frames.pop();
         }
@@ -778,8 +1173,9 @@ impl TriggerMenu {
             (
                 command.rule,
                 TriggerMatch {
-                    marker: command.matched.marker.clone(),
-                    range: start..caret,
+                    trigger: command.matched.trigger.clone(),
+                    start,
+                    end: caret,
                     query: query.to_owned(),
                 },
             )
@@ -802,15 +1198,15 @@ impl TriggerMenu {
     }
 
     fn is_dismissed(&self, id: usize, matched: &TriggerMatch) -> bool {
-        self.dismissed.as_ref().is_some_and(|dismissed| {
-            dismissed.rule == id && dismissed.range.start == matched.range.start
-        })
+        self.dismissed
+            .as_ref()
+            .is_some_and(|dismissed| dismissed.rule == id && dismissed.range.start == matched.start)
     }
 
     /// Whether the current match is showing suggestions, argument input, or an empty or loading state.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        self.controlled_open != Some(false) && self.wants_open()
+        self.controlled_open != Some(false) && !self.rejected_open && self.wants_open()
     }
 
     fn wants_open(&self) -> bool {
@@ -819,7 +1215,7 @@ impl TriggerMenu {
                 || !self.visible.is_empty()
                 || *self.loading() != AsyncOptionsStatus::Idle
                 || self.empty_part.unwrap_or_else(|| {
-                    self.rules[*id].items.is_empty() && !self.loaders.contains_key(&matched.marker)
+                    self.rules[*id].items.is_empty() && !self.loaders.contains_key(&matched.trigger)
                 })
         })
     }
@@ -885,7 +1281,7 @@ impl TriggerMenu {
                     query,
                     &self.rules[id],
                     self.patterns
-                        .get(&self.rules[id].marker)
+                        .get(&self.rules[id].r#char)
                         .copied()
                         .unwrap_or(default_pattern),
                 )
@@ -893,8 +1289,9 @@ impl TriggerMenu {
                     (
                         id,
                         TriggerMatch {
-                            marker: self.rules[id].marker.clone(),
-                            range: start..selection.end,
+                            trigger: self.rules[id].r#char.clone(),
+                            start,
+                            end: selection.end,
                             query: query.to_string(),
                         },
                     )
@@ -907,7 +1304,7 @@ impl TriggerMenu {
             (user_edit && text_changed)
                 || self.matched.as_ref().is_some_and(|(old_id, old)| {
                     id == old_id
-                        && matched.range.start == old.range.start
+                        && matched.start == old.start
                         && (previous.is_some()
                             || self.controlled_open == Some(false)
                             || self.is_dismissed(*id, matched))
@@ -931,6 +1328,20 @@ impl TriggerMenu {
         self.update_exit(exit, cx);
         let current = self.matched().cloned();
         if previous != current {
+            if let Some(callback) = &self.on_query_change
+                && let Some(matched) = &current
+            {
+                callback(
+                    &matched.query,
+                    &matched.trigger,
+                    self.argument().map(|argument| argument.name.as_ref()),
+                    if user_edit {
+                        TriggerMenuQueryChangeReason::InputChange
+                    } else {
+                        TriggerMenuQueryChangeReason::Imperative
+                    },
+                );
+            }
             cx.emit(TriggerQueryChanged(current));
         }
         if previous != self.matched().cloned() || anchor_changed {
@@ -951,14 +1362,14 @@ impl TriggerMenu {
         let Some(rule) = self
             .rules
             .iter()
-            .position(|rule| rule.marker.as_ref() == marker)
+            .position(|rule| rule.r#char.as_ref() == marker)
         else {
             return false;
         };
         let previous = self.matched().cloned();
         let exit = self.exit_snapshot();
         self.empty_part = Some(empty_part);
-        self.unindexed.insert(self.rules[rule].marker.clone());
+        self.unindexed.insert(self.rules[rule].r#char.clone());
         self.groups.remove(marker);
         self.rules[rule].items = items;
         self.refresh(cx);
@@ -994,7 +1405,7 @@ impl TriggerMenu {
         }
         let id = *id;
         let exit = self.exit_snapshot();
-        self.groups.remove(&self.rules[id].marker);
+        self.groups.remove(&self.rules[id].r#char);
         self.rules[id].items = items;
         self.refresh(cx);
         self.update_exit(exit, cx);
@@ -1007,22 +1418,83 @@ impl TriggerMenu {
 
     /// Dismisses suggestions until the caret leaves the match or Ctrl+Space reopens it.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_with_options(TriggerMenuChangeOptions::default(), cx);
+    }
+
+    /// Requests dismissal while preserving the gesture and reason.
+    pub fn dismiss_with_options(
+        &mut self,
+        options: TriggerMenuChangeOptions,
+        cx: &mut Context<Self>,
+    ) {
+        let dismissal_reason = match options.reason {
+            Some(TriggerMenuOpenChangeReason::EscapeKey) => {
+                Some(crate::kernel::DismissAttemptReason::EscapeKey)
+            }
+            Some(TriggerMenuOpenChangeReason::OutsidePress) => {
+                Some(crate::kernel::DismissAttemptReason::OutsidePress)
+            }
+            _ => None,
+        };
+        if !self.is_open() {
+            return;
+        }
+        if !self.dismissible
+            && let Some(reason) = dismissal_reason
+        {
+            if let Some(callback) = &self.on_dismiss_attempt {
+                callback(crate::kernel::DismissAttemptDetails {
+                    reason,
+                    event: options.event,
+                });
+            }
+            return;
+        }
+        if self.refuses_open_change(false, options) {
+            return;
+        }
+
         if self.is_open()
             && let Some((id, matched)) = &self.matched
         {
             let exit = self.exit_snapshot();
             self.dismissed = Some(Dismissed {
                 rule: *id,
-                range: matched.range.clone(),
-                marker_len: (matched.range.len() - matched.query.len())
+                range: matched.range(),
+                marker_len: (matched.range().len() - matched.query.len())
                     .max(usize::from(self.command.is_some())),
             });
             self.cancel_load();
-            self.sync_open_request(cx);
+            self.sync_open_request(true, cx);
             self.update_exit(exit, cx);
             cx.emit(TriggerQueryChanged(None));
             cx.notify();
         }
+    }
+
+    fn refuses_open_change(&self, open: bool, options: TriggerMenuChangeOptions) -> bool {
+        let reason = options
+            .reason
+            .unwrap_or(TriggerMenuOpenChangeReason::Imperative);
+        let trigger = self
+            .matched
+            .as_ref()
+            .map(|(_, matched)| matched.trigger.as_ref());
+        self.on_open_change.as_ref().is_some_and(|callback| {
+            let source = options.event.as_ref().map_or(
+                crate::kernel::ChangeSource::Programmatic,
+                crate::kernel::InputEvent::source,
+            );
+            crate::kernel::dispatch(
+                &open,
+                crate::kernel::EventDetails {
+                    reason,
+                    event: options.event,
+                    source,
+                },
+                |open, details| callback(*open, trigger, details),
+            )
+        })
     }
 
     /// Explicitly requests suggestions at the current caret, including after a selection move.
@@ -1039,6 +1511,7 @@ impl TriggerMenu {
             return false;
         }
         self.dismissed = None;
+        self.rejected_open = false;
         self.start_load(cx);
         self.refresh(cx);
         if !self.is_open() {
@@ -1054,16 +1527,52 @@ impl TriggerMenu {
         self.visible.clear();
         if let Some((id, matched)) = &self.matched {
             let rule = &self.rules[*id];
-            let remote = self.command.is_none() && self.loaders.contains_key(&matched.marker);
-            let unfiltered = remote || self.unfiltered.contains(&rule.marker);
-            let query = fold(&matched.query);
-            self.visible = self
+            let remote = self.command.is_none() && self.loaders.contains_key(&matched.trigger);
+            let unfiltered = remote || self.unfiltered.contains(&rule.r#char);
+            let scorer = rule.filter.scorer(&matched.query);
+            let mut ranked = self
                 .suggestions()
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| unfiltered || fold(&item.label).contains(&query))
+                .filter_map(|(index, item)| {
+                    let score = if unfiltered {
+                        1.
+                    } else {
+                        scorer(&crate::lists::ListItem {
+                            value: item.value.clone().into(),
+                            label: item.label.clone(),
+                            keywords: item.keywords.clone(),
+                            disabled: item.disabled,
+                        })
+                    };
+                    (score > 0.).then_some((index, score))
+                })
+                .collect::<Vec<_>>();
+            if !unfiltered && matches!(rule.filter, crate::lists::ListFilter::Rank(_)) {
+                let groups = self.groups.get(&rule.r#char);
+                let group_start = |index: usize| {
+                    groups
+                        .and_then(|groups| {
+                            groups.iter().find_map(|(range, _)| {
+                                range.contains(&index).then_some(range.start)
+                            })
+                        })
+                        .unwrap_or(index)
+                };
+                if groups.is_some_and(|groups| !groups.is_empty()) {
+                    ranked.sort_by(|a, b| {
+                        group_start(a.0)
+                            .cmp(&group_start(b.0))
+                            .then_with(|| b.1.total_cmp(&a.1))
+                    });
+                } else {
+                    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+                }
+            }
+            self.visible = ranked
+                .into_iter()
                 .take(rule.max_visible.unwrap_or(usize::MAX))
-                .map(|(id, _)| id)
+                .map(|(index, _)| index)
                 .collect();
         }
         self.active = if self.auto_highlight {
@@ -1072,7 +1581,12 @@ impl TriggerMenu {
             None
         };
         self.announce_highlight = false;
-        self.sync_open_request(cx);
+        if let Some((_, scroll)) = &self.virtual_rows
+            && !self.visible.is_empty()
+        {
+            scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+        }
+        self.sync_open_request(false, cx);
         self.emit_highlight(None, cx);
     }
 
@@ -1081,8 +1595,24 @@ impl TriggerMenu {
             && let Some(active) = self.active
             && let Some(index) = self.visible.iter().position(|&item| item == active)
         {
+            let value = &self.suggestions()[active].value;
+            if let Some(callback) = &self.on_highlight {
+                callback(
+                    Some(value),
+                    crate::lists::ListHighlightDetails {
+                        index: Some(index),
+                        event: keystroke.clone().map(|keystroke| {
+                            crate::kernel::InputEvent::Key(KeyDownEvent {
+                                keystroke,
+                                is_held: false,
+                                prefer_character_input: false,
+                            })
+                        }),
+                    },
+                );
+            }
             cx.emit(TriggerHighlightChanged {
-                value: self.suggestions()[active].value.clone(),
+                value: value.clone(),
                 index,
                 keystroke,
             });
@@ -1096,6 +1626,59 @@ impl TriggerMenu {
             .filter(|&item| !self.suggestions()[item].disabled)
     }
 
+    /// Writes text or a token into the attached editor, replacing the active match.
+    pub fn insert(
+        &mut self,
+        content: crate::text::EditorContent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(editor) = self.external_editor.clone() {
+            if let Some(focus) = editor.element(cx) {
+                focus.focus(window, cx);
+            }
+            let Some(selection) = editor.selection(window, cx) else {
+                return false;
+            };
+            let start = self
+                .matched()
+                .map_or(selection.start, |matched| matched.start);
+            editor.replace(
+                (start..selection.end).into(),
+                content,
+                Default::default(),
+                window,
+                cx,
+            );
+            self.dismiss(cx);
+            return true;
+        }
+        let Some(editor) = self.token_editor.as_ref().and_then(WeakEntity::upgrade) else {
+            return false;
+        };
+        let Some(caret) = self.editor_caret else {
+            return false;
+        };
+        let start = self.matched().map_or(caret, |matched| matched.start);
+        let changed = editor.update(cx, |editor, cx| {
+            let text = editor.offset_text();
+            if text != self.editor_text || text.get(start..caret).is_none() {
+                return false;
+            }
+            let range = text[..start].chars().count()..text[..caret].chars().count();
+            match content {
+                crate::text::EditorContent::Text(text) => {
+                    editor.replace_range(range, vec![crate::inputs::TokenSegment::Text(text)], cx)
+                }
+                crate::text::EditorContent::Token(token) => editor.complete(range, token, cx),
+            }
+        });
+        if changed {
+            self.dismiss(cx);
+        }
+        changed
+    }
+
     /// Chooses the visible, enabled suggestion with this value in the current level.
     pub fn choose_value(&mut self, value: &str, cx: &mut Context<Self>) -> bool {
         if !self.is_open() {
@@ -1104,10 +1687,16 @@ impl TriggerMenu {
         let item = self
             .enabled()
             .find(|&id| self.suggestions()[id].value.as_ref() == value);
-        item.is_some_and(|id| self.choose(id, false, cx))
+        item.is_some_and(|id| self.choose(id, false, None, cx))
     }
 
-    fn choose(&mut self, item: usize, tab: bool, cx: &mut Context<Self>) -> bool {
+    fn choose(
+        &mut self,
+        item: usize,
+        tab: bool,
+        event: Option<crate::kernel::InputEvent>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.is_open() || !self.enabled().any(|id| id == item) {
             return false;
         }
@@ -1115,24 +1704,26 @@ impl TriggerMenu {
             return false;
         };
         if self.command.is_some() {
-            return self.accept_argument(Some(item), tab, cx);
+            return self.accept_argument(Some(item), tab, event, cx);
         }
         let item = self.rules[id].items[item].clone();
         if let Some(arguments) = self
             .command_arguments
-            .get(&(matched.marker.clone(), item.value.clone()))
+            .get(&(matched.trigger.clone(), item.value.clone()))
+            .or_else(|| (!item.arguments.is_empty()).then_some(&item.arguments))
             && !arguments.is_empty()
         {
-            let prefix = format!("{}{} ", matched.marker, item.label);
+            let prefix = format!("{}{} ", matched.trigger, item.label);
             let edit = TriggerArgumentEdit {
-                range: matched.range.clone(),
+                range: matched.range(),
                 replacement: prefix.clone(),
             };
+            let arguments = arguments.clone();
             self.command = Some(Command {
                 rule: id,
                 matched,
                 item,
-                arguments: arguments.clone(),
+                arguments,
                 frames: vec![ArgumentFrame {
                     prefix,
                     value: None,
@@ -1147,11 +1738,11 @@ impl TriggerMenu {
             item.after
         };
         let replacement = item.insert.as_ref().map_or_else(
-            || format!("{}{} ", matched.marker, item.label),
+            || format!("{}{} ", matched.trigger, item.label),
             ToString::to_string,
         );
-        self.continuation = (after == TriggerAfter::Continue)
-            .then_some((id, matched.range.start + replacement.len()));
+        self.continuation =
+            (after == TriggerAfter::Continue).then_some((id, matched.start + replacement.len()));
         let selection = TriggerSelected {
             value: item.value.clone(),
             matched,
@@ -1159,7 +1750,7 @@ impl TriggerMenu {
             after,
         };
         self.dismiss(cx);
-        self.complete_selection(selection, item, None, cx);
+        self.complete_selection(selection, item, None, event, cx);
         true
     }
 
@@ -1167,8 +1758,9 @@ impl TriggerMenu {
         let command = self.command.as_ref().unwrap();
         let start = command.start();
         let matched = TriggerMatch {
-            marker: command.matched.marker.clone(),
-            range: start..start,
+            trigger: command.matched.trigger.clone(),
+            start,
+            end: start,
             query: String::new(),
         };
         self.matched = Some((command.rule, matched.clone()));
@@ -1184,6 +1776,7 @@ impl TriggerMenu {
         &mut self,
         selected: Option<usize>,
         tab: bool,
+        event: Option<crate::kernel::InputEvent>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some((id, matched)) = self.matched.clone() else {
@@ -1219,7 +1812,7 @@ impl TriggerMenu {
             });
             self.enter_argument(
                 TriggerArgumentEdit {
-                    range: matched.range,
+                    range: matched.range(),
                     replacement: text,
                 },
                 cx,
@@ -1229,7 +1822,7 @@ impl TriggerMenu {
 
         self.dismiss(cx);
         let command = self.command.take().unwrap();
-        let mut replacement = format!("{}{} ", command.matched.marker, command.item.label);
+        let mut replacement = format!("{}{} ", command.matched.trigger, command.item.label);
         let arguments = command
             .arguments
             .iter()
@@ -1242,7 +1835,7 @@ impl TriggerMenu {
             })
             .collect();
         let mut whole_match = command.matched;
-        whole_match.range.end = matched.range.end;
+        whole_match.end = matched.end;
         let after = if tab && command.item.after == TriggerAfter::Submit {
             TriggerAfter::Compose
         } else {
@@ -1254,14 +1847,14 @@ impl TriggerMenu {
             .as_ref()
             .map_or(replacement, ToString::to_string);
         self.continuation = (after == TriggerAfter::Continue)
-            .then_some((id, whole_match.range.start + replacement.len()));
+            .then_some((id, whole_match.start + replacement.len()));
         let selection = TriggerSelected {
             value: command.item.value.clone(),
             matched: whole_match,
             replacement,
             after,
         };
-        self.complete_selection(selection, command.item, Some(arguments), cx);
+        self.complete_selection(selection, command.item, Some(arguments), event, cx);
         true
     }
 
@@ -1270,31 +1863,103 @@ impl TriggerMenu {
         selection: TriggerSelected,
         item: TriggerSuggestion,
         arguments: Option<BTreeMap<String, String>>,
+        event: Option<crate::kernel::InputEvent>,
         cx: &mut Context<Self>,
     ) {
         let is_command = arguments.is_some();
-        let mut details = TriggerSelectDetails {
+        let mut details = TriggerMenuSelectDetails {
+            trigger: selection.matched.trigger.clone(),
+            r#match: selection.matched.clone(),
+            item: item.clone(),
+            source: event.as_ref().map_or(
+                crate::kernel::ChangeSource::Programmatic,
+                crate::kernel::InputEvent::source,
+            ),
+            event,
             selection,
             arguments: arguments.unwrap_or_default(),
             prevented: false,
+            replacement: None,
             pending: None,
         };
-        if let Some(handler) = &self.on_select {
+        if let Some(handler) = self
+            .item_select
+            .get(&(details.trigger.clone(), details.item.value.clone()))
+        {
             handler(&mut details);
         }
-        if details.prevented {
+        if !details.default_prevented()
+            && let Some(handler) = &self.on_select
+        {
+            handler(&mut details);
+        }
+        if !details.default_prevented()
+            && let Some(insert) = self
+                .rules
+                .iter()
+                .find(|rule| rule.r#char == details.trigger)
+                .and_then(|rule| rule.insert.as_ref())
+        {
+            details.replacement = Some(insert(&details.item, &details.r#match, &details.arguments));
+        }
+        if details.prevented && details.replacement.is_none() {
             self.continuation = None;
             return;
         }
-        let selection = details.selection;
+        let token_type = self
+            .token_kinds
+            .get(&details.trigger)
+            .cloned()
+            .or_else(|| {
+                self.rules
+                    .iter()
+                    .find(|rule| rule.r#char == details.trigger)
+                    .map(|rule| rule.r#type.clone())
+            })
+            .unwrap_or_else(|| "mention".into());
+        if (self.token_editor.is_some() || self.external_editor.is_some())
+            && let Some(pending) = details.pending.take()
+        {
+            details.pending = Some(self.track_pending_announcement(pending, cx));
+        }
+        let mut selection = details.selection;
+        if let Some(content) = &details.replacement {
+            selection.replacement = match content {
+                crate::text::EditorContent::Text(text) => text.clone(),
+                crate::text::EditorContent::Token(token) => token.label.clone(),
+            };
+            if let Some((_, start)) = &mut self.continuation {
+                *start = selection.matched.start + selection.replacement.len();
+            }
+        }
+
         if let Some(editor) = self.token_editor.as_ref().and_then(WeakEntity::upgrade) {
             editor.update(cx, |editor, cx| {
                 let text = editor.offset_text();
-                let range = selection.matched.range.clone();
+                let range = selection.matched.range();
                 if text != self.editor_text || text.get(range.clone()).is_none() {
                     return;
                 }
                 let range = text[..range.start].chars().count()..text[..range.end].chars().count();
+                if let Some(content) = details.replacement {
+                    match content {
+                        crate::text::EditorContent::Text(text) => {
+                            editor.replace_range(
+                                range,
+                                vec![crate::inputs::TokenSegment::Text(text)],
+                                cx,
+                            );
+                        }
+                        crate::text::EditorContent::Token(token) => {
+                            if let Some(pending) = details.pending {
+                                editor.complete_pending(range, token, pending, cx);
+                            } else {
+                                editor.complete(range, token, cx);
+                            }
+                        }
+                    }
+                    return;
+                }
                 if item.insert.is_some() {
                     editor.replace_range(
                         range,
@@ -1303,17 +1968,13 @@ impl TriggerMenu {
                     );
                     return;
                 }
-                let kind = self
-                    .token_kinds
-                    .get(&selection.matched.marker)
-                    .map_or("mention", |kind| kind.as_ref());
                 let label = std::iter::once(item.label.as_ref())
                     .chain(details.arguments.values().map(String::as_str))
                     .collect::<Vec<_>>()
                     .join(" ");
                 let token = Token {
                     id: String::new(),
-                    r#type: kind.to_owned(),
+                    r#type: token_type.to_string(),
                     value: item.value.to_string(),
                     label,
                     ..Token::default()
@@ -1335,6 +1996,42 @@ impl TriggerMenu {
             }
             return;
         }
+        if let Some(editor) = self.external_editor.clone()
+            && let Some(window) = self.external_window
+        {
+            let range = selection.matched.range();
+            let content = details.replacement.unwrap_or_else(|| {
+                if editor.tokens() && item.insert.is_none() {
+                    crate::text::EditorContent::Token(Token {
+                        r#type: token_type.to_string(),
+                        value: item.value.to_string(),
+                        label: item.label.to_string(),
+                        ..Token::default()
+                    })
+                } else {
+                    crate::text::EditorContent::Text(selection.replacement)
+                }
+            });
+            let submit = selection.after == TriggerAfter::Submit;
+            let pending = details
+                .pending
+                .map(|pending| cx.spawn(async move |_, _| pending.await.map(Some)));
+            cx.defer(move |cx| {
+                _ = window.update(cx, |_, window, cx| {
+                    editor.replace(
+                        range.into(),
+                        content,
+                        crate::text::EditorReplaceOptions { pending },
+                        window,
+                        cx,
+                    );
+                    if submit {
+                        editor.submit(window, cx);
+                    }
+                });
+            });
+            return;
+        }
         if is_command {
             cx.emit(TriggerCommandSelected {
                 selection: selection.clone(),
@@ -1344,11 +2041,44 @@ impl TriggerMenu {
         cx.emit(selection);
     }
 
+    fn track_pending_announcement(
+        &mut self,
+        pending: PendingToken,
+        cx: &mut Context<Self>,
+    ) -> PendingToken {
+        let visible = Rc::new(std::cell::Cell::new(false));
+        let weak = Rc::downgrade(&visible);
+        self.pending_status.push(weak.clone());
+        let timer = cx.background_executor().timer(Duration::from_secs(1));
+        let announce = cx.spawn(async move |view, cx| {
+            timer.await;
+            if let Some(visible) = weak.upgrade() {
+                visible.set(true);
+                _ = view.update(cx, |_, cx| cx.notify());
+            }
+        });
+        Box::pin(cx.spawn(async move |view, cx| {
+            let _announce = announce;
+            let result = pending.await;
+            drop(visible);
+            _ = view.update(cx, |menu, cx| {
+                menu.pending_status.retain(|entry| entry.strong_count() > 0);
+                cx.notify();
+            });
+            result
+        }))
+    }
+
     /// Handles popup keys forwarded by the editor. Returns whether the editor
     /// should consume the event. Modifier keys, typing, and caret motion stay in the editor.
     pub fn handle_key(&mut self, stroke: &Keystroke, cx: &mut Context<Self>) -> bool {
         let mods = stroke.modifiers;
-        if stroke.key == "space" && mods.control && !mods.shift && !mods.alt && !mods.platform {
+        let platform = if crate::platform::is_apple(cx) {
+            crate::platform::ShortcutPlatform::Apple
+        } else {
+            crate::platform::ShortcutPlatform::Other
+        };
+        if crate::platform::matches_shortcut(stroke, &self.shortcut, platform) {
             return self.reopen(cx);
         }
         if self.is_open() && stroke.key == "enter" && (mods.control || mods.platform) {
@@ -1364,7 +2094,17 @@ impl TriggerMenu {
             return false;
         }
         match stroke.key.as_str() {
-            "escape" => self.dismiss(cx),
+            "escape" => self.dismiss_with_options(
+                TriggerMenuChangeOptions {
+                    reason: Some(TriggerMenuOpenChangeReason::EscapeKey),
+                    event: Some(crate::kernel::InputEvent::Key(KeyDownEvent {
+                        keystroke: stroke.clone(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    })),
+                },
+                cx,
+            ),
             "up" | "down" => {
                 let enabled = self.enabled().collect::<Vec<_>>();
                 self.active = step(&enabled, self.active, stroke.key == "down", self.wrap);
@@ -1374,16 +2114,28 @@ impl TriggerMenu {
                     .active
                     .and_then(|id| self.visible.iter().position(|&item| item == id))
                 {
-                    self.scroll.scroll_to_item(index);
+                    if let Some((_, scroll)) =
+                        self.virtual_rows.as_ref().filter(|_| self.can_virtualize())
+                    {
+                        scroll.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
+                    } else {
+                        self.scroll.scroll_to_item(index);
+                    }
                 }
                 cx.notify();
             }
             "enter" | "tab" => {
                 let tab = stroke.key == "tab";
+                let event = Some(crate::kernel::InputEvent::Key(KeyDownEvent {
+                    keystroke: stroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }));
                 let chosen = if self.command.is_some() {
-                    self.accept_argument(self.active, tab, cx)
+                    self.accept_argument(self.active, tab, event, cx)
                 } else {
-                    self.active.is_some_and(|item| self.choose(item, tab, cx))
+                    self.active
+                        .is_some_and(|item| self.choose(item, tab, event, cx))
                 };
                 return chosen || stroke.key == "enter";
             }
@@ -1393,9 +2145,244 @@ impl TriggerMenu {
     }
 }
 
+impl TriggerMenu {
+    fn content_state(&self) -> crate::trigger_menu::TriggerMenuContentState<'_> {
+        let matched = self.matched();
+        crate::trigger_menu::TriggerMenuContentState {
+            argument: self.argument(),
+            items: if self.is_open() {
+                self.visible
+                    .iter()
+                    .filter_map(|&index| self.suggestions().get(index))
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            open: self.is_open(),
+            query: matched.map_or("", |matched| matched.query.as_str()),
+            status: self.loading(),
+            trigger: matched.map(|matched| &matched.trigger),
+        }
+    }
+
+    fn content_shell(&self) -> gpui::Div {
+        self.content.as_ref().map_or_else(
+            || self.parts.as_ref().map_or_else(div, |parts| (parts.list)()),
+            |content| (content.render)(self.content_state()),
+        )
+    }
+
+    fn place_content(&self, el: impl IntoElement) -> gpui::AnyElement {
+        if let Some(content) = &self.content {
+            let bounds = self.anchor;
+            let anchor = content.props.anchor.clone().unwrap_or_else(|| {
+                crate::platform::VirtualAnchor::Rect(Rc::new(move || bounds)).into()
+            });
+            gpui::deferred(crate::menu::PlacedMenuPanel {
+                element: el.into_any_element(),
+                anchor,
+                options: content.props.position_options(),
+                arrow: None,
+                rendered_arrow: None,
+            })
+            .into_any_element()
+        } else {
+            super::suggestion_popup(self.anchor, el).into_any_element()
+        }
+    }
+
+    fn can_virtualize(&self) -> bool {
+        self.virtual_rows.is_some()
+            && self.command.is_none()
+            && self.matched().is_none_or(|matched| {
+                self.groups.get(&matched.trigger).is_none_or(Vec::is_empty)
+                    && self
+                        .separators
+                        .get(&matched.trigger)
+                        .is_none_or(Vec::is_empty)
+            })
+    }
+
+    fn render_suggestions(&self, window: &Window, cx: &Context<Self>) -> Vec<gpui::AnyElement> {
+        let view = cx.weak_entity();
+        if let Some((row_height, scroll)) =
+            self.virtual_rows.as_ref().filter(|_| self.can_virtualize())
+        {
+            let row_height = *row_height;
+            let count = self.visible.len();
+            if count == 0 {
+                return Vec::new();
+            }
+            return vec![
+                gpui::uniform_list("trigger-menu-virtualizer", count, move |range, _, cx| {
+                    let Some(entity) = view.upgrade() else {
+                        return Vec::new();
+                    };
+                    let menu = entity.read(cx);
+                    range
+                        .filter_map(|position| {
+                            let index = *menu.visible.get(position)?;
+                            Some(
+                                menu.render_suggestion(position, index, &view, cx)
+                                    .h(row_height),
+                            )
+                        })
+                        .collect()
+                })
+                .h((row_height * count as f32)
+                    .min(px(240.))
+                    .min(window.viewport_size().height))
+                .track_scroll(scroll)
+                .into_any_element(),
+            ];
+        }
+        self.visible
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(position, index)| {
+                self.render_suggestion(position, index, &view, cx)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn render_suggestion(
+        &self,
+        position: usize,
+        index: usize,
+        view: &WeakEntity<Self>,
+        cx: &App,
+    ) -> gpui::Div {
+        let palette = self.parts.is_none().then(|| crate::theme::Palette::get(cx));
+        let indexed = self
+            .matched()
+            .is_some_and(|matched| !self.unindexed.contains(&matched.trigger));
+        let groups = self
+            .matched()
+            .and_then(|matched| self.groups.get(&matched.trigger))
+            .filter(|_| {
+                self.command.is_none()
+                    && self
+                        .matched()
+                        .is_some_and(|matched| !self.loaders.contains_key(&matched.trigger))
+            });
+        let separators = self
+            .matched()
+            .and_then(|matched| self.separators.get(&matched.trigger))
+            .filter(|_| groups.is_some());
+        let item = &self.suggestions()[index];
+        let active = self.active == Some(index);
+        let hover_view = view.clone();
+        let click_view = view.clone();
+        let accessibility_view = view.clone();
+        let heading = groups.and_then(|groups| {
+            groups.iter().find_map(|(range, label)| {
+                (range.contains(&index)
+                    && (position == 0 || !range.contains(&self.visible[position - 1])))
+                .then(|| label.clone())
+            })
+        });
+        let row = self
+            .parts
+            .as_ref()
+            .map_or_else(
+                || {
+                    div()
+                        .h(px(30.))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .rounded_sm()
+                        .child(item.label.clone())
+                        .when_some(palette.filter(|_| active), |d, palette| {
+                            d.bg(rgb(palette.highlight))
+                        })
+                },
+                |parts| {
+                    (parts.item)(
+                        item,
+                        TriggerMenuItemState {
+                            disabled: item.disabled,
+                            highlighted: active,
+                        },
+                    )
+                },
+            )
+            .id(("suggestion", index))
+            .debug_selector(move || format!("trigger-suggestion-{index}"))
+            .role(Role::ListBoxOption)
+            .aria_label(item.label.clone())
+            .aria_selected(active && self.announce_highlight)
+            .when(indexed, |row| {
+                row.aria_position_in_set(position + 1)
+                    .aria_size_of_set(self.visible.len())
+            })
+            .when(item.disabled, |d| {
+                d.when(palette.is_some(), |d| d.opacity(0.45))
+                    .aria_description("Unavailable")
+            })
+            .when(!item.disabled, |d| {
+                d.cursor_pointer()
+                    .on_hover(move |hovered, _, cx| {
+                        if *hovered {
+                            _ = hover_view.update(cx, |this, cx| {
+                                if this.is_open()
+                                    && this.enabled().any(|id| id == index)
+                                    && this.active != Some(index)
+                                {
+                                    this.active = Some(index);
+                                    this.announce_highlight = true;
+                                    this.emit_highlight(None, cx);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .on_click(move |event, window, cx| {
+                        if !window.default_prevented() {
+                            _ = click_view.update(cx, |this, cx| {
+                                this.choose(
+                                    index,
+                                    false,
+                                    Some(crate::kernel::InputEvent::Click(event.clone())),
+                                    cx,
+                                )
+                            });
+                        }
+                    })
+                    .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
+                        _ = accessibility_view
+                            .update(cx, |this, cx| this.choose(index, false, None, cx));
+                    })
+            });
+        let separated = position > 0
+            && separators.is_some_and(|separators| {
+                separators
+                    .iter()
+                    .any(|&boundary| self.visible[position - 1] < boundary && boundary <= index)
+            });
+        div()
+            .when(separated, |group| {
+                group.child(
+                    div()
+                        .id(("trigger-separator", position))
+                        .role(Role::Splitter),
+                )
+            })
+            .when_some(heading, |group, label| {
+                group.child(self.parts.as_ref().map_or_else(
+                    || div().px_2().child(label.clone()),
+                    |parts| (parts.group_label)(label.clone()),
+                ))
+            })
+            .child(row)
+    }
+}
+
 impl Render for TriggerMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
+        let palette = self.parts.is_none().then(|| crate::theme::Palette::get(cx));
         let argument = self.argument();
         let hint = self
             .command
@@ -1416,29 +2403,37 @@ impl Render for TriggerMenu {
                     .join(" ")
             })
             .filter(|hint| !hint.is_empty());
-        let indexed = self
-            .matched()
-            .is_some_and(|matched| !self.unindexed.contains(&matched.marker));
-        let groups = self
-            .matched()
-            .and_then(|matched| self.groups.get(&matched.marker))
-            .filter(|_| {
-                self.command.is_none()
-                    && self
-                        .matched()
-                        .is_some_and(|matched| !self.loaders.contains_key(&matched.marker))
-            });
         div()
             .id("trigger-menu")
+            .when(
+                !self.pending_announcement.is_empty() && self.pending_status.iter().filter_map(std::rc::Weak::upgrade).any(|visible| visible.get()),
+                |view| view.child(div().id("trigger-pending-status").role(Role::Status).aria_label(self.pending_announcement.clone()).absolute().size_0()),
+            )
+            .when(
+                !self.is_open()
+                    && self
+                        .content
+                        .as_ref()
+                        .is_some_and(|content| content.props.keep_mounted),
+                |view| {
+                    view.child(
+                        self.content_shell()
+                            .id("trigger-menu-kept-content")
+                            .absolute()
+                            .hidden(),
+                    )
+                },
+            )
             .when_some(self.exit.as_ref(), |view, exit| {
-                view.child(crate::popup(
+                view.child(super::suggestion_popup(
                     exit.anchor,
-                    div()
+                    self.parts
+                        .as_ref()
+                        .map_or_else(div, |parts| (parts.list)())
                         .id("trigger-menu-exit")
-                        .p_1()
-                        .bg(rgb(palette.surface))
-                        .rounded_md()
-                        .shadow_lg()
+                        .when_some(palette, |d, palette| {
+                            d.p_1().bg(rgb(palette.surface)).rounded_md().shadow_lg()
+                        })
                         .children(
                             exit.labels
                                 .iter()
@@ -1453,7 +2448,7 @@ impl Render for TriggerMenu {
                 ))
             })
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.handle_key(&event.keystroke, cx) {
+                if !window.default_prevented() && this.handle_key(&event.keystroke, cx) {
                     cx.stop_propagation();
                     window.prevent_default();
                 }
@@ -1462,151 +2457,138 @@ impl Render for TriggerMenu {
                 hint.clone()
                     .filter(|_| argument.is_some_and(|arg| arg.items.is_none())),
                 |view, hint| {
-                    view.child(crate::popup(
+                    view.child(super::suggestion_popup(
                         self.anchor,
-                        div()
+                        self.parts
+                            .as_ref()
+                            .map_or_else(
+                                || div().child(hint.clone()),
+                                |parts| (parts.hint)(crate::trigger_menu::TriggerMenuHintState { argument, hint: hint.clone().into() }),
+                            )
                             .id("trigger-argument-hint")
-                            .role(Role::Status)
-                            .child(hint),
+                            .role(Role::Status),
                     ))
                 },
             )
             .when(
                 self.is_open() && self.argument().is_none_or(|arg| arg.items.is_some()),
                 |view| {
-                    view.child(crate::popup(
-                        self.anchor,
-                        div()
-                            .id("trigger-menu-options")
-                            .role(Role::ListBox)
-                            .aria_label(self.label.clone())
-                            .occlude()
-                            .min_w(px(160.))
-                            .max_h(px(240.).min(window.viewport_size().height))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .bg(rgb(palette.surface))
-                            .border_1()
-                            .border_color(rgb(palette.border))
-                            .rounded_md()
-                            .shadow_lg()
-                            .p_1()
-                            .when_some(hint, |view, hint| {
-                                view.child(
-                                    div()
-                                        .id("trigger-argument-hint")
-                                        .role(Role::Status)
-                                        .child(hint),
-                                )
-                            })
-                            .when_some(
-                                match self.loading() {
-                                    AsyncOptionsStatus::Idle => None,
-                                    AsyncOptionsStatus::Loading => {
-                                        Some("Loading suggestions…".into())
-                                    }
-                                    AsyncOptionsStatus::Error => self
-                                        .load_error
-                                        .clone()
-                                        .or_else(|| Some("Could not load suggestions".into())),
-                                },
-                                |view, status| {
+                    view.child(
+                        self.place_content(
+                            self.content_shell()
+                                .id("trigger-menu-options")
+                                .role(Role::ListBox)
+                                .aria_label(self.label.clone())
+                                .when(*self.loading() == AsyncOptionsStatus::Loading, |panel| {
+                                    panel.a11y_synthetic_children(|tree| tree.parent_node().set_busy())
+                                })
+                                .occlude()
+                                .max_h(px(240.).min(window.viewport_size().height))
+                                .when(!self.can_virtualize(), |panel| {
+                                    panel.overflow_y_scroll().track_scroll(&self.scroll)
+                                })
+                                .when_some(palette, |d, palette| {
+                                    d.min_w(px(160.))
+                                        .bg(rgb(palette.surface))
+                                        .border_1()
+                                        .border_color(rgb(palette.border))
+                                        .rounded_md()
+                                        .shadow_lg()
+                                        .p_1()
+                                })
+                                .when_some(hint, |view, hint| {
                                     view.child(
-                                        div()
-                                            .id("trigger-load-status")
-                                            .role(Role::Status)
-                                            .child(status),
-                                    )
-                                },
-                            )
-                            .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                window.prevent_default()
-                            })
-                            .on_mouse_down_out(
-                                cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
-                                    this.dismiss(cx)
-                                }),
-                            )
-                            .when(
-                                self.visible.is_empty()
-                                    && *self.loading() == AsyncOptionsStatus::Idle,
-                                |d| {
-                                    d.child(
-                                        div()
-                                            .id("trigger-menu-empty")
-                                            .role(Role::Status)
-                                            .p_2()
-                                            .child("No suggestions"),
-                                    )
-                                },
-                            )
-                            .children(self.visible.iter().enumerate().map(|(position, &index)| {
-                                let item = &self.suggestions()[index];
-                                let active = self.active == Some(index);
-                                let view = cx.weak_entity();
-                                let heading = groups.and_then(|groups| {
-                                    groups.iter().find_map(|(range, label)| {
-                                        (range.contains(&index)
-                                            && (position == 0
-                                                || !range.contains(&self.visible[position - 1])))
-                                        .then(|| label.clone())
-                                    })
-                                });
-                                let row = div()
-                                    .id(("suggestion", index))
-                                    .debug_selector(move || format!("trigger-suggestion-{index}"))
-                                    .role(Role::ListBoxOption)
-                                    .aria_label(item.label.clone())
-                                    .aria_selected(active && self.announce_highlight)
-                                    .when(indexed, |row| {
-                                        row.aria_position_in_set(position + 1)
-                                            .aria_size_of_set(self.visible.len())
-                                    })
-                                    .h(px(30.))
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .rounded_sm()
-                                    .child(item.label.clone())
-                                    .when(active, |d| d.bg(rgb(palette.highlight)))
-                                    .when(item.disabled, |d| {
-                                        d.opacity(0.45).aria_description("Unavailable")
-                                    })
-                                    .when(!item.disabled, |d| {
-                                        d.cursor_pointer()
-                                            .on_hover(cx.listener(
-                                                move |this, hovered: &bool, _, cx| {
-                                                    if *hovered
-                                                        && this.is_open()
-                                                        && this.enabled().any(|id| id == index)
-                                                        && this.active != Some(index)
-                                                    {
-                                                        this.active = Some(index);
-                                                        this.announce_highlight = true;
-                                                        this.emit_highlight(None, cx);
-                                                        cx.notify();
-                                                    }
-                                                },
-                                            ))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.choose(index, false, cx);
-                                            }))
-                                            .on_a11y_action(
-                                                AccessibleAction::Click,
-                                                move |_, _, cx| {
-                                                    _ = view.update(cx, |this, cx| {
-                                                        this.choose(index, false, cx)
-                                                    });
-                                                },
+                                        self.parts
+                                            .as_ref()
+                                            .map_or_else(
+                                                || div().child(hint.clone()),
+                                                |parts| (parts.hint)(crate::trigger_menu::TriggerMenuHintState { argument, hint: hint.clone().into() }),
                                             )
-                                    });
-                                div()
-                                    .when_some(heading, |group, label| {
-                                        group.child(div().px_2().child(label))
-                                    })
-                                    .child(row)
-                            })),
-                    ))
+                                            .id("trigger-argument-hint")
+                                            .role(Role::Status),
+                                    )
+                                })
+                                .when_some(
+                                    match self.loading() {
+                                        AsyncOptionsStatus::Idle if self.parts.is_some() => {
+                                            Some(SharedString::default())
+                                        }
+                                        AsyncOptionsStatus::Idle => None,
+                                        AsyncOptionsStatus::Loading => {
+                                            Some("Loading suggestions…".into())
+                                        }
+                                        AsyncOptionsStatus::Error => self
+                                            .load_error
+                                            .clone()
+                                            .or_else(|| Some("Could not load suggestions".into())),
+                                    },
+                                    |view, status| {
+                                        view.child(
+                                            self.parts
+                                                .as_ref()
+                                                .map_or_else(
+                                                    || div().child(status.clone()),
+                                                    |parts| (parts.status)(crate::trigger_menu::TriggerMenuStatusState {
+                                                argument,
+                                                count: self.visible.len(),
+                                                loading: *self.loading() == AsyncOptionsStatus::Loading,
+                                                open: self.is_open(),
+                                                status: self.loading(),
+                                                message: status.clone(),
+                                            }),
+                                                )
+                                                .id("trigger-load-status")
+                                                .role(Role::Status),
+                                        )
+                                    },
+                                )
+                                .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                    window.prevent_default()
+                                })
+                                .on_mouse_down_out(cx.listener(
+                                    |this, event: &gpui::MouseDownEvent, _, cx| {
+                                        this.dismiss_with_options(
+                                            TriggerMenuChangeOptions {
+                                                reason: Some(
+                                                    TriggerMenuOpenChangeReason::OutsidePress,
+                                                ),
+                                                event: Some(crate::kernel::InputEvent::MouseDown(
+                                                    event.clone(),
+                                                )),
+                                            },
+                                            cx,
+                                        );
+                                    },
+                                ))
+                                .when(
+                                    self.visible.is_empty()
+                                        && *self.loading() == AsyncOptionsStatus::Idle,
+                                    |d| {
+                                        d.child(
+                                            self.parts
+                                                .as_ref()
+                                                .map_or_else(
+                                                    || div().p_2().child("No suggestions"),
+                                                    |parts| (parts.empty)(crate::trigger_menu::TriggerMenuEmptyState {
+                                                    empty: true, loading: false,
+                                                    query: self.matched().map_or("", |matched| &matched.query),
+                                                }),
+                                                )
+                                                .id("trigger-menu-empty")
+                                                .role(Role::Status),
+                                        )
+                                    },
+                                )
+                                .map(|panel| {
+                                let rows = self.render_suggestions(window, cx);
+                                if let Some(list) = &self.list {
+                                    panel.child((list.0)(self.content_state()).children(rows))
+                                } else {
+                                    panel.children(rows)
+                                }
+                            }),
+                        ),
+                    )
                 },
             )
     }
@@ -1648,8 +2630,12 @@ mod tests {
                         started.set(true);
                         std::future::pending::<()>().await;
                     }
-                    assert_eq!(query, "al");
-                    Ok(vec![TriggerSuggestion::new("alpha", "First letter")])
+                    if query == "al" {
+                        Ok(vec![TriggerSuggestion::new("alpha", "First letter")])
+                    } else {
+                        assert_eq!(query, "alz");
+                        Ok(Vec::new())
+                    }
                 }
             })
         });
@@ -1671,6 +2657,18 @@ mod tests {
             assert_eq!(menu.visible.len(), 1);
             assert_eq!(menu.suggestions()[menu.visible[0]].value.as_ref(), "alpha");
             assert_eq!(menu.loading(), &AsyncOptionsStatus::Idle);
+        });
+        menu.update(cx, |menu, cx| {
+            menu.update_editor("#alz", 4..4, Bounds::default(), cx);
+            assert_eq!(menu.loading(), &AsyncOptionsStatus::Loading);
+            assert_eq!(menu.suggestions()[menu.visible[0]].value.as_ref(), "alpha");
+        });
+        while clock.tick() {}
+        clock.advance_clock(Duration::from_millis(150));
+        while clock.tick() {}
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(menu.loading(), &AsyncOptionsStatus::Idle);
+            assert!(menu.visible.is_empty());
         });
     }
 
@@ -1722,7 +2720,7 @@ mod tests {
             &HashMap::new(),
         )
         .unwrap();
-        assert_eq!(&text[matched.range], "＠É");
+        assert_eq!(&text[matched.range()], "＠É");
         assert_eq!(matched.query, "É");
         assert!(
             find(
@@ -1742,7 +2740,7 @@ mod tests {
         let rule = TriggerDefinition::new("@", Vec::new());
         let text = "@ann @bo";
         let (_, matched) = find(text, text.len(), 0, &[rule], &HashMap::new()).unwrap();
-        assert_eq!(matched.range, 5..8);
+        assert_eq!(matched.range(), 5..8);
         assert_eq!(matched.query, "bo");
     }
 
@@ -1944,7 +2942,7 @@ mod tests {
             assert!(menu.reopen(cx));
             assert_eq!(menu.matched().unwrap().query, "al");
             menu.update_editor("@al x @", 7..7, caret, cx);
-            assert_eq!(menu.matched().unwrap().range, 6..7);
+            assert_eq!(menu.matched().unwrap().range(), 6..7);
             menu.update_editor("@al x @", 1..1, caret, cx);
             assert!(!menu.is_open());
         });
@@ -2098,7 +3096,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            command.selection.matched.range,
+            command.selection.matched.range(),
             4.."猫 /model Ada Lovelace hi".len()
         );
         assert_eq!(command.selection.replacement, "/model Ada Lovelace high ");
@@ -2138,7 +3136,7 @@ mod tests {
         });
         let chosen = selected.borrow();
         let chosen = chosen.as_ref().unwrap();
-        assert_eq!(chosen.matched.range, 5..8);
+        assert_eq!(chosen.matched.range(), 5..8);
         assert_eq!(chosen.replacement, "@Ada ");
         assert_eq!(chosen.after, TriggerAfter::Compose);
     }

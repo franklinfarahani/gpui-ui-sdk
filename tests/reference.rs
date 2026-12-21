@@ -391,7 +391,18 @@ fn binary_trace(
     mode: &str,
     trace: &Value,
 ) -> bool {
-    use gpui_ui_sdk::basic::{Collapsible, Toggle, ToggleState};
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
+    use gpui_ui_sdk::{
+        basic::Collapsible,
+        toggle::{Toggle, ToggleOptions, TogglePressedState, create_toggle_controller},
+    };
+
+    struct ToggleView(ToggleOptions);
+    impl Render for ToggleView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Toggle::with_options(self.0.clone()).child("Reference")
+        }
+    }
     use std::{cell::RefCell, rc::Rc};
     let events = Rc::new(RefCell::new(Vec::new()));
     let capture = events.clone();
@@ -400,34 +411,38 @@ fn binary_trace(
     let veto = mode == "veto";
     let steps = trace.as_array().unwrap();
     if kind == "toggle" {
-        let initial = match initial.as_bool() {
-            Some(true) => ToggleState::On,
-            Some(false) => ToggleState::Off,
-            None => ToggleState::Mixed,
-        };
-        let control = cx.new(|cx| {
-            Toggle::new("Reference", initial, cx).with_change_handler(
-                controlled,
-                move |request, _| {
-                    capture.borrow_mut().push(request.next.0 == ToggleState::On);
+        let initial = initial
+            .as_bool()
+            .map_or(TogglePressedState::Mixed, TogglePressedState::from);
+        let controller = create_toggle_controller();
+        let (_, cx) = cx.add_window_view(|_, _| {
+            ToggleView(ToggleOptions {
+                pressed: controlled.then_some(initial),
+                default_pressed: Some(initial),
+                disabled,
+                controller: Some(controller.clone()),
+                on_pressed_change: Some(Rc::new(move |next, request, _, _| {
+                    capture.borrow_mut().push(next);
                     if veto {
-                        request.cancel()
+                        request.cancel();
                     }
-                },
-            )
+                })),
+                ..Default::default()
+            })
         });
-        control.update(cx, |control, cx| {
-            control.set_disabled(disabled, false, cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
             steps.iter().all(|step| {
                 let accepted = if let Some(value) = step[0].as_bool() {
-                    control.set_pressed(value, cx)
+                    controller.set_pressed(value, Default::default(), window, cx)
                 } else {
-                    control.toggle(cx)
+                    controller.toggle(Default::default(), window, cx)
                 };
-                let value = match control.state() {
-                    ToggleState::On => json!(true),
-                    ToggleState::Off => json!(false),
-                    ToggleState::Mixed => json!("mixed"),
+                let state = controller.state().expect("mounted Toggle");
+                let value = if state.mixed {
+                    json!("mixed")
+                } else {
+                    json!(state.pressed)
                 };
                 step[1] == accepted && step[2] == value && step[3] == json!(events.take())
             })

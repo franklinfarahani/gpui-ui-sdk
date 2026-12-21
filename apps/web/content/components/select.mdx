@@ -146,7 +146,7 @@ Select::new().multiple().default_value(["en", "ja"])
 
 Add `SelectSelectAll` to select or clear every enabled item. It shows a mixed state when only some are selected. Inside a `SelectGroup`, it applies to that group.
 
-`SelectValue::new().max_labels(2)` shows up to two labels and summarizes the remaining values. `more_label` lets you write that summary.
+`SelectValue::new().max_labels(2)` shows up to two labels and summarizes the remaining values. `get_more_label` lets you write that summary.
 
 <Demo
   name="select/select-all"
@@ -271,7 +271,7 @@ The [reason tables](#reasons) list Select's reasons, including `item-press`, `li
 
 ## Controller
 
-`SelectController::new()` can open, read, or change the select from outside its view. Pass it to the select with `controller`. See the [Select controller reference](#controller-1) for its methods.
+`create_select_controller()` can open, read, or change the select from outside its view. Pass it to the select with `controller`. See the [Select controller reference](#controller-1) for its methods.
 
 ## Positioning
 
@@ -407,7 +407,7 @@ What `with_state` receives, per part.
 
 `SelectItemIcon` and `SelectValueIcon`:
 
-<Fields file="src/select/slots.rs" name="SelectIconState" />
+<Fields file="src/select/slots.rs" name="SelectItemIconState" />
 
 `SelectClear`:
 
@@ -492,7 +492,7 @@ And why the search text changed:
 
 Create one with `SelectController::<Value, Multiple>::new()` and pass it as `controller`.
 
-Every method that changes the select takes the window and the app context.
+Pass `SelectChangeOptions` before the window and app context on writes. Use `Default::default()` for an imperative change, or supply the initiating event and a typed reason. Use `get_value()` and `get_query()` to read the selection and search text.
 
 <Methods file="src/select.rs" of="SelectController" />
 

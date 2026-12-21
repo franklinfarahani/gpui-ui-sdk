@@ -719,6 +719,678 @@
         "id": "hover-card::HoverCardOptions.container"
       },
       "reason": "GPUI draws popup content in the window deferred layer and has no DOM portal target."
+    },
+    {
+      "match": {
+        "id": "autocomplete::AutocompleteContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "autocomplete::AutocompleteOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "combobox::combobox.form-input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "combobox::combobox.value-input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxGeneric"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxGeneric.options"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxGeneric.props"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxGeneric.state"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxGeneric.T"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxGeneric.U"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxSharedOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxValueInputProps"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "combobox::ComboboxValueInputProps.value"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "listbox::listbox.form-input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "listbox::listbox.value-input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "listbox::ListboxGeneric"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "listbox::ListboxGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "listbox::ListboxGeneric.options"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "listbox::ListboxGeneric.props"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "listbox::ListboxGeneric.state"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "listbox::ListboxGeneric.T"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "listbox::ListboxGeneric.U"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "listbox::ListboxPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "listbox::ListboxValueInputProps"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "listbox::ListboxValueInputProps.value"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "menu::MenuContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "menu::MenuGeneric"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "menu::MenuGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "menu::MenuGeneric.options"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "menu::MenuGeneric.props"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "menu::MenuGeneric.state"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "menu::MenuGeneric.T"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "menu::MenuGeneric.U"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "menu::MenuOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "menu::MenuPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuGeneric"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuGeneric.options"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuGeneric.props"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuGeneric.state"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuGeneric.T"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuGeneric.U"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuViewportProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "popover::PopoverContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "popover::PopoverOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "select::select.form-input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "select::select.value-input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "select::SelectContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "select::SelectGeneric"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "select::SelectGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "select::SelectGeneric.options"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "select::SelectGeneric.props"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "select::SelectGeneric.state"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "select::SelectGeneric.T"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "select::SelectGeneric.U"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "select::SelectOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "select::SelectPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "select::SelectSharedOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "select::SelectValueInputProps"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "select::SelectValueInputProps.value"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsGeneric"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsGeneric.options"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsGeneric.props"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsGeneric.state"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsGeneric.T"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsGeneric.U"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "toggle::ToggleGroupGeneric"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "toggle::ToggleGroupGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "toggle::ToggleGroupGeneric.options"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "toggle::ToggleGroupGeneric.props"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "toggle::ToggleGroupGeneric.state"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "toggle::ToggleGroupGeneric.T"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "toggle::ToggleGroupGeneric.U"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "toggle::ToggleGroupPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "token-input::tokenInput.form-input"
+      },
+      "reason": "design.md forced adaptations: Native controls implement form submission, reset and validation directly. GPUI has no hidden HTML input or its props."
+    },
+    {
+      "match": {
+        "id": "tooltip::TooltipContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "tooltip::TooltipOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "tree::TreeGeneric"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tree::TreeGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tree::TreeGeneric.options"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tree::TreeGeneric.props"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tree::TreeGeneric.state"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tree::TreeGeneric.T"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tree::TreeGeneric.U"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "tree::TreePrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "trigger-menu::TriggerMenuContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "trigger-menu::TriggerMenuGeneric"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "trigger-menu::TriggerMenuGeneric.defaults"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "trigger-menu::TriggerMenuGeneric.options"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "trigger-menu::TriggerMenuGeneric.props"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "trigger-menu::TriggerMenuGeneric.state"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "trigger-menu::TriggerMenuGeneric.T"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "trigger-menu::TriggerMenuGeneric.U"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "trigger-menu::TriggerMenuOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI paints deferred popups in the current window and has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "trigger-menu::TriggerMenuPrimitive.generic"
+      },
+      "reason": "design.md forced adaptations: Rust monomorphizes generic arguments on the primitive and part types. TypeScript inference descriptors have no runtime value."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuContentProps.hiddenUntilFound"
+      },
+      "reason": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+    },
+    {
+      "match": {
+        "id": "navigation-menu::NavigationMenuValueChangeReason.find-in-page"
+      },
+      "reason": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsOptions.hiddenUntilFound"
+      },
+      "reason": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsPanelProps.hiddenUntilFound"
+      },
+      "reason": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+    },
+    {
+      "match": {
+        "id": "tabs::TabsValueChangeReason.find-in-page"
+      },
+      "reason": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+    },
+    {
+      "match": {
+        "id": "tree::TreeExpandedChangeReason.find-in-page"
+      },
+      "reason": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+    },
+    {
+      "match": {
+        "id": "tree::TreeGroupProps.hiddenUntilFound"
+      },
+      "reason": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+    },
+    {
+      "match": {
+        "id": "tree::TreeOptions.hiddenUntilFound"
+      },
+      "reason": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
     }
   ],
   "additions": [

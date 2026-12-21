@@ -1,11 +1,12 @@
 use crate::shared::{log, styles};
 use gpui::{App, Context, Entity, Render, Window, div, prelude::*};
 use gpui_ui_sdk::{
+    menu::{Menu, MenuEntry, MenuItem, MenuItemKind, MenuParts, MenuSelection},
     menubar::{Menubar, MenubarOptions, MenubarOrientation},
-    menus::{Menu, MenuEntry, MenuItem, MenuSelection},
     platform::ShortcutPlatform,
     shortcuts::{SHORTCUTS, Shortcuts, bind_shortcuts},
 };
+use std::rc::Rc;
 
 demos!(demo, submenu, vertical);
 
@@ -52,6 +53,53 @@ impl Render for Preview {
     }
 }
 
+fn menu_parts() -> MenuParts {
+    MenuParts {
+        trigger: Rc::new(|state| {
+            let colors = styles::colors();
+            div()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .child(state.label)
+                .when(state.open || state.focused, |d| d.bg(colors.surface_2))
+                .when(state.disabled, |d| d.opacity(0.45))
+        }),
+        content: Rc::new(|_| {
+            let colors = styles::colors();
+            div()
+                .p_1()
+                .rounded_md()
+                .border_1()
+                .border_color(colors.line)
+                .bg(colors.paper)
+                .shadow_lg()
+        }),
+        item: Rc::new(|state| {
+            let colors = styles::colors();
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .min_w(gpui::px(160.))
+                .h(gpui::px(30.))
+                .px_2()
+                .rounded_sm()
+                .child(state.item.label)
+                .when(state.highlighted || state.expanded, |d| {
+                    d.bg(colors.surface_2)
+                })
+                .when(state.item.disabled, |d| d.opacity(0.45))
+                .when(matches!(state.item.kind, MenuItemKind::Submenu(_)), |d| {
+                    d.child("›")
+                })
+                .when(state.checked == Some(true), |d| d.child("✓"))
+        }),
+        group_label: Rc::new(|label| div().px_2().py_1().text_xs().child(label)),
+        separator: Rc::new(|| div().h(gpui::px(1.)).my_1().bg(styles::colors().line)),
+    }
+}
+
 fn preview(
     label: &'static str,
     options: MenubarOptions,
@@ -69,7 +117,7 @@ fn preview(
         let menus = specs()
             .into_iter()
             .map(|MenuSpec(name, entries, keys)| {
-                let menu = cx.new(|cx| Menu::new(name, entries, window, cx));
+                let menu = cx.new(|cx| Menu::new(name, entries, window, cx).parts(menu_parts()));
                 menu.update(cx, |menu, cx| {
                     for (item, keys) in keys {
                         menu.register_shortcut(

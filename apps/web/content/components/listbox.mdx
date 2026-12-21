@@ -1,0 +1,268 @@
+---
+title: Listbox
+description: Choose one or several options from an always-visible list.
+---
+
+import { Fields, Methods, Reasons } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/listbox.mdx">UI SDK Listbox page</Upstream> at <Revision of="upstream" />.
+
+Use an always-visible list when people need to compare options before choosing. Compose items from app content or pass data to the root.
+
+<Demo
+  name="listbox/basic"
+  caption="Choose Comments, then hold Shift and choose New sign-ins to select the range. A click replaces the selection; Ctrl or ⌘ adds one option."
+/>
+
+## Installation
+
+Use the SDK with GPUI.
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Listbox
+├── ListboxItem
+│   ├── ListboxItemIcon
+│   └── ListboxItemIndicator
+├── ListboxSeparator
+└── ListboxGroup
+    ├── ListboxGroupLabel
+    └── ListboxItem
+```
+
+## Usage
+
+```rust
+use gpui::{IntoElement, ParentElement as _};
+use gpui_ui_sdk::listbox::{Listbox, ListboxItem, ListboxOptions};
+
+fn choices() -> impl IntoElement {
+    Listbox::with_options(ListboxOptions::default())
+        .aria_label("Fruit")
+        .child(ListboxItem::new("apple").child("Apple"))
+        .child(ListboxItem::new("pear").child("Pear"))
+}
+```
+
+## Multiple
+
+Set `multiple` and supply `ListboxValue::Multiple` for the default or controlled selection.
+
+<Demo
+  name="listbox/multiple"
+  caption="Choose Basil, then hold Shift and choose Pepper to select a range. Use Ctrl+A or ⌘A to select every option, then again to clear. The console logs each change."
+/>
+
+## Selection That Follows Focus
+
+Use `ListboxActivation::Automatic` to select as arrow keys or typeahead move the highlight. Single-selection lists use this policy by default.
+
+<Demo
+  name="listbox/activation"
+  caption="Choose index.ts to replace the selection. Hold Ctrl or Cmd while choosing another file to add it; Shift selects a range."
+/>
+
+## Manual Activation
+
+Use `ListboxActivation::Manual` to move the highlight without changing the value until the option is pressed. Multiple lists use this policy by default.
+
+<Demo
+  name="listbox/manual"
+  caption="Move through the options with the arrow keys. Nothing is selected until you press Space or Enter, and the console logs the choice."
+/>
+
+## Focus on the List
+
+Set `virtual_focus` to keep native focus on the list. The highlighted option is exposed to assistive technology as the active descendant.
+
+<Demo
+  name="listbox/virtual-focus"
+  caption="Tab into the list and move through it with the arrow keys. Focus stays on the list, and Space or Enter chooses the highlighted option."
+/>
+
+## Deselectable
+
+Set `deselectable` to let a press on the selected single option clear it.
+
+<Demo
+  name="listbox/deselectable"
+  caption="Press Astro again to clear the selection, or choose another framework. The console logs each change."
+/>
+
+## Groups
+
+Give each group a `ListboxGroupLabel`. Use `ListboxSeparator` when two sets of options need a visual boundary.
+
+<Demo
+  name="listbox/groups"
+  caption="Move from Apple through the list with Down Arrow. Navigation continues into the Vegetables group."
+/>
+
+## Icons
+
+Put `ListboxItemIcon` inside an option and supply the icon as its child. Use `ListboxItemIndicator` for the selected state.
+
+<Demo
+  name="listbox/icons"
+  caption="Choose Drafts. The icon stays out of the option’s accessible name and the text used for typeahead."
+/>
+
+## Horizontal
+
+Choose `gpui::Orientation::Horizontal` for Left and Right navigation. Pass `rtl` for right-to-left arrow behavior.
+
+<Demo
+  name="listbox/horizontal"
+  caption="Focus M, then use Left and Right Arrow to choose a size. The list stops at its ends; XL cannot be selected."
+/>
+
+## Disabled
+
+Set `disabled` on an option to skip it during navigation and selection. Disabling the root also removes its tab stop.
+
+<Demo
+  name="listbox/disabled"
+  caption="Try choosing Olive. Then press Disable the List to make every option unavailable until you enable it again."
+/>
+
+## Read-Only
+
+Set `read_only` to keep focus and native form submission while refusing selection changes. A form reset still restores the default.
+
+<Demo
+  name="listbox/read-only"
+  caption="Move focus through the frameworks. Nuxt stays selected because the list is read-only."
+/>
+
+## Form
+
+Set `name` and compose the list under a native `Form`. Set `form` to refer to a named form elsewhere in the window. The GPUI form registry receives keys directly without a browser input.
+
+<Demo
+  name="listbox/form"
+  caption="Choose Basil and press Order: the console logs both toppings. Reset restores Extra cheese; clearing every option makes the required list block the order."
+/>
+
+## Object Values
+
+Supply `item_to_value` for keys, `item_to_label` for typeahead labels, and `is_item_equal_to_value` to compare an item to a selected value. These callbacks use the same list implementation as Select and Combobox.
+
+<Demo
+  name="listbox/data"
+  caption="Choose Team. The console logs the price from the selected object, not from its string ID."
+/>
+
+## Controller
+
+Make a controller with `create_listbox_controller()` and pass it to the root. A mounted controller can clear, select all, focus, or highlight an enabled item.
+
+<Demo
+  name="listbox/controller"
+  caption="Press Select All, Clear and Focus. Each button drives the same list through its controller, and the console logs the change."
+/>
+
+## Scrollable
+
+Pass a `ScrollHandle` with `scroll_handle` and enable overflow scrolling. When `keep_in_view` is true, keyboard movement reveals the highlighted option.
+
+<Demo
+  name="listbox/scrollable"
+  caption="Focus the list and use the arrow keys. Options scroll into view, and the console logs the focused time zone."
+/>
+
+## Custom Rendering
+
+Use `render` and apply its `PartProps` to the GPUI element you supply. Use `with_state` when you only need to restyle the standard part.
+
+## Styling
+
+Give the root its layout and surface style. Adapt each part with `with_state` to draw focus, highlight and selection.
+
+## Data Attributes
+
+GPUI exposes the corresponding values in typed part state instead of HTML attributes.
+
+### Listbox
+
+Read `multiple`, `orientation`, `disabled`, `read_only` and `required` from `ListboxState`.
+
+### ListboxItem
+
+Read `selected`, `highlighted` and `disabled` from `ListboxItemState`.
+
+### ListboxItemIndicator
+
+Read `selected` from `ListboxItemIndicatorState` when retaining the indicator.
+
+### ListboxItemIcon
+
+Read `mirror` and supply the corresponding icon orientation.
+
+## API Reference
+
+Builder and controller methods use Rust names. Callbacks report typed reasons and native GPUI events.
+
+### Listbox
+
+<Fields file="src/listbox/root.rs" name="ListboxOptions" />
+
+<Fields file="src/listbox/root.rs" name="ListboxSharedOptions" />
+
+### ListboxItem
+
+<Fields file="src/listbox/root.rs" name="ListboxItemProps" />
+
+### ListboxItemIndicator
+
+<Fields file="src/listbox/root.rs" name="ListboxItemIndicatorProps" />
+
+### ListboxItemIcon
+
+Use `ListboxItemIconProps` from `gpui_ui_sdk::listbox` for the shared mirror flag.
+
+### State
+
+<Fields file="src/listbox/root.rs" name="ListboxState" />
+
+<Fields file="src/listbox/root.rs" name="ListboxItemState" />
+
+<Fields file="src/listbox/root.rs" name="ListboxItemIndicatorState" />
+
+### Reasons
+
+<Reasons
+  names={["item-press", "list-navigation", "reset", "restore", "imperative"]}
+  label="ListboxValueChangeReason"
+  file="src/listbox/root.rs"
+  of="ListboxValueChangeReason"
+/>
+
+### Controller
+
+<Methods file="src/listbox/root.rs" of="ListboxController" />
+
+### Events
+
+The value callback receives a reason and native input event where available. Call `details.cancel()` to veto a proposal. The highlight callback receives the option and its data index.
+
+## Accessibility
+
+Give the root an accessible label. The list and options expose native listbox and option roles.
+
+### Focus
+
+Tab enters through the remembered, selected or first enabled option. With virtual focus it enters the root and that option becomes the highlight.
+
+### Tested Behavior
+
+Mounted tests exercise object values, virtual focus and typeahead. The controller tests exercise disabled items, select all and clearing.

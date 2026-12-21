@@ -158,8 +158,10 @@ fn a_form_validates_submits_and_resets_its_controls(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
 
-    cx.update(|window, cx| country.set_value(Some("au".into()), window, cx));
-    cx.update(|window, cx| frequency.set_value(Some("Daily".into()), window, cx));
+    cx.update(|window, cx| country.set_value(Some("au".into()), Default::default(), window, cx));
+    cx.update(|window, cx| {
+        frequency.set_value(Some("Daily".into()), Default::default(), window, cx)
+    });
     cx.run_until_parked();
     assert!(!shows(cx, "country-error"), "a valid value hides the error");
     click(cx, "save");
@@ -169,8 +171,8 @@ fn a_form_validates_submits_and_resets_its_controls(cx: &mut TestAppContext) {
     );
 
     click(cx, "reset");
-    assert_eq!(country.value(), None);
-    assert_eq!(frequency.value(), Some("Weekly".into()));
+    assert_eq!(country.get_value(), None);
+    assert_eq!(frequency.get_value(), Some("Weekly".into()));
     assert!(!shows(cx, "country-error"), "a reset hides errors");
 }
 

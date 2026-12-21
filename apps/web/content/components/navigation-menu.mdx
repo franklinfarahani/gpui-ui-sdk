@@ -1,0 +1,303 @@
+---
+title: Navigation Menu
+description: Groups site links into panels that open from a row of triggers.
+---
+
+import { Fields, Methods, Reasons } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/navigation-menu.mdx">UI SDK Navigation Menu page</Upstream> at <Revision of="upstream" />.
+
+Group a site's links under named triggers. A trigger opens its own panel and a direct link can sit beside the triggers.
+
+<Demo
+  name="navigation-menu/basic"
+  caption="Open each section, then use Tab or the arrow keys to move through its links."
+/>
+
+## Installation
+
+Use the SDK with GPUI.
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+NavigationMenu
+├── NavigationMenuList
+│   ├── NavigationMenuItem
+│   │   ├── NavigationMenuTrigger
+│   │   └── NavigationMenuContent
+│   │       └── NavigationMenuLink
+│   │           └── NavigationMenuLinkIcon
+│   └── NavigationMenuIndicator
+└── NavigationMenuViewport
+```
+
+## Usage
+
+```rust
+use gpui::{IntoElement, ParentElement as _};
+use gpui_ui_sdk::navigation_menu::{
+    NavigationMenu, NavigationMenuContent, NavigationMenuContentProps,
+    NavigationMenuItem, NavigationMenuItemProps, NavigationMenuLink,
+    NavigationMenuLinkProps, NavigationMenuList, NavigationMenuTrigger,
+    NavigationMenuTriggerProps,
+};
+
+fn navigation() -> impl IntoElement {
+    NavigationMenu::new().aria_label("Main").child(
+        NavigationMenuList::with_props(()).child(
+            NavigationMenuItem::with_props(NavigationMenuItemProps {
+                value: Some("products".into()),
+            })
+            .child(NavigationMenuTrigger::with_props(
+                NavigationMenuTriggerProps::default(),
+            ).child("Products"))
+            .child(NavigationMenuContent::with_props(
+                NavigationMenuContentProps::default(),
+            ).child(NavigationMenuLink::with_props(
+                NavigationMenuLinkProps::default(),
+            ).child("Overview"))),
+        ),
+    )
+}
+```
+
+## Link Component
+
+Use `NavigationMenuLink::render` to apply the part props to your app's link control.
+
+## Link and Panel
+
+Put a direct link in an item on its own, or pair a trigger and content in the same item.
+
+## Icons
+
+Place an app icon inside `NavigationMenuLinkIcon`. Its state carries the mirror option.
+
+## Vertical
+
+Set `NavigationMenuOrientation::Vertical` to move with Up and Down and open content alongside the list.
+
+<Demo
+  name="navigation-menu/vertical"
+  caption="Use Up and Down between the sidebar items, then open a panel beside its trigger."
+/>
+
+## Click Only
+
+Set `open_on_hover` to false when panels should open only with an explicit press.
+
+<Demo
+  name="navigation-menu/click-only"
+  caption="Click a trigger to open it. Moving the pointer between triggers does not open another panel."
+/>
+
+## Nested
+
+Place a child root inside an outer panel. The child receives a close proposal when its parent switches or closes.
+
+## Animation
+
+Use the content's `motion` state to distinguish the direction from which a panel entered. Outgoing animation requires app-managed presence.
+
+## Delay
+
+Set `delay` and `close_delay` using native `Duration` values.
+
+## Indicator
+
+Use `NavigationMenuIndicator` to draw an indicator from the active trigger's measured bounds. Set `follow_hover` to track a hovered trigger.
+
+## Viewport Placement
+
+Specify defaults such as side, alignment and offsets on `NavigationMenuViewport`. An explicit content option takes precedence.
+
+## Without a Viewport
+
+A content part can position itself with its own placement options and the corresponding trigger.
+
+## Controlled
+
+Pass `value: Some(Some(key))` to control the active panel, or `Some(None)` to keep it closed.
+
+## Opening from Anywhere
+
+Pass a controller made with `create_navigation_menu_controller()` to drive the mounted menu from another control.
+
+## Keep Mounted
+
+Set `keep_mounted` on content whose children should remain mounted while hidden.
+
+## Close on Select
+
+Links close the menu by default unless the root or link sets `close_on_select` to false. The link's setting takes precedence.
+
+## Container
+
+GPUI mounts panel content in the window's deferred layer. Use a native anchor to reposition it.
+
+## Custom Rendering
+
+Apply a slot's part props to the native element you supply to keep its input bindings and role.
+
+## Styling
+
+Read part state for open, current, orientation and motion styling.
+
+### Contents in the Viewport
+
+The viewport supplies native placement defaults. Each content part remains owned by its item.
+
+### NavigationMenuContent
+
+Apply surface and layout styles to the content itself.
+
+### NavigationMenuViewport
+
+Use the viewport to share placement values across content parts.
+
+### NavigationMenuIndicator
+
+Read its target bounds and draw the indicator with app styles.
+
+## Data Attributes
+
+GPUI exposes the corresponding values in typed part state instead of HTML attributes.
+
+### NavigationMenu
+
+Read `value`, `open`, `orientation` and `nested`.
+
+### NavigationMenuList
+
+Read `open` and `orientation`.
+
+### NavigationMenuItem
+
+Read `open`.
+
+### NavigationMenuTrigger
+
+Read `open` and `disabled`.
+
+### NavigationMenuContent
+
+Read `open`, `motion` and `orientation`.
+
+### NavigationMenuLink
+
+Read `current`.
+
+### NavigationMenuLinkIcon
+
+Read `mirror`.
+
+### NavigationMenuViewport
+
+Read `open` and `orientation`.
+
+### NavigationMenuIndicator
+
+Read `open`, `orientation` and `bounds`.
+
+## API Reference
+
+Builder and controller methods use Rust names. Callbacks report typed reasons and native GPUI events.
+
+### NavigationMenu
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuOptions" />
+
+### NavigationMenuItem
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuItemProps" />
+
+### NavigationMenuTrigger
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuTriggerProps" />
+
+### NavigationMenuContent
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuContentProps" />
+
+### NavigationMenuLink
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuLinkProps" />
+
+### NavigationMenuLinkIcon
+
+Use `NavigationMenuLinkIconProps` for the shared mirror flag.
+
+### NavigationMenuViewport
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuViewportProps" />
+
+### NavigationMenuIndicator
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuIndicatorProps" />
+
+### State
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuState" />
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuListState" />
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuItemState" />
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuTriggerState" />
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuContentState" />
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuLinkState" />
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuViewportState" />
+
+<Fields file="src/navigation_menu.rs" name="NavigationMenuIndicatorState" />
+
+### Reasons
+
+<Reasons
+  names={[
+    "trigger-hover",
+    "trigger-press",
+    "escape-key",
+    "close-press",
+    "outside-press",
+    "focus-out",
+    "link-press",
+    "parent-close",
+    "imperative",
+  ]}
+  label="NavigationMenuValueChangeReason"
+  file="src/navigation_menu.rs"
+  of="NavigationMenuValueChangeReason"
+/>
+
+### Controller
+
+<Methods file="src/navigation_menu.rs" of="NavigationMenuController" />
+
+### Events
+
+Use `on_value_change` to receive proposals from native interaction and controller writes. The callback can cancel them. `on_open_change_complete` observes the resulting root open state.
+
+## Accessibility
+
+Give the navigation landmark an accessible label. Trigger buttons report expanded state and direct links can mark the current page.
+
+### Keyboard
+
+Tab follows the focusable controls. Use arrows along the list axis to move to another trigger or link, and Escape to request dismissal.
+
+### Tested Behavior
+
+The mounted Escape test proves that an application veto retains the panel and an accepted request closes it.

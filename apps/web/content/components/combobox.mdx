@@ -1,0 +1,539 @@
+---
+title: Combobox
+description: Search a list of options and choose one or several values.
+---
+
+import { Fields, Methods } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/combobox.mdx">UI SDK Combobox page</Upstream> at <Revision of="upstream" />.
+
+Use a Combobox when people need to find a choice by typing.
+
+<Demo
+  name="combobox/demo"
+  caption="Type “sv” to find SvelteKit. Press Down Arrow to highlight it, then Enter to choose it."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Combobox
+├── ComboboxLabel
+├── ComboboxInput
+└── ComboboxContent
+    └── ComboboxList
+        ├── ComboboxItem
+        └── ComboboxItem
+```
+
+Set the native input's accessible name with `label`. Each option has a unique value. Choosing an option writes its label into the input.
+
+## Usage
+
+```rust
+use gpui::{App, AppContext as _, Entity};
+use gpui_ui_sdk::{
+    combobox::{Combobox, ComboboxOptions},
+    lists::ListItem,
+};
+
+fn frameworks(cx: &mut App) -> Entity<Combobox> {
+    let mut options = ComboboxOptions::default();
+    options.label = Some("Framework".into());
+    options.placeholder = Some("Select a framework".into());
+    options.items = vec![
+        ListItem::new("next", "Next.js").into(),
+        ListItem::new("sveltekit", "SvelteKit").into(),
+    ].into();
+    cx.new(|cx| Combobox::new(options, cx))
+}
+```
+
+Render the returned entity. Give its parts your own layout and appearance with `set_parts`.
+
+## Autocomplete vs Combobox
+
+Combobox keeps a selected application value and a separate input query. Autocomplete uses the input text as its value. Use Combobox when a choice has a stable key or when people can select several options.
+
+## Build Your Own
+
+Use `ComboboxOptions` for state and `ComboboxParts` for presentation. The `input` callback wraps the assembled native Input. The `content` callback styles the list container, and the `item` callback receives the option state and supplies its content. The framework demo shows a complete composition.
+
+## Disabled
+
+Set `disabled` to prevent focusing the editor and choosing an option. Set `read_only` to preserve focus while preventing edits.
+
+<Demo
+  name="combobox/disabled"
+  caption="Billing country is disabled and Shipping from is read-only. Open Shipping to: arrow keys skip Denmark, which can't be chosen."
+/>
+
+## Clear and Trigger
+
+Bind your own Button with `ComboboxClear` or `ComboboxTrigger`. A clear button clears both the selected value and the query. A trigger opens or closes the list and focuses the editor.
+
+<Demo
+  name="combobox/clear"
+  caption="Choose a framework, then press the clear button. The selection and text clear, focus stays in the input, and the console logs each change."
+/>
+
+## Auto Highlight
+
+Set `auto_highlight` to `ComboboxAutoHighlight::OnQuery` to highlight the first matching option while typing. The policies `Always` and `Selected` also represent placement when opening.
+
+<Demo
+  name="combobox/auto-highlight"
+  caption="Type “sw” and press Enter. The first matching country is already highlighted."
+/>
+
+## Highlight Matches
+
+Use `ComboboxItemText::state` to read matched and unmatched runs for your item renderer. Style the matched runs with GPUI text styles.
+
+<Demo
+  name="combobox/highlight"
+  caption="Type “an”. Matching letters are marked while each country keeps its original spelling."
+/>
+
+## Filter and Keywords
+
+Results normally match substrings. `ListFilter::StartsWith` matches the beginning of a label, and `ListFilter::Off` shows the supplied results. Include alternate search terms in `ListItem::keywords`.
+
+<Demo
+  name="combobox/filter"
+  caption="Type “an” and switch Filter between Contains and Starts with. Choose Fuzzy and type “swd” for Sweden, or type “deutschland” to find Germany through a keyword."
+/>
+
+## Groups
+
+Use `ListEntry::Group` to organize source items and preserve their grouping during filtering. Group headings use the native heading role when composed with `ComboboxGroupLabel`.
+
+<Demo
+  name="combobox/groups"
+  caption="Type “chic”. Chicago remains in Americas; groups with no matches disappear."
+/>
+
+## Icons
+
+Use `ComboboxItemIcon` inside the item renderer and `ComboboxValueIcon` beside the input. The value icon renderer receives the selected application value and can use the same icon lookup as the item renderer.
+
+<Demo
+  name="combobox/icons"
+  caption="Choose Done. Its icon appears next to the input as well as in the list."
+/>
+
+## Custom Items
+
+Return any GPUI `Div` structure from the item renderer. Keep the data label separate so text filtering and application-styled content use the same option.
+
+<Demo
+  name="combobox/custom-items"
+  caption="Search for a person’s name or username. Choose a result to put that person’s name in the input."
+/>
+
+## Items as Data
+
+Provide `ListData` as items, groups, and separators. The root filters the list through the shared list engine and passes item states to the renderer.
+
+## Recent Items
+
+Pass a separate `empty_items` list to show suggestions while the editor is empty. Typing filters the main `items` instead.
+
+<Demo
+  name="combobox/recent"
+  caption="Open the empty input to see Recent. Start typing to search all countries; clear the text to return to Recent."
+/>
+
+## Object Values
+
+Use `item_to_value` for the key, `item_to_label` for display text, and `is_item_equal_to_value` for comparisons. Native values retain the original application type. Implement `kernel::ItemKey` as the default key when a root supplies no callback.
+
+<Demo
+  name="combobox/object-values"
+  caption="Choose a reviewer. The displayed selection retains the person’s object, while the form value uses their ID."
+/>
+
+## Multiple
+
+Set `multiple` and use `ComboboxSelection::Multiple` for selected values. Item presses toggle membership and the popup stays open. Set `keep_query` to keep the text after each choice.
+
+<Demo
+  name="combobox/multiple"
+  caption="Choose several frameworks. Remove one with its chip button, or press Backspace in the empty input to remove the last chip."
+/>
+
+## Select All
+
+Use `ComboboxSelectAll::bind` on a Button to select or clear the enabled results for the current query. A group-scoped select-all row remains pending.
+
+<Demo
+  name="combobox/select-all"
+  caption="Open the list and choose a group’s select-all option. Type to narrow the matches, then use the main select-all option on those results."
+/>
+
+## Chips That Collapse
+
+Use `ComboboxParts::chip` to draw each selected value and attach its remove control. Backspace on an empty editor removes the last chip. Specify the input reserve and the gap in `ComboboxChipsOverflowProps`. GPUI measures chip widths and the overflow element after layout. The overflow renderer receives the labels and count of hidden values.
+
+<Demo
+  name="combobox/chips-overflow"
+  caption="Add or remove countries. Chips that no longer fit are replaced by an overflow count; the summary below lists the first two."
+/>
+
+## Max Selected
+
+Set `max_selected` in multiple mode. When the limit is reached, the renderer receives `max_reached`, and additional options refuse activation.
+
+<Demo
+  name="combobox/max-selected"
+  caption="Choose a third label. Other unselected labels become unavailable until you remove one."
+/>
+
+## Create Option
+
+Pass a create renderer and `ComboboxCreateProps` in `ComboboxParts::create`. A nonmatching query offers the creation option. The renderer receives the pending state and any error. Return the new application value from the async action to select it.
+
+<Demo
+  name="combobox/create"
+  caption="Type a new label and choose Create. It becomes a selected chip after saving; a label longer than 20 characters shows an error."
+/>
+
+## Custom Value
+
+Set `allow_custom_value` to accept unmatched text with Enter. Custom values contain the typed string, so value callbacks must accept string payloads when this option is enabled.
+
+<Demo
+  name="combobox/custom-value"
+  caption="Type a job title that isn't suggested, then press Enter without a highlighted option or leave the field. The text becomes the value, and the console logs it."
+/>
+
+## Input in the Popup
+
+Set `input_placement` to `ComboboxInputPlacement::Popup` in the parts. The root moves its existing native editor into the popup header and restores focus to the collapsed anchor when the popup closes.
+
+<Demo
+  name="combobox/popup"
+  caption="Press Country to open the search field inside the popup. Choose a country; closing the popup returns focus to the button."
+/>
+
+## Async Search
+
+Attach a shared list loader through `connect_options` for asynchronously fetched data. The root syncs the active query, rejects stale results, and forwards loading status to the result renderer. Keep filtering off when the server has already filtered the list.
+
+<Demo
+  name="combobox/async"
+  caption="Replace “the” with another movie title. The status shows the pending search, then the latest results."
+/>
+
+## Load More
+
+Use `on_load_more` to request another page after the highlight reaches the last enabled result. Reaching the end again with the same data and query does not issue another request.
+
+<Demo
+  name="combobox/infinite"
+  caption="Open the movies and scroll or arrow to the last result. Another page loads while the existing results stay available."
+/>
+
+## Virtualized
+
+Set `virtualized_height` to mount only nearby rows in a native uniform list. Its scroll handle reveals the highlighted row. Grouped or separated data uses the regular list so headings and options can have different heights.
+
+<Demo
+  name="combobox/virtualized"
+  caption="Search 10,000 items or move through them with the arrow keys. Only the nearby rows render."
+/>
+
+## Controlled
+
+Supply `value`, `query`, or `open` to control that state. Change handlers can veto requests. Apply owner updates with `sync`. The native text editor owns IME and the combobox leaves navigation keys to composition while it is active.
+
+<Demo
+  name="combobox/controlled"
+  caption="Type, choose, or use the buttons. The console logs each value, query and open change with its reason."
+/>
+
+## Controller
+
+Create a controller with `create_combobox_controller()` and put it in the options. It can read and change the value and query, focus the input, or open and close the popup. The future from `open` resolves when the popup closes.
+
+<Demo
+  name="combobox/controller"
+  caption="Use the buttons to drive the combobox from outside. Open and Wait logs how the list closed and what was chosen."
+/>
+
+## Positioning
+
+Set `content_props` on the app’s `ComboboxParts` to specify a side and alignment, offsets, collision padding or an explicit native `Anchor`. GPUI renders the popup in its native overlay layer.
+
+<Demo
+  name="combobox/positioning"
+  caption="Pick a side and an alignment, then open the list. Check Anchor to the Box to place it against the box instead of the input."
+/>
+
+## Animation
+
+Use the popup state in your render functions and `on_open_change_complete` to observe completion. The native equivalent of browser starting and ending styles is still pending for Combobox.
+
+## Presentation
+
+Use `ComboboxPresentation::Sheet` to show a native sheet, or `Auto` for a sheet on narrow touch viewports. The same native editor moves into the sheet header. A touch opening leaves focus at the anchor.
+
+<Demo
+  name="combobox/presentation"
+  caption="Open the field to see a sheet. On touch, tap the search field in its header to bring up the keyboard, or swipe down to close it."
+/>
+
+## Forms
+
+Use `Combobox::bind` to join the current native Field and Form. The form receives each selected key under `name`. With `required`, an empty selection is invalid. Native form reset restores the initial uncontrolled selection.
+
+<Demo
+  name="combobox/form"
+  caption="Submit without a country to see the inline error. Choose one and submit; the console logs the values, and Reset restores the defaults."
+/>
+
+## Custom Rendering
+
+The app supplies callbacks in `ComboboxParts`. Construct the returned elements with GPUI styles and children. The SDK keeps keyboard events, hit targets, popup placement, and selected state.
+
+<Demo
+  name="combobox/custom-rendering"
+  caption="Open the list and move through it. The chevron flips while it's open, the highlighted person shows Enter, and the chosen one shows a check."
+/>
+
+## Styling
+
+Style the native slot elements with GPUI builders. Use the item state for highlight and selection. Positioning dimensions use GPUI pixels.
+
+### ComboboxContent [#styling-comboboxcontent]
+
+Use the content callback to set padding, width, and a maximum height. The native list handles scroll tracking.
+
+### Viewport [#styling-viewport]
+
+Wrap clipped content with `ComboboxViewport::bind`. Native layout sizes take the place of CSS custom properties.
+
+## Data Attributes
+
+The GPUI adapter passes the following states as Rust values. Roles and selection are applied to native accessibility nodes.
+
+### ComboboxLabel [#data-attributes-comboboxlabel]
+
+Use the native label role and name the editable field.
+
+### ComboboxInput [#data-attributes-comboboxinput]
+
+Open, disabled, read-only and required state describe the native input.
+
+### ComboboxTrigger [#data-attributes-comboboxtrigger]
+
+Open state describes the popup. Disabled state prevents opening.
+
+### ComboboxClear [#data-attributes-comboboxclear]
+
+Disabled state follows root editability.
+
+### ComboboxChips [#data-attributes-comboboxchips]
+
+The native container groups the selected values.
+
+### ComboboxContent [#data-attributes-comboboxcontent]
+
+Content state reports open, presentation and status.
+
+### ComboboxItem [#data-attributes-comboboxitem]
+
+Highlighted, selected, disabled and max-reached state drive item styling.
+
+### ComboboxItemText [#data-attributes-comboboxitemtext]
+
+Match segments are returned as text and match flags.
+
+### ComboboxItemIndicator [#data-attributes-comboboxitemindicator]
+
+Selected state controls whether the indicator is shown.
+
+### ComboboxEmpty [#data-attributes-comboboxempty]
+
+Empty state follows the filtered rows.
+
+### ComboboxStatus [#data-attributes-comboboxstatus]
+
+The status node exposes the current result count.
+
+### ComboboxArrow [#data-attributes-comboboxarrow]
+
+Open state is passed to the arrow renderer.
+
+### ComboboxItemIcon [#data-attributes-comboboxitemicon]
+
+The icon receives its mirror setting.
+
+### ComboboxChip [#data-attributes-comboboxchip]
+
+Each chip receives its value, label and disabled state.
+
+### ComboboxChipRemove [#data-attributes-comboboxchipremove]
+
+A remove action follows chip editability.
+
+### ComboboxSelectAll [#data-attributes-comboboxselectall]
+
+Checked and indeterminate state summarize the enabled matching values.
+
+### ComboboxCreate [#data-attributes-comboboxcreate]
+
+The create renderer receives query, highlight, pending status, and error.
+
+## API Reference
+
+Rust options and controllers correspond to the upstream root and slot interfaces.
+
+### Combobox
+
+<Fields file="src/combobox.rs" name="ComboboxOptions" />
+
+<Fields file="src/combobox.rs" name="ComboboxSharedOptions" />
+
+### ComboboxLabel
+
+Set `ComboboxOptions::label` to name the editor. The label part renders app content with the native label role.
+
+### ComboboxInput
+
+<Fields file="src/combobox/parts.rs" name="ComboboxInputState" />
+
+### ComboboxTrigger
+
+Use `ComboboxTrigger::bind` with a Button, native trigger state and a controller.
+
+### ComboboxClear
+
+<Fields file="src/combobox/parts.rs" name="ComboboxClearProps" />
+
+### ComboboxChips
+
+The chip container groups the selected values.
+
+### ComboboxValue
+
+<Fields file="src/combobox/parts.rs" name="ComboboxValueProps" />
+
+### ComboboxChip
+
+<Fields file="src/combobox.rs" name="ComboboxChipState" />
+
+### ComboboxChipRemove
+
+The chip renderer receives a binding for the removal action. Use it on the app-drawn remove affordance.
+
+### ComboboxChipsOverflow
+
+<Fields file="src/combobox/parts.rs" name="ComboboxChipsOverflowState" />
+
+### ComboboxValueIcon
+
+Use `ComboboxValueIcon::bind` with an app renderer for the first selected value.
+
+### ComboboxContent
+
+<Fields file="src/combobox/parts.rs" name="ComboboxContentProps" />
+
+### ComboboxArrow
+
+<Fields file="src/combobox/parts.rs" name="ComboboxArrowState" />
+
+### ComboboxStatus
+
+Bind an explicit message through the status renderer. It receives count, loading and result status.
+
+### ComboboxEmpty
+
+The app’s empty renderer draws when the result list has no item.
+
+### ComboboxList
+
+The list receives the shared `ComboboxContentState` and tracks the native scroll viewport.
+
+### ComboboxSelectAll
+
+<Fields file="src/combobox/parts.rs" name="ComboboxSelectAllState" />
+
+### ComboboxGroup
+
+The group part supplies a native group role.
+
+### ComboboxGroupLabel
+
+<Fields file="src/combobox/parts.rs" name="ComboboxGroupLabelProps" />
+
+### ComboboxItem
+
+<Fields file="src/combobox.rs" name="ComboboxItemState" />
+
+### ComboboxItemIcon
+
+The option icon renderer receives the `mirror` setting.
+
+### ComboboxItemText
+
+The text renderer can style runs returned by `ComboboxItemText::state`.
+
+### ComboboxItemIndicator
+
+<Fields file="src/combobox/parts.rs" name="ComboboxItemIndicatorProps" />
+
+### ComboboxSeparator
+
+The separator part supplies a native separator between groups.
+
+### ComboboxCreate
+
+<Fields file="src/combobox/parts.rs" name="ComboboxCreateProps" />
+
+### Items as Data
+
+<Fields file="src/lists.rs" name="ListItem" />
+
+### Async Options
+
+The shared `lists::AsyncOptions` loader holds query, loading, error and pagination state.
+
+### State
+
+<Fields file="src/combobox/parts.rs" name="ComboboxContentState" />
+
+### Reasons
+
+Native change details provide the initiating event, reason and input source. The value, query and open reason vocabularies are declared in `combobox`.
+
+### Controller
+
+<Methods file="src/combobox.rs" of="ComboboxController" />
+
+### Events
+
+Register options callbacks for proposed value, query or open changes. Use `cancel` to refuse a proposal.
+
+## Accessibility
+
+Name the editable input. Mark disabled rows in data so navigation skips them. The popup exposes a listbox role and native selection state.
+
+### Keyboard
+
+Type to filter. Use Down and Up to open and move through the results, and Page Down or Page Up to move further. Enter chooses the highlight. Escape closes the popup. In multiple mode, Backspace in an empty field removes the last selection.
+
+### Tested Behavior
+
+Mounted tests exercise filtering and choosing typed application values with native keyboard input. The tests also cover popup dismissal and the shared list engine’s behavior.

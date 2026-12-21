@@ -1,0 +1,209 @@
+---
+title: Menu
+description: Show commands, choices, and submenus from a button or context area.
+---
+
+import { Fields, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/menu.mdx">UI SDK Menu page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  file="examples/demos/menu/basic.rs"
+  name="menu/basic"
+  height={260}
+  caption="Open the menu and choose a command. The console reports the command’s value."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+Create a `Menu` entity and give it ordered menu entries. `MenuParts` provides renderers for the trigger, content, items, group labels and separators. Submenu entries use the same renderers at the next depth.
+
+## Usage
+
+<Snippet file="examples/demos/menu/basic.rs" item="fn example" />
+
+## Submenus
+
+Supply child entries with `MenuItem::submenu`. The arrow toward the submenu opens it. The opposite arrow or Escape returns to the original item.
+
+<Demo
+  name="menu/submenu"
+  caption="Open Edit, then Find or Transform. Use the arrow keys to enter and leave each level."
+/>
+
+## Shortcuts
+
+Set the shortcut on `MenuItemProps` or use `register_shortcut` with an existing menu path. Bind the window’s shared shortcut registry at the window root. The shortcuts can run while the menu is closed when `item_shortcuts` is enabled.
+
+<Demo
+  name="menu/shortcuts"
+  caption="Open File to see shortcut hints for your platform. Choose an item to report its action."
+/>
+
+## Icons
+
+Render an icon in the application’s item closure. That closure also supplies the visible label. The menu still uses the item’s data label for typeahead and accessibility.
+
+<Demo
+  name="menu/icons"
+  caption="Open Share and type an item’s name. The icons aren’t part of the item’s accessible name or the text typeahead matches."
+/>
+
+## Checkboxes
+
+Create a checkbox with `MenuCheckboxItem::entry`. The checkbox stays open as configured by `close_on_select`. The change callback receives the proposed state and can cancel it.
+
+<Demo
+  name="menu/checkboxes"
+  caption="Open View and toggle Status bar or Minimap. The menu stays open while you change its settings."
+/>
+
+## Radio Group
+
+Use `MenuRadioGroup::entry` to give several choices a shared identity. Choosing one clears its siblings in the group.
+
+<Demo
+  name="menu/radio-group"
+  caption="Open Panel to change the position or density. Each group retains one selected choice."
+/>
+
+## Context Menu
+
+Apply `context_only()` to a menu to use its trigger as a context area. Right-click, a long press, and the keyboard context-menu gesture can open it.
+
+<Demo
+  name="menu/context-menu"
+  caption="Right-click or long-press the area, or focus it and press Shift+F10."
+/>
+
+## Placement
+
+Content normally opens below its trigger. Set `side` and `align` on `MenuContentProps` to place content along another edge. A vertical menubar opens panels beside its triggers.
+
+## Offsets and Collision Padding
+
+Use `side_offset` to set the gap and `align_offset` to shift the content along the anchor. `collision_padding` leaves room at window edges.
+
+## Arrow
+
+Attach a `MenuArrow` to the content. Its renderer receives the side selected during layout.
+
+<Demo
+  name="menu/arrow"
+  caption="Open Share. The arrow points at the middle of the button, and the arrow keys still move through the items."
+/>
+
+## Modal
+
+`MenubarModal::Pointer` consumes an outside press. `MenubarModal::None` leaves it available to its target. `MenubarModal::Full` also holds focus, blocks wheel scroll outside the menu, and marks its content modal for accessibility.
+
+## Submenu Delay
+
+Set `MenuOptions::delay` to adjust how long the pointer rests on a submenu item before opening it. The default is 100 milliseconds.
+
+## Keyboard Navigation
+
+Use arrows to change the highlight. Home and End reach the available ends, Enter selects the highlighted item, and Escape closes one level. Typing uses the labels to find a matching row.
+
+## Focus After Closing
+
+Focus returns to the menu trigger when leaving a nested dialog placement. Use Tab or Shift+Tab to leave an ordinary menu in the tab order.
+
+## Disabled Items
+
+Set `disabled` on a row to stop activation. Disabled options keep their accessible label so the user can identify the option.
+
+<Demo
+  name="menu/disabled"
+  caption="Open Document and move through its items with the arrow keys. Disabled actions cannot run. Locked cannot open a menu."
+/>
+
+## Keeping the Menu Open
+
+Set `close_on_select` to false for actions that should leave the menu open. A pending native task also holds the menu open. When the task rejects, the row’s `error` state carries the reason.
+
+## Container
+
+The menu mounts native panels in the same window as their anchor. A menu inside a dialog registers its panels with the dialog.
+
+## Animation
+
+App renderers can animate their content on entry. The native menu completes dismissal as its panel unmounts, so there is no retained panel for the upstream exit animation.
+
+## Presentation
+
+Use `Presentation::Sheet` to place the active panel at the bottom of the window. Moving into a submenu replaces the panel at that edge. `Presentation::Auto` chooses a sheet for a narrow native touch viewport. Context menus and menus inside a menubar remain anchored.
+
+<Demo
+  name="menu/presentation"
+  caption="Open Options as a sheet, enter Move to, and choose a destination. Drag the sheet down to dismiss it."
+/>
+
+## Controlled
+
+Set `MenuOptions::open` and apply an accepted update with `set_controlled_open`. A change callback can refuse a proposal with `details.cancel()`.
+
+## Triggers Outside the Menu
+
+Attach a `MenuController` to open or close a menu from elsewhere in the window. Set the content’s virtual anchor to position the same menu at different controls, and supply the active item through `MenuOpenOptions.payload`.
+
+<Demo
+  name="menu/payload"
+  caption="Open the actions for different files. One menu shows the active row. Opening from code uses the same payload and reports the closing reason."
+/>
+
+## Menus as Data
+
+Use `MenuEntry` to supply actions, groups and separators. Checkboxes, radio entries and submenus share the same ordered data. `MenuOptions::on_action` receives plain item values and can return a task.
+
+## Links and Custom Rendering
+
+Use app-owned item and trigger renderers to display additional content. Give the row an accessible label that describes its action.
+
+## Custom Rendering
+
+Renderers receive the live menu state. Keyboard and pointer handlers, roles, and placement are attached to the returned elements.
+
+## Styling
+
+Use GPUI layout and styling in `MenuParts`. Keep row and focus styles consistent across normal commands, submenu triggers, and checkable entries.
+
+## Data Attributes
+
+Use the typed states passed to the trigger and item closures. `MenuItemState` exposes the highlight, nested expansion, check state, and pending or rejected action.
+
+## API Reference
+
+### Menu
+
+<Fields file="src/menu.rs" name="MenuOptions" />
+
+### Menu parts and data
+
+<Fields file="src/menu.rs" name="MenuParts" />
+
+<Fields file="src/menu.rs" name="MenuItemProps" />
+
+<Fields file="src/menu.rs" name="MenuCheckboxItemProps" />
+
+<Fields file="src/menu.rs" name="MenuRadioGroupProps" />
+
+### State changes
+
+<Variants file="src/menu.rs" name="MenuOpenChangeReason" />
+
+## Accessibility
+
+Use a descriptive trigger label and distinct labels for commands. The menu binds native roles, keyboard navigation and highlight announcements. The app controls the contrast of its focused and highlighted styles.

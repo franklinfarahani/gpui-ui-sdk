@@ -2,7 +2,7 @@
 //! element that draws it above everything else.
 
 use crate::{
-    overlays::register_panel,
+    overlays::{LayerId, PanelOwner, register_panel},
     platform::{
         Anchor, Placement, PopupGeometry, Position, PositionOptions, compute_placement, snap_origin,
     },
@@ -86,10 +86,12 @@ type Build = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
 pub(crate) type Top = Box<dyn FnOnce(Size<Pixels>, &mut Window) -> Option<Pixels>>;
 type Placed = Box<dyn FnOnce(&mut Window, &mut App) -> bool>;
 
-/// Draws a popup's content above everything else. GPUI draws deferred elements
-/// after the rest of the tree has its bounds, so the content is built then,
-/// against where the anchor is in this frame.
+/// Measures content against its anchor during prepaint, after the anchor's
+/// bounds are available. A dialog uses its panel layer to preserve ancestry.
+/// A standalone popup uses deferred drawing to appear above page content.
 pub(crate) struct PopupElement {
+    /// Dialog layer owning this popup when the trigger scrolls out.
+    pub owner: Option<LayerId>,
     pub anchor: Anchor,
     pub layout: Rc<PopupLayout>,
     pub at: PositionOptions,
@@ -182,7 +184,10 @@ impl Element for PopupElement {
             .set(self.layout.geometry.get().side == built_on);
         let bounds = Bounds::new(origin, popup);
         self.layout.bounds.set(Some(bounds));
-        register_panel(anchor, bounds, None, window, cx);
+        let owner = self
+            .owner
+            .map_or(PanelOwner::Anchor(anchor), PanelOwner::Layer);
+        register_panel(owner, bounds, None, window, cx);
         child.prepaint_at(origin, window, cx);
         self.child = Some(child);
         self.placed.take().is_none_or(|placed| placed(window, cx))

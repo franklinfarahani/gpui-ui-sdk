@@ -1,0 +1,351 @@
+//! Page services from `packages/core/src/page`.
+//!
+//! `let overlays = gpui_ui_sdk::page::create_overlays();`
+//! GPUI scopes registration to a window's entities and subscriptions. The
+//! shared registry belongs to the UI thread, the native equivalent of a realm.
+
+mod registry;
+pub use registry::{OVERLAYS, OverlayEntry, Overlays, create_overlays};
+
+mod history;
+use crate::{
+    agent::{self, Agent, Component, Observation, Query, Step},
+    kernel::ChangeSource,
+};
+use gpui::{App, AppContext, Entity, EntityId, Subscription};
+pub use history::{
+    AppliedChange, History, HistoryEntry, HistoryOptions, StagedChange, StagedChanges,
+    create_history, describe_entry, stage_changes,
+};
+use serde_json::Value;
+use std::sync::LazyLock;
+
+/// JSON tool descriptions for an in-process host.
+#[doc(alias = "agentTools")]
+pub static AGENT_TOOLS: LazyLock<Value> = LazyLock::new(agent::agent_tools);
+
+/// A request resolved to the exact control presented for approval.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentAction {
+    /// Registered target.
+    pub r#ref: String,
+    /// Primitive kind.
+    pub component: String,
+    /// Accessible name.
+    pub label: String,
+    /// Requested method.
+    pub action: String,
+    /// Positional arguments.
+    pub args: Vec<Value>,
+    /// Host confirmation message.
+    pub confirm: Option<String>,
+}
+
+/// A value changed by a successful agent call.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentChange {
+    /// Primitive kind.
+    pub component: String,
+    /// Accessible name.
+    pub label: String,
+    /// State property.
+    pub key: String,
+    /// New value.
+    pub value: Value,
+}
+
+/// A public component in a page snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentComponent {
+    /// Stable target.
+    pub r#ref: String,
+    /// Primitive kind.
+    pub component: String,
+    /// Accessible name.
+    pub label: String,
+    /// Other text on this row.
+    pub row: Option<String>,
+    /// Available keys and labels.
+    pub items: Vec<(Value, String)>,
+    /// Remaining choices.
+    pub more: usize,
+    /// Text shown by the control.
+    pub text: Vec<String>,
+    /// Actions named by visible button labels.
+    pub buttons: Vec<String>,
+    /// An action is running.
+    pub pending: bool,
+    /// Action failure.
+    pub error: Option<String>,
+    /// Labelled region path.
+    pub section: String,
+    /// Confirmation message.
+    pub confirm: Option<String>,
+    /// In a closed section.
+    #[doc(alias = "offPage")]
+    pub off_page: bool,
+    /// Development location when supplied by the host.
+    pub source: Option<String>,
+    /// Available methods.
+    pub actions: Vec<&'static str>,
+    /// The primitive-specific state dictionary.
+    pub state: std::collections::BTreeMap<String, Value>,
+}
+
+impl From<Component> for AgentComponent {
+    fn from(c: Component) -> Self {
+        let field = c.state.field();
+        let mut state = c.state.properties;
+        state.insert(field.to_owned(), c.state.value);
+        let string = |key: &str| state.get(key)?.as_str().map(String::from);
+        let list = |key: &str| {
+            state
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        };
+        Self {
+            r#ref: c.id,
+            component: c.component,
+            label: c.label,
+            row: string("row"),
+            items: c.state.choice_labels.unwrap_or_else(|| {
+                c.state
+                    .items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, l)| (Value::from(i), l))
+                    .collect()
+            }),
+            more: c.more,
+            text: list("text"),
+            buttons: list("buttons"),
+            pending: state.get("pending") == Some(&Value::Bool(true)),
+            error: string("error"),
+            section: c.section,
+            confirm: c.confirm,
+            off_page: c.off_page,
+            source: string("source"),
+            actions: c.state.actions,
+            state,
+        }
+    }
+}
+
+/// One step for the page agent.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentStep {
+    /// Target ref or label.
+    pub r#ref: String,
+    /// Method to invoke.
+    pub action: String,
+    /// Positional arguments.
+    #[serde(default)]
+    pub args: Vec<Value>,
+}
+
+/// Native page bridge. The host registers GPUI entities on the agent.
+#[derive(Clone, Debug)]
+pub struct PageAgent(Entity<Agent>);
+/// Create a page with an independent component registry.
+#[doc(alias = "createAgent")]
+pub fn create_agent(cx: &mut App) -> PageAgent {
+    PageAgent(cx.new(|_| Agent::default()))
+}
+impl PageAgent {
+    /// Native entity for component registration and window-bound actions.
+    #[must_use]
+    pub fn entity(&self) -> &Entity<Agent> {
+        &self.0
+    }
+    /// Read visible components.
+    #[must_use]
+    pub fn snapshot(&self, cx: &App) -> Vec<AgentComponent> {
+        self.query(&Query::default(), cx)
+    }
+    /// Search named components and page through choices.
+    #[must_use]
+    pub fn query(&self, query: &Query, cx: &App) -> Vec<AgentComponent> {
+        self.0
+            .read(cx)
+            .query(query, cx)
+            .into_iter()
+            .map(AgentComponent::from)
+            .collect()
+    }
+    /// Run steps in order.
+    ///
+    /// # Errors
+    /// Returns the first rejected step. Earlier successful writes stay applied.
+    pub fn act(
+        &self,
+        steps: &[AgentStep],
+        cx: &mut App,
+    ) -> Result<Vec<AgentChange>, agent::Failure> {
+        let steps: Vec<_> = steps
+            .iter()
+            .map(|s| Step {
+                target: s.r#ref.clone(),
+                action: s.action.clone(),
+                args: s.args.clone(),
+            })
+            .collect();
+        self.0
+            .update(cx, |agent, cx| agent.act(&steps, cx))
+            .map(|changes| {
+                changes
+                    .into_iter()
+                    .map(|c| AgentChange {
+                        component: c.component,
+                        label: c.label,
+                        key: c.key.into(),
+                        value: c.value,
+                    })
+                    .collect()
+            })
+    }
+}
+
+/// Register the three tool handlers with a per-write approval policy.
+/// The returned dispatcher owns the registration and releases it on drop.
+#[doc(alias = "registerTools")]
+pub fn register_tools<F: Fn(&AgentAction) -> bool + 'static>(
+    agent: &PageAgent,
+    allow: F,
+) -> impl Fn(&str, &Value, &mut App) -> Value + use<F> {
+    let entity = agent.0.clone();
+    move |name, input, cx| {
+        entity.update(cx, |a, cx| {
+            a.call_with(
+                name,
+                input,
+                |c, s| {
+                    allow(&AgentAction {
+                        r#ref: c.id.clone(),
+                        component: c.component.clone(),
+                        label: c.label.clone(),
+                        action: s.action.clone(),
+                        args: s.args.clone(),
+                        confirm: c.confirm.clone(),
+                    })
+                },
+                cx,
+            )
+        })
+    }
+}
+
+/// A transition reported by an observed native control.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObservedChange {
+    /// Agent ref.
+    pub r#ref: String,
+    /// Primitive kind.
+    pub component: String,
+    /// GPUI view identity.
+    pub id: EntityId,
+    /// Accessible name.
+    pub label: String,
+    /// Row text when available.
+    pub row: Option<String>,
+    /// Property changed.
+    pub key: String,
+    /// New value.
+    pub value: Value,
+    /// Value before the interaction.
+    pub previous: Value,
+    /// Reason given by the control.
+    pub reason: String,
+    /// Input source.
+    pub source: ChangeSource,
+}
+/// Look up the registered view identity while it is on the page.
+#[must_use]
+#[doc(alias = "elementOf")]
+pub fn element_of(agent: &PageAgent, r#ref: &str, cx: &App) -> Option<EntityId> {
+    let registry = agent.0.read(cx);
+    registry.snapshot(cx).iter().find(|c| c.id == r#ref)?;
+    Some(registry.registration(r#ref)?.0)
+}
+/// Observe live or committed changes under an optional native section path.
+/// Drop the returned subscription to stop listening.
+pub fn observe(
+    agent: &PageAgent,
+    mode: Observation,
+    within: Option<String>,
+    listener: impl FnMut(&ObservedChange, &mut App) + 'static,
+    cx: &mut App,
+) -> Subscription {
+    observe_changes(agent, mode, within, false, listener, cx)
+}
+fn observe_changes(
+    agent: &PageAgent,
+    mode: Observation,
+    within: Option<String>,
+    recording: bool,
+    mut listener: impl FnMut(&ObservedChange, &mut App) + 'static,
+    cx: &mut App,
+) -> Subscription {
+    let weak = agent.0.downgrade();
+    agent::observe(
+        &agent.0,
+        mode,
+        move |c, cx| {
+            if recording && c.source == agent::Source::History {
+                return;
+            }
+            let Some(entity) = weak.upgrade() else { return };
+            let registry = entity.read(cx);
+            let Some((id, row, _)) = registry.registration(&c.id) else {
+                return;
+            };
+            if within.as_ref().is_some_and(|path| {
+                !registry
+                    .query(
+                        &Query {
+                            within: Some(c.id.clone()),
+                            closed: true,
+                            ..Query::default()
+                        },
+                        cx,
+                    )
+                    .iter()
+                    .any(|info| {
+                        info.section == *path
+                            || info
+                                .section
+                                .strip_prefix(path)
+                                .is_some_and(|s| s.starts_with(" > "))
+                    })
+            }) {
+                return;
+            }
+            let observed = ObservedChange {
+                r#ref: c.id.clone(),
+                component: c.component.clone(),
+                id,
+                label: c.label.clone(),
+                row: (!row.is_empty()).then(|| row.into()),
+                key: c.key.into(),
+                value: c.value.clone(),
+                previous: c.previous.clone(),
+                reason: c.reason.clone(),
+                source: if c.source == agent::Source::Agent {
+                    ChangeSource::Agent
+                } else {
+                    c.input.unwrap_or(ChangeSource::Programmatic)
+                },
+            };
+            listener(&observed, cx);
+        },
+        cx,
+    )
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "page")))]
+mod tests;

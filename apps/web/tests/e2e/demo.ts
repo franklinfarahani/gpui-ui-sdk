@@ -65,12 +65,19 @@ export function start(example) {
 
 /** Serves the stand-in module. Returns how many frames asked for the preview page. */
 export async function fakeWasm(page: Page) {
-  const asked = { count: 0 };
+  const asked = { count: 0, downloads: 0 };
+  await page.route("**/wasm/preview_bg.wasm", (route) =>
+    route.fulfill({
+      contentType: "application/wasm",
+      body: Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
+    }),
+  );
   await page.route("**/wasm/preview.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: fakeModule }),
   );
   page.on("request", (request) => {
     if (new URL(request.url()).pathname === "/preview/") asked.count++;
+    if (new URL(request.url()).pathname === "/wasm/preview_bg.wasm") asked.downloads++;
   });
   return asked;
 }

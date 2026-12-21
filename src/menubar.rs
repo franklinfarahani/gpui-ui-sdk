@@ -255,8 +255,8 @@ impl Primitive for MenubarApi {
             bindings: RefCell::default(),
         }
     }
-    fn sync(&self, options: &Self::Options, context: &PrimitiveContext<Self>) {
-        let mut state = <Self as Primitive>::state(options);
+    fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
+        let mut state = <Self as Primitive>::state(&context.options());
         state.open = self.is_open();
         context
             .store()
@@ -971,6 +971,29 @@ mod tests {
             assert_eq!(state.disabled, disabled);
             assert!(!state.open);
         }
+    }
+
+    #[gpui::test]
+    fn menubar_syncs_updated_owner_options_in_the_same_render(cx: &mut TestAppContext) {
+        let controller = create_menubar_controller();
+        let mut view = crate::testing::mount(cx, |_, _| {
+            View(MenubarOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            })
+        });
+        let root = view.root().clone();
+        root.update(view.context(), |view, cx| {
+            view.0.orientation = MenubarOrientation::Vertical;
+            view.0.disabled = true;
+            view.0.modal = MenubarModal::Full;
+            cx.notify();
+        });
+        view.settle();
+        let state = controller.0.instance().unwrap().state();
+        assert_eq!(state.orientation, MenubarOrientation::Vertical);
+        assert_eq!(state.modal, MenubarModal::Full);
+        assert!(state.disabled);
     }
 
     #[derive(Debug)]

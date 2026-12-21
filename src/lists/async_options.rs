@@ -201,12 +201,6 @@ impl<T: 'static> AsyncOptions<T> {
         cx.observe(source, move |_, cx| listener(cx))
     }
 
-    /// Returns the current query.
-    #[must_use]
-    pub(crate) fn query(&self) -> &str {
-        &self.config.query
-    }
-
     /// Returns the last successful items, retained while a request is pending.
     #[must_use]
     #[cfg(test)]
@@ -216,18 +210,6 @@ impl<T: 'static> AsyncOptions<T> {
 
     pub(crate) fn current_items(&self) -> &[T] {
         if self.items_current { &self.items } else { &[] }
-    }
-
-    /// Returns the current request status.
-    #[must_use]
-    pub(crate) fn status(&self) -> &AsyncOptionsStatus {
-        &self.status
-    }
-
-    /// Returns whether the loader advertised another page.
-    #[must_use]
-    pub(crate) fn has_more(&self) -> bool {
-        self.has_more
     }
 
     /// Starts a debounced load. Preedit text is ignored until committed.
@@ -346,3 +328,6 @@ pub fn create_async_options<T: 'static>(
 ) -> Entity<AsyncOptions<T>> {
     cx.new(|cx| AsyncOptions::new(options, cx))
 }
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists", sdk_focus = "search")))]
+mod loader_tests;

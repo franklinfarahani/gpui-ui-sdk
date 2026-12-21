@@ -1,18 +1,363 @@
 use super::*;
-#[cfg(debug_assertions)]
-use crate::styled_select::SelectionChanged;
-use crate::{navigation::Item, styled_select::Select};
 use gpui::VisualTestContext;
 #[cfg(debug_assertions)]
 use gpui::{ScrollDelta, ScrollSource, TouchPhase};
 use serde_json::Value;
 
-fn fruit(window: &mut Window, cx: &mut Context<Select>) -> Select {
-    Select::new(
+use crate::{
+    lists::{ListData, ListEntry, ListItem},
+    select::{
+        Multiple, Select, SelectContent, SelectController, SelectDetails, SelectGroup,
+        SelectGroupLabel, SelectInput, SelectItem, SelectLabel, SelectList, SelectSelectAll,
+        SelectStatus, SelectTrigger, SelectValue,
+    },
+};
+
+#[derive(Clone)]
+pub(super) struct FixtureOption {
+    pub key: SharedString,
+    pub label: SharedString,
+    pub disabled: bool,
+}
+
+impl FixtureOption {
+    pub(super) fn new(key: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
+        Self {
+            key: key.into(),
+            label: label.into(),
+            disabled: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct SelectionChanged(pub Option<usize>);
+type OptionLog = Rc<RefCell<Option<SharedString>>>;
+type OpenHandler = Rc<dyn Fn(bool, &mut SelectDetails, &mut App)>;
+
+pub(super) struct Picker {
+    label: SharedString,
+    options: Vec<FixtureOption>,
+    controller: SelectController,
+    multi_controller: SelectController<SharedString, Multiple>,
+    multiple: bool,
+    search: Option<SharedString>,
+    select_all: bool,
+    grouped: bool,
+    disabled: bool,
+    initial: Option<SharedString>,
+    open: Option<bool>,
+    on_open: Option<OpenHandler>,
+    highlighted: OptionLog,
+    fallback: FocusHandle,
+}
+
+impl EventEmitter<SelectionChanged> for Picker {}
+
+impl Picker {
+    pub(super) fn new(
+        label: impl Into<SharedString>,
+        options: Vec<FixtureOption>,
+        selected: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let initial = selected
+            .and_then(|i| options.get(i))
+            .map(|row| row.key.clone());
+        Self {
+            label: label.into(),
+            options,
+            controller: SelectController::new(),
+            multi_controller: SelectController::new(),
+            multiple: false,
+            search: None,
+            select_all: false,
+            grouped: false,
+            disabled: false,
+            initial,
+            open: None,
+            on_open: None,
+            highlighted: Default::default(),
+            fallback: cx.focus_handle(),
+        }
+    }
+
+    pub(super) fn searchable(mut self, label: impl Into<SharedString>) -> Self {
+        self.search = Some(label.into());
+        self
+    }
+
+    pub(super) fn query(&self) -> SharedString {
+        if self.multiple {
+            self.multi_controller.get_query()
+        } else {
+            self.controller.get_query()
+        }
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        if self.multiple {
+            self.multi_controller.is_open()
+        } else {
+            self.controller.is_open()
+        }
+    }
+
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+        if self.multiple {
+            self.multi_controller.focus(window, cx);
+        } else {
+            self.controller.focus(window, cx);
+        }
+    }
+
+    pub(super) fn is_focused(&self, window: &Window, cx: &mut App) -> bool {
+        if self.multiple {
+            self.multi_controller.trigger_focused(window, cx)
+        } else {
+            self.controller.trigger_focused(window, cx)
+        }
+    }
+
+    fn row_focus(&self, label: &str) -> FocusHandle {
+        let focus = if self.multiple {
+            self.multi_controller.row_focus_for_test(label)
+        } else {
+            self.controller.row_focus_for_test(label)
+        };
+        focus.unwrap_or_else(|| panic!("mounted Select row {label}"))
+    }
+
+    pub(super) fn selected(&self) -> Option<usize> {
+        let key = self.controller.get_value()?;
+        self.options.iter().position(|option| option.key == key)
+    }
+
+    pub(super) fn highlighted(&self) -> Option<usize> {
+        let key = self.highlighted.borrow();
+        self.options
+            .iter()
+            .position(|option| Some(&option.key) == key.as_ref())
+    }
+
+    pub(super) fn visible_indices(&self) -> Vec<usize> {
+        let keys = if self.multiple {
+            self.multi_controller.option_keys_for_test()
+        } else {
+            self.controller.option_keys_for_test()
+        };
+        keys.iter()
+            .filter_map(|key| self.options.iter().position(|option| &option.key == key))
+            .collect()
+    }
+
+    pub(super) fn option_key(&self, index: usize) -> Option<&str> {
+        Some(&self.options.get(index)?.key)
+    }
+
+    fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        self.disabled = disabled;
+        cx.notify();
+    }
+
+    pub(super) fn set_options(&mut self, options: Vec<FixtureOption>, cx: &mut Context<Self>) {
+        self.options = options;
+        cx.notify();
+    }
+
+    fn set_open(&mut self, open: bool, _: &mut Window, cx: &mut Context<Self>) {
+        self.open = Some(open);
+        cx.notify();
+    }
+
+    fn configure<M: 'static>(&self, root: Select<SharedString, M>) -> Select<SharedString, M> {
+        let rows = self
+            .options
+            .iter()
+            .map(|option| ListItem {
+                value: option.key.clone().into(),
+                label: option.label.clone(),
+                keywords: Vec::new(),
+                disabled: option.disabled,
+            })
+            .collect::<Vec<_>>();
+        let data: ListData = if self.grouped {
+            vec![ListEntry::Group {
+                label: "Seasonal".into(),
+                items: rows,
+            }]
+            .into()
+        } else {
+            rows.into_iter()
+                .map(ListEntry::Item)
+                .collect::<Vec<_>>()
+                .into()
+        };
+        let requests = self.on_open.clone();
+        let heard = self.highlighted.clone();
+        let mut root = root
+            .items(data.iter().cloned())
+            .disabled(self.disabled)
+            .placeholder(self.label.clone())
+            .on_open_change(move |open, details, _, cx| {
+                if let Some(requests) = &requests {
+                    requests(open, details, cx);
+                }
+            })
+            .on_highlight(move |value, _, _, _| {
+                heard.replace(value.and_then(|value| value.get::<SharedString>()).cloned());
+            });
+        if let Some(open) = self.open {
+            root = root.open(open);
+        }
+        let all = self.select_all;
+        let grouped = self.grouped;
+        let list = SelectList::new().with_state(move |list, state| {
+            let item = |entry: &ListItem| {
+                SelectItem::new(entry.value.clone())
+                    .disabled(entry.disabled)
+                    .min_w(px(148.))
+                    .h(px(30.))
+                    .child(entry.label.clone())
+            };
+            let mut list = list;
+            if let Some(entries) = &state.items {
+                for entry in entries.iter() {
+                    match entry {
+                        ListEntry::Item(entry) => list = list.child(item(entry)),
+                        ListEntry::Group { label, items } => {
+                            let group = SelectGroup::new()
+                                .child(SelectGroupLabel::new().child(label.clone()))
+                                .when(grouped && all, |group| {
+                                    group.child(
+                                        SelectSelectAll::new()
+                                            .h(px(28.))
+                                            .child("Select all in Seasonal"),
+                                    )
+                                })
+                                .children(items.iter().map(item));
+                            list = list.child(group);
+                        }
+                        ListEntry::Separator => {}
+                    }
+                }
+            }
+            list
+        });
+        let input = self.search.clone();
+        let status_key = self.highlighted.clone();
+        let status_options = self.options.clone();
+        let trigger_label = self.label.clone();
+        let content_label = self.label.clone();
+        root.child(
+            SelectLabel::new()
+                .h(px(0.))
+                .overflow_hidden()
+                .child(trigger_label),
+        )
+        .child(
+            SelectTrigger::new()
+                .w_full()
+                .h(px(36.))
+                .debug_selector(|| "select-trigger".into())
+                .child(SelectValue::new()),
+        )
+        .child(
+            SelectContent::new()
+                .aria_label(content_label)
+                .min_w(px(160.))
+                .py_1()
+                .max_h(px(176.))
+                .when_some(input, |content, label| {
+                    content.child(
+                        SelectInput::new(label)
+                            .h(px(28.))
+                            .debug_selector(|| "picker-search".into()),
+                    )
+                })
+                .when(all, |content| {
+                    content.child(SelectSelectAll::new().h(px(28.)).child("Select all"))
+                })
+                .child(list)
+                .when(self.search.is_some(), |content| {
+                    content.child(SelectStatus::new().with_state(move |status, _| {
+                        let key = status_key.borrow();
+                        let label = status_options
+                            .iter()
+                            .find(|row| Some(&row.key) == key.as_ref())
+                            .map(|row| row.label.clone())
+                            .unwrap_or_default();
+                        status.aria_label(label)
+                    }))
+                }),
+        )
+    }
+}
+
+impl Render for Picker {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.multiple {
+            self.configure(Select::new().multiple().controller(&self.multi_controller))
+                .into_any_element()
+        } else {
+            let owner = cx.weak_entity();
+            self.configure(
+                Select::new()
+                    .controller(&self.controller)
+                    .default_value(self.initial.clone())
+                    .on_value_change(move |value, _, _, cx| {
+                        _ = owner.update(cx, |picker, cx| {
+                            let index = value.as_ref().and_then(|value| {
+                                picker
+                                    .options
+                                    .iter()
+                                    .position(|option| &option.key == value)
+                            });
+                            cx.emit(SelectionChanged(index));
+                        });
+                    }),
+            )
+            .into_any_element()
+        }
+    }
+}
+
+impl Focusable for Picker {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.fallback.clone()
+    }
+}
+
+impl crate::forms::FormControl for Picker {
+    fn form_values(&self) -> Vec<crate::forms::FormValue> {
+        self.controller
+            .get_value()
+            .filter(|_| !self.disabled)
+            .map(crate::forms::FormValue::Text)
+            .into_iter()
+            .collect()
+    }
+    fn violations(&self) -> Vec<crate::forms::Violation> {
+        Vec::new()
+    }
+    fn reset(&mut self, _: &mut Context<Self>) {}
+    fn set_field_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        self.disabled = disabled;
+        cx.notify();
+    }
+    fn on_label_press(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus(window, cx);
+    }
+}
+
+fn fruit(_: &mut Window, cx: &mut Context<Picker>) -> Picker {
+    Picker::new(
         "Fruit",
-        ["Pear", "Plum"].map(Item::new).into(),
+        vec![
+            FixtureOption::new("pear", "Pear"),
+            FixtureOption::new("plum", "Plum"),
+        ],
         None,
-        window,
         cx,
     )
 }
@@ -35,12 +380,19 @@ fn assert_fruit_tree(cx: &mut VisualTestContext, value: &str, options: &[&str]) 
         match role {
             "ComboBox" if label == "Fruit" => {
                 assert!(editor, "Fruit trigger is outside Editor");
-                values.push(aria["value"].as_str().unwrap());
+                values.push(
+                    aria["value"]
+                        .as_str()
+                        .or_else(|| aria["placeholder"].as_str())
+                        .unwrap(),
+                );
             }
-            "ListBox" => assert!(editor && list, "Fruit list is outside Editor"),
+            "ListBox" => assert!(editor && list, "Fruit list is outside Editor: {tree}"),
             "ListBoxOption" => {
                 assert!(editor && list);
-                rows.push(label);
+                if !label.starts_with("Select all") {
+                    rows.push(label);
+                }
             }
             _ => {}
         }
@@ -78,17 +430,18 @@ fn scrollable_dialog_select_options_belong_to_editor_and_receive_clicks_outside(
 ) {
     let (host, cx) = cx.add_window_view(OverlayHost::empty);
     cx.update(|window, _| window.activate_window());
-    let background = cx.update(|window, cx| {
+    let background = cx.update(|_, cx| {
         let page = cx.new(|cx| {
-            Select::new(
+            Picker::new(
                 "Background",
-                ["Red", "Blue"].map(Item::new).into(),
+                vec![
+                    FixtureOption::new("red", "Red"),
+                    FixtureOption::new("blue", "Blue"),
+                ],
                 Some(1),
-                window,
                 cx,
             )
         });
-        page.read(cx).focus_handle(cx).focus(window, cx);
         host.update(cx, |host, cx| host.set_page(page.clone(), cx));
         page
     });
@@ -135,7 +488,7 @@ fn scrollable_dialog_select_options_belong_to_editor_and_receive_clicks_outside(
     assert_fruit_tree(cx, "Fruit", &[]);
     cx.simulate_click(trigger.center(), Modifiers::default());
     assert_fruit_tree(cx, "Fruit", &["Pear", "Plum"]);
-    let row = cx.debug_bounds("select-option-0").unwrap();
+    let row = cx.debug_bounds("select-item-pear").unwrap();
     cx.simulate_click(
         point(row.center().x, row.top() - px(2.)),
         Modifiers::default(),
@@ -144,11 +497,11 @@ fn scrollable_dialog_select_options_belong_to_editor_and_receive_clicks_outside(
     cx.simulate_keystrokes("escape");
     assert_eq!(host.read_with(cx, |h, _| h.top()), Some(id));
     assert_fruit_tree(cx, "Fruit", &[]);
-    cx.update(|window, cx| assert!(picker.read(cx).focus_handle(cx).is_focused(window)));
+    cx.update(|window, cx| assert!(picker.update(cx, |picker, cx| picker.is_focused(window, cx))));
     cx.simulate_click(trigger.center(), Modifiers::default());
     assert_fruit_tree(cx, "Fruit", &["Pear", "Plum"]);
-    let pear = cx.debug_bounds("select-option-0").unwrap().center();
-    let plum = cx.debug_bounds("select-option-1").unwrap();
+    let pear = cx.debug_bounds("select-item-pear").unwrap().center();
+    let plum = cx.debug_bounds("select-item-plum").unwrap();
     let viewport = cx.update(|window, _| window.viewport_size());
     assert!(pear.y > trigger.bottom() && !bounds.contains(&pear));
     assert!(plum.bottom() <= viewport.height && plum.right() <= viewport.width);
@@ -162,7 +515,7 @@ fn scrollable_dialog_select_options_belong_to_editor_and_receive_clicks_outside(
 
 fn open_picker_dialog(
     host: &Entity<OverlayHost>,
-    picker: &Entity<Select>,
+    picker: &Entity<Picker>,
     modality: Modality,
     cx: &mut VisualTestContext,
 ) {
@@ -181,7 +534,7 @@ fn open_picker_dialog(
     });
     settle_dialog(cx);
     if modality != Modality::Modal {
-        cx.focus(picker);
+        picker.update_in(cx, |picker, window, cx| picker.focus(window, cx));
     }
 }
 
@@ -190,23 +543,16 @@ fn only_searchable_select_wraps_to_its_trigger_when_search_closes(cx: &mut TestA
     for modality in [Modality::Modal, Modality::NonModal] {
         let (host, cx) = cx.add_window_view(OverlayHost::empty);
         cx.update(|window, _| window.activate_window());
-        let picker = cx.update(|window, cx| {
-            cx.new(|cx| {
-                let mut picker = fruit(window, cx)
-                    .with_popup_focus(crate::styled_select::SelectInitialFocus::Option(1), None);
-                picker.enable_search("Search fruit", true, window, cx);
-                picker
-            })
-        });
+        let picker =
+            cx.update(|window, cx| cx.new(|cx| fruit(window, cx).searchable("Search fruit")));
         open_picker_dialog(&host, &picker, modality, cx);
         for key in ["tab", "shift-tab"] {
-            // Shift+Tab from the initially focused option reaches search.
-            cx.simulate_keystrokes("enter shift-tab p l");
+            cx.simulate_keystrokes("enter p l");
             assert_eq!(picker.read_with(cx, |s, _| s.query().to_owned()), "pl");
             cx.simulate_keystrokes(key);
             cx.update(|window, cx| {
                 assert!(
-                    picker.read(cx).focus_handle(cx).is_focused(window),
+                    picker.update(cx, |picker, cx| picker.is_focused(window, cx)),
                     "{modality:?} {key}"
                 )
             });
@@ -217,7 +563,7 @@ fn only_searchable_select_wraps_to_its_trigger_when_search_closes(cx: &mut TestA
 
 fn open_between_neighbors(
     host: &Entity<OverlayHost>,
-    picker: &Entity<Select>,
+    picker: &Entity<Picker>,
     cx: &mut VisualTestContext,
 ) -> (FocusHandle, FocusHandle) {
     let neighbors = cx.update(|window, cx| {
@@ -252,31 +598,33 @@ fn dialog_tabs_from_search_and_select_all_follow_the_trigger_after_filtering(
     cx.update(|window, _| window.activate_window());
     let picker = cx.update(|window, cx| {
         cx.new(|cx| {
-            let items = ["Pear", "Plum"].map(Item::new);
-            let mut picker = Select::multiple("Fruit", items.into(), &[], window, cx);
-            picker.show_select_all(true, cx);
+            let mut picker = fruit(window, cx);
+            picker.multiple = true;
+            picker.select_all = true;
             picker
         })
     });
     let (before, after) = open_between_neighbors(&host, &picker, cx);
     cx.simulate_accessibility_activation();
     for (key, target) in [("tab", &after), ("shift-tab", &before)] {
-        cx.focus(&picker);
-        cx.simulate_keystrokes("enter shift-tab");
+        picker.update_in(cx, |picker, window, cx| picker.focus(window, cx));
+        cx.simulate_keystrokes("enter");
+        picker.update_in(cx, |picker, window, cx| {
+            picker.row_focus("Select all").focus(window, cx)
+        });
         let tree = assert_fruit_tree(cx, "Fruit", &["Pear", "Plum"]);
         assert_focused_label(&tree, "Select all");
         cx.simulate_keystrokes(key);
         cx.update(|window, _| assert!(target.is_focused(window), "{key} from Select all"));
         assert!(!picker.read_with(cx, |s, _| s.is_open()));
     }
-    cx.update(|window, cx| {
-        picker.update(cx, |s, cx| {
-            s.show_select_all(false, cx);
-            s.enable_search("Search fruit", true, window, cx);
-        })
+    picker.update(cx, |s, cx| {
+        s.select_all = false;
+        s.search = Some("Search fruit".into());
+        cx.notify();
     });
     for (key, target) in [("tab", &after), ("shift-tab", &before)] {
-        cx.focus(&picker);
+        picker.update_in(cx, |picker, window, cx| picker.focus(window, cx));
         cx.simulate_keystrokes("enter p l");
         assert_fruit_tree(cx, "Fruit", &["Plum"]);
         cx.simulate_keystrokes(key);
@@ -284,26 +632,27 @@ fn dialog_tabs_from_search_and_select_all_follow_the_trigger_after_filtering(
         assert!(!picker.read_with(cx, |s, _| s.is_open()));
     }
     picker.update(cx, |s, cx| {
-        s.show_select_all(true, cx);
-        s.set_groups(
-            vec![crate::styled_select::OptionGroup {
-                label: "Seasonal".into(),
-                items: 0..2,
-            }],
-            cx,
-        );
+        s.select_all = true;
+        s.grouped = true;
+        cx.notify();
     });
     for (key, target) in [("tab", &after), ("shift-tab", &before)] {
-        cx.focus(&picker);
-        cx.simulate_keystrokes("enter p l");
+        picker.update_in(cx, |picker, window, cx| picker.focus(window, cx));
+        let keys = if key == "shift-tab" {
+            "enter p l u"
+        } else {
+            "enter p l"
+        };
+        cx.simulate_keystrokes(keys);
         for label in ["Select all", "Select all in Seasonal"] {
-            cx.simulate_keystrokes("tab");
+            picker.update_in(cx, |picker, window, cx| {
+                picker.row_focus(label).focus(window, cx)
+            });
             let tree = assert_fruit_tree(cx, "Fruit", &["Plum"]);
             assert_focused_label(&tree, label);
         }
         if key == "shift-tab" {
-            cx.simulate_keystrokes("shift-tab shift-tab u");
-            assert_eq!(picker.read_with(cx, |s, _| s.query().to_owned()), "plu");
+            assert_eq!(picker.read_with(cx, |s, _| s.query()), "plu");
         }
         cx.simulate_keystrokes(key);
         cx.update(|window, _| assert!(target.is_focused(window), "{key} from panel"));
@@ -358,18 +707,27 @@ fn escape_restores_select_then_dialog_openers_after_reopening(cx: &mut TestAppCo
             })
         });
         settle_dialog(cx);
-        cx.update(|window, cx| assert!(picker.read(cx).focus_handle(cx).is_focused(window)));
+        cx.update(|window, cx| {
+            assert!(picker.update(cx, |picker, cx| picker.is_focused(window, cx)))
+        });
         cx.simulate_keystrokes("tab");
-        cx.update(|window, cx| assert!(picker.read(cx).focus_handle(cx).is_focused(window)));
+        cx.update(|window, cx| {
+            assert!(picker.update(cx, |picker, cx| picker.is_focused(window, cx)))
+        });
         cx.simulate_keystrokes("shift-tab");
-        cx.update(|window, cx| assert!(picker.read(cx).focus_handle(cx).is_focused(window)));
+        cx.update(|window, cx| {
+            assert!(picker.update(cx, |picker, cx| picker.is_focused(window, cx)))
+        });
         for key in ["tab", "shift-tab"] {
             cx.simulate_keystrokes("enter");
             assert_fruit_tree(cx, "Fruit", &["Pear", "Plum"]);
             cx.simulate_keystrokes(key);
             assert_fruit_tree(cx, "Fruit", &[]);
             cx.update(|window, cx| {
-                assert!(picker.read(cx).focus_handle(cx).is_focused(window), "{key}")
+                assert!(
+                    picker.update(cx, |picker, cx| picker.is_focused(window, cx)),
+                    "{key}"
+                )
             });
         }
         cx.simulate_keystrokes("enter down");
@@ -378,7 +736,9 @@ fn escape_restores_select_then_dialog_openers_after_reopening(cx: &mut TestAppCo
         cx.simulate_keystrokes("escape");
         assert_eq!(host.read_with(cx, |h, _| h.top()), Some(child));
         assert_fruit_tree(cx, "Fruit", &[]);
-        cx.update(|window, cx| assert!(picker.read(cx).focus_handle(cx).is_focused(window)));
+        cx.update(|window, cx| {
+            assert!(picker.update(cx, |picker, cx| picker.is_focused(window, cx)))
+        });
         cx.simulate_keystrokes("escape");
         assert_eq!(host.read_with(cx, |h, _| h.top()), Some(parent));
         cx.update(|window, _| assert!(opener.is_focused(window)));
@@ -412,7 +772,8 @@ fn dialog_tabs_wrap_from_open_selects_with_many_background_stops(cx: &mut TestAp
     cx.update(|window, _| window.activate_window());
     let (first, last) = cx.update(|window, cx| {
         let first = cx.new(|cx| fruit(window, cx));
-        let last = cx.new(|cx| Select::new("Colour", vec![Item::new("Red")], None, window, cx));
+        let last =
+            cx.new(|cx| Picker::new("Colour", vec![FixtureOption::new("red", "Red")], None, cx));
         let controls = [first.clone(), last.clone()];
         host.update(cx, |host, cx| {
             host.open(
@@ -437,7 +798,10 @@ fn dialog_tabs_wrap_from_open_selects_with_many_background_stops(cx: &mut TestAp
     ] {
         cx.simulate_keystrokes(key);
         cx.update(|window, cx| {
-            assert!(target.read(cx).focus_handle(cx).is_focused(window), "{key}")
+            assert!(
+                target.update(cx, |picker, cx| picker.is_focused(window, cx)),
+                "{key}"
+            )
         });
     }
     for (from, key, target) in [(&first, "shift-tab", &last), (&last, "tab", &first)] {
@@ -447,7 +811,7 @@ fn dialog_tabs_wrap_from_open_selects_with_many_background_stops(cx: &mut TestAp
         cx.update(|window, cx| {
             assert!(!from.read(cx).is_open());
             assert!(
-                target.read(cx).focus_handle(cx).is_focused(window),
+                target.update(cx, |picker, cx| picker.is_focused(window, cx)),
                 "{key} from open Select"
             );
         });
@@ -455,9 +819,9 @@ fn dialog_tabs_wrap_from_open_selects_with_many_background_stops(cx: &mut TestAp
 
     cx.simulate_keystrokes("enter down");
     assert!(first.read_with(cx, |s, _| s.is_open()));
-    cx.focus(&last);
+    last.update_in(cx, |picker, window, cx| picker.focus(window, cx));
     settle_dialog(cx);
-    cx.update(|window, cx| assert!(last.read(cx).focus_handle(cx).is_focused(window)));
+    cx.update(|window, cx| assert!(last.update(cx, |picker, cx| picker.is_focused(window, cx))));
     assert!(
         !first.read_with(cx, |s, _| s.is_open()),
         "moving focus to a different control must dismiss Fruit"
@@ -500,23 +864,21 @@ fn forward_tab_skips_the_closing_panel_in_non_trapping_dialogs(cx: &mut TestAppC
             cx.update(|window, _| window.activate_window());
             let picker = cx.update(|window, cx| {
                 cx.new(|cx| {
-                    let mut picker = if select_all {
-                        let items = ["Pear", "Plum"].map(Item::new);
-                        Select::multiple("Fruit", items.into(), &[], window, cx)
-                    } else {
-                        fruit(window, cx)
-                    };
+                    let mut picker = fruit(window, cx);
+                    picker.multiple = select_all;
                     if search {
-                        picker.enable_search("Search fruit", true, window, cx);
+                        picker.search = Some("Search fruit".into());
                     }
-                    picker.show_select_all(select_all, cx);
+                    picker.select_all = select_all;
                     picker
                 })
             });
             open_picker_dialog(&host, &picker, modality, cx);
             cx.simulate_keystrokes("enter");
             if select_all {
-                cx.simulate_keystrokes(if search { "tab" } else { "shift-tab" });
+                picker.update_in(cx, |picker, window, cx| {
+                    picker.row_focus("Select all").focus(window, cx)
+                });
             }
             assert!(picker.read_with(cx, |s, _| s.is_open()));
             cx.simulate_keystrokes("tab");
@@ -544,23 +906,25 @@ fn tab_from_controlled_search_requests_close_once_before_owner_acknowledgement(
         let picker = cx.update(|window, cx| {
             let requests = closes.clone();
             cx.new(|cx| {
-                let mut picker =
-                    fruit(window, cx).with_open_change_handler(true, move |open, details, _| {
-                        if !open {
-                            requests.borrow_mut().push(details.interaction.source);
-                            if veto {
-                                details.cancel();
-                            }
+                let mut picker = fruit(window, cx);
+                picker.open = Some(false);
+                picker.on_open = Some(Rc::new(move |open, details, _| {
+                    if !open {
+                        requests.borrow_mut().push(details.interaction.source);
+                        if veto {
+                            details.cancel();
                         }
-                    });
-                picker.enable_search("Search fruit", true, window, cx);
+                    }
+                }));
+                picker.search = Some("Search fruit".into());
                 picker
             })
         });
         let (before, after) = open_between_neighbors(&host, &picker, cx);
         for (key, target) in [("tab", &after), ("shift-tab", &before)] {
-            cx.focus(&picker);
+            picker.update_in(cx, |picker, window, cx| picker.focus(window, cx));
             picker.update_in(cx, |s, window, cx| s.set_open(true, window, cx));
+            settle_dialog(cx);
             cx.simulate_keystrokes("p l");
             assert_eq!(picker.read_with(cx, |s, _| s.query().to_owned()), "pl");
             cx.simulate_keystrokes(key);

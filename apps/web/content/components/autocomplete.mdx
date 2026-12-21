@@ -1,0 +1,239 @@
+---
+title: Autocomplete
+description: Suggest text while someone types, without limiting what they can enter.
+---
+
+import { Fields } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/autocomplete.mdx">UI SDK Autocomplete guide</Upstream> at <Revision of="upstream" />.
+
+Use Autocomplete to suggest text without restricting what someone can enter. A suggestion can have a stable key and a different label. Picking it writes the label to the editor.
+
+<Demo
+  name="autocomplete/demo"
+  caption="Type “man”, press Down Arrow, then Enter to fill in Mango. You can also leave text that is not in the list."
+/>
+
+## Installation
+
+Add the SDK and GPUI to your Rust project as described in [Getting started](/).
+
+## Composition
+
+Create an `Autocomplete` entity with `AutocompleteOptions`. The editor, popup and list share one query. Supply input, content and item renderers through `set_parts`.
+
+## Usage
+
+<Snippet file="examples/demos/autocomplete/demo.rs" item="fn example" />
+
+## Autocomplete vs Combobox
+
+Autocomplete keeps free text as the value. Use [Combobox](/components/combobox/) when the value should identify an item in a collection.
+
+## Build Your Own
+
+Start with `ListItem::new(key, label)`. Put the items in `options.items` and wrap the native Input. Preserve the input element in your layout so the platform can manage focus and composition.
+
+## Disabled
+
+Set `disabled` on the root to prevent focus, or `read_only` to keep the text available for selection. A disabled suggestion stays visible and navigation skips it.
+
+<Demo
+  name="autocomplete/disabled"
+  caption="Try the Disabled and Read-only fields. In Disabled suggestion, type “b”: arrow keys skip Banana and a press cannot choose it."
+/>
+
+## Clear and Trigger
+
+Bind a clear action and a disclosure button to the same `AutocompleteApi`. Give each a distinct accessible name.
+
+<Demo
+  name="autocomplete/clear"
+  caption="Clear Mango, then press Show fruits to open the suggestions. The clear button disappears while the field is empty."
+/>
+
+## Open on Focus
+
+Set `open_on_focus` for a field with useful suggestions before the first keystroke.
+
+<Demo
+  name="autocomplete/open-on-focus"
+  caption="Focus Search docs to see recent searches before typing. Escape closes them and pressing the field opens them again."
+/>
+
+## Auto Highlight
+
+With `auto_highlight`, Enter accepts the first enabled result while typing. Set `r#loop` to false to stop at either end.
+
+<Demo
+  name="autocomplete/auto-highlight"
+  caption="Type “pe” and press Enter to choose the first match. Arrow keys stop at the ends because this example disables looping."
+/>
+
+## Inline Completion
+
+The editor selects the suggested suffix. The owner still reads the typed prefix until the user accepts the preview.
+
+<Demo
+  name="autocomplete/inline"
+  caption="Type “bl” to complete blackberry inline. Backspace removes the completion and Down Arrow fills in Blueberry. Press End to accept the text."
+/>
+
+## Highlight Matches
+
+Use `AutocompleteItemText::state` to get matching and nonmatching runs. Keep all runs in label order.
+
+<Demo
+  name="autocomplete/highlight"
+  caption="Type “berry”. The matching letters are bold while each suggestion keeps its original spelling."
+/>
+
+## Filter and Keywords
+
+The default matcher looks for a substring. Use `ListFilter::StartsWith` for prefixes and store alternate terms in `ListItem::keywords`.
+
+<Demo
+  name="autocomplete/filter"
+  caption="Type “bug” to find fix through its keywords. Type “re” to find labels or keywords that start with those letters."
+/>
+
+## Groups
+
+Place related choices in a `ListEntry::Group`. Each group has a label and a sequence of items.
+
+<Demo
+  name="autocomplete/groups"
+  caption="Type “an”. Banana and Mango remain in Tropical and groups with no matches disappear."
+/>
+
+## Icons
+
+Keep the icon in the row renderer. Reserve the label for text that should enter the field.
+
+<Demo
+  name="autocomplete/icons"
+  caption="Type “rep” and choose Replies. The icon stays out of the text put in the field."
+/>
+
+## Items as Data
+
+Use `ListData` for a shared collection. Replace results with `AutocompleteList::apply` when the source changes.
+
+<Demo
+  name="autocomplete/data"
+  caption="Open the list to see three fruit groups. Type “an” to narrow them to Banana and Mango."
+/>
+
+## Controlled
+
+Pass `value` or `open` to let the owner control either state. Call `sync` when the owner accepts a request. A listener can also cancel an edit before the editor applies it.
+
+<Demo
+  name="autocomplete/controlled"
+  caption="Type more than 12 characters and the extra text is refused. The console shows each change and its reason."
+/>
+
+## Controller
+
+Pass a clone of `create_autocomplete_controller()` to the options. The handle can read the current value, highlight a key, or move focus to the editor.
+
+<Demo
+  name="autocomplete/controller"
+  caption="Use the buttons to open the suggestions, type Pea, clear the field or focus it from outside."
+/>
+
+## Positioning
+
+Set the side and alignment on the popup content. An explicit anchor overrides the measured editor bounds.
+
+<Demo
+  name="autocomplete/positioning"
+  caption="Open the suggestions. They appear above the card, aligned to its end."
+/>
+
+## Animation
+
+Use GPUI animation on your content element. The keep-mounted option preserves popup content when closed.
+
+## Presentation
+
+Use `ComboboxPresentation::Sheet` for an edge-attached list or `Auto` to adapt to the window.
+
+<Demo
+  name="autocomplete/presentation"
+  caption="Open the field to see a sheet. On touch, tap the field in its header to show the keyboard, or swipe down to close it."
+/>
+
+## Forms
+
+Set `name` for the field that receives the text. The field can be required. A disabled field contributes no entry.
+
+<Demo
+  name="autocomplete/form"
+  caption="Submit Apple, then choose Mango. Choosing it fills the field without submitting. Reset restores Apple."
+/>
+
+## Search
+
+Use `on_submit` for Enter without a highlighted suggestion. Turn on `submit_on_select` to run the same search after a choice.
+
+<Demo
+  name="autocomplete/search"
+  caption="Type “kotlin” and press Enter to search. Choose a suggestion to search for that text instead."
+/>
+
+## Recent Searches
+
+Set `empty_items` to suggestions that are useful with no input. As soon as there is a query, the regular collection supplies matches.
+
+<Demo
+  name="autocomplete/recent"
+  caption="Focus the empty field to see Recent searches. Type “react” to search all topics, then clear the text to return to recent searches."
+/>
+
+## Async Suggestions
+
+Keep the latest request in the application. Supply its status and replace the data only if the response still belongs to the current query.
+
+<Demo
+  name="autocomplete/async"
+  caption="Type “b” and wait for the city suggestions. Keep typing to replace the search; the status describes the latest results."
+/>
+
+## Custom Rendering
+
+Supply a row renderer that reads `highlighted` and `disabled`. Keep the native input and list handlers attached.
+
+## Styling
+
+Style the editor and the popup separately. Limit the popup height to leave room for scrolling.
+
+## Data Attributes
+
+GPUI sends typed state to render functions. Use the row state for highlighting and the input state for disabled or read-only styling.
+
+## API Reference
+
+### AutocompleteOptions
+
+<Fields file="src/autocomplete.rs" name="AutocompleteOptions" />
+
+### AutocompleteItemProps
+
+<Fields file="src/autocomplete/parts.rs" name="AutocompleteItemProps" />
+
+### AutocompleteContentProps
+
+<Fields file="src/autocomplete/parts.rs" name="AutocompleteContentProps" />
+
+### AutocompleteItemState
+
+<Fields file="src/autocomplete/parts.rs" name="AutocompleteItemState" />
+
+## Accessibility
+
+Name the editor and keep focus there while navigating suggestions. Arrow keys move through matches. Enter chooses the highlighted label and Escape dismisses the list.

@@ -1031,12 +1031,92 @@ mod tests {
         );
     }
 
+    use crate::tabs::{
+        Tabs, TabsActivation, TabsController, TabsList, TabsOptions, TabsOrientation, TabsPanel,
+        TabsPanelProps, TabsTab, TabsTabProps, TabsValueChangeReason, create_tabs_controller,
+    };
+
+    #[derive(Debug, Clone, PartialEq)]
+    struct TabChanged(usize);
+    struct SettingsTabs {
+        controller: TabsController,
+        options: TabsOptions,
+        names: &'static [&'static str],
+    }
+    impl gpui::EventEmitter<TabChanged> for SettingsTabs {}
+    impl SettingsTabs {
+        fn new(
+            names: &'static [&'static str],
+            mut options: TabsOptions,
+            cx: &mut Context<Self>,
+        ) -> Self {
+            let controller = create_tabs_controller();
+            options.controller = Some(controller.clone());
+            let owner = cx.weak_entity();
+            let callback = options.on_value_change.take();
+            options.on_value_change = Some(Rc::new(move |value, details, window, cx| {
+                if let Some(callback) = &callback {
+                    callback(value, details, window, cx);
+                }
+                if let Some(index) = names
+                    .iter()
+                    .position(|&name| Some(name) == value.as_deref())
+                {
+                    let _ = owner.update(cx, |_, cx| cx.emit(TabChanged(index)));
+                }
+            }));
+            Self {
+                controller,
+                options,
+                names,
+            }
+        }
+        fn selected(&self) -> Option<usize> {
+            let key = self.controller.get_value()?;
+            self.names.iter().position(|name| **name == *key)
+        }
+        fn focused_index(&self, window: &Window) -> Option<usize> {
+            let key = self.controller.focused_value(window)?;
+            self.names.iter().position(|name| **name == *key)
+        }
+    }
+    impl Render for SettingsTabs {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Tabs::with_options(self.options.clone())
+                .id("settings")
+                .w_full()
+                .child(
+                    TabsList::with_props(())
+                        .aria_label("Settings")
+                        .flex()
+                        .w_full()
+                        .when(
+                            self.options.orientation == TabsOrientation::Vertical,
+                            |list| list.flex_col(),
+                        )
+                        .children(self.names.iter().map(|&name| {
+                            TabsTab::with_props(TabsTabProps {
+                                value: name.into(),
+                                disabled: false,
+                            })
+                            .flex_1()
+                            .h(px(32.))
+                            .child(name)
+                        })),
+                )
+                .children(self.names.iter().map(|&name| {
+                    let selector = format!("{}-panel", name.to_ascii_lowercase());
+                    TabsPanel::with_props(TabsPanelProps {
+                        value: name.into(),
+                        keep_mounted: false,
+                    })
+                    .child(div().id(name).debug_selector(move || selector).child(name))
+                }))
+        }
+    }
+
     #[gpui::test]
     fn native_tabs_restore_selection_with_direction_and_manual_activation(cx: &mut TestAppContext) {
-        use crate::{
-            choice::{ChoiceChanged, ChoiceGroup, ChoiceStyle},
-            navigation::{Item, Orientation as Axis, RovingNavigation},
-        };
         for (rtl, native_rtl, manual, start) in [
             (false, false, false, 0),
             (true, true, false, 1),
@@ -1044,38 +1124,30 @@ mod tests {
             (true, false, false, 0),
         ] {
             let mut view = mount(cx, |_, cx| {
-                let mut tabs = ChoiceGroup::new(
-                    "Settings",
-                    ["Account", "Password", "Billing"]
-                        .into_iter()
-                        .map(Item::new)
-                        .collect(),
-                    ChoiceStyle::Tabs,
-                    start,
+                let names = &["Account", "Password", "Billing"];
+                SettingsTabs::new(
+                    names,
+                    TabsOptions {
+                        default_value: Some(Some(names[start].into())),
+                        rtl: native_rtl,
+                        orientation: if manual {
+                            TabsOrientation::Vertical
+                        } else {
+                            TabsOrientation::Horizontal
+                        },
+                        activation: if manual {
+                            TabsActivation::Manual
+                        } else {
+                            TabsActivation::Automatic
+                        },
+                        ..Default::default()
+                    },
                     cx,
                 )
-                .manual(manual)
-                .navigation(RovingNavigation {
-                    orientation: if manual {
-                        Axis::Vertical
-                    } else {
-                        Axis::Horizontal
-                    },
-                    wrap: true,
-                    rtl: native_rtl,
-                });
-                for index in 0..3 {
-                    tabs.set_panel(
-                        index,
-                        move || div().child(format!("Panel {index}")).into_any_element(),
-                        cx,
-                    );
-                }
-                tabs
             });
             view.keys("tab");
             let original_focus = view.read(|_, window, cx| window.focused(cx)).unwrap();
-            let events = view.record::<ChoiceChanged>();
+            let events = view.record::<TabChanged>();
             let result = check_pattern(&mut view, Pattern::Tabs, |tabs, window, app| {
                 let mut root = PatternNode::new("tabs", Role::TabList);
                 root.name = "Settings".into();
@@ -1088,7 +1160,7 @@ mod tests {
                     tab.controls.push(format!("panel-{index}"));
                     tab.selected = Some(selected);
                     tab.tab_stop = selected;
-                    if tabs.focused_index() == Some(index) {
+                    if tabs.focused_index(window) == Some(index) {
                         tab.focus = window.focused(app);
                     }
                     let mut panel = PatternNode::new(format!("panel-{index}"), Role::TabPanel);
@@ -1116,8 +1188,8 @@ mod tests {
             }
             result.unwrap();
             let changes = events.take();
-            assert_eq!(changes.first(), Some(&ChoiceChanged((start + 1) % 3)));
-            assert_eq!(changes.last(), Some(&ChoiceChanged(start)));
+            assert_eq!(changes.first(), Some(&TabChanged((start + 1) % 3)));
+            assert_eq!(changes.last(), Some(&TabChanged(start)));
             assert!(view.read(|_, window, _| original_focus.is_focused(window)));
             assert_eq!(view.read(|tabs, _, _| tabs.selected()), Some(start));
         }
@@ -1228,14 +1300,9 @@ mod tests {
 
     #[gpui::test]
     fn tab_moves_from_an_outer_control_into_native_tabs(cx: &mut TestAppContext) {
-        use crate::{
-            choice::{ChoiceGroup, ChoiceStyle},
-            navigation::Item,
-        };
-
         use gpui::AppContext;
 
-        struct TabsPage(FocusHandle, Entity<ChoiceGroup>);
+        struct TabsPage(FocusHandle, Entity<SettingsTabs>);
 
         impl Render for TabsPage {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -1248,72 +1315,50 @@ mod tests {
         let mut view = mount(cx, |window, cx| {
             let before = cx.focus_handle().tab_stop(true);
             before.focus(window, cx);
-            let tabs = cx.new(|cx| {
-                ChoiceGroup::new(
-                    "Settings",
-                    vec![Item::new("Account")],
-                    ChoiceStyle::Tabs,
-                    0,
-                    cx,
-                )
-            });
+            let tabs = cx.new(|cx| SettingsTabs::new(&["Account"], Default::default(), cx));
             TabsPage(before, tabs)
         });
         assert!(view.read(|page, window, _| page.0.is_focused(window)));
         view.keys("tab");
-        assert!(
-            view.read(|page, window, app| page.1.read(app).focus_handle(app).is_focused(window))
-        );
+        assert!(view.read(|page, window, app| page.1.read(app).focused_index(window) == Some(0)));
     }
 
     #[gpui::test]
     fn dispatches_native_tabs_with_keyboard_and_mouse_change_details(cx: &mut TestAppContext) {
-        use crate::{
-            choice::{ChoiceGroup, ChoiceStyle},
-            kernel::{ChangeReason, ChangeSource},
-            navigation::Item,
-        };
+        use crate::kernel::ChangeSource;
         let changes = Rc::new(RefCell::new(Vec::new()));
         let record = changes.clone();
         let mut view = mount(cx, |_, cx| {
-            let mut tabs = ChoiceGroup::new(
-                "Settings",
-                ["Account", "Password"].into_iter().map(Item::new).collect(),
-                ChoiceStyle::Tabs,
-                0,
+            let names = &["Account", "Password"];
+            SettingsTabs::new(
+                names,
+                TabsOptions {
+                    on_value_change: Some(Rc::new(move |value, details, _, _| {
+                        record.borrow_mut().push((
+                            names
+                                .iter()
+                                .position(|&name| Some(name) == value.as_deref()),
+                            details.interaction.reason,
+                            details.interaction.source,
+                        ));
+                    })),
+                    ..Default::default()
+                },
                 cx,
             )
-            .on_value_change(move |value, details| {
-                record.borrow_mut().push((
-                    value,
-                    details.interaction.reason,
-                    details.interaction.source,
-                ));
-            });
-            for (index, selector) in ["account-panel", "password-panel"].into_iter().enumerate() {
-                tabs.set_panel(
-                    index,
-                    move || {
-                        div()
-                            .id(selector)
-                            .debug_selector(move || selector.into())
-                            .child(selector)
-                            .into_any_element()
-                    },
-                    cx,
-                );
-            }
-            tabs
         });
         view.keys("tab");
-        assert_eq!(view.read(|tabs, _, _| tabs.focused_index()), Some(0));
+        assert_eq!(
+            view.read(|tabs, window, _| tabs.focused_index(window)),
+            Some(0)
+        );
         view.keys("right");
         assert_eq!(view.read(|tabs, _, _| tabs.selected()), Some(1));
         assert_eq!(
             changes.borrow().last(),
             Some(&(
                 Some(1),
-                ChangeReason::ListNavigation,
+                TabsValueChangeReason::ListNavigation,
                 ChangeSource::Keyboard
             ))
         );
@@ -1325,49 +1370,91 @@ mod tests {
         assert_eq!(view.read(|tabs, _, _| tabs.selected()), Some(0));
         assert_eq!(
             changes.borrow().last(),
-            Some(&(Some(0), ChangeReason::ItemPress, ChangeSource::Mouse))
+            Some(&(
+                Some(0),
+                TabsValueChangeReason::ItemPress,
+                ChangeSource::Mouse
+            ))
         );
     }
 
     #[gpui::test]
     fn native_listbox_checks_single_and_multiple_selection_and_typeahead(cx: &mut TestAppContext) {
-        use crate::{
-            listbox::{ListBox, ListChanged},
-            navigation::{Item, SelectionMode},
+        use crate::listbox::{
+            Listbox, ListboxController, ListboxItem, ListboxOptions, ListboxValue,
+            create_listbox_controller,
         };
-        let labels = ["Apple", "Apricot", "Banana"];
-        for mode in [SelectionMode::Single, SelectionMode::Multiple] {
-            let mut view = mount(cx, |_, cx| {
-                ListBox::new(
-                    "Fruit",
-                    labels.into_iter().map(Item::new).collect(),
-                    mode,
-                    cx,
-                )
-                .with_default_selection(&[0])
+        const LABELS: [&str; 3] = ["Apple", "Apricot", "Banana"];
+        struct Fruit {
+            controller: ListboxController,
+            multiple: bool,
+            changes: Rc<RefCell<Vec<ListboxValue>>>,
+        }
+        impl Render for Fruit {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let changes = self.changes.clone();
+                let mut options = ListboxOptions::default().on_value_change(move |value, _| {
+                    changes.borrow_mut().push(value.clone());
+                });
+                options.multiple = self.multiple;
+                options.default_value = Some(if self.multiple {
+                    ListboxValue::Multiple(vec!["Apple".into()])
+                } else {
+                    ListboxValue::Single(Some("Apple".into()))
+                });
+                Listbox::with_options(options)
+                    .id("native-fruit-list")
+                    .aria_label("Fruit")
+                    .virtual_focus(!self.multiple)
+                    .controller(self.controller.clone())
+                    .children(LABELS.map(|label| ListboxItem::new(label).child(label)))
+            }
+        }
+        for multiple in [false, true] {
+            let controller = create_listbox_controller();
+            let changes = Rc::new(RefCell::new(Vec::new()));
+            let mut view = mount(cx, |_, _| Fruit {
+                multiple,
+                controller: controller.clone(),
+                changes: changes.clone(),
             });
-            let events = view.record::<ListChanged>();
-            if mode == SelectionMode::Multiple {
+            if multiple {
                 view.keys("tab b space");
-                assert_eq!(view.read(|v, _, _| v.selected().to_vec()), [0, 2]);
+                assert_eq!(
+                    controller.get_value(),
+                    Some(ListboxValue::Multiple(vec![
+                        "Apple".into(),
+                        "Banana".into()
+                    ]))
+                );
                 view.keys("space");
-                assert_eq!(view.read(|v, _, _| v.selected().to_vec()), [0]);
+                assert_eq!(
+                    controller.get_value(),
+                    Some(ListboxValue::Multiple(vec!["Apple".into()]))
+                );
                 continue;
             }
-            let result = check_pattern(&mut view, Pattern::Listbox, |list, _, app| {
-                let current = list.selected().first().copied().unwrap_or(0);
+            let result = check_pattern(&mut view, Pattern::Listbox, |list, _, _| {
+                let current = list.controller.get_value().and_then(|value| match value {
+                    ListboxValue::Single(Some(value)) => value.get::<gpui::SharedString>().cloned(),
+                    _ => None,
+                });
+                let highlighted = list
+                    .controller
+                    .get_highlighted()
+                    .and_then(|value| value.get::<gpui::SharedString>().cloned());
                 let mut root = PatternNode::new("fruit", Role::ListBox);
                 root.name = "Fruit".into();
-                root.focus = Some(list.focus_handle(app));
+                root.focus = list.controller.root_focus();
                 root.tab_stop = true;
-                root.active_descendant = Some(current.to_string());
+                root.active_descendant = highlighted.map(|key| key.to_string());
                 let nodes = std::iter::once(root)
-                    .chain(labels.iter().enumerate().map(|(index, label)| {
-                        let mut part = PatternNode::new(index.to_string(), Role::ListBoxOption);
-                        part.focus = list.option_focus_handle(index).cloned();
-                        part.name = (*label).into();
+                    .chain(LABELS.into_iter().map(|label| {
+                        let mut part = PatternNode::new(label, Role::ListBoxOption);
+                        part.focus = list.controller.item_focus(label);
+                        part.name = label.into();
                         part.parent = Some("fruit".into());
-                        part.selected = Some(list.selected().contains(&index));
+                        part.selected = Some(current.as_deref() == Some(label));
                         part
                     }))
                     .collect();
@@ -1378,8 +1465,15 @@ mod tests {
                 }
             });
             result.unwrap();
-            assert_eq!(view.read(|v, _, _| v.selected().to_vec()), [0]);
-            assert!(events.events().contains(&ListChanged(vec![2])));
+            assert_eq!(
+                controller.get_value(),
+                Some(ListboxValue::Single(Some("Apple".into())))
+            );
+            assert!(
+                changes
+                    .borrow()
+                    .contains(&ListboxValue::Single(Some("Banana".into())))
+            );
         }
     }
 
@@ -1566,10 +1660,37 @@ mod tests {
 
     #[gpui::test]
     fn checks_native_tree_branches_typeahead_and_hidden_descendants(cx: &mut TestAppContext) {
-        use crate::{
-            collections::{Tree as Model, TreeNode},
-            tree_view::{Tree, TreeEvent, TreeOptions},
+        use crate::tree::{
+            Tree, TreeController, TreeGroup, TreeGroupProps, TreeItem, TreeItemProps, TreeOptions,
+            create_tree_controller,
         };
+
+        struct Files(TreeOptions, TreeController);
+
+        impl Render for Files {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let item = |value: &'static str, label: &'static str, branch| {
+                    TreeItem::with_props(TreeItemProps {
+                        value: value.into(),
+                        label: Some(label.into()),
+                        branch,
+                        ..Default::default()
+                    })
+                    .child(label)
+                };
+                Tree::with_options(self.0.clone())
+                    .id("native-files-pattern")
+                    .aria_label("Files")
+                    .child(
+                        item("src", "Source", true).child(
+                            TreeGroup::with_props(TreeGroupProps::default())
+                                .child(item("index", "Index", false)),
+                        ),
+                    )
+                    .child(item("docs", "Docs", false))
+                    .child(item("readme", "Readme", false))
+            }
+        }
 
         let parts = [
             ("src", "Source", None, true),
@@ -1578,33 +1699,45 @@ mod tests {
             ("readme", "Readme", None, false),
         ];
         for rtl in [false, true] {
-            let mut view = mount(cx, |_, cx| {
-                let model = Model::new(parts.map(|(key, label, parent, branch)| TreeNode {
-                    key: key.into(),
-                    parent: parent.map(Into::into),
-                    branch,
-                    disabled: false,
-                    data: label.into(),
-                }))
-                .unwrap();
-                Tree::new(
-                    "Files",
-                    model,
+            let controller = create_tree_controller();
+            let expanded = Rc::new(RefCell::new(Vec::new()));
+            let recorded_expansions = expanded.clone();
+            let highlighted = Rc::new(RefCell::new(Vec::new()));
+            let recorded_highlights = highlighted.clone();
+            let leaf = |value: &'static str, label: &'static str| crate::lists::TreeItemData {
+                value: value.into(),
+                label: label.into(),
+                ..Default::default()
+            };
+            let items = vec![
+                crate::lists::TreeItemData {
+                    children: Some(vec![leaf("index", "Index")]),
+                    ..leaf("src", "Source")
+                },
+                leaf("docs", "Docs"),
+                leaf("readme", "Readme"),
+            ];
+            let mut view = mount(cx, |_, _| {
+                Files(
                     TreeOptions {
                         rtl,
+                        items,
+                        controller: Some(controller.clone()),
+                        on_expanded_change: Some(Rc::new(move |keys, _, _, _| {
+                            recorded_expansions.borrow_mut().push(keys.to_vec());
+                        })),
+                        on_highlight: Some(Rc::new(move |key, _, _, _| {
+                            recorded_highlights.borrow_mut().push(key.clone());
+                        })),
                         ..Default::default()
                     },
-                    cx,
+                    controller,
                 )
             });
-            let log = view.record::<TreeEvent>();
-            let project = |tree: &Tree, _: &Window, app: &App| {
+            let project = |tree: &Files, _: &Window, _: &App| {
                 let mut root = PatternNode::new("tree", Role::Tree);
                 root.name = "Files".into();
-                root.active_descendant = tree.highlighted().map(ToString::to_string);
-                root.focus = Some(tree.focus_handle(app));
-                root.tab_stop = true;
-                let open = tree.expanded().iter().any(|key| key.as_ref() == "src");
+                let open = tree.1.is_expanded(&"src".into());
                 let mut group = PatternNode::new("src-children", Role::Group);
                 group.parent = Some("src".into());
                 group.visible = open;
@@ -1612,6 +1745,8 @@ mod tests {
                 nodes.extend(parts.map(|(key, label, parent, branch)| {
                     let mut item = PatternNode::new(key, Role::TreeItem);
                     item.name = label.into();
+                    item.focus = tree.1.item_focus(key);
+                    item.tab_stop = key == "src";
                     item.parent = Some(
                         if parent.is_some() {
                             "src-children"
@@ -1630,10 +1765,9 @@ mod tests {
                 }
             };
             check_pattern(&mut view, Pattern::Tree, project).unwrap();
-            let events = log.events();
-            assert!(events.contains(&TreeEvent::Expanded(vec!["src".into()])));
-            assert!(events.contains(&TreeEvent::Highlighted("index".into())));
-            assert!(view.read(|tree, _, _| tree.expanded().is_empty()));
+            assert!(expanded.borrow().contains(&vec!["src".into()]));
+            assert!(highlighted.borrow().contains(&"index".into()));
+            assert!(view.read(|tree, _, _| tree.1.get_expanded().is_empty()));
 
             let error = check_pattern(&mut view, Pattern::Tree, |tree, window, app| {
                 let mut projection = project(tree, window, app);

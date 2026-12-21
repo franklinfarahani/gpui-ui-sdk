@@ -21,7 +21,7 @@ test("GITHUB_SHA sets the revision in every link", () => {
 test("a line narrows the result to one dedented line", () => {
   const found = locate(
     "examples/gallery.rs",
-    "fn new",
+    "fn render",
     "agent.track(&duration, Access::Interactive, cx);",
   );
   expect(found.text).toBe("agent.track(&duration, Access::Interactive, cx);");

@@ -71,31 +71,39 @@ For a Git dependency, replace `path` with
 `git = "https://github.com/franklinfarahani/gpui-ui-sdk.git"` and
 `rev = "<commit SHA>"` in the same table.
 
-Create the picker once in your view's constructor. Keep its entity between
-renders. This view subscribes to `SelectionChanged` so the name beside the
-picker updates when the user chooses a host.
+Keep a controller on the view and compose the picker in `render`. This
+example also keeps the binding used by the agent below. An app that only
+needs a picker can omit the binding.
 
 ```rust
-use gpui::{Context, Entity, Window, div, prelude::*};
-use gpui_ui_sdk::{Select, SelectionChanged, navigation::Item};
+use gpui::{Context, Entity, Window, prelude::*};
+use gpui_ui_sdk::select::{
+    Select, SelectBinding, SelectContent, SelectController, SelectItem,
+    SelectLabel, SelectTrigger, SelectValue,
+};
 
 struct Assignment {
-    picker: Entity<Select>,
+    picker: SelectController,
+    host: Entity<SelectBinding>,
 }
 
 impl Assignment {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let items = ["Ada", "Grace", "Margaret"].map(Item::new);
-        let picker = cx.new(|cx| Select::new("Host", items.into(), None, window, cx));
-        cx.subscribe(&picker, |_, _, _: &SelectionChanged, cx| cx.notify()).detach();
-        Self { picker }
+        let picker = SelectController::new();
+        let host = cx.new(|cx| SelectBinding::new("Host", &picker, window, cx));
+        Self { picker, host }
     }
 }
 
 impl Render for Assignment {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let host = self.picker.read(cx).value().map(|item| item.label.clone());
-        div().child(self.picker.clone()).child(host.unwrap_or_else(|| "Unassigned".into()))
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Select::new()
+            .controller(&self.picker)
+            .child(SelectLabel::new().child("Host"))
+            .child(SelectTrigger::new().child(SelectValue::new().placeholder("Unassigned")))
+            .child(SelectContent::new().children(
+                ["Ada", "Grace", "Margaret"].map(|name| SelectItem::new(name).child(name))
+            ))
     }
 }
 ```
@@ -115,13 +123,14 @@ control. It preserves repeated field names. Reset restores the configured defaul
 Call `bind_form` on a text editor to submit on Enter or the configured textarea
 shortcut. Keep the form's `Rc` alive while the editor needs it.
 
-- Use `PickerOption` with `Select::set_options` when labels can change or repeat.
-  Save option keys to restore choices across filtering and reordering.
-- Use `search::Combobox` to search by label and select by key. Attach
-  `lists::AsyncOptions` to cancel stale requests. Call `set_create_action`
-  to let users add a missing choice. For free text, use `search::Autocomplete`.
-- Call `set_adaptive_popup` on either search control to show a sheet on narrow
-  touchscreens. The editor gets keyboard focus when the user taps it.
+- Use `select::Select` for a choice from a popup. Supply `item_to_value` for
+  stable keys and `item_to_label` for the text a user sees. The same callbacks
+  work on `listbox::Listbox` and `combobox::Combobox`.
+- Use `combobox::Combobox` to filter choices while typing. Use
+  `autocomplete::Autocomplete` for free text with optional suggestions.
+  Set `inline_complete` to preview the suffix of a matching suggestion.
+- For commands that lead to another page, set `command::CommandDataItem::items`.
+  The Command controller can push and pop pages and restore the previous query.
 - In a segmented date or time editor, cancel a proposed edit in `on_value_change`.
   With `set_controlled_value`, your app decides when to display the new value.
 - On Linux, enable `desktop-portal` and call `ColorPicker::with_portal_eyedropper`
@@ -156,14 +165,15 @@ Create one `agent::Agent` per window. It runs inside your app and opens no
 network listener. Register only the views you want to expose. The agent holds
 weak references, so your app must keep the views alive.
 
-This example registers the host picker and selects Ada. Use `act` when the
-control can apply the change immediately.
+After the first render, register the host binding and select Ada. Use
+`act` from outside the window update when the control can apply the change
+immediately. Inside a window update, use `call_in` with the active window.
 
 ```rust
 use gpui::{Context, Entity};
-use gpui_ui_sdk::{Select, agent::{Access, Agent, Failure, Step}};
+use gpui_ui_sdk::{select::SelectBinding, agent::{Access, Agent, Failure, Step}};
 
-fn assign(host: &Entity<Select>, cx: &mut Context<Agent>) -> Result<Agent, Failure> {
+fn assign(host: &Entity<SelectBinding>, cx: &mut Context<Agent>) -> Result<Agent, Failure> {
     let mut agent = Agent::new(64);
     let target = agent.track(host, Access::Interactive, cx);
     agent.act(&[Step {

@@ -125,20 +125,48 @@ macro_rules! demos {
     };
 }
 
+#[path = "autocomplete/mod.rs"]
+pub(crate) mod autocomplete;
 #[path = "color_picker/mod.rs"]
 pub(crate) mod color_picker;
+#[path = "combobox/mod.rs"]
+pub(crate) mod combobox;
+#[path = "command/mod.rs"]
+pub(crate) mod command;
 #[path = "date_picker/mod.rs"]
 pub(crate) mod date_picker;
 #[path = "hover_card/mod.rs"]
 pub(crate) mod hover_card;
 #[path = "image_cropper/mod.rs"]
 pub(crate) mod image_cropper;
+#[path = "listbox/mod.rs"]
+pub(crate) mod listbox;
+#[path = "menu/mod.rs"]
+pub(crate) mod menu;
 #[path = "menubar/mod.rs"]
 pub(crate) mod menubar;
+#[path = "navigation_menu/mod.rs"]
+pub(crate) mod navigation_menu;
 #[path = "number_input/mod.rs"]
 pub(crate) mod number_input;
+#[path = "popover/mod.rs"]
+pub(crate) mod popover;
 #[path = "select/mod.rs"]
 pub(crate) mod select;
+#[path = "tabs/mod.rs"]
+pub(crate) mod tabs;
+#[path = "toggle/mod.rs"]
+pub(crate) mod toggle;
+#[path = "token_input/mod.rs"]
+pub(crate) mod token_input;
+#[path = "tooltip/mod.rs"]
+pub(crate) mod tooltip;
+#[path = "tree/mod.rs"]
+pub(crate) mod tree;
+#[path = "trigger_menu/mod.rs"]
+pub(crate) mod trigger_menu;
+#[path = "waterfall/mod.rs"]
+pub(crate) mod waterfall;
 
 /// Every demo id, such as `select/search-groups`.
 pub(crate) fn ids() -> Vec<String> {
@@ -149,6 +177,20 @@ pub(crate) fn ids() -> Vec<String> {
         ("image-cropper", image_cropper::names()),
         ("menubar", menubar::names()),
         ("number-input", number_input::names()),
+        ("listbox", listbox::names()),
+        ("menu", menu::names()),
+        ("popover", popover::names()),
+        ("tabs", tabs::names()),
+        ("toggle", toggle::names()),
+        ("tooltip", tooltip::names()),
+        ("tree", tree::names()),
+        ("waterfall", waterfall::names()),
+        ("autocomplete", autocomplete::names()),
+        ("combobox", combobox::names()),
+        ("trigger-menu", trigger_menu::names()),
+        ("command", command::names()),
+        ("token-input", token_input::names()),
+        ("navigation-menu", navigation_menu::names()),
         ("select", select::names()),
     ]
     .into_iter()
@@ -170,6 +212,20 @@ pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity
         "image-cropper" => image_cropper::example(name)?,
         "menubar" => menubar::example(name)?,
         "number-input" => number_input::example(name)?,
+        "listbox" => listbox::example(name)?,
+        "menu" => menu::example(name)?,
+        "popover" => popover::example(name)?,
+        "tabs" => tabs::example(name)?,
+        "toggle" => toggle::example(name)?,
+        "tooltip" => tooltip::example(name)?,
+        "tree" => tree::example(name)?,
+        "waterfall" => waterfall::example(name)?,
+        "autocomplete" => autocomplete::example(name)?,
+        "combobox" => combobox::example(name)?,
+        "trigger-menu" => trigger_menu::example(name)?,
+        "command" => command::example(name)?,
+        "token-input" => token_input::example(name)?,
+        "navigation-menu" => navigation_menu::example(name)?,
         "select" => select::example(name)?,
         _ => return None,
     };

@@ -19,7 +19,11 @@ use std::{
 
 mod presets;
 mod sheet;
+pub(crate) use sheet::bind_surface as bind_sheet_surface;
 mod slots;
+pub(crate) use slots::{
+    TriggerInteraction, popup_content_with_options, popup_trigger_with_options,
+};
 mod warm;
 
 pub use presets::*;
@@ -275,6 +279,7 @@ struct Popup<P, R> {
     preset: PopupPreset,
     anchor: Option<Anchor>,
     open_anchor: Option<Anchor>,
+    geometry: Option<crate::platform::PopupGeometry>,
     title: Option<gpui::SharedString>,
     description: Option<gpui::SharedString>,
     trigger_label: Option<gpui::SharedString>,
@@ -290,6 +295,8 @@ struct Popup<P, R> {
     restore_preview_focus: bool,
     initial_focus_pending: Option<ChangeSource>,
     opening_reason: ChangeReason,
+    instant: bool,
+    tooltip_interaction: TriggerInteraction,
     final_focus: PopupFocusTarget,
     mounts: usize,
 }
@@ -372,6 +379,8 @@ pub fn create_popup<P, R>(
         initial_focus_pending: (state.open && preset.behavior == PopupBehavior::Dialog)
             .then_some(ChangeSource::Programmatic),
         opening_reason: ChangeReason::Imperative,
+        instant: false,
+        tooltip_interaction: TriggerInteraction::default(),
         state,
         options: PopupOptions {
             open,
@@ -381,6 +390,7 @@ pub fn create_popup<P, R>(
         preset,
         anchor: None,
         open_anchor: None,
+        geometry: None,
         title: None,
         description: None,
         trigger_label: None,
@@ -405,11 +415,28 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         PopupLease(Rc::downgrade(&self.0))
     }
 
+    pub(crate) fn set_tooltip_interaction(&self, interaction: TriggerInteraction) {
+        self.0.borrow_mut().tooltip_interaction = interaction;
+    }
+
+    pub(crate) fn tooltip_interaction(&self) -> TriggerInteraction {
+        self.0.borrow().tooltip_interaction.clone()
+    }
+
+    pub(crate) fn instant(&self) -> bool {
+        self.0.borrow().instant
+    }
+
     /// Whether the popup is open.
     #[must_use]
     #[doc(alias = "isOpen")]
     pub fn is_open(&self) -> bool {
         self.0.borrow().state.open
+    }
+
+    pub(crate) fn geometry(&self) -> Option<crate::platform::PopupGeometry> {
+        let popup = self.0.borrow();
+        popup.geometry.filter(|_| popup.state.open)
     }
 
     /// Current state for a primitive that composes a popup.
@@ -711,7 +738,13 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
     }
 
     fn apply(&self, open: bool, outcome: PopupResult<R>, window: &mut Window, cx: &mut gpui::App) {
+        let group = self.0.borrow().preset.group;
+        let instant =
+            open && group && warm::delay(std::time::Duration::from_millis(1), window, cx).is_zero();
         let mut popup = self.0.borrow_mut();
+        if open {
+            popup.instant = instant;
+        }
         popup.state.open = open;
         popup.state.mounted = open;
         if open {

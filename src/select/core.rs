@@ -99,6 +99,10 @@ pub enum SelectInitialFocus {
     /// The selected item, or the search field when there is one.
     #[default]
     Auto,
+    /// Focus the search editor even when a touch opened the popup.
+    Search,
+    /// Focus an option by its public key after it mounts.
+    Item(SharedString),
     /// The list itself.
     Content,
     /// Nowhere. It stays where it is.
@@ -130,42 +134,109 @@ type OnDismissAttempt = Rc<dyn Fn(&SelectDismissAttempt, &mut Window, &mut App)>
 
 /// The select's options. `Select` takes each as a method.
 #[derive(Clone)]
-pub struct SelectOptions {
+pub struct SelectSharedOptions {
+    /// Enable diagnostics for this root.
+    pub debug: bool,
+    pub(super) bindings: Rc<RefCell<Vec<gpui::WeakEntity<super::SelectBinding>>>>,
     pub(super) list: ListControlOptions,
-    pub(super) controller: Option<Controller<SelectApi>>,
+    /// Opens, closes, reads and sets the select from anywhere. Create one with `createSelectController()`.
+    pub controller: Option<Controller<SelectApi>>,
     pub(super) value: Option<Vec<Value>>,
     pub(super) default_value: Vec<Value>,
     pub(super) has_default: bool,
     pub(super) on_value_change: Option<OnChange<Vec<Value>>>,
-    pub(super) open: Option<bool>,
-    pub(super) default_open: bool,
-    pub(super) on_open_change: Option<OnChange<bool>>,
-    pub(super) on_open_change_complete: Option<OnComplete>,
-    pub(super) query: Option<SharedString>,
-    pub(super) default_query: SharedString,
-    pub(super) on_query_change: Option<OnChange<SharedString>>,
-    pub(super) filter: SelectFilter,
+    /// Whether the list is open. Pass it to control it.
+    pub open: Option<bool>,
+    /// Whether the list starts open, when uncontrolled.
+    #[doc(alias = "defaultOpen")]
+    pub default_open: bool,
+    /// Runs when the list wants to open or close. `details.reason` says why, and `details.cancel()` stops it.
+    #[doc(alias = "onOpenChange")]
+    pub on_open_change: Option<OnChange<bool>>,
+    /// Runs once the list has finished opening or closing, after any animation.
+    #[doc(alias = "onOpenChangeComplete")]
+    pub on_open_change_complete: Option<OnComplete>,
+    /// The text in the search field, which filters the list. Pass it to control it. Closing the list empties it.
+    pub query: Option<SharedString>,
+    /// The search field's text at first, when uncontrolled.
+    #[doc(alias = "defaultQuery")]
+    pub default_query: SharedString,
+    /// Runs when the search field's text wants to change: typing, or closing the list, which empties it.
+    #[doc(alias = "onQueryChange")]
+    pub on_query_change: Option<OnChange<SharedString>>,
+    /// How a `SelectInput` narrows the list: `"contains"`, `"startsWith"`, a function of the item and the text, whose numeric result also sorts data items, or `false` to keep every item, for results a server already filtered.
+    pub filter: SelectFilter,
     pub(super) multiple: bool,
-    pub(super) items: Option<ListData>,
-    pub(super) empty_items: Option<ListData>,
-    pub(super) status: AsyncOptionsStatus,
-    pub(super) on_load_more: Option<OnLoadMore>,
-    pub(super) placeholder: Option<SharedString>,
-    pub(super) on_highlight: Option<OnHighlight>,
-    pub(super) r#loop: bool,
-    pub(super) virtual_focus: bool,
-    pub(super) modal: SelectModal,
-    pub(super) presentation: SelectPresentation,
-    pub(super) announcement: Option<Announce>,
-    pub(super) disabled: bool,
-    pub(super) read_only: bool,
-    pub(super) required: bool,
-    pub(super) name: Option<SharedString>,
-    pub(super) form: Option<SharedString>,
-    pub(super) auto_complete: Option<SharedString>,
-    pub(super) dismissible: bool,
-    pub(super) on_dismiss_attempt: Option<OnDismissAttempt>,
+    /// The items as data. Renders the list for you, and lets the trigger show labels and find items by typing before the list has ever opened.
+    pub items: Option<ListData>,
+    /// Items shown instead of `items` while the search field is empty, like recent choices. Groups work, like `{ type: "group", label: "Recent", items }`. Needs `items` and a `SelectInput`.
+    #[doc(alias = "emptyItems")]
+    pub empty_items: Option<ListData>,
+    /// Whether results are loading or failed, for the status and empty parts. Sets `aria-busy` on the list while loading.
+    pub status: AsyncOptionsStatus,
+    /// Runs when the highlight or scrolling reaches the last item, so the next page can load, like `createAsyncOptions`'s `loadMore`. Not again for the same items, unless the last load failed.
+    #[doc(alias = "onLoadMore")]
+    pub on_load_more: Option<OnLoadMore>,
+    /// What the value shows while nothing is selected.
+    pub placeholder: Option<SharedString>,
+    /// Runs when the highlight moves, with the item's index among the visible items, so a virtualized list can scroll to it.
+    #[doc(alias = "onHighlight")]
+    pub on_highlight: Option<OnHighlight>,
+    /// Whether arrow keys wrap from the last item to the first.
+    pub r#loop: bool,
+    /// Keeps focus on the trigger while the list is open, as on a native select: arrow keys, Home, End and typing move the highlight, and the trigger points at the highlighted item with `aria-activedescendant`. A search field in the list still takes focus.
+    #[doc(alias = "virtualFocus")]
+    pub virtual_focus: bool,
+    /// `"pointer"`: an outside press only closes the list. `true`: also locks scroll and makes the rest of the page inert. `false`: outside presses reach what they hit.
+    pub modal: SelectModal,
+    /// How the list presents. `"sheet"` slides it up from the bottom of the screen, where it can be swiped away, and `"auto"` does that on small touch screens. Decided each time it opens; the server renders `"popover"` for `"auto"`.
+    pub presentation: SelectPresentation,
+    /// What screen readers hear after typing pauses in the search field, when no `SelectStatus` is rendered. Return null for nothing.
+    pub announcement: Option<Announce>,
+    /// Disables the select like a native one: it can't be focused or changed, and the value isn't submitted.
+    pub disabled: bool,
+    /// Keeps the select focusable and its value submitted, but stops changes.
+    #[doc(alias = "readOnly")]
+    pub read_only: bool,
+    /// Blocks form submission until a value is selected, with the browser's own message.
+    pub required: bool,
+    /// The name the value submits under. Without one, the select submits nothing.
+    pub name: Option<SharedString>,
+    /// The id of a form to belong to, when the select isn't inside that form.
+    pub form: Option<SharedString>,
+    /// A hint for the browser's autofill, like `"country"`.
+    #[doc(alias = "autoComplete")]
+    pub auto_complete: Option<SharedString>,
+    /// Whether Escape, an outside press, focus or the window leaving, Android's back gesture and a
+    pub dismissible: bool,
+    /// Runs when `dismissible` refused a dismissal made on purpose: Escape, an outside press, back or
+    #[doc(alias = "onDismissAttempt")]
+    pub on_dismiss_attempt: Option<OnDismissAttempt>,
     pub(super) field: FieldProps,
+}
+
+/// Options shared by the typed single and multiple root builders.
+pub type SelectOptions = SelectSharedOptions;
+
+impl SelectSharedOptions {
+    /// Derive an item's key with the root's callback.
+    #[must_use]
+    #[doc(alias = "itemToValue")]
+    pub fn item_to_value(&self, item: &Value) -> SharedString {
+        self.list.to_key(item)
+    }
+    /// Resolve the configured label before consulting mounted labels.
+    #[must_use]
+    #[doc(alias = "itemToLabel")]
+    pub fn item_to_label(&self, item: &Value) -> Option<SharedString> {
+        self.list.label(item, || None)
+    }
+    /// Compare a rendered option with a selected value.
+    #[must_use]
+    #[doc(alias = "isItemEqualToValue")]
+    pub fn is_item_equal_to_value(&self, item: &Value, value: &Value) -> bool {
+        self.list.equal(item, value)
+    }
 }
 
 impl std::fmt::Debug for SelectOptions {
@@ -204,6 +275,8 @@ impl std::fmt::Debug for SelectOptions {
 impl Default for SelectOptions {
     fn default() -> Self {
         Self {
+            debug: false,
+            bindings: Default::default(),
             list: ListControlOptions::default(),
             controller: None,
             value: None,
@@ -247,8 +320,10 @@ impl Default for SelectOptions {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectState {
     pub(super) value: Vec<Value>,
-    pub(super) open: bool,
-    pub(super) query: SharedString,
+    /// Whether the list is open. Pass it to control it.
+    pub open: bool,
+    /// The text in the search field, which filters the list. Pass it to control it. Closing the list empties it.
+    pub query: SharedString,
     pub(super) highlighted: Option<SharedString>,
     // Labels the list taught, which stay once their items leave.
     pub(super) labels: Rc<BTreeMap<SharedString, SharedString>>,
@@ -393,6 +468,9 @@ impl std::fmt::Debug for SelectApi {
 }
 
 impl Primitive for SelectApi {
+    fn options() -> crate::kernel::PropSchema {
+        super::SelectPrimitive::options()
+    }
     fn slots() -> crate::kernel::SlotFactory<Self> {
         super::declared_slots()
     }
@@ -768,6 +846,11 @@ impl SelectApi {
     fn initial_target<'a>(&self, initial: InitialHighlight, rows: &'a [Row]) -> Option<&'a Row> {
         let value = self.value();
         let mut items = rows.iter().filter(|row| !row.disabled && !row.pinned);
+        if let SelectInitialFocus::Item(key) = &self.content.borrow().initial_focus
+            && let Some(row) = items.clone().find(|row| &row.key == key)
+        {
+            return Some(row);
+        }
         match initial {
             InitialHighlight::Selected => items
                 .clone()
@@ -839,14 +922,21 @@ impl SelectApi {
         cx: &mut App,
     ) {
         let target = self.initial_target(initial, rows);
-        let auto = matches!(
-            self.content.borrow().initial_focus,
-            SelectInitialFocus::Auto
+        let focus = self.content.borrow().initial_focus.clone();
+        let auto = matches!(focus, SelectInitialFocus::Auto);
+        self.set_highlight(
+            target,
+            rows,
+            None,
+            auto || matches!(focus, SelectInitialFocus::Item(_)),
+            window,
+            cx,
         );
-        self.set_highlight(target, rows, None, auto, window, cx);
         self.reveal.set(true);
         // On a phone, focusing the field would cover the list with a keyboard.
-        if auto && !self.touched.get() && !self.options().virtual_focus {
+        if matches!(focus, SelectInitialFocus::Search)
+            || (auto && !self.touched.get() && !self.options().virtual_focus)
+        {
             self.focus_field(window, cx);
         }
     }
@@ -1025,8 +1115,19 @@ impl SelectApi {
 
     // ---- The value ----
 
+    fn notify_bindings(&self, cx: &mut App) {
+        self.options().bindings.borrow_mut().retain(|weak| {
+            if let Some(binding) = weak.upgrade() {
+                cx.notify(binding.entity_id());
+                true
+            } else {
+                false
+            }
+        });
+    }
+
     /// Proposes a value. Returns false when nothing changed or it was canceled.
-    pub(super) fn set_value(
+    pub(super) fn request_value(
         &self,
         value: Vec<Value>,
         how: Interaction,
@@ -1052,6 +1153,9 @@ impl SelectApi {
         if changed {
             self.remember(&self.rows());
             self.context.notify(cx);
+        }
+        if changed {
+            self.notify_bindings(cx);
         }
         changed
     }
@@ -1080,9 +1184,9 @@ impl SelectApi {
             } else {
                 value.push(row.value.clone());
             }
-            self.set_value(value, how, window, cx);
+            self.request_value(value, how, window, cx);
         } else {
-            self.set_value(vec![row.value.clone()], how.clone(), window, cx);
+            self.request_value(vec![row.value.clone()], how.clone(), window, cx);
             self.hide(how, true, window, cx);
         }
     }
@@ -1114,7 +1218,7 @@ impl SelectApi {
                 }
             }
         }
-        self.set_value(value, how, window, cx);
+        self.request_value(value, how, window, cx);
     }
 
     /// Focuses the trigger, so focus has somewhere to be once the button
@@ -1124,7 +1228,7 @@ impl SelectApi {
         let event = press.event.cloned().map(InputEvent::Click);
         let mut how = how(ChangeReason::ClearPress, event);
         how.source = press.source;
-        self.set_value(Vec::new(), how, window, cx);
+        self.request_value(Vec::new(), how, window, cx);
     }
 
     /// Returns the value to its default, unless the app controls it without one.
@@ -1132,14 +1236,14 @@ impl SelectApi {
         let options = self.options();
         if options.value.is_none() || options.has_default {
             let how = how(ChangeReason::Reset, None);
-            self.set_value(options.default_value.clone(), how, window, cx);
+            self.request_value(options.default_value.clone(), how, window, cx);
         }
     }
 
     // ---- The search ----
 
     /// Changes the search text and highlights the first match.
-    pub(super) fn set_query(
+    pub(super) fn request_query(
         &self,
         query: SharedString,
         how: Interaction,
@@ -1166,6 +1270,9 @@ impl SelectApi {
             }
             self.announce_later(cx);
             self.context.notify(cx);
+        }
+        if changed {
+            self.notify_bindings(cx);
         }
         changed
     }
@@ -1287,6 +1394,9 @@ impl SelectApi {
                 });
         self.settle(window, cx);
         self.context.notify(cx);
+        if changed {
+            self.notify_bindings(cx);
+        }
         changed
     }
 
@@ -1378,7 +1488,7 @@ impl SelectApi {
             complete(false, window, cx);
         }
         if !self.query().is_empty() {
-            self.set_query(SharedString::default(), closing.how, window, cx);
+            self.request_query(SharedString::default(), closing.how, window, cx);
         }
     }
 
@@ -1398,7 +1508,7 @@ impl SelectApi {
     pub(super) fn focus_left(&self, window: &mut Window, cx: &mut App) {
         let outside = window
             .focused(cx)
-            .is_some_and(|focus| !self.context.parts().own(&focus));
+            .is_none_or(|focus| !self.context.parts().own(&focus));
         let content = self.focus_of("content", "", cx);
         if self.is_open()
             && outside

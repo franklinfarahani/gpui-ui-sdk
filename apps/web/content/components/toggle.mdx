@@ -1,0 +1,198 @@
+---
+title: Toggle
+description: Keep a button pressed, or group toggles with a shared value and arrow-key navigation.
+---
+
+import { Fields, Methods, Reasons } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/toggle.mdx">UI SDK Toggle page</Upstream> at <Revision of="upstream" />.
+
+Use a toggle for a command that stays pressed. Group toggles when they share a selection.
+
+<Demo
+  name="toggle/basic"
+  caption="Press the star beside Q3 Roadmap, or focus it and press Enter or Space. It fills in while pressed, and its accessible name stays Star."
+/>
+
+## Installation
+
+Use the SDK with GPUI.
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+ToggleGroup
+├── Toggle
+│   └── ToggleIcon
+└── Toggle
+```
+
+## Usage
+
+```rust
+use gpui::{IntoElement, ParentElement as _};
+use gpui_ui_sdk::toggle::{Toggle, ToggleOptions, TogglePressedState};
+
+fn bold() -> impl IntoElement {
+    Toggle::with_options(ToggleOptions {
+        default_pressed: Some(TogglePressedState::Mixed),
+        ..Default::default()
+    })
+    .aria_label("Bold")
+    .child("Bold")
+}
+```
+
+## Group
+
+Wrap member toggles in a `ToggleGroup` and give each a unique value. Set `multiple` when several values can be pressed.
+
+<Demo
+  name="toggle/group"
+  caption="Press Bold and Italic to keep both pressed. Left and Right move focus without changing either."
+/>
+
+## Single Selection
+
+The group allows one pressed toggle by default. Set `deselectable` to false to keep that toggle pressed until another replaces it.
+
+<Demo
+  name="toggle/group-single"
+  caption="Press Align center to replace Align start, then press Align center again. One alignment always stays pressed."
+/>
+
+## Icon and Label
+
+Use `ToggleIcon` for app content. Give icon-only toggles an accessible label.
+
+## Disabled
+
+A disabled toggle refuses activation. Disabling a group applies that to every member.
+
+## Focusable When Disabled
+
+Set `focusable_when_disabled` on a standalone toggle when it should stay in the tab order. Group members retain keyboard focusability through the roving group.
+
+## Controlled
+
+Set `pressed` to control the value and handle proposals in `on_pressed_change`.
+
+## Mixed
+
+Use `TogglePressedState::Mixed` for a partially pressed state. The next press requests `true`.
+
+## Controlled Group
+
+Set the group's `value` and update it from `on_value_change`. A member's callback runs first, and either callback can veto the write.
+
+## Vertical
+
+Set `ToggleGroupOrientation::Vertical` for Up and Down navigation.
+
+## Loop
+
+Set `r#loop` to false to stop navigation at the group edges.
+
+## Forms
+
+Toggle exposes pressed state. Use a native form control when the value must participate in form submission.
+
+## Custom Rendering
+
+Use `with_state` to style a pressed, mixed or disabled toggle. Use `render` to supply your own native element.
+
+<Demo
+  name="toggle/render"
+  caption="Press Favorite. The heart renders filled or empty from the toggle's pressed state."
+/>
+
+## Styling
+
+Read the state passed to each GPUI part in place of CSS data attributes.
+
+## Data Attributes
+
+GPUI exposes the corresponding values in typed part state instead of HTML attributes.
+
+### Toggle
+
+Read `pressed`, `mixed` and `disabled`.
+
+### ToggleIcon
+
+Read `mirror` to adapt the icon orientation.
+
+### ToggleGroup
+
+Read `value`, `multiple`, `disabled` and `orientation`.
+
+## API Reference
+
+Builder and controller methods use Rust names. Callbacks report typed reasons and native GPUI events.
+
+### Toggle
+
+<Fields file="src/toggle.rs" name="ToggleOptions" />
+
+### ToggleIcon
+
+Use `ToggleIconProps` for the shared mirror flag.
+
+### ToggleGroup
+
+<Fields file="src/toggle/group.rs" name="ToggleGroupOptions" />
+
+### State
+
+<Fields file="src/toggle.rs" name="ToggleState" />
+
+<Fields file="src/toggle/group.rs" name="ToggleGroupState" />
+
+### Reasons
+
+<Reasons
+  names={["press", "imperative"]}
+  label="TogglePressedChangeReason"
+  file="src/toggle.rs"
+  of="TogglePressedChangeReason"
+/>
+
+<Reasons
+  names={["item-press", "imperative"]}
+  label="ToggleGroupValueChangeReason"
+  file="src/toggle/group.rs"
+  of="ToggleGroupValueChangeReason"
+/>
+
+### Toggle Controller
+
+<Methods file="src/toggle.rs" of="ToggleController" />
+
+### ToggleGroup Controller
+
+<Methods file="src/toggle/group.rs" of="ToggleGroupController" />
+
+### Events
+
+A press creates a cancelable proposal. In a group, the group callback sees changes accepted by the member.
+
+## Accessibility
+
+The root uses a native button role with pressed or mixed state. Give each member an accessible name.
+
+### Keyboard
+
+Enter and Space activate the toggle. Group arrow keys move focus without activating another toggle.
+
+### Tested Behavior
+
+Mounted tests cover mixed activation, refused changes and grouped arrow navigation with a group veto.

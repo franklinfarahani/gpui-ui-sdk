@@ -1,0 +1,285 @@
+---
+title: Tabs
+description: Switch between related panels with one tab selected at a time.
+---
+
+import { Fields, Methods, Reasons } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/tabs.mdx">UI SDK Tabs page</Upstream> at <Revision of="upstream" />.
+
+Use tabs to switch between related content panels. A tab and its panel share a value.
+
+<Demo
+  name="tabs/basic"
+  caption="Choose Password to show its panel. Use the left and right arrow keys to move between the tabs."
+/>
+
+## Installation
+
+Use the SDK with GPUI.
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Tabs
+├── TabsList
+│   ├── TabsTab
+│   │   └── TabsTabIcon
+│   └── TabsIndicator
+└── TabsPanel
+```
+
+## Usage
+
+```rust
+use gpui::{IntoElement, ParentElement as _};
+use gpui_ui_sdk::tabs::{Tabs, TabsList, TabsOptions, TabsPanel, TabsPanelProps, TabsTab, TabsTabProps};
+
+fn settings() -> impl IntoElement {
+    Tabs::with_options(TabsOptions {
+        default_value: Some(Some("account".into())),
+        ..Default::default()
+    })
+    .child(TabsList::with_props(()).aria_label("Settings")
+        .child(TabsTab::with_props(TabsTabProps {
+            value: "account".into(),
+            disabled: false,
+        }).child("Account")))
+    .child(TabsPanel::with_props(TabsPanelProps {
+        value: "account".into(),
+        keep_mounted: false,
+    }).child("Account settings"))
+}
+```
+
+## Build Your Own
+
+Style each part independently and give tabs and panels matching values.
+
+## Vertical
+
+Set `TabsOrientation::Vertical` and lay out the list in a column.
+
+<Demo
+  name="tabs/vertical"
+  caption="Focus General, then press Down Arrow to choose Security. Up Arrow moves back through the vertical list."
+/>
+
+## Disabled
+
+A disabled tab is available during arrow navigation but cannot be selected.
+
+<Demo
+  name="tabs/disabled"
+  caption="Use the arrow keys to reach Reports. It can receive focus, but pressing it leaves the current panel selected."
+/>
+
+## Icons
+
+Place an app icon in `TabsTabIcon` inside a tab.
+
+<Demo
+  name="tabs/icons"
+  caption="Choose Replies. The icon is authored with the Tabs tab icon part."
+/>
+
+## Manual Activation
+
+Set `TabsActivation::Manual` when panels should open only after Enter, Space or an explicit press.
+
+<Demo
+  name="tabs/manual"
+  caption="Focus Preview, then press Right Arrow. Code receives focus; press Enter or Space to show its panel. Tab then moves into the Source field."
+/>
+
+## Loop
+
+Set `r#loop` to false to stop at either end.
+
+<Demo
+  name="tabs/loop"
+  caption="Focus Year and press Right Arrow. Focus stays at the end because looping is off."
+/>
+
+## Indicator
+
+Use `TabsIndicator` for a selection indicator. Its state provides the selected tab's measured bounds and the direction of the last selection.
+
+<Demo
+  name="tabs/indicator"
+  caption="Choose Podcasts, then choose Vertical. The same indicator measures and follows the selected tab in either layout."
+/>
+
+## Keep Mounted
+
+Set `keep_mounted` on a panel when its GPUI children should remain mounted while hidden.
+
+<Demo
+  name="tabs/keep-mounted"
+  caption="Write a message, switch to Formatting, then return to Reply. Your draft is still there."
+/>
+
+## Find in Page
+
+GPUI has no native equivalent to an HTML find-in-page panel. The application can search its own data and select a tab through its controller.
+
+## Animation
+
+Use the indicator's `direction` to choose an app animation when selection changes. Panel exit transitions need an app-owned presence element.
+
+<Demo
+  name="tabs/animation"
+  caption="Move between Overview, Activity and Settings. The panels slide in the direction you moved."
+/>
+
+## Controlled
+
+Pass `value: Some(Some(key))` to control the selection, or `Some(None)` to control it with no selected tab. Apply the proposed value in the application if accepted.
+
+<Demo
+  name="tabs/controlled"
+  caption="Choose Drafts, then press Show Sent Mail. The console logs each new value with its reason."
+/>
+
+## Links
+
+Render a tab as a native control and route the action to the application. Keep the tab's part props so it still receives tab semantics.
+
+## Query String
+
+Use the active tab value in your application's route state if the app supports shareable URLs.
+
+## URL Hash
+
+A native window has no browser hash. Translate any external route fragment into the controlled tab value.
+
+## Route Tabs
+
+Keep a route and tab value synchronized in the owning view.
+
+## Scroll into View
+
+For a long tab strip, attach a native scroll handle and reveal the selected tab in your app.
+
+## Custom Rendering
+
+Call `render` with a custom GPUI element, applying the part props for focus, input and accessibility.
+
+<Demo
+  name="tabs/render"
+  caption="Each tab renders its own native element with an unread count after the label. Choose Unread to see who wrote to you."
+/>
+
+## Styling
+
+Use state-based rendering in place of DOM attributes. The parts supply no paint or layout.
+
+### TabsIndicator
+
+Position the indicator from its native measured bounds. Use the direction to choose an animation origin.
+
+## Data Attributes
+
+GPUI exposes the corresponding values in typed part state instead of HTML attributes.
+
+### Tabs
+
+The root state provides `value`, `orientation` and `direction`.
+
+### TabsList
+
+Read `orientation` to style the list.
+
+### TabsTab
+
+Read `selected` and `disabled` to style a tab.
+
+### TabsTabIcon
+
+Read `mirror` when orienting the icon.
+
+### TabsIndicator
+
+Read `orientation`, `direction` and `bounds`.
+
+### TabsPanel
+
+Read `selected` on the panel.
+
+## API Reference
+
+Builder and controller methods use Rust names. Callbacks report typed reasons and native GPUI events.
+
+### Tabs
+
+<Fields file="src/tabs.rs" name="TabsOptions" />
+
+### TabsList
+
+Use `TabsList::with_props(())` for the unstyled role-bearing list container.
+
+### TabsTab
+
+<Fields file="src/tabs.rs" name="TabsTabProps" />
+
+### TabsTabIcon
+
+Use `TabsTabIconProps` for the shared mirror flag.
+
+### TabsIndicator
+
+<Fields file="src/tabs.rs" name="TabsIndicatorProps" />
+
+### TabsPanel
+
+<Fields file="src/tabs.rs" name="TabsPanelProps" />
+
+### State
+
+<Fields file="src/tabs.rs" name="TabsState" />
+
+<Fields file="src/tabs.rs" name="TabsListState" />
+
+<Fields file="src/tabs.rs" name="TabsTabState" />
+
+<Fields file="src/tabs.rs" name="TabsPanelState" />
+
+<Fields file="src/tabs.rs" name="TabsIndicatorState" />
+
+### Reasons
+
+<Reasons
+  names={["item-press", "list-navigation", "item-removed", "imperative"]}
+  label="TabsValueChangeReason"
+  file="src/tabs.rs"
+  of="TabsValueChangeReason"
+/>
+
+### Controller
+
+<Methods file="src/tabs.rs" of="TabsController" />
+
+### Events
+
+The value callback receives the proposed key and a typed reason. It can veto the change.
+
+## Accessibility
+
+Name the tab list. Tabs and panels expose native tab roles.
+
+### Keyboard
+
+Use arrows along the list axis, Home or End to move to an endpoint, and Enter or Space to select in manual mode.
+
+### Tested Behavior
+
+A mounted test verifies that arrow navigation in manual mode moves focus and waits for Enter before selecting.

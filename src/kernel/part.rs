@@ -524,6 +524,7 @@ type PartAdjust<P, Props> = fn(
 type Read<P, Props, V> = fn(&<P as Primitive>::State, &PartContext<P, Props>) -> V;
 type Handler<P, Props, E> = fn(&PartContext<P, Props>, &E, &mut Window, &mut App);
 type OnPress<P, Props> = fn(&PartContext<P, Props>, Press<'_>, &mut Window, &mut App);
+type TouchRelease<P, Props> = fn(&PartContext<P, Props>, &Window, &App) -> bool;
 type Bind<P, Props> = fn(&PartContext<P, Props>) -> Option<Subscription>;
 type NativeBind<P, Props> = fn(&PartContext<P, Props>, &mut Window, &mut App) -> Subscription;
 type Adjust = dyn Fn(AccessibleAction, Option<&gpui::accesskit::ActionData>, &mut Window, &mut App);
@@ -588,6 +589,7 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
     on: Vec<On<P, Props>>,
     pub(crate) adjust: Option<PartAdjust<P, Props>>,
     press: Option<OnPress<P, Props>>,
+    touch_release: Option<TouchRelease<P, Props>>,
 }
 
 impl<P: Primitive, Props, V> std::fmt::Debug for SlotDefinition<P, Props, V> {
@@ -638,6 +640,7 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
             on: Vec::new(),
             adjust: None,
             press: None,
+            touch_release: None,
         }
     }
 
@@ -705,6 +708,21 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         press: fn(&PartContext<P, Props>, Press<'_>, &mut Window, &mut App),
     ) -> Self {
         self.press = Some(press);
+        self
+    }
+
+    // GPUI sends the synthesized mouse down and up of a tap in a single
+    // dispatch. The focus-on-down handler sets prevent_default to keep a
+    // focusable ancestor from taking focus. The flag remains set at release.
+    #[must_use]
+    pub(crate) fn press_after_touch_focus(self) -> Self {
+        self.press_after_touch_down(|part, window, _| part.handle.focus().is_focused(window))
+    }
+
+    /// Accepts a synthesized tap after the part kept focus on its own control.
+    #[must_use]
+    pub(crate) fn press_after_touch_down(mut self, allow: TouchRelease<P, Props>) -> Self {
+        self.touch_release = Some(allow);
         self
     }
 
@@ -935,18 +953,26 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         }
         if let Some(press) = self.press {
             let context = context.clone();
+            let touch_release = self.touch_release;
             attach.push(Box::new(move |i| {
                 i.on_click(move |event, window, cx| {
-                    if window.default_prevented() {
+                    let tap = touch_release.is_some()
+                        && matches!(event, ClickEvent::Mouse(_))
+                        && window.last_input_was_touch();
+                    let part = context.for_event();
+                    if window.default_prevented()
+                        && !(tap && touch_release.is_some_and(|allow| allow(&part, window, cx)))
+                    {
                         return;
                     }
                     let source = match event {
+                        ClickEvent::Mouse(_) if tap => ChangeSource::Touch,
                         ClickEvent::Mouse(_) => ChangeSource::Mouse,
                         ClickEvent::Touch(_) => ChangeSource::Touch,
                         ClickEvent::Keyboard(_) => ChangeSource::Keyboard,
                     };
                     let event = Some(event);
-                    press(&context.for_event(), Press { event, source }, window, cx)
+                    press(&part, Press { event, source }, window, cx)
                 })
             }));
         }

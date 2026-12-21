@@ -29,7 +29,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                             SelectValue::new()
                                 .map(styles::value)
                                 .max_labels(2)
-                                .more_label(|count| format!("{count} more").into()),
+                                .get_more_label(|count| format!("{count} more").into()),
                         )
                         .child(trigger_icon()),
                 )

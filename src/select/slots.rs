@@ -51,6 +51,8 @@ pub struct SelectTriggerState {
 /// The trigger's props.
 #[derive(Debug, Default)]
 pub struct SelectTriggerProps {
+    /// Whether a surrounding field names the trigger.
+    pub named: bool,
     pub(super) disabled: bool,
     pub(super) controller: Option<Controller<SelectApi>>,
 }
@@ -77,8 +79,12 @@ fn unavailable(api: &SelectApi) -> Option<SharedString> {
 }
 
 fn name(api: &SelectApi) -> Option<SharedString> {
-    let label = api.label.borrow().clone();
-    label.or_else(|| api.options().field.label.clone())
+    api.context
+        .parts()
+        .first("trigger")
+        .and_then(|trigger| trigger.explicit_label.borrow().clone())
+        .or_else(|| api.label.borrow().clone())
+        .or_else(|| api.options().field.label.clone())
 }
 
 pub(super) fn trigger() -> SlotDefinition<SelectApi, SelectTriggerProps, SelectTriggerState> {
@@ -108,7 +114,11 @@ pub(super) fn trigger() -> SlotDefinition<SelectApi, SelectTriggerProps, SelectT
         // A trigger outside the select takes its name from its own field.
         let own = || Around::find(&part.around, None, None).props().label;
         Attrs {
-            label: name(api).or_else(own),
+            label: if part.props.named {
+                own().or_else(|| name(api))
+            } else {
+                name(api).or_else(own)
+            },
             description: unavailable(api),
             value: (!labels.is_empty()).then(|| join_labels(&labels, None, |_| "".into())),
             placeholder: options.placeholder.clone().filter(|_| labels.is_empty()),
@@ -273,9 +283,30 @@ pub(super) fn content() -> SlotDefinition<SelectApi, SelectContentProps, SelectC
     .on_mouse_down_out(|part, event, window, cx| part.instance.outside_down(event, window, cx))
 }
 
-pub(super) fn list() -> SlotDefinition<SelectApi, (), SelectContentState> {
+/// The list projection excludes the content's popup geometry.
+#[derive(Debug, Clone)]
+pub struct SelectListState {
+    /// Whether the popup is open.
+    pub open: bool,
+    /// Whether multiple values are accepted.
+    pub multiple: bool,
+    /// Data currently shown by the list.
+    pub items: Option<ListData>,
+    /// Current loading state.
+    pub status: AsyncOptionsStatus,
+    /// Resolved presentation.
+    pub presentation: SelectPresentation,
+}
+pub(super) fn list() -> SlotDefinition<SelectApi, (), SelectListState> {
     SlotDefinition::new("list", |state: &SelectState, part: &Part<()>| {
-        content_state(state.open, part)
+        let content = content_state(state.open, part);
+        SelectListState {
+            open: state.open,
+            multiple: content.multiple,
+            items: content.items,
+            status: content.status,
+            presentation: content.presentation,
+        }
     })
     .scrolls()
 }
@@ -290,6 +321,10 @@ pub struct SelectInputProps {
 /// What [`SelectInput`](super::SelectInput) shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectInputState {
+    /// Whether the list is open.
+    pub open: bool,
+    /// Whether the field or root is disabled.
+    pub disabled: bool,
     /// The search text.
     pub query: SharedString,
 }
@@ -297,7 +332,9 @@ pub struct SelectInputState {
 pub(super) fn input() -> SlotDefinition<SelectApi, SelectInputProps, SelectInputState> {
     SlotDefinition::new(
         "input",
-        |state: &SelectState, _: &Part<SelectInputProps>| SelectInputState {
+        |state: &SelectState, part: &Part<SelectInputProps>| SelectInputState {
+            disabled: part.instance.is_disabled(),
+            open: state.open,
             query: state.query.clone(),
         },
     )
@@ -318,10 +355,14 @@ pub(super) fn join_input(part: &Part<SelectInputProps>, window: &mut Window, cx:
             let Some(select) = select.upgrade() else {
                 return;
             };
-            let text = SharedString::from(input.read(cx).value().to_owned());
+            let input = input.read(cx);
+            if is_composing(input) {
+                return;
+            }
+            let text = SharedString::from(input.value().to_owned());
             if text != select.query() {
                 let how = how(ChangeReason::InputChange, None);
-                select.set_query(text, how, window, cx);
+                select.request_query(text, how, window, cx);
                 select.context.notify(cx);
             }
         });
@@ -343,7 +384,8 @@ pub(super) fn join_input(part: &Part<SelectInputProps>, window: &mut Window, cx:
 /// An item's props.
 #[derive(Debug)]
 pub struct SelectItemProps {
-    pub(super) value: Value,
+    /// Original item value.
+    pub value: Value,
     pub(super) label: Option<SharedString>,
     pub(super) disabled: bool,
     pub(super) index: Option<usize>,
@@ -455,10 +497,34 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
         let key = part.handle.key();
         part.instance.release_over(key, event, window, cx)
     })
+    .press_after_touch_down(owns_touch_focus)
     .press(|part, press, window, cx| {
         let key = part.handle.key();
         part.instance.item_press(key, press, window, cx)
     })
+}
+
+fn owns_touch_focus<Props>(
+    part: &PartContext<SelectApi, Props>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    if part.handle.focus().is_focused(window) {
+        return true;
+    }
+    let select = &part.instance;
+    if !select.is_virtual() {
+        return false;
+    }
+    // The native text editor has its own focus handle outside the slot map.
+    select
+        .field
+        .borrow()
+        .as_ref()
+        .is_some_and(|field| field.input.read(cx).focus().is_focused(window))
+        || window
+            .focused(cx)
+            .is_some_and(|focus| select.context.parts().own(&focus))
 }
 
 // A nested Select can inherit the outer item's scope. It may only use its own item.
@@ -546,7 +612,7 @@ pub(super) fn item_text() -> SlotDefinition<SelectApi, (), SelectItemTextState> 
 
 /// What the icon parts show.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SelectIconState {
+pub struct SelectItemIconState {
     /// Whether the icon points along the text, so it flips in right-to-left text.
     pub mirror: bool,
     /// Whether the item around it is highlighted.
@@ -568,10 +634,10 @@ impl std::fmt::Debug for SelectItemIconProps {
     }
 }
 
-pub(super) fn item_icon() -> SlotDefinition<SelectApi, SelectItemIconProps, SelectIconState> {
+pub(super) fn item_icon() -> SlotDefinition<SelectApi, SelectItemIconProps, SelectItemIconState> {
     SlotDefinition::new(
         "item-icon",
-        |state: &SelectState, part: &Part<SelectItemIconProps>| SelectIconState {
+        |state: &SelectState, part: &Part<SelectItemIconProps>| SelectItemIconState {
             mirror: part.props.mirror,
             highlighted: state.highlighted.as_ref() == Some(&around_item(part).key),
         },
@@ -579,8 +645,8 @@ pub(super) fn item_icon() -> SlotDefinition<SelectApi, SelectItemIconProps, Sele
     .requires_scope(has_item)
 }
 
-pub(super) fn value_icon() -> SlotDefinition<SelectApi, (), SelectIconState> {
-    SlotDefinition::new("value-icon", |_, _: &Part<()>| SelectIconState {
+pub(super) fn value_icon() -> SlotDefinition<SelectApi, (), SelectItemIconState> {
+    SlotDefinition::new("value-icon", |_, _: &Part<()>| SelectItemIconState {
         mirror: false,
         highlighted: false,
     })
@@ -609,8 +675,14 @@ pub(super) fn group() -> SlotDefinition<SelectApi, (), ()> {
         })
 }
 
-pub(super) fn group_label() -> SlotDefinition<SelectApi, (), ()> {
-    SlotDefinition::new("group-label", |_, _: &Part<()>| ())
+/// Name a group explicitly when its label lives outside the group.
+#[derive(Debug, Default)]
+pub struct SelectGroupLabelProps {
+    /// Identity of the labelled group.
+    pub group: Option<SharedString>,
+}
+pub(super) fn group_label() -> SlotDefinition<SelectApi, SelectGroupLabelProps, ()> {
+    SlotDefinition::new("group-label", |_, _: &Part<SelectGroupLabelProps>| ())
 }
 
 pub(super) fn separator() -> SlotDefinition<SelectApi, (), ()> {
@@ -622,6 +694,10 @@ pub(super) fn separator() -> SlotDefinition<SelectApi, (), ()> {
 /// What [`SelectEmpty`](super::SelectEmpty) shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectEmptyState {
+    /// Whether no rows matched.
+    pub empty: bool,
+    /// Whether another result is pending.
+    pub loading: bool,
     /// Whether results are loading or failed.
     pub status: AsyncOptionsStatus,
     /// The search text.
@@ -631,6 +707,8 @@ pub struct SelectEmptyState {
 pub(super) fn empty() -> SlotDefinition<SelectApi, (), SelectEmptyState> {
     SlotDefinition::new("empty", |state: &SelectState, part: &Part<()>| {
         SelectEmptyState {
+            empty: part.instance.listing.settled_len() == 0,
+            loading: part.instance.options().status == AsyncOptionsStatus::Loading,
             status: part.instance.options().status,
             query: state.query.clone(),
         }
@@ -645,6 +723,8 @@ pub(super) fn empty() -> SlotDefinition<SelectApi, (), SelectEmptyState> {
 /// What [`SelectStatus`](super::SelectStatus) shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectStatusState {
+    /// Whether another result is pending.
+    pub loading: bool,
     /// Whether results are loading or failed.
     pub status: AsyncOptionsStatus,
     /// How many items match.
@@ -653,6 +733,7 @@ pub struct SelectStatusState {
 
 pub(super) fn status() -> SlotDefinition<SelectApi, (), SelectStatusState> {
     SlotDefinition::new("status", |_, part: &Part<()>| SelectStatusState {
+        loading: part.instance.options().status == AsyncOptionsStatus::Loading,
         status: part.instance.options().status,
         count: part.instance.listing.settled_len(),
     })
@@ -790,6 +871,7 @@ pub(super) fn select_all() -> SlotDefinition<SelectApi, (), SelectSelectAllState
                 window.prevent_default();
             }
         })
+        .press_after_touch_down(owns_touch_focus)
         .press(|part, press, window, cx| {
             part.instance
                 .item_press(part.handle.key(), press, window, cx)

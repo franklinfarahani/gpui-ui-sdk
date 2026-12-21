@@ -1,0 +1,106 @@
+use crate::shared::{log, styles};
+use gpui::{App, Window, div, prelude::*, px};
+use gpui_ui_sdk::{
+    combobox::{Combobox, ComboboxOptions, ComboboxParts, create_combobox_controller},
+    lists::{ListEntry, ListItem},
+};
+use std::rc::Rc;
+
+pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
+    let colors = styles::colors();
+    let controller = create_combobox_controller();
+    let mut options = ComboboxOptions::default()
+        .on_value_change(|selection, details| log(format!("{selection:?} ({:?})", details.reason)));
+    options.controller = Some(controller.clone());
+    options.label = Some("Timezone".into());
+    options.placeholder = Some("Search cities…".into());
+    options.items = vec![
+        ListEntry::Group {
+            label: "Americas".into(),
+            items: vec![
+                ListItem::new("America/New_York", "New York"),
+                ListItem::new("America/Chicago", "Chicago"),
+                ListItem::new("America/Denver", "Denver"),
+                ListItem::new("America/Los_Angeles", "Los Angeles"),
+                ListItem::new("America/Sao_Paulo", "São Paulo"),
+            ],
+        },
+        ListEntry::Group {
+            label: "Europe".into(),
+            items: vec![
+                ListItem::new("Europe/London", "London"),
+                ListItem::new("Europe/Paris", "Paris"),
+                ListItem::new("Europe/Berlin", "Berlin"),
+                ListItem::new("Europe/Madrid", "Madrid"),
+            ],
+        },
+        ListEntry::Group {
+            label: "Asia & Pacific".into(),
+            items: vec![
+                ListItem::new("Asia/Tokyo", "Tokyo"),
+                ListItem::new("Asia/Singapore", "Singapore"),
+                ListItem::new("Asia/Kolkata", "Kolkata"),
+                ListItem::new("Australia/Sydney", "Sydney"),
+            ],
+        },
+    ]
+    .into();
+
+    cx.new(|cx| {
+        let mut combo = Combobox::new(options, cx);
+        combo.set_parts(
+            ComboboxParts {
+                group_label: Rc::new(move |label| {
+                    div().px_2().text_sm().text_color(colors.muted).child(label)
+                }),
+                input: Rc::new(move |input| {
+                    let controller = controller.clone();
+                    div().flex().flex_col().gap_2().child("Timezone").child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .border_1()
+                            .rounded_md()
+                            .border_color(colors.line)
+                            .child(input.flex_1().min_w(px(60.)).px_2().py_2())
+                            .child(
+                                gpui_ui_sdk::button::Button::new()
+                                    .aria_label("Show options")
+                                    .px_2()
+                                    .child("⌄")
+                                    .on_click(move |_, window, cx| {
+                                        controller.focus(window, cx);
+                                        controller.toggle(Default::default(), window, cx);
+                                    }),
+                            ),
+                    )
+                }),
+                content: Rc::new(move || {
+                    div()
+                        .max_h(px(260.))
+                        .p_1()
+                        .bg(colors.paper)
+                        .border_1()
+                        .border_color(colors.line)
+                        .rounded_md()
+                }),
+                empty: Rc::new(|| div().px_2().child("No options found.")),
+                item: Rc::new(move |item| {
+                    div()
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .when(item.disabled, |item| item.opacity(0.5))
+                        .when(item.highlighted, |item| item.bg(colors.surface_2))
+                        .child(item.label)
+                        .when(item.selected, |item| item.child("✓"))
+                }),
+                ..Default::default()
+            },
+            cx,
+        );
+        combo
+    })
+}

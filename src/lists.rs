@@ -29,6 +29,7 @@ pub struct Value {
     value: Rc<dyn Any>,
     text: Option<SharedString>,
     default_key: fn(&dyn Any) -> SharedString,
+    restored_key: bool,
 }
 
 impl Value {
@@ -40,6 +41,16 @@ impl Value {
             .or_else(|| (self.text.as_ref()? as &dyn Any).downcast_ref())
     }
 
+    pub(crate) fn restored(key: SharedString) -> Self {
+        let mut value = Self::from(key);
+        value.restored_key = true;
+        value
+    }
+
+    pub(crate) fn is_restored_key(&self) -> bool {
+        self.restored_key
+    }
+
     fn default_key(&self) -> SharedString {
         (self.default_key)(self.value.as_ref())
     }
@@ -47,10 +58,11 @@ impl Value {
 
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.value, &other.value)
-            || self
-                .get::<SharedString>()
-                .is_some_and(|s| Some(s) == other.get::<SharedString>())
+        self.restored_key == other.restored_key
+            && (Rc::ptr_eq(&self.value, &other.value)
+                || self
+                    .get::<SharedString>()
+                    .is_some_and(|s| Some(s) == other.get::<SharedString>()))
     }
 }
 
@@ -72,6 +84,7 @@ impl<T: ItemKey + 'static> From<T> for Value {
         Self {
             text,
             value: Rc::new(value),
+            restored_key: false,
             default_key: |item| {
                 item.downcast_ref::<T>()
                     .expect("stored item type")
@@ -95,11 +108,17 @@ pub(crate) struct ListControlOptions {
 
 impl ListControlOptions {
     pub(crate) fn to_key(&self, value: &Value) -> SharedString {
+        if value.is_restored_key() {
+            return value.default_key();
+        }
         self.item_to_value
             .as_ref()
             .map_or_else(|| value.default_key(), |key| key(value))
     }
     pub(crate) fn equal(&self, item: &Value, value: &Value) -> bool {
+        if item.is_restored_key() || value.is_restored_key() {
+            return self.to_key(item) == self.to_key(value);
+        }
         self.is_item_equal_to_value.as_ref().map_or_else(
             || self.to_key(item) == self.to_key(value),
             |equal| equal(item, value),
@@ -113,6 +132,9 @@ impl ListControlOptions {
         value: &Value,
         rendered: impl FnOnce() -> Option<SharedString>,
     ) -> Option<SharedString> {
+        if value.is_restored_key() {
+            return rendered();
+        }
         self.item_to_label
             .as_ref()
             .map(|label| label(value))
@@ -370,7 +392,17 @@ pub(crate) enum Step {
 
 /// The option a step lands on. Disabled options are skipped.
 pub(crate) fn step(rows: &[Row], from: Option<&str>, step: Step, wrap: bool) -> Option<usize> {
-    let enabled = |index: &usize| !rows[*index].disabled;
+    step_with_disabled(rows, from, step, wrap, true)
+}
+
+pub(crate) fn step_with_disabled(
+    rows: &[Row],
+    from: Option<&str>,
+    step: Step,
+    wrap: bool,
+    skip_disabled: bool,
+) -> Option<usize> {
+    let enabled = |index: &usize| !skip_disabled || !rows[*index].disabled;
     let from = from.and_then(|key| rows.iter().position(|row| row.key == key));
     let (first, last) = (
         (0..rows.len()).find(enabled),

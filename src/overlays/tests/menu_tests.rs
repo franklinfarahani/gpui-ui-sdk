@@ -1,5 +1,22 @@
 use super::*;
-use crate::menus::{Menu, MenuItem, MenuSelection};
+use crate::menu::{Menu, MenuItem, MenuParts, MenuSelection};
+
+// The dialog intentionally scrolls the trigger out of view. Define a menu
+// wider than the dialog's margin so a reachable row lies outside the dialog.
+fn dialog_menu_parts() -> MenuParts {
+    MenuParts {
+        trigger: Rc::new(|state| div().px_3().py_2().child(state.label)),
+        content: Rc::new(|_| div().p_1().border_1()),
+        item: Rc::new(|state| {
+            div()
+                .min_w(px(160.))
+                .h(px(30.))
+                .px_2()
+                .child(state.item.label)
+        }),
+        ..Default::default()
+    }
+}
 
 fn dialog_bounds(dialog: &Entity<Popup>, cx: &gpui::VisualTestContext) -> Bounds<Pixels> {
     dialog.read_with(cx, |d, _| d.mounted.as_ref().unwrap().bounds.get().unwrap())
@@ -140,6 +157,7 @@ fn scrollable_dialog_keeps_submenu_above_controls_and_inside_window(cx: &mut Tes
                 window,
                 cx,
             )
+            .parts(dialog_menu_parts())
         });
         let observed = selections.clone();
         cx.subscribe(&menu, move |_, selection: &MenuSelection, _| {
@@ -254,6 +272,7 @@ fn dialog_menu_keeps_its_tab_position_and_click_target_when_trigger_scrolls_away
                 window,
                 cx,
             )
+            .parts(dialog_menu_parts())
         });
         let observed = clicks.clone();
         cx.subscribe(&menu, move |_, _: &MenuSelection, _| {

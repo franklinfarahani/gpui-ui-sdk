@@ -1,0 +1,222 @@
+---
+title: Waterfall
+description: Show a trace or a page's requests as bars on a shared time axis, with spans that expand to show what they started.
+---
+
+import { Fields, Methods, Reasons } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/waterfall.mdx">UI SDK Waterfall page</Upstream> at <Revision of="upstream" />.
+
+Use Waterfall to display timed spans on one axis. Each span may contain child spans that open or close with its row.
+
+<Demo
+  name="waterfall/network"
+  caption="Use the arrow keys to move between requests. The bars represent each request's start and duration."
+/>
+
+## Installation
+
+Use the SDK with GPUI.
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Waterfall
+├── WaterfallHeaderRow
+│   └── WaterfallColumnHeader
+│       ├── WaterfallAxis
+│       └── WaterfallMark
+└── WaterfallRow
+    ├── WaterfallRowHeader
+    │   └── WaterfallIndicator
+    ├── WaterfallCell
+    └── WaterfallBar
+```
+
+## Usage
+
+```rust
+use gpui::{IntoElement, ParentElement as _};
+use gpui_ui_sdk::waterfall::{
+    Waterfall, WaterfallBar, WaterfallDataItem, WaterfallOptions, WaterfallRow,
+    WaterfallRowHeader, WaterfallRowProps,
+};
+
+fn requests() -> impl IntoElement {
+    Waterfall::with_options(WaterfallOptions {
+        items: vec![WaterfallDataItem {
+            value: "document".into(),
+            label: "/".into(),
+            start: 0.0,
+            duration: 182.0,
+            children: None,
+        }],
+        ..Default::default()
+    })
+    .aria_label("Network requests")
+    .child(WaterfallRow::with_props(WaterfallRowProps {
+        value: "document".into(),
+    })
+    .child(WaterfallRowHeader::with_props(()).child("/"))
+    .child(WaterfallBar::with_props(())))
+}
+```
+
+## Network Requests
+
+Use one row per request. Add extra columns such as size or status with `WaterfallCell`.
+
+## Nested Spans
+
+Put child spans in the parent's data. Render the flat visible sequence from `visible_waterfall_rows`, and put an indicator in rows that can expand.
+
+<Demo
+  name="waterfall/trace"
+  caption="Expand payments.charge with Right, then press Enter on gateway.capture. The console logs the selected span. Collapse All closes every span."
+/>
+
+## Zoom
+
+Update `range` to show a narrower interval. Bar placement is clamped to the visible range.
+
+<Demo
+  name="waterfall/zoom"
+  caption="Press Zoom In twice. The axis shows smaller steps, and the metrics span stretches past the edges."
+/>
+
+## Large Traces
+
+Use `visible_waterfall_rows` to compute the sequence for a virtualized renderer. Its original items preserve their identities and their rows provide the full visible indexes.
+
+## Controlled
+
+Pass `value` or `expanded` to control selection and expansion. Update the values from the corresponding proposal callbacks.
+
+## Controller
+
+Create a controller with `create_waterfall_controller()` to select or expand spans and move focus from elsewhere.
+
+## Custom Rendering
+
+Render the bar and axis using the part state. The app can set the bar's label through `get_bar_label`.
+
+## Styling
+
+The parts supply percentages and formatted times in native state. Style the trace in the app.
+
+### WaterfallTick
+
+Position the tick using the percentage from its render state.
+
+### WaterfallMark
+
+Position marks using their time-axis percentage and use `outside` to suppress off-range markers.
+
+### WaterfallRow
+
+Read `start` and `size` for a row's bar placement.
+
+## Data Attributes
+
+GPUI exposes the corresponding values in typed part state instead of HTML attributes.
+
+### WaterfallMark
+
+Read `time`, `label`, `position` and `outside`.
+
+### WaterfallRow
+
+Read `level`, `branch`, `expanded` and `selected`.
+
+### WaterfallRowHeader
+
+Read the parent row's state to style its heading.
+
+### WaterfallIndicator
+
+Read `expanded` to draw the indicator orientation.
+
+### WaterfallCell
+
+Read the parent row's state to style the cell.
+
+### WaterfallBar
+
+Read `start` and `size` to draw the bar.
+
+## API Reference
+
+Builder and controller methods use Rust names. Callbacks report typed reasons and native GPUI events.
+
+### Waterfall
+
+<Fields file="src/waterfall.rs" name="WaterfallOptions" />
+
+### WaterfallAxis
+
+<Fields file="src/waterfall.rs" name="WaterfallAxisProps" />
+
+### WaterfallTick and WaterfallMark
+
+<Fields file="src/waterfall.rs" name="WaterfallTimeProps" />
+
+### WaterfallRow
+
+<Fields file="src/waterfall.rs" name="WaterfallRowProps" />
+
+### Items as Data
+
+<Fields file="src/waterfall.rs" name="WaterfallDataItem" />
+
+<Fields file="src/waterfall.rs" name="WaterfallDataRow" />
+
+### State
+
+<Fields file="src/waterfall.rs" name="WaterfallState" />
+
+<Fields file="src/waterfall.rs" name="WaterfallAxisState" />
+
+<Fields file="src/waterfall.rs" name="WaterfallTimeState" />
+
+<Fields file="src/waterfall.rs" name="WaterfallRowState" />
+
+### Reasons
+
+<Reasons
+  names={["trigger-press", "list-navigation", "imperative"]}
+  label="WaterfallExpandedChangeReason"
+  file="src/waterfall.rs"
+  of="WaterfallExpandedChangeReason"
+/>
+
+<Reasons
+  names={["item-press", "imperative"]}
+  label="WaterfallValueChangeReason"
+  file="src/waterfall.rs"
+  of="WaterfallValueChangeReason"
+/>
+
+### Controller
+
+<Methods file="src/waterfall.rs" of="WaterfallController" />
+
+## Accessibility
+
+Name the treegrid and each span row. The bar's accessible name can include both formatted times and additional context.
+
+### Keyboard
+
+Up and Down move among visible rows. Right opens a branch or steps into it. Left closes it or returns to the parent.
+
+### Tested Behavior
+
+Native tests cover visible row order, time formatting, tick limits and imperative expansion and selection.

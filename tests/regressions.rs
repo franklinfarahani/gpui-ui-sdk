@@ -5,7 +5,6 @@ use gpui::{
     size,
 };
 use gpui_ui_sdk::{
-    ChoiceGroup, ChoiceStyle,
     agent::{Observation, RequestedChange},
     direct_manipulation::{
         Pointer, ResizeBox, ResizeHandle, ResizeLimits, ResizeOptions, create_resize,
@@ -16,7 +15,6 @@ use gpui_ui_sdk::{
     input::editor::{Textarea, TextareaOptions},
     layout::Point,
     motion::{Presence, PresenceMotion, PresencePhase, animate_in},
-    navigation::Item,
     slider::{SliderBinding, SliderControl, SliderOptions, SliderThumb},
     text::PasswordEditor,
 };
@@ -161,26 +159,46 @@ fn password_keyboard_reveal_submit_and_reset(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn tabs_discard_unactivated_focus_on_blur(cx: &mut TestAppContext) {
-    let (tabs, cx) = cx.add_window_view(|_, cx| {
-        ChoiceGroup::new(
-            "Pages",
-            ["Notes", "Files"].map(Item::new).into(),
-            ChoiceStyle::Tabs,
-            0,
-            cx,
-        )
-        .manual(true)
-    });
+    use gpui_ui_sdk::tabs::*;
+    struct Pages(TabsController);
+    impl gpui::Render for Pages {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::ParentElement;
+            Tabs::with_options(TabsOptions {
+                controller: Some(self.0.clone()),
+                activation: TabsActivation::Manual,
+                ..Default::default()
+            })
+            .child(TabsList::with_props(()).children(["Notes", "Files"].map(
+                |value| {
+                    TabsTab::with_props(TabsTabProps {
+                        value: value.into(),
+                        disabled: false,
+                    })
+                    .child(value)
+                },
+            )))
+        }
+    }
+    let tabs = create_tabs_controller();
+    let (_page, cx) = cx.add_window_view(|_, _| Pages(tabs.clone()));
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    cx.focus(&tabs);
+    cx.update(|window, cx| tabs.focus(window, cx));
     cx.simulate_keystrokes("right");
-    tabs.read_with(cx, |tabs, _| assert_eq!(tabs.focused_index(), Some(1)));
+    assert_eq!(
+        cx.update(|window, _| tabs.focused_value(window)).as_deref(),
+        Some("Files")
+    );
     cx.update(|window, cx| window.blur(cx));
     cx.run_until_parked();
-    cx.focus(&tabs);
+    cx.update(|window, cx| tabs.focus(window, cx));
     cx.simulate_keystrokes("enter");
-    tabs.read_with(cx, |tabs, _| assert_eq!(tabs.selected(), Some(0)));
+    assert_eq!(tabs.get_value().as_deref(), Some("Notes"));
 }
 
 #[gpui::test]

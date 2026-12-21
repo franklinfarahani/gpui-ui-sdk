@@ -14,6 +14,7 @@
 //! button resets it.
 
 mod agent_button;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "basic")))]
 pub(crate) use agent_button::DefaultActivation;
 pub use agent_button::{AgentButton, ButtonActionEvent, Pressed};
 

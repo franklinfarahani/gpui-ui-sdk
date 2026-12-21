@@ -1,43 +1,100 @@
 //! A window with one Select, for trying the component by hand.
 
-use gpui::{
-    Context, Entity, Focusable, FontWeight, KeyDownEvent, Role, Window, div, prelude::*, px, rgb,
-};
-use gpui_ui_sdk::{Select, SelectValuesChanged, navigation::Item, theme::Palette};
+use gpui::{Context, FontWeight, KeyDownEvent, Role, Window, div, prelude::*, px, rgb};
+use gpui_ui_sdk::{select::*, theme::Palette};
 
 const LETTERS: [&str; 4] = ["Alpha", "Beta", "Gamma", "Delta"];
 
 pub(crate) struct Letters {
-    select: Entity<Select>,
+    select: SelectController,
+    initial_focus: bool,
+    highlighted: Option<usize>,
     changes: usize,
 }
 
 impl Letters {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let select = cx.new(|cx| {
-            let mut items = LETTERS.map(Item::new);
-            items[1].disabled = true;
-            Select::new("Letter", items.into(), Some(0), window, cx)
-        });
-        cx.observe(&select, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&select, |this, _, _: &SelectValuesChanged, cx| {
-            this.changes += 1;
-            cx.notify();
-        })
-        .detach();
-        window.focus(&select.focus_handle(cx), cx);
-        Self { select, changes: 0 }
+    pub(crate) fn new(_: &mut Window, _: &mut Context<Self>) -> Self {
+        Self {
+            select: SelectController::new(),
+            initial_focus: true,
+            highlighted: None,
+            changes: 0,
+        }
+    }
+    fn highlighted(&self) -> &'static str {
+        if self.select.is_open() {
+            self.highlighted.map_or("None", |i| LETTERS[i])
+        } else {
+            "None"
+        }
     }
 }
 
 impl Render for Letters {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
-        let select = self.select.read(cx);
-        let selected = select.value().map_or("None", |item| item.label.as_str());
-        let highlighted = select.highlighted().map_or("None", |i| LETTERS[i]);
+        if std::mem::take(&mut self.initial_focus) {
+            let control = self.select.clone();
+            window.defer(cx, move |window, cx| control.focus(window, cx));
+        }
+        let select = &self.select;
+        let value = select.get_value();
+        let selected = value.as_deref().unwrap_or(LETTERS[0]);
+        let highlighted = self.highlighted();
+        let owner = cx.weak_entity();
+        let trigger_owner = owner.clone();
+        let highlight_owner = owner.clone();
+        let field = Select::new()
+            .controller(select)
+            .default_value(LETTERS[0])
+            .on_highlight(move |_, details, _, cx| {
+                let _ = highlight_owner.update(cx, |view, cx| {
+                    view.highlighted = details.index;
+                    cx.notify()
+                });
+            })
+            .on_open_change(move |_, _, _, cx| {
+                let _ = trigger_owner.update(cx, |_, cx| cx.notify());
+            })
+            .on_value_change(move |_, _, _, cx| {
+                let _ = owner.update(cx, |view, cx| {
+                    view.changes += 1;
+                    cx.notify()
+                });
+            })
+            .child(
+                SelectTrigger::new()
+                    .aria_label("Letter")
+                    .flex()
+                    .justify_between()
+                    .border_1()
+                    .border_color(rgb(palette.track))
+                    .rounded_md()
+                    .px_3()
+                    .py_2()
+                    .child(SelectValue::new())
+                    .child("▾"),
+            )
+            .child(
+                SelectContent::new()
+                    .bg(rgb(palette.surface))
+                    .rounded_md()
+                    .p_1()
+                    .children(LETTERS.map(|name| {
+                        SelectItem::new(name)
+                            .disabled(name == "Beta")
+                            .label(name)
+                            .px_3()
+                            .py_1()
+                            .with_state(move |row, state| {
+                                row.when(state.disabled, |r| r.opacity(0.5))
+                                    .when(state.highlighted, |r| r.bg(rgb(palette.highlight)))
+                            })
+                            .child(name)
+                    })),
+            );
         let changes = self.changes;
-        let focus = if select.focus_handle(cx).is_focused(window) {
+        let focus = if select.trigger_focused(window, cx) {
             "trigger"
         } else if select.is_open() {
             "list"
@@ -92,7 +149,7 @@ impl Render for Letters {
                             .child("Letter"),
                     )
                     // Room for the four-row popup, so it opens over empty space.
-                    .child(div().h(px(192.)).child(self.select.clone()))
+                    .child(div().h(px(192.)).child(field))
                     .child(
                         div()
                             .flex()
@@ -151,14 +208,16 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::TestAppContext;
+    use gpui::{Entity, TestAppContext};
 
     fn shown(view: &Entity<Letters>, cx: &mut gpui::VisualTestContext) -> (String, String, usize) {
-        view.read_with(cx, |letters, cx| {
-            let select = letters.select.read(cx);
+        view.read_with(cx, |letters, _| {
             (
-                select.value().map_or("None", |i| i.label.as_str()).into(),
-                select.highlighted().map_or("None", |i| LETTERS[i]).into(),
+                letters
+                    .select
+                    .get_value()
+                    .map_or_else(|| "None".to_owned(), |s| s.to_string()),
+                letters.highlighted().into(),
                 letters.changes,
             )
         })
@@ -167,7 +226,7 @@ mod tests {
     fn trigger_focused(view: &Entity<Letters>, cx: &mut gpui::VisualTestContext) -> bool {
         cx.update(|window, cx| {
             let select = view.read(cx).select.clone();
-            select.focus_handle(cx).is_focused(window)
+            select.trigger_focused(window, cx)
         })
     }
 

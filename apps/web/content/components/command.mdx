@@ -1,0 +1,166 @@
+---
+title: Command
+description: Search commands, run actions, and open pages of more choices.
+---
+
+import { Fields } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/command.mdx">UI SDK Command guide</Upstream> at <Revision of="upstream" />.
+
+A Command palette filters actions, runs a choice and can drill into another page of commands.
+
+<Demo
+  name="command/demo"
+  caption="Type “bil” to find Billing. Arrow keys move the highlight and Escape clears the search."
+/>
+
+## Installation
+
+Add the SDK and GPUI to your Rust project as described in [Getting started](/).
+
+## Composition
+
+Build a `Command` entity. Provide a native editor wrapper with `CommandInput`, a scroll region with `CommandList`, and a row renderer with `item`.
+
+## Usage
+
+<Snippet file="examples/demos/command/demo.rs" item="fn example" />
+
+## Build Your Own
+
+Give every action a stable value. Labels can change independently of the keys used to run the action. Pass grouped data or compose pages of items.
+
+## Dialog
+
+Place the palette in a dialog body and focus the editor after opening. Let Escape clear a query or pop a page before the dialog handles it.
+
+## Popover
+
+Open a Popover from the trigger and render the Command entity as its content. Close the popup when the selected action succeeds.
+
+## Shortcuts
+
+Set a shortcut such as `mod+p` on a data item. An explicit shortcut supplied to the shortcut slot takes precedence when formatting its hint.
+
+<Demo
+  name="command/shortcuts"
+  caption="Press Cmd+P / Ctrl+P to run Profile, even when the search hides it. The console logs each command that runs."
+/>
+
+## Highlight Matches
+
+Use `CommandItemText::state` with the same match mode as the root to split a label into styled runs.
+
+<Demo
+  name="command/highlight"
+  caption="Type “prf” to find Profile. Matching letters are marked even when they are not next to each other."
+/>
+
+## Filter and Keywords
+
+The default fuzzy search ranks by label and keywords. Set `MatchMode::Unfiltered` for prefiltered results.
+
+## Pages
+
+A command with child items opens a page. Backspace on an empty query goes back and restores the parent query.
+
+<Demo
+  name="command/pages"
+  caption="Choose Change theme or Switch team. Use Go back, or press Backspace in an empty search field, to return."
+/>
+
+## Items as Data
+
+Use `CommandEntry::Group` for related commands and `CommandEntry::Separator` between sections. The public `page_items` function resolves a path through the data.
+
+<Demo
+  name="command/data"
+  caption="Choose Change theme to open its commands. Press Cmd+I / Ctrl+I to run Open inbox from any page and the console logs what ran."
+/>
+
+## Async Results
+
+Set the current status while the app fetches results. Use `on_load_more` when the highlight reaches the end.
+
+<Demo
+  name="command/async"
+  caption="Type “login” and wait for matching issues. Replace the text to start a new search; only the latest results appear."
+/>
+
+## Pending Actions
+
+Return a future from `on_action`. While it runs the same action cannot start again. A failure supplies the row with an error for a retry.
+
+<Demo
+  name="command/pending"
+  caption="Run Deploy to production and try it again while it's pending. Sync with server fails and can be retried and the console logs each outcome."
+/>
+
+## Virtualized
+
+The highlighted change includes its filtered index so the application can reveal the active row in a virtual list.
+
+<Demo
+  name="command/virtualized"
+  caption="Search 10,000 commands or move through them with the arrow keys. Only the rows near the viewport render."
+/>
+
+## Controlled
+
+Pass the initial highlight, query and page path separately. Observe their callbacks to update the application state.
+
+<Demo
+  name="command/controlled"
+  caption="Open Change theme, search and move the highlight. The console logs each highlight, query and page change with its reason."
+/>
+
+## Controller
+
+Create a controller with `create_command_controller()` and pass a clone to the root. Use it to push a page, change the search or run an action by key.
+
+<Demo
+  name="command/controller"
+  caption="Use the buttons to open pages, search, move the highlight and run it from outside. The console logs each command that runs."
+/>
+
+## Custom Rendering
+
+Use the row state to display the active command, disable a pending action and present errors alongside the matching row.
+
+## Styling
+
+Apply padding, borders and colors to the app-owned elements. Give the scrolling list a maximum height.
+
+## Data Attributes
+
+Read `CommandItemState` for highlight, disabled, pending and error state.
+
+## API Reference
+
+### CommandOptions
+
+<Fields file="src/command.rs" name="CommandOptions" />
+
+### CommandDataItem
+
+<Fields file="src/command.rs" name="CommandDataItem" />
+
+### CommandItemProps
+
+<Fields file="src/command.rs" name="CommandItemProps" />
+
+### CommandItemState
+
+<Fields file="src/command.rs" name="CommandItemState" />
+
+### CommandValueChangeDetails
+
+<Fields file="src/command.rs" name="CommandValueChangeDetails" />
+
+## Accessibility
+
+Give the editor a useful label. Arrow keys move through enabled commands, Enter runs the current command and Escape clears the search before going back.

@@ -4,13 +4,27 @@
   "pages": [
     "index",
     "accordion",
+    "autocomplete",
     "color-picker",
+    "combobox",
+    "command",
     "date-picker",
     "hover-card",
     "image-cropper",
+    "listbox",
+    "menu",
     "menubar",
+    "navigation-menu",
     "number-input",
+    "popover",
     "select",
-    "slider"
+    "slider",
+    "tabs",
+    "toggle",
+    "token-input",
+    "tooltip",
+    "tree",
+    "trigger-menu",
+    "waterfall"
   ]
 }

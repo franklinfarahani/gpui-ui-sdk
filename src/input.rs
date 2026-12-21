@@ -95,6 +95,7 @@ pub struct InputOptions {
     field: FieldProps,
     embedded: bool,
     embedded_label: Option<SharedString>,
+    native_editor: Option<Entity<TextInput>>,
 }
 
 impl std::fmt::Debug for InputOptions {
@@ -324,13 +325,22 @@ impl InputApi {
         cx: &mut App,
     ) -> Entity<TextInput> {
         if this.text.borrow().is_none() {
-            let input = cx.new(|cx| TextInput::new("", window, cx).bare());
+            let input = this
+                .context
+                .options()
+                .native_editor
+                .clone()
+                .unwrap_or_else(|| cx.new(|cx| TextInput::new("", window, cx).bare()));
             let api = Rc::downgrade(this);
             let changes = window.observe(&input, cx, move |input, window, cx| {
                 let Some(api) = api.upgrade() else {
                     return;
                 };
-                let text = SharedString::from(input.read(cx).value().to_owned());
+                let editor = input.read(cx);
+                if editor.has_preview() {
+                    return;
+                }
+                let text = SharedString::from(editor.value().to_owned());
                 if text != api.value.get() {
                     api.set_value(text, how(ChangeReason::InputChange, None), window, cx);
                 }
@@ -349,7 +359,7 @@ impl InputApi {
             .unwrap_or_default();
         let described = described(this, &options);
         input.update(cx, |input, cx| {
-            if !input.is_composing() && input.value() != value.as_ref() {
+            if !input.is_composing() && input.committed_value() != value.as_ref() {
                 input.set_controlled_value(Some(value.as_ref()), cx);
                 input.set_controlled_value(None, cx);
             }
@@ -534,6 +544,10 @@ impl RootPart for InputPart {
 pub type Input = Root<InputPart>;
 
 impl Input {
+    pub(crate) fn native_editor(self, editor: Entity<TextInput>) -> Self {
+        self.set(|options| options.native_editor = Some(editor))
+    }
+
     pub(crate) fn embedded(self) -> Self {
         let label = self.configured_label();
         self.set(|options| {
@@ -691,6 +705,10 @@ impl InputController {
         self.0
             .instance()
             .is_some_and(|input| input.is_focused(window, cx))
+    }
+
+    pub(crate) fn editor(&self) -> Option<Entity<TextInput>> {
+        self.0.instance().and_then(|input| input.text())
     }
 
     /// Moves focus to the field.

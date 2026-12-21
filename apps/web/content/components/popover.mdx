@@ -1,0 +1,191 @@
+---
+title: Popover
+description: Show anchored interactive content from a trigger.
+---
+
+import { Fields, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/popover.mdx">UI SDK Popover page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  file="examples/demos/popover/basic.rs"
+  name="popover/basic"
+  height={260}
+  caption="Open Share to see the document link. Cancel or Copy Link closes the popover."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+Store a `Popover` with your view. Bind the trigger and content to the same root. A title, description, close action, arrow, and viewport can be composed into the content.
+
+## Usage
+
+<Snippet file="examples/demos/popover/basic.rs" item="fn render" />
+
+## Forms
+
+Place native field and input parts inside the content. Their focus handles participate in the popup’s focus navigation.
+
+<Demo
+  name="popover/form"
+  caption="Open Edit Profile, change the name, and press Save. The popover closes and the console logs the saved name."
+/>
+
+## Keep It Open While Editing
+
+Use the open-change callback to refuse a dismissal while a draft is in progress. A refused gesture leaves the existing content mounted.
+
+## Placement
+
+The default placement is below the trigger and centered. Set `side` and `align` on `PopoverContentProps` to change it.
+
+<Demo
+  name="popover/placement"
+  caption="Choose a side and an alignment, then open Delivery. Near a window edge, the popover flips or shifts to stay visible."
+/>
+
+## Offsets
+
+Use `side_offset` to change the gap from the trigger and `align_offset` to shift the content along that side. Set `collision_padding` to leave space at the viewport edge.
+
+<Demo
+  name="popover/offsets"
+  caption="Change the offsets and the padding, then open Delivery. The popover moves away from the trigger and along it."
+/>
+
+## Arrow
+
+Use `PopoverArrow::bind` for an optional app-rendered arrow. Its geometry gives the resolved side and the arrow offset after the popup moves to fit the window.
+
+<Demo
+  name="popover/arrow"
+  caption="Open Help, then press Top, Right, Bottom, or Left. The popover stays open while it and its arrow move to that side."
+/>
+
+## Anchor
+
+Give the content a native `Anchor` when its position should follow something other than the trigger. Bounds and virtual anchors use the same window coordinates.
+
+<Demo
+  name="popover/anchor"
+  caption="Press the filters button. The popover lines up with the search field instead of the small button beside it."
+/>
+
+## Modal
+
+`Modal::None` allows focus and clicks outside the panel. Full modality captures pointer interaction and traps focus. `Modal::TrapFocus` traps focus while leaving outside pointer interaction available.
+
+<Demo
+  name="popover/modal"
+  caption="Choose a mode, open Add Comment, and try Tab or clicking the page."
+/>
+
+## Focus
+
+Set `initial_focus` and `final_focus` in the content options. Each can target a native focus handle. Opening by hover leaves focus where it was.
+
+<Demo
+  name="popover/focus"
+  caption="Open each one: Rename focuses its field, Publish focuses its Publish button, and Status leaves focus on the trigger."
+/>
+
+## Open on Hover
+
+Enable `open_on_hover` to open after the pointer rests on the trigger. The trigger still opens on press. Configure `delay` and `close_delay` for the hover timing.
+
+<Demo
+  name="popover/hover"
+  caption="Hover @kofi, then move into the popover and press Follow. You can also open it by pressing the trigger."
+/>
+
+## Controlled
+
+Pass the owner’s open state through `PopoverOptions::open`. The callback receives a reason and can veto the request. Reconcile the options with `configure`.
+
+<Demo
+  name="popover/controlled"
+  caption="Check Open or press Set Status, then close the popover. The console logs each change and its reason."
+/>
+
+## Keyboard Shortcut
+
+Set the trigger’s `shortcut` to bind it to the window registry. The shortcut part inherits the trigger’s chord unless explicitly set. Bind the window’s shortcut registry to its root to dispatch events.
+
+<Demo
+  name="popover/shortcut"
+  caption="Press Command+I or Control+I to open Invite. Press the shortcut again or Escape to close it."
+/>
+
+## Triggers Outside the Popover
+
+Share a `PopoverController` between triggers and content in the same window. A trigger can pass a typed payload, which the content receives in its render state.
+
+## Animation
+
+Use the open state to animate the elements returned by your renderers. `keep_mounted` preserves hidden content across close and open transitions.
+
+## Presentation
+
+Use sheet presentation for content attached to the bottom of the window. Automatic presentation uses the native viewport and most recent pointer modality.
+
+<Demo
+  name="popover/presentation"
+  caption="Open Add Reminder as a sheet. Dismiss it with Cancel, Save, Escape, the dimmed area, or a downward swipe on a touch screen."
+/>
+
+## Container
+
+The popover draws within its own GPUI window. Use a native anchor to position it against different bounds in that window.
+
+## In Place
+
+Set `inline` on `PopoverContentProps` to keep the content in the surrounding GPUI layout. The layout supplies its placement.
+
+<Demo
+  name="popover/inline"
+  caption="Open Feedback. The panel opens above the button, inside the corner box."
+/>
+
+## Custom Rendering
+
+The trigger and content renderers return application elements. The binding adds native interaction, focus, accessibility and placement behavior.
+
+## Styling
+
+Give the rendered content its padding, surface color and border. Leave enough space for the app’s title, actions and focus indicators.
+
+## Data Attributes
+
+Use `PopoverTriggerState` and `PopoverContentState`. They expose typed open, disabled, modality, presentation and payload state as appropriate to each slot.
+
+## API Reference
+
+### Popover
+
+<Fields file="src/popover.rs" name="PopoverOptions" />
+
+### Trigger and content
+
+<Fields file="src/popover.rs" name="PopoverTriggerProps" />
+
+<Fields file="src/popover.rs" name="PopoverContentProps" />
+
+### Reasons
+
+<Variants file="src/popover.rs" name="PopoverOpenChangeReason" />
+
+## Accessibility
+
+Provide a title that names the panel and an explicit close action when the panel has focus. The trigger reports expansion. Popover title and description are applied to the native accessibility node.

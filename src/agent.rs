@@ -154,7 +154,7 @@ impl State {
         })
     }
 
-    fn field(&self) -> &'static str {
+    pub(crate) fn field(&self) -> &'static str {
         self.setter()
             .map(|(_, key)| key)
             .or_else(|| {
@@ -338,6 +338,7 @@ type CurrentLayer = Box<dyn Fn(&Entity<OverlayHost>, &App) -> Option<LayerId>>;
 type ResolveChoice = Box<dyn Fn(&Value, &App) -> Result<Value, String>>;
 
 struct Entry {
+    entity_id: gpui::EntityId,
     info: Component,
     row: String,
     shown: std::cell::Cell<bool>,
@@ -413,6 +414,7 @@ pub struct Agent {
     next: u64,
     history: Vec<Change>,
     history_revision: u64,
+    restoring_page: bool,
     cursor: usize,
     capacity: usize,
     calls: tools::CallQueue,
@@ -596,6 +598,7 @@ impl Agent {
         self.entries.insert(
             key,
             Entry {
+                entity_id: view.entity_id(),
                 row: name.2.to_owned(),
                 shown: Default::default(),
                 resolve_choice: None,
@@ -941,7 +944,7 @@ impl Agent {
         &mut self,
         request: &Step,
         allow: &impl Fn(u64, &Component, &Step) -> bool,
-        window: Option<&mut gpui::Window>,
+        mut window: Option<&mut gpui::Window>,
         warning: &mut Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<Outcome, String> {
@@ -1012,7 +1015,9 @@ impl Agent {
                 action: setter.into(),
                 args: vec![value.clone()],
             };
-            changes.extend(self.write_step(parent, &owner, &open, allow, None, cx)?.0);
+            let (change, pending) =
+                self.write_step(parent, &owner, &open, allow, window.as_deref_mut(), cx)?;
+            changes.extend(change);
             if window.is_some()
                 || !self
                     .current(parent, cx)
@@ -1024,7 +1029,7 @@ impl Agent {
                 return Ok(Outcome {
                     info: owner,
                     changes,
-                    pending: None,
+                    pending,
                     goal: open,
                     deferred: true,
                 });
@@ -1153,7 +1158,16 @@ impl Agent {
         }
         .run(|| (self.entries[&key].apply)(write, cx))?;
         Ok((
-            self.record(key, Source::Agent, &request.action, cx),
+            self.record(
+                key,
+                if self.restoring_page {
+                    Source::History
+                } else {
+                    Source::Agent
+                },
+                &request.action,
+                cx,
+            ),
             pending,
         ))
     }
@@ -1509,22 +1523,19 @@ pub(crate) fn item_index(items: &[crate::navigation::Item], arg: &Value) -> Resu
     Err("Expected an enabled item index or unique label".into())
 }
 
-pub(crate) fn choices(items: &[crate::navigation::Item], value: Value) -> State {
-    State {
-        items: items.iter().map(|item| item.label.clone()).collect(),
-        properties: {
-            let disabled: Vec<_> = items
-                .iter()
-                .enumerate()
-                .filter(|(_, i)| i.disabled)
-                .map(|(index, _)| index)
-                .collect();
-            if disabled.is_empty() {
-                BTreeMap::new()
-            } else {
-                BTreeMap::from([("disabledItems".into(), json!(disabled))])
-            }
-        },
-        ..State::writable(value)
+impl Agent {
+    pub(crate) fn registration(&self, id: &str) -> Option<(gpui::EntityId, &str, bool)> {
+        let entry = self.entries.values().find(|entry| entry.info.id == id)?;
+        Some((
+            entry.entity_id,
+            &entry.row,
+            entry.access == Access::Secret || entry.info.component == "password-input",
+        ))
+    }
+    pub(crate) fn restore_page(&mut self, step: Step, cx: &mut Context<Self>) -> bool {
+        self.restoring_page = true;
+        let done = self.act(&[step], cx).is_ok();
+        self.restoring_page = false;
+        done
     }
 }

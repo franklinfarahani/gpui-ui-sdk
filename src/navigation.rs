@@ -244,6 +244,7 @@ pub enum SelectionMode {
 ///
 /// The caller owns item ordering. Reset selection and anchor when indices
 /// change identity after reordering or replacing the collection.
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "navigation")))]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Selection {
     mode: SelectionMode,
@@ -251,6 +252,7 @@ pub(crate) struct Selection {
     anchor: Option<(usize, Vec<usize>)>,
 }
 
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "navigation")))]
 impl Selection {
     /// Starts with an empty selection in the given mode.
     #[must_use]
@@ -259,12 +261,6 @@ impl Selection {
             mode,
             ..Self::default()
         }
-    }
-
-    /// Returns whether this selection allows multiple items.
-    #[must_use]
-    pub(crate) fn mode(&self) -> SelectionMode {
-        self.mode
     }
 
     /// Returns selected indices in selection order.
@@ -288,12 +284,6 @@ impl Selection {
     /// Saves the selection as the range base, or clears the anchor with `None`.
     pub(crate) fn set_anchor(&mut self, index: Option<usize>) {
         self.anchor = index.map(|index| (index, self.selected.clone()));
-    }
-
-    /// Clears the selection and its anchor.
-    pub(crate) fn clear(&mut self) {
-        self.selected.clear();
-        self.anchor = None;
     }
 
     /// Selects only the given item and sets the anchor there.
@@ -329,7 +319,6 @@ impl Selection {
     /// # Panics
     ///
     /// Only on a broken internal invariant: an anchor is set just before it's read.
-    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "navigation")))]
     pub(crate) fn extend(
         &mut self,
         items: &[Item],
@@ -397,7 +386,6 @@ impl Selection {
 
     /// Applies Ctrl+A in multiple mode. If all enabled items are selected,
     /// deselects them. Any selected disabled items keep their selection.
-    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "navigation")))]
     pub(crate) fn toggle_all(&mut self, items: &[Item]) {
         if self.mode == SelectionMode::Multiple {
             self.toggle_visible(items, &(0..items.len()).collect::<Vec<_>>());
