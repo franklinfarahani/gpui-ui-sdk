@@ -389,6 +389,7 @@ pub struct SelectItemProps {
     pub(super) label: Option<SharedString>,
     pub(super) disabled: bool,
     pub(super) index: Option<usize>,
+    pub(super) agent_confirm: Option<SharedString>,
 }
 
 /// What [`SelectItem`](super::SelectItem) shows.

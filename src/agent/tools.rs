@@ -270,7 +270,7 @@ impl Agent {
         if query.is_none() {
             let mut closed = Vec::new();
             for (key, entry) in &self.entries {
-                if entry.access == super::Access::Secret || self.covered(*key, cx) {
+                if entry.access.private() || self.covered(*key, cx) {
                     continue;
                 }
                 let Some(owner) = self.current(*key, cx) else {
@@ -329,28 +329,26 @@ impl Agent {
         cx: &mut Context<Self>,
     ) -> Value {
         let mut batch = Batch::new(self.capture(cx));
-        let result = self
-            .calls
-            .check_idle()
-            .and_then(|_| parse_steps(input))
-            .and_then(|steps| {
-                for (step, request) in steps.iter().enumerate() {
-                    let outcome = self
-                        .execute(
-                            request,
-                            &|_, info, goal| allow(info, goal),
-                            None,
-                            &mut batch.warning,
-                            cx,
-                        )
-                        .map_err(|message| Failure::action(step, steps.len(), message))?;
-                    batch
-                        .order
-                        .extend(outcome.changes.into_iter().map(|change| change.id));
-                    batch.record(&outcome.info, &outcome.goal, self.capture(cx));
-                }
-                Ok(())
-            });
+        let result = parse_steps(input).and_then(|steps| {
+            self.calls.check_idle()?;
+            for (step, request) in steps.iter().enumerate() {
+                let outcome = self
+                    .execute(
+                        request,
+                        &|_, info, goal| allow(info, goal),
+                        None,
+                        &mut batch.warning,
+                        None,
+                        cx,
+                    )
+                    .map_err(|message| Failure::action(step, steps.len(), message))?;
+                batch
+                    .order
+                    .extend(outcome.changes.into_iter().map(|change| change.id));
+                batch.record(&outcome.info, &outcome.goal, self.capture(cx));
+            }
+            Ok(())
+        });
         batch.finish(
             result,
             self.capture(cx),
@@ -431,11 +429,21 @@ impl Agent {
             'steps: for (step, request) in steps.iter().enumerate() {
                 let mut remaining = 100;
                 let mut approved: Option<Approval> = None;
+                let mut discovery = super::Discovery::default();
+                let mut inspection = None;
                 loop {
                     let decision = std::cell::Cell::new(None);
                     let authorize = |key: u64, info: &Component, goal: &Step| {
                         if let Some(prior) = &approved {
-                            return prior.matches(key, info, goal);
+                            if prior.matches(key, info, goal)
+                                || inspection.is_some()
+                                    && prior.matches_numeric_discovery(key, info, goal)
+                            {
+                                return true;
+                            }
+                            if inspection.is_none() {
+                                return false;
+                            }
                         }
                         decision.set(Some(Approval {
                             registration: key,
@@ -452,10 +460,13 @@ impl Agent {
                                     &authorize,
                                     Some(window),
                                     &mut batch.warning,
+                                    Some(&mut discovery),
                                     cx,
                                 )?;
                                 let goal = std::rc::Rc::new(outcome.goal.clone());
-                                if !agent.applied(&outcome.info, &goal, cx)? {
+                                if discovery.finish.is_none()
+                                    && !agent.applied(&outcome.info, &goal, cx)?
+                                {
                                     let key = agent.resolve(&outcome.info.id)?;
                                     agent.awaiting_owner =
                                         Some((key, std::rc::Rc::downgrade(&goal)));
@@ -466,6 +477,39 @@ impl Agent {
                         .ok()
                         .and_then(Result::ok)
                         .unwrap_or_else(|| Err("Window or agent was removed".into()));
+                    if let Some(mut discovery) = discovery.finish.take() {
+                        let ready = discovery.ready.take();
+                        inspection = Some(ActiveDiscovery(cx.clone(), Some(discovery)));
+                        let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+                        // A child mounted from the open callback can request another frame.
+                        for _ in 0..2 {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(1))
+                                .await;
+                            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+                        }
+                        if let Some(ready) = ready {
+                            let mut checks = 0;
+                            while !ready() && checks < 80 {
+                                checks += 1;
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(10))
+                                    .await;
+                            }
+                            if !ready() {
+                                if let Some(mut inspection) = inspection.take() {
+                                    inspection.close(cx);
+                                }
+                                result = Err(Failure::action(
+                                    step,
+                                    steps.len(),
+                                    "The list did not register its options".into(),
+                                ));
+                                break 'steps;
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(prompt) = decision.take() {
                         let mut response =
                             std::pin::pin!(allow(prompt.component.clone(), prompt.goal.clone()));
@@ -480,6 +524,9 @@ impl Agent {
                         if accepted == Some(true) {
                             approved = Some(prompt);
                             continue;
+                        }
+                        if let Some(mut inspection) = inspection.take() {
+                            inspection.close(cx);
                         }
                         result = Err(Failure {
                             step,
@@ -496,6 +543,9 @@ impl Agent {
                     let (outcome, goal) = match outcome {
                         Ok(outcome) => outcome,
                         Err(message) => {
+                            if let Some(mut inspection) = inspection.take() {
+                                inspection.close(cx);
+                            }
                             result = Err(Failure::action(step, steps.len(), message));
                             break 'steps;
                         }
@@ -553,6 +603,9 @@ impl Agent {
                         remaining -= 1;
                         continue;
                     }
+                    if let Some(mut inspection) = inspection.take() {
+                        inspection.close(cx);
+                    }
                     let Some(after) = capture(cx) else {
                         result = Err(Failure {
                             step,
@@ -571,6 +624,29 @@ impl Agent {
                 .unwrap_or_default();
             batch.finish(result, capture(cx).unwrap_or_default(), retired)
         })
+    }
+}
+
+struct ActiveDiscovery(gpui::AsyncWindowContext, Option<super::ChoiceDiscovery>);
+
+impl ActiveDiscovery {
+    fn close(&mut self, cx: &mut gpui::AsyncWindowContext) {
+        if let Some(finish) = self.1.take() {
+            let _ = cx.update(finish.finish);
+        }
+    }
+}
+
+impl Drop for ActiveDiscovery {
+    fn drop(&mut self) {
+        if let Some(finish) = self.1.take() {
+            let window = self.0.clone();
+            self.0
+                .spawn(async move |_| {
+                    let _ = window.clone().update(finish.finish);
+                })
+                .detach();
+        }
     }
 }
 
@@ -599,7 +675,7 @@ async fn settle(
 type Waiter = std::rc::Rc<std::cell::Cell<Option<std::task::Waker>>>;
 
 #[derive(Clone, Default)]
-pub(super) struct CallQueue(std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<Waiter>>>);
+pub(crate) struct CallQueue(std::rc::Rc<std::cell::RefCell<std::collections::VecDeque<Waiter>>>);
 
 impl std::fmt::Debug for CallQueue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -621,7 +697,7 @@ impl CallQueue {
         }
     }
 
-    fn reserve(&self) -> Ticket {
+    pub(crate) fn reserve(&self) -> Ticket {
         let waiter = Waiter::default();
         self.0.borrow_mut().push_back(waiter.clone());
         Ticket {
@@ -631,12 +707,12 @@ impl CallQueue {
     }
 }
 
-struct Ticket {
+pub(crate) struct Ticket {
     queue: CallQueue,
     waiter: Waiter,
 }
 impl Ticket {
-    async fn enter(&self) {
+    pub(crate) async fn enter(&self) {
         std::future::poll_fn(|cx| {
             if self
                 .queue
@@ -679,6 +755,19 @@ impl Approval {
     fn matches(&self, key: u64, info: &Component, goal: &Step) -> bool {
         self.registration == key && &self.component == info && &self.goal == goal
     }
+
+    fn matches_numeric_discovery(&self, key: u64, info: &Component, goal: &Step) -> bool {
+        self.registration == key
+            && &self.goal == goal
+            && matches!(goal.args.as_slice(), [arg] if arg.is_number())
+            && self.component.component == info.component
+            && self.component.id == info.id
+            && self.component.label == info.label
+            && self.component.section == info.section
+            && self.component.confirm == info.confirm
+            && self.component.state.value == info.state.value
+            && self.component.state.actions == info.state.actions
+    }
 }
 
 struct Batch {
@@ -712,6 +801,25 @@ impl Batch {
     fn record(&mut self, info: &Component, goal: &Step, after: Snapshot) {
         let id = info.id.clone();
         let mut row = json!({"step":self.log.len(),"ref":id});
+        if info.component == "number-input"
+            && info.state.value == "[redacted]"
+            && matches!(goal.action.as_str(), "increment" | "decrement")
+        {
+            row["result"] = json!(false);
+        }
+        if let [value] = goal.args.as_slice() {
+            let prefix = match goal.action.as_str() {
+                "setZoom" if info.state.properties.get("zoom") == Some(value) => Some("zoom "),
+                "setValue" if info.state.value == *value && value != "[redacted]" => Some(""),
+                _ => None,
+            };
+            if let Some(prefix) = prefix {
+                row["result"] = json!(format!(
+                    "{} ({}) is already {prefix}{value}, so nothing changed.",
+                    info.label, info.id
+                ));
+            }
+        }
         if goal.action == "press" {
             let pressed = match (info.component.as_str(), goal.args.as_slice()) {
                 ("button", []) => Some(&info.label),

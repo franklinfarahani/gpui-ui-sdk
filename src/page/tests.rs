@@ -38,7 +38,9 @@ fn staging_skips_rejections_and_restores_each_success_once(cx: &mut TestAppConte
         let agent = create_agent(cx);
         let city = field(&agent, "City", Access::Interactive, cx);
         let other = field(&agent, "Other", Access::Interactive, cx);
+        let private = field(&agent, "Address", Access::Redacted, cx);
         let changes = [
+            ("Address", "Secret street"),
             ("City", "Rome"),
             ("Not here", "Paris"),
             ("Other", "invalid"),
@@ -50,6 +52,7 @@ fn staging_skips_rejections_and_restores_each_success_once(cx: &mut TestAppConte
         });
         let mut staged = stage_changes(&agent, &changes, cx);
         assert_eq!(staged.applied.len(), 1);
+        assert_eq!(private.read(cx), "Paris");
         assert_eq!(city.read(cx), "Rome");
         assert_eq!(other.read(cx), "Paris");
         assert!(staged.revert(cx).is_empty());
@@ -498,4 +501,225 @@ fn tool_descriptions_explain_actions_approval_and_a_guarded_save() {
         steps.last().unwrap(),
         &json!({"ref":"Save","action":"press"})
     );
+}
+
+#[gpui::test]
+async fn pending_history_preserves_newer_drafts_and_unrelated_edits(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    for undo in [false, true] {
+        for coalesce in [false, true] {
+            for edit in [None, Some(0), Some(1)] {
+                let (history, fields, agent) = cx.update(|cx| {
+                    let agent = create_agent(cx);
+                    let fields = ["First", "Second"].map(|label| {
+                        let field = cx.new(|_| (1, false));
+                        agent.0.update(cx, |a, cx| {
+                            a.bind(
+                                &field,
+                                ("number-input", label),
+                                Access::Interactive,
+                                |&(value, editing)| State {
+                                    editing,
+                                    ..State::writable(value)
+                                },
+                                |value, _, args, cx| {
+                                    *value = (args[0].as_i64().unwrap(), false);
+                                    cx.notify();
+                                    Ok(())
+                                },
+                                cx,
+                            );
+                        });
+                        field
+                    });
+                    let history = create_history(
+                        &agent,
+                        HistoryOptions {
+                            coalesce,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                    agent
+                        .act(
+                            &[AgentStep {
+                                r#ref: "First".into(),
+                                action: "setValue".into(),
+                                args: vec![json!(2)],
+                            }],
+                            cx,
+                        )
+                        .unwrap();
+                    (history, fields, agent)
+                });
+                let (send, receive) = futures_channel::oneshot::channel::<bool>();
+                let pending = Rc::new(RefCell::new(Some(receive)));
+                let waiting = pending.clone();
+                let task = history.update(cx, |h, cx| {
+                    let allow = move |action: AgentAction| {
+                        assert_eq!(action.label, "First");
+                        assert_eq!(action.args, [json!(1)]);
+                        let wait = waiting.take().unwrap();
+                        async move { wait.await.unwrap() }
+                    };
+                    if undo {
+                        h.undo_source_with_approval(ChangeSource::Agent, allow, cx)
+                    } else {
+                        h.seek_with_approval(0, allow, cx)
+                    }
+                });
+                cx.run_until_parked();
+                assert!(pending.borrow().is_none());
+                if let Some(i) = edit {
+                    fields[i].update(cx, |v, cx| {
+                        *v = (3, coalesce);
+                        cx.notify();
+                    });
+                    cx.run_until_parked();
+                }
+                send.send(true).unwrap();
+                cx.run_until_parked();
+                let failures = task.await;
+                assert_eq!(failures.len(), usize::from(edit == Some(0)));
+                history.update(cx, |h, cx| {
+                    assert_eq!(fields[0].read(cx).0, if edit == Some(0) { 3 } else { 1 });
+                    assert_eq!(fields[1].read(cx).0, if edit == Some(1) { 3 } else { 1 });
+                    if !coalesce && edit.is_some() {
+                        assert_eq!(h.entries().last().unwrap().value, 3);
+                    } else {
+                        assert_eq!(h.entries().len(), 1);
+                    }
+                    if undo {
+                        assert_eq!(h.entries()[0].reverted, edit != Some(0));
+                    } else if edit != Some(1) && (coalesce || edit.is_none()) {
+                        assert_eq!(h.position(), usize::from(edit == Some(0)));
+                    }
+                });
+                cx.update(|cx| {
+                    agent
+                        .act(
+                            &[AgentStep {
+                                r#ref: "First".into(),
+                                action: "setValue".into(),
+                                args: vec![json!(4)],
+                            }],
+                            cx,
+                        )
+                        .unwrap();
+                    assert_eq!(fields[0].read(cx).0, 4);
+                });
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn keyboard_edit_back_to_original_value_still_supersedes_a_pending_restore(
+    cx: &mut TestAppContext,
+) {
+    use crate::{
+        agent::{Control, RequestedChange},
+        kernel::ChangeReason,
+    };
+    struct Counter(i32);
+    impl gpui::EventEmitter<RequestedChange> for Counter {}
+    impl Counter {
+        fn set(&mut self, next: i32, input: ChangeSource, cx: &mut gpui::Context<Self>) {
+            let previous = std::mem::replace(&mut self.0, next);
+            cx.emit(RequestedChange {
+                mode: None,
+                key: "value",
+                previous: json!(previous),
+                value: json!(next),
+                reason: ChangeReason::StepKey,
+                input,
+                thumb: None,
+            });
+            cx.notify();
+        }
+    }
+    impl Control for Counter {
+        fn name(&self) -> (&str, &str) {
+            ("number-input", "Count")
+        }
+        fn inspect(&self) -> State {
+            State::writable(self.0)
+        }
+        fn apply(
+            &mut self,
+            _: &str,
+            args: &[Value],
+            cx: &mut gpui::Context<Self>,
+        ) -> Result<(), String> {
+            self.set(
+                serde_json::from_value(args[0].clone()).unwrap(),
+                ChangeSource::Agent,
+                cx,
+            );
+            Ok(())
+        }
+        fn observe_requests(
+            view: &Entity<Self>,
+            mut notify: impl FnMut(RequestedChange, &mut App) + 'static,
+            cx: &mut App,
+        ) -> Option<gpui::Subscription> {
+            Some(cx.subscribe(view, move |_, event: &RequestedChange, cx| {
+                notify(event.clone(), cx)
+            }))
+        }
+    }
+    let counter = cx.new(|_| Counter(1));
+    let (history, agent) = cx.update(|cx| {
+        let agent = create_agent(cx);
+        agent
+            .0
+            .update(cx, |a, cx| a.track(&counter, Access::Interactive, cx));
+        let history = create_history(
+            &agent,
+            HistoryOptions {
+                coalesce: false,
+                ..Default::default()
+            },
+            cx,
+        );
+        agent
+            .act(
+                &[AgentStep {
+                    r#ref: "Count".into(),
+                    action: "setValue".into(),
+                    args: vec![json!(2)],
+                }],
+                cx,
+            )
+            .unwrap();
+        (history, agent)
+    });
+    let (send, receive) = futures_channel::oneshot::channel();
+    let mut wait = Some(receive);
+    let task = history.update(cx, |history, cx| {
+        history.seek_with_approval(
+            0,
+            move |_| {
+                let wait = wait.take().unwrap();
+                async move { wait.await.unwrap() }
+            },
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    counter.update(cx, |field, cx| {
+        field.set(3, ChangeSource::Keyboard, cx);
+        field.set(2, ChangeSource::Keyboard, cx);
+    });
+    cx.run_until_parked();
+    send.send(true).unwrap();
+    cx.run_until_parked();
+    assert_eq!(task.await.len(), 1);
+    history.update(cx, |history, cx| {
+        assert_eq!(history.position(), 3);
+        assert_eq!(history.entries()[1].source, ChangeSource::Keyboard);
+        assert_eq!(history.entries()[1].value, 3);
+        assert_eq!(agent.snapshot(cx)[0].state["value"], 2);
+    });
 }

@@ -1983,6 +1983,12 @@ impl OverlayHost {
         self.entries.last().map(|entry| entry.id)
     }
 
+    pub(crate) fn modal_layer(&self, cx: &App) -> Option<LayerId> {
+        self.entries.iter().rev().find_map(|entry| {
+            (entry.popup.read(cx).effective_modality() == Modality::Modal).then_some(entry.id)
+        })
+    }
+
     pub(crate) fn permits_interaction(&self, layer: Option<LayerId>, cx: &App) -> bool {
         for entry in self.entries.iter().rev() {
             if Some(entry.id) == layer {

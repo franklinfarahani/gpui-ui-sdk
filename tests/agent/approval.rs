@@ -349,3 +349,45 @@ fn open_state_does_not_disambiguate_a_toggle(app: &mut TestAppContext) {
         assert!(panels.iter().all(|panel| panel.read(cx).is_open()));
     });
 }
+
+#[gpui::test]
+async fn canceling_a_queued_call_keeps_the_first_approval_and_drops_only_the_waiter(
+    app: &mut TestAppContext,
+) {
+    let (fixture, cx) = Fixture::mount(app, Access::Confirm("Save".into()));
+    let first = fixture.prompt(cx, Some("Save"));
+    let (queued, invalid) = cx.update(|window, app| {
+        fixture.agent.update(app, |agent, cx| {
+            let queued = agent.call_in_with(
+                "act",
+                &check_request("@1"),
+                |_, _| panic!("canceled request ran"),
+                window,
+                cx,
+            );
+            let invalid = agent.call_in(
+                "act",
+                &json!({"steps":[{"ref":"@1","action":"toggle","unexpected":true}]}),
+                window,
+                cx,
+            );
+            (queued, invalid)
+        })
+    });
+    cx.run_until_parked();
+    drop(queued);
+    cx.run_until_parked();
+    let bad = invalid.await;
+    assert_eq!(bad["ok"], false);
+    assert_eq!(bad["steps"], json!([]));
+    fixture.assert_untouched(cx);
+    assert_eq!(first.answer(true, cx).await["ok"], true);
+    assert_eq!(fixture.writes.each_ref().map(|v| v.get()), [0, 1]);
+    let after = cx.update(|window, app| {
+        fixture
+            .agent
+            .update(app, |a, cx| a.call_in("snapshot", &json!({}), window, cx))
+    });
+    cx.run_until_parked();
+    assert_eq!(after.await.as_array().unwrap().len(), 2);
+}

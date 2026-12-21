@@ -1587,6 +1587,7 @@ fn kernel_item_parts_require_an_item_from_their_select(cx: &mut TestAppContext) 
                 label: None,
                 disabled: false,
                 index: None,
+                agent_confirm: None,
             }),
             handle: owner.context().parts().ensure("item", &"chosen".into(), cx),
             around: Scope::default().with(owner.clone()),

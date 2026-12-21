@@ -40,7 +40,7 @@ impl Retired {
 
     pub(super) fn remember(&mut self, key: u64, entry: Entry, generation: u64) {
         if !entry.shown.get()
-            || entry.access == Access::Secret
+            || entry.access.private()
             || matches!(
                 entry.info.component.as_str(),
                 "password" | "password-input" | "otp-input"

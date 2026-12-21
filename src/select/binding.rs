@@ -12,6 +12,7 @@ pub struct SelectBinding {
     window: AnyWindowHandle,
     payload: Option<ItemPayload>,
     text_values: bool,
+    numeric_values: bool,
 }
 type ItemPayload = Box<dyn Fn(&Value) -> Option<Json>>;
 impl std::fmt::Debug for SelectBinding {
@@ -31,12 +32,29 @@ impl SelectBinding {
         cx: &mut Context<Self>,
     ) -> Self {
         controller.1.borrow_mut().push(cx.weak_entity());
+        let ty = std::any::TypeId::of::<T>();
+        use std::any::TypeId;
         Self {
             label: label.into(),
             controller: controller.0.clone(),
             window: window.window_handle(),
             payload: None,
-            text_values: std::any::TypeId::of::<T>() == std::any::TypeId::of::<SharedString>(),
+            text_values: ty == TypeId::of::<SharedString>(),
+            numeric_values: [
+                TypeId::of::<i8>(),
+                TypeId::of::<i16>(),
+                TypeId::of::<i32>(),
+                TypeId::of::<i64>(),
+                TypeId::of::<isize>(),
+                TypeId::of::<u8>(),
+                TypeId::of::<u16>(),
+                TypeId::of::<u32>(),
+                TypeId::of::<u64>(),
+                TypeId::of::<usize>(),
+                TypeId::of::<f32>(),
+                TypeId::of::<f64>(),
+            ]
+            .contains(&ty),
         }
     }
     /// Let the agent recognize an application value before asking for approval.
@@ -50,6 +68,11 @@ impl SelectBinding {
     fn key(&self, value: &Value, key: &str) -> Json {
         if let Some(Json::Number(number)) = self.payload.as_ref().and_then(|encode| encode(value))
             && number.to_string() == key
+        {
+            return Json::Number(number);
+        }
+        if self.numeric_values
+            && let Some(number) = numeric_key(key)
         {
             return Json::Number(number);
         }
@@ -154,6 +177,12 @@ impl SelectApi {
             .collect()
     }
 }
+fn numeric_key(key: &str) -> Option<serde_json::Number> {
+    key.parse::<serde_json::Number>()
+        .ok()
+        .filter(|number| number.to_string() == key)
+}
+
 impl Control for SelectBinding {
     fn name(&self) -> (&str, &str) {
         ("select", &self.label)
@@ -176,6 +205,62 @@ impl Control for SelectBinding {
             return Err("Ambiguous option value".into());
         }
         Ok(self.key(&row.value, &row.key))
+    }
+    fn choice_marks(&self, _cx: &App) -> Vec<(Json, String)> {
+        let Some(api) = self.controller.instance() else {
+            return Vec::new();
+        };
+        let rows = api.rows();
+        rows.iter()
+            .filter_map(|row| {
+                let props = api.context.props::<SelectItemProps>("item", &row.key)?;
+                let mark = props.agent_confirm.as_ref()?;
+                Some((self.key(&row.value, &row.key), mark.to_string()))
+            })
+            .collect()
+    }
+    fn wants_choice_discovery(&self) -> bool {
+        self.controller.instance().is_some_and(|api| {
+            let opts = api.options();
+            !api.is_open()
+                && !api.is_locked()
+                && opts.on_open_change.is_some()
+                && (opts.items.is_some() || api.rows().is_empty())
+        })
+    }
+    fn normalize_choice_discovery(&self, step: &crate::agent::Step) -> crate::agent::Step {
+        let mut step = step.clone();
+        if self.numeric_values
+            && let [arg @ Json::String(_)] = step.args.as_mut_slice()
+            && let Some(number) = arg.as_str().and_then(numeric_key)
+        {
+            *arg = Json::Number(number);
+        }
+        step
+    }
+    fn begin_choice_discovery(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<crate::agent::ChoiceDiscovery, String> {
+        let api = self
+            .controller
+            .instance()
+            .ok_or("The select is not mounted")?;
+        api.inspecting.set(true);
+        api.set_open(true, Default::default(), window, cx);
+        if !api.is_open() {
+            api.inspecting.set(false);
+            return Err("The list stayed closed".into());
+        }
+        let weak = Rc::downgrade(&api);
+        Ok(crate::agent::ChoiceDiscovery::new(move |window, cx| {
+            if let Some(api) = weak.upgrade()
+                && api.inspecting.get()
+            {
+                api.hide(core::how(ChangeReason::Imperative, None), false, window, cx);
+            }
+        }))
     }
     fn inspect(&self) -> State {
         let Some(api) = self.controller.instance() else {
@@ -219,7 +304,18 @@ impl Control for SelectBinding {
                     .collect::<Vec<_>>()
             ),
         );
-        state.properties.insert("open".into(), json!(api.is_open()));
+        state
+            .properties
+            .insert("open".into(), json!(api.is_open() && !api.inspecting.get()));
+        if !api.is_open()
+            && rows.is_empty()
+            && api.options().items.is_none()
+            && api.options().on_open_change.is_some()
+        {
+            state
+                .properties
+                .insert("note".into(), json!("This list renders its options while open. act's setValue takes an item's label."));
+        }
         state
             .properties
             .insert("query".into(), json!(api.query().as_str()));

@@ -401,6 +401,7 @@ pub struct SelectApi {
     pub(super) texts: RefCell<HashMap<SharedString, SharedString>>,
     pub(super) members: RefCell<HashMap<SharedString, BTreeMap<SharedString, SharedString>>>,
     pub(super) near_trigger: Cell<bool>,
+    pub(super) inspecting: Cell<bool>,
     pub(super) shows_icon: Cell<bool>,
     pub(super) field: RefCell<Option<SearchField>>,
     touched: Cell<bool>,
@@ -535,6 +536,7 @@ impl Primitive for SelectApi {
             texts: RefCell::default(),
             members: RefCell::default(),
             near_trigger: Cell::default(),
+            inspecting: Cell::default(),
             shows_icon: Cell::default(),
             field: RefCell::default(),
             touched: Cell::default(),
@@ -1419,6 +1421,9 @@ impl SelectApi {
     }
 
     fn opened(&self, window: &mut Window, cx: &mut App) {
+        if self.inspecting.get() {
+            return;
+        }
         // A small touch screen is under 640 pixels wide. GPUI can't ask what
         // kind of pointer a device has, so the press that opened it tells.
         let sheet = match self.options().presentation {
@@ -1452,6 +1457,11 @@ impl SelectApi {
     }
 
     fn closed(&self, window: &mut Window, cx: &mut App) {
+        if self.inspecting.replace(false) {
+            self.pending.take();
+            self.closing.take();
+            return;
+        }
         self.announced.take();
         self.announcing.take();
         let closing = self.closing.take().unwrap_or_else(|| Closing {

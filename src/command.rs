@@ -1440,7 +1440,7 @@ impl crate::agent::Control for Command {
         use serde_json::json;
         let mut state = crate::agent::State {
             value: json!(self.agent_query),
-            actions: vec!["setValue", "press", "run"],
+            actions: vec!["setValue", "setQuery", "press", "run"],
             ..Default::default()
         };
         let mut disabled = Vec::new();
@@ -1478,7 +1478,7 @@ impl crate::agent::Control for Command {
         self.sync_agent(engine.read(cx));
         self.input_event(None);
         let accepted = match (action, args) {
-            ("setValue", [Value::String(query)]) => engine.update(cx, |engine, cx| {
+            ("setValue" | "setQuery", [Value::String(query)]) => engine.update(cx, |engine, cx| {
                 engine.request_query(query.clone(), cx);
                 true
             }),

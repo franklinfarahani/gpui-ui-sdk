@@ -5,12 +5,16 @@ use serde_json::{Value as Json, json};
 
 impl ComboboxApi {
     fn agent_rows(&self) -> Vec<crate::lists::Row> {
-        crate::lists::flatten_data(&self.data.borrow().items, |v| {
-            self.options.control.to_key(v)
-        })
-        .into_iter()
-        .filter(|row| !row.pinned)
-        .collect()
+        let data = self.data.borrow();
+        let items = if self.get_query().trim().is_empty() {
+            data.empty_items.as_ref().unwrap_or(&data.items)
+        } else {
+            &data.items
+        };
+        crate::lists::flatten_data(items, |v| self.options.control.to_key(v))
+            .into_iter()
+            .filter(|row| !row.pinned)
+            .collect()
     }
 }
 impl Control for ComboboxApi {
@@ -24,6 +28,49 @@ impl Control for ComboboxApi {
             },
         )
     }
+    fn choice_marks(&self, cx: &App) -> Vec<(Json, String)> {
+        let Some(confirm) = &self.parts.agent_item_confirmation else {
+            return Vec::new();
+        };
+        self.list
+            .read(cx)
+            .visible_rows()
+            .iter()
+            .filter(|row| !row.disabled && !row.pinned)
+            .filter_map(|row| {
+                confirm(&row.value).map(|prompt| (json!(row.key), prompt.to_string()))
+            })
+            .collect()
+    }
+    fn wants_choice_discovery(&self) -> bool {
+        !self.is_open() && !self.is_disabled() && self.parts.agent_choices_ready.is_some()
+    }
+    fn begin_choice_discovery(
+        &self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<crate::agent::ChoiceDiscovery, String> {
+        let ready = self
+            .parts
+            .agent_choices_ready
+            .clone()
+            .ok_or("No authored option inspection")?;
+        self.agent_inspecting.set(true);
+        self.popup.set_open(true, Default::default(), window, cx);
+        if !self.is_open() {
+            self.agent_inspecting.set(false);
+            return Err("The list stayed closed".into());
+        }
+        let popup = self.popup.clone();
+        let inspecting = self.agent_inspecting.clone();
+        Ok(crate::agent::ChoiceDiscovery::new(move |window, cx| {
+            popup.set_open(false, Default::default(), window, cx);
+            inspecting.set(false);
+            window.refresh();
+        })
+        .when_ready(move || ready()))
+    }
+
     fn inspect(&self) -> State {
         let keys = self
             .selected
@@ -67,9 +114,10 @@ impl Control for ComboboxApi {
         state
             .properties
             .insert("multiple".into(), json!(self.options.multiple));
-        state
-            .properties
-            .insert("open".into(), json!(self.is_open()));
+        state.properties.insert(
+            "open".into(),
+            json!(self.is_open() && !self.agent_inspecting.get()),
+        );
         state
             .properties
             .insert("query".into(), json!(self.get_query().as_str()));
@@ -80,7 +128,9 @@ impl Control for ComboboxApi {
             .properties
             .insert("readOnly".into(), json!(self.options.read_only));
         if !self.is_disabled() && !self.options.read_only {
-            state.actions.extend(["setValue", "clear", "open", "close"]);
+            state
+                .actions
+                .extend(["setValue", "setQuery", "clear", "open", "close"]);
         }
         state
     }
@@ -111,9 +161,12 @@ impl Control for ComboboxApi {
                 Some(row)
             } else {
                 let label = crate::fold(key);
-                let mut matches = rows
-                    .iter()
-                    .filter(|row| crate::fold(&value_label(&self.options, &row.value)) == label);
+                let mut matches = rows.iter().filter(|row| {
+                    self.options
+                        .control
+                        .label(&row.value, || Some(row.label.clone()))
+                        .is_some_and(|text| crate::fold(&text) == label)
+                });
                 let first = matches.next();
                 if matches.next().is_some() {
                     return Err("Ambiguous option label".into());
@@ -121,7 +174,19 @@ impl Control for ComboboxApi {
                 first
             };
             match row {
-                Some(row) if !row.disabled => Ok(row.value.clone()),
+                Some(row) if !row.disabled => {
+                    if self.dirty.get()
+                        && !self
+                            .list
+                            .read(cx)
+                            .visible_rows()
+                            .iter()
+                            .any(|visible| visible.key == row.key)
+                    {
+                        return Err(format!("{key:?} is not shown for the current query"));
+                    }
+                    Ok(row.value.clone())
+                }
                 None if self.options.allow_custom_value && !key.trim().is_empty() => {
                     Ok(SharedString::new(key).into())
                 }
@@ -166,6 +231,13 @@ impl Control for ComboboxApi {
         cx: &mut Context<Self>,
     ) -> Result<Option<Task<Result<(), String>>>, String> {
         match (action, args) {
+            ("setQuery", [Json::String(query)]) => {
+                if query != self.get_query().as_str()
+                    && !self.set_query(query.clone(), Default::default(), window, cx)
+                {
+                    return Err("Combobox declined the query".into());
+                }
+            }
             ("open" | "close", []) => {
                 let open = action == "open";
                 if open != self.is_open() && !self.set_open(open, Default::default(), window, cx) {

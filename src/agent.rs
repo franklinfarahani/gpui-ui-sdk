@@ -3,10 +3,12 @@
 //! previously visible public fields after their views are dropped.
 
 mod observe;
+mod private;
 pub use observe::{Observation, RequestedChange, observe};
 mod retired;
 mod targets;
 mod tools;
+pub(crate) use tools::CallQueue;
 pub use tools::agent_tools;
 
 use crate::overlays::{LayerId, OverlayHost};
@@ -39,6 +41,9 @@ pub enum Access {
     ReadOnly,
     /// Omit all values, choices and actions.
     Secret,
+    /// Allow edits while withholding values, items, errors and private metadata.
+    /// The host supplies a public label. Private controls cannot be tested with expect.
+    Redacted,
     /// Require a host decision before each write.
     Confirm(String),
 }
@@ -339,6 +344,49 @@ enum Write<'a> {
 type Apply = Box<dyn Fn(Write<'_>, &mut App) -> Result<(), String>>;
 type CurrentLayer = Box<dyn Fn(&Entity<OverlayHost>, &App) -> Option<LayerId>>;
 type ResolveChoice = Box<dyn Fn(&Value, &App) -> Result<Value, String>>;
+type ChoiceMarks = Box<dyn Fn(&App) -> Vec<(Value, String)>>;
+type WantsDiscovery = Box<dyn Fn(&App) -> bool>;
+type NormalizeDiscovery = Box<dyn Fn(&Step, &App) -> Step>;
+type BeginDiscovery = Box<dyn Fn(&mut gpui::Window, &mut App) -> Result<ChoiceDiscovery, String>>;
+
+type FinishDiscovery = Box<dyn FnOnce(&mut gpui::Window, &mut App)>;
+
+/// A temporary native choice inspection and its cleanup operation.
+#[doc(hidden)]
+pub struct ChoiceDiscovery {
+    finish: FinishDiscovery,
+    ready: Option<Box<dyn Fn() -> bool>>,
+}
+
+impl std::fmt::Debug for ChoiceDiscovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChoiceDiscovery").finish_non_exhaustive()
+    }
+}
+
+impl ChoiceDiscovery {
+    /// Restores the owner when inspection ends.
+    #[must_use]
+    pub fn new(finish: impl FnOnce(&mut gpui::Window, &mut App) + 'static) -> Self {
+        Self {
+            finish: Box::new(finish),
+            ready: None,
+        }
+    }
+
+    /// Waits for application-supplied item metadata before resolving the action.
+    #[must_use]
+    pub fn when_ready(mut self, ready: impl Fn() -> bool + 'static) -> Self {
+        self.ready = Some(Box::new(ready));
+        self
+    }
+}
+
+#[derive(Default)]
+struct Discovery {
+    started: bool,
+    finish: Option<ChoiceDiscovery>,
+}
 
 struct Entry {
     entity_id: gpui::EntityId,
@@ -350,6 +398,8 @@ struct Entry {
     read: Read,
     apply: Apply,
     resolve_choice: Option<ResolveChoice>,
+    choice_marks: Option<ChoiceMarks>,
+    discovery: Option<(WantsDiscovery, NormalizeDiscovery, BeginDiscovery)>,
     committed: Value,
     parent: Option<(u64, Value)>,
     layer: Option<LayerId>,
@@ -360,6 +410,12 @@ struct Entry {
 
 impl std::fmt::Debug for Entry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.access.private() {
+            return f
+                .debug_struct("Entry")
+                .field("id", &self.info.id)
+                .finish_non_exhaustive();
+        }
         f.debug_struct("Entry")
             .field("info", &self.info)
             .field("row", &self.row)
@@ -379,11 +435,16 @@ impl Entry {
     fn current(&self, cx: &App) -> Option<Component> {
         let mut info = self.info.clone();
         if self.access != Access::Secret {
-            info.state = (self.read)(cx)?;
+            info.state = self.access.expose((self.read)(cx)?);
+            if let Some(Value::String(label)) = info.state.properties.remove("_agentLabel")
+                && info.label.is_empty()
+            {
+                info.label = label;
+            }
             if info.component == "toast" && info.state.actions.is_empty() {
                 return None;
             }
-            if !self.row.is_empty() {
+            if !self.row.is_empty() && !self.access.private() {
                 info.state
                     .properties
                     .insert("row".into(), self.row.clone().into());
@@ -580,7 +641,7 @@ impl Agent {
                 ..State::default()
             }
         } else {
-            read(view.read(cx))
+            access.expose(read(view.read(cx)))
         };
         let info = Component {
             id: id.clone(),
@@ -613,6 +674,8 @@ impl Agent {
                 row: name.2.to_owned(),
                 shown: Default::default(),
                 resolve_choice: None,
+                choice_marks: None,
+                discovery: None,
                 committed: info.state.value.clone(),
                 parent: None,
                 layer: None,
@@ -669,7 +732,7 @@ impl Agent {
     ) -> Result<(), String> {
         let child = self.resolve(child)?;
         let parent = self.resolve(parent)?;
-        if self.entries[&parent].access == Access::Secret {
+        if self.entries[&parent].access.private() {
             return Err("A private control cannot expose a section".into());
         }
         if child == parent || self.ancestors(parent)?.iter().any(|(id, _)| *id == child) {
@@ -696,7 +759,14 @@ impl Agent {
     }
 
     fn current(&self, key: u64, cx: &App) -> Option<Component> {
-        let mut info = self.entries.get(&key)?.current(cx)?;
+        let entry = self.entries.get(&key)?;
+        if let Some(layer) = entry.layer {
+            let host = self.overlay_host.as_ref()?.upgrade()?;
+            if !host.read(cx).entries().any(|id| id == layer) {
+                return None;
+            }
+        }
+        let mut info = entry.current(cx)?;
         if self.covered(key, cx) {
             info.off_page = true;
             info.state.actions.clear();
@@ -881,7 +951,11 @@ impl Agent {
             return None;
         }
         let event = change(std::mem::replace(&mut entry.committed, state.value.clone()));
-        if source != Source::History && self.capacity > 0 && state.setter().is_some() {
+        if source != Source::History
+            && !entry.access.private()
+            && self.capacity > 0
+            && state.setter().is_some()
+        {
             self.awaiting_restore = Default::default();
             self.history_revision += 1;
             self.history.truncate(self.cursor);
@@ -943,6 +1017,7 @@ impl Agent {
                     &|_, info, goal| allow(info, goal),
                     None,
                     &mut None,
+                    None,
                     cx,
                 )
                 .map_err(|message| Failure::action(step, steps.len(), message))?;
@@ -957,6 +1032,7 @@ impl Agent {
         allow: &impl Fn(u64, &Component, &Step) -> bool,
         mut window: Option<&mut gpui::Window>,
         warning: &mut Option<String>,
+        discovery: Option<&mut Discovery>,
         cx: &mut Context<Self>,
     ) -> Result<Outcome, String> {
         let key = self.resolve_step(request, cx)?;
@@ -964,8 +1040,16 @@ impl Agent {
         if self.entries[&key].access == Access::Secret {
             return Err("Private control".into());
         }
+        let private = self.entries[&key].access.private();
+        if private && request.action == "expect" {
+            return Err(format!(
+                "{} is private, so expect can't check it.",
+                info.label
+            ));
+        }
         let mut normalized;
-        let request = if matches!(request.action.as_str(), "setValue" | "expect")
+        let request = if !private
+            && matches!(request.action.as_str(), "setValue" | "expect")
             && let Some(resolve) = &self.entries[&key].resolve_choice
             && let [value] = request.args.as_slice()
             && (value.is_object() || value.is_array())
@@ -1050,8 +1134,71 @@ impl Agent {
         if current.off_page {
             return Err("Control is off the page".into());
         }
+        if request.action == "setValue"
+            && matches!(
+                self.entries[&key].access,
+                Access::Interactive | Access::Confirm(_)
+            )
+            && let Some(discovery) = discovery.filter(|state| !state.started)
+            && let Some(window) = window.as_deref_mut()
+            && let Some((wants, normalize, begin)) = self.entries[&key].discovery.as_ref()
+            && wants(cx)
+            && !matches!(request.args.as_slice(), [Value::Null] | [Value::Array(_)] if request.args[0].as_array().is_none_or(Vec::is_empty))
+        {
+            let preflight = normalize(request, cx);
+            if !allow(key, &current, &preflight) {
+                return Err("Needs a person".into());
+            }
+            discovery.started = true;
+            discovery.finish = Some(
+                crate::kernel::Cause {
+                    source: Some(crate::kernel::ChangeSource::Agent),
+                    acting_for: None,
+                }
+                .run(|| begin(window, cx))?,
+            );
+            return Ok(Outcome {
+                info: current,
+                changes,
+                pending: None,
+                goal: request.clone(),
+                deferred: true,
+            });
+        }
         let can_wait = window.is_some();
         let goal = current.prepare(request)?;
+        if current.component == "tabs"
+            && goal.action == "setValue"
+            && !current.state.items.is_empty()
+            && let [value] = goal.args.as_slice()
+            && !(0..current.state.items.len()).any(|i| current.state.choice_key(i) == *value)
+        {
+            let mut message = format!(
+                "No item {value} in {} ({}). Its items: {}.",
+                current.label,
+                current.id,
+                current.state.items.join(", ")
+            );
+            self.append_closed_hint(&mut message, cx);
+            return Err(message);
+        }
+        if current.component == "number-input"
+            && goal.action == "setValue"
+            && let [value] = goal.args.as_slice()
+            && let Some(target) = value.as_f64()
+            && let Some(max) = current.state.properties.get("max").and_then(Value::as_f64)
+            && current
+                .state
+                .properties
+                .get("min")
+                .is_none_or(Value::is_null)
+            && target > max
+        {
+            return Err(format!(
+                "setValue on {} ({}) takes a number of {max} or less, not {target}.",
+                current.label, current.id
+            ));
+        }
         *warning = current.state.choice_warning(request, &goal);
         let request = goal;
         let (change, pending) = self.write_step(key, &current, &request, allow, window, cx)?;
@@ -1076,6 +1223,17 @@ impl Agent {
         else {
             return Ok(true);
         };
+        if self
+            .resolve(&before.id)
+            .ok()
+            .is_some_and(|key| self.entries[&key].access.private())
+            && !matches!(
+                request.action.as_str(),
+                "setVisible" | "open" | "close" | "setOpen"
+            )
+        {
+            return Ok(true);
+        }
         if let Some(applied) = after.state.action_applied(request, &before.state.value) {
             return Ok(applied);
         }
@@ -1087,6 +1245,7 @@ impl Agent {
             "setChecked" => "checked",
             "setPressed" => "pressed",
             "setOpen" => "open",
+            "setVisible" => "visible",
             "setPage" => "page",
             _ => return Ok(true),
         };
@@ -1154,10 +1313,13 @@ impl Agent {
         if self.covered(key, cx) {
             return Err("This control is behind what is open".into());
         }
-        let guarded = self.entries[&key].guarded(info, request);
+        let entry = &self.entries[&key];
+        let private = entry.access.private();
+        let guarded = entry.guarded(info, request, cx);
         if !allow(key, &guarded, request) {
             return Err("Needs a person".into());
         }
+        self.entries[&key].check_replacement(request, cx)?;
         let mut pending = None;
         let write = match window {
             Some(window) => Write::InWindow(request, window, &mut pending),
@@ -1168,7 +1330,61 @@ impl Agent {
             source: Some(crate::kernel::ChangeSource::Agent),
             acting_for: self.page_restore_source.or(caller.acting_for),
         }
-        .run(|| (self.entries[&key].apply)(write, cx))?;
+        .run(|| (self.entries[&key].apply)(write, cx))
+        .or_else(|error| {
+            if private
+                && info.component == "number-input"
+                && request.args.is_empty()
+                && matches!(request.action.as_str(), "increment" | "decrement")
+                && let Some(live) = (self.entries[&key].read)(cx)
+                && let Some(value) = live.value.as_f64()
+                && live
+                    .properties
+                    .get(if request.action == "increment" {
+                        "max"
+                    } else {
+                        "min"
+                    })
+                    .and_then(Value::as_f64)
+                    == Some(value)
+            {
+                return Ok(());
+            }
+            Err(error)
+        })
+        .map_err(|error| {
+            if private {
+                if request.action == "setValue" && info.component == "number-input" {
+                    return format!(
+                        "The commit of {} ({}) failed: [redacted]",
+                        info.label, info.id
+                    );
+                }
+                return format!("{} on {} failed: [redacted]", request.action, info.label);
+            }
+            let status = match request.action.as_str() {
+                "setChecked" | "clear" | "close" => "didn't take",
+                "open" if info.component == "accordion" => "changed nothing",
+                _ => return error,
+            };
+            let current = if request.action == "close" {
+                info.state
+                    .properties
+                    .get("open")
+                    .unwrap_or(&info.state.value)
+            } else {
+                &info.state.value
+            };
+            format!(
+                "{} on {} ({}) {status}: it is still {current}.",
+                request.action, info.label, info.id
+            )
+        })?;
+        if private && let Some(task) = pending.take() {
+            pending = Some(cx.spawn(async move |_, _| {
+                task.await.map_err(|_| "Action failed: [redacted]".into())
+            }));
+        }
         Ok((
             self.record(
                 key,
@@ -1328,7 +1544,7 @@ impl Agent {
             action: action.into(),
             args: vec![after.clone()],
         };
-        if entry.guarded(&info, &restore).confirm.is_some() {
+        if entry.guarded(&info, &restore, cx).confirm.is_some() {
             return Err("Cannot restore this change".into());
         }
         if entry.access != Access::Interactive || state.editing || *before != state.value {
@@ -1404,6 +1620,34 @@ pub trait Control: Sized + 'static {
     fn resolve_choice(&self, value: &Value) -> Result<Value, String> {
         Ok(value.clone())
     }
+    /// Item confirmations supplied by the current native registrations.
+    #[doc(hidden)]
+    fn choice_marks(&self, _cx: &App) -> Vec<(Value, String)> {
+        Vec::new()
+    }
+
+    /// Whether the item registrations require a temporary inspection.
+    #[doc(hidden)]
+    fn wants_choice_discovery(&self) -> bool {
+        false
+    }
+
+    /// Canonicalize arguments whose types are known before inspecting the list.
+    #[doc(hidden)]
+    fn normalize_choice_discovery(&self, step: &Step) -> Step {
+        step.clone()
+    }
+
+    /// Opens a native list for inspection and returns its cleanup operation.
+    #[doc(hidden)]
+    fn begin_choice_discovery(
+        &self,
+        _window: &mut gpui::Window,
+        _cx: &mut App,
+    ) -> Result<ChoiceDiscovery, String> {
+        Err("This control cannot inspect its choices".into())
+    }
+
     /// Run one advertised action.
     ///
     /// # Errors
@@ -1512,6 +1756,32 @@ impl Agent {
                     .read(app)
                     .resolve_choice(value)
             }));
+        let weak = view.downgrade();
+        let entry = self.entries.get_mut(&self.next).unwrap();
+        entry.choice_marks = Some(Box::new(move |cx| {
+            weak.upgrade()
+                .map_or_else(Vec::new, |view| view.read(cx).choice_marks(cx))
+        }));
+        let reader = view.downgrade();
+        let opener = view.downgrade();
+        let normalizer = view.downgrade();
+        entry.discovery = Some((
+            Box::new(move |cx| {
+                reader
+                    .upgrade()
+                    .is_some_and(|view| view.read(cx).wants_choice_discovery())
+            }),
+            Box::new(move |step, cx| {
+                normalizer.upgrade().map_or_else(
+                    || step.clone(),
+                    |view| view.read(cx).normalize_choice_discovery(step),
+                )
+            }),
+            Box::new(move |window, cx| {
+                let view = opener.upgrade().ok_or("Control was removed")?;
+                view.update(cx, |view, cx| view.begin_choice_discovery(window, cx))
+            }),
+        ));
         id
     }
 }
@@ -1540,11 +1810,29 @@ impl Agent {
         let entry = self.entries.values().find(|entry| entry.info.id == id)?;
         Some((
             entry.entity_id,
-            &entry.row,
-            entry.access == Access::Secret || entry.info.component == "password-input",
+            if entry.access.private() {
+                ""
+            } else {
+                &entry.row
+            },
+            entry.access.private() || entry.info.component == "password-input",
         ))
     }
-    pub(crate) fn restore_page(&mut self, step: Step, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn restore_target(&self, step: &Step, cx: &App) -> Option<(u64, Component)> {
+        let key = self.resolve(&step.target).ok()?;
+        let entry = self.entries.get(&key)?;
+        if entry.access.private() || entry.access == Access::ReadOnly {
+            return None;
+        }
+        let info = self.current(key, cx)?;
+        Some((key, entry.guarded(&info, step, cx).into_owned()))
+    }
+    pub(crate) fn restore_page(
+        &mut self,
+        step: Step,
+        approval: Option<&Component>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let caller = crate::kernel::Cause::current();
         self.page_restore_source = Some(
             caller
@@ -1552,7 +1840,15 @@ impl Agent {
                 .or(caller.source)
                 .unwrap_or(crate::kernel::ChangeSource::Programmatic),
         );
-        let done = self.act(&[step], cx).is_ok();
+        let done = self
+            .act_with(
+                &[step],
+                |target, _| {
+                    approval.map_or_else(|| target.confirm.is_none(), |approved| approved == target)
+                },
+                cx,
+            )
+            .is_ok();
         self.page_restore_source = None;
         done
     }

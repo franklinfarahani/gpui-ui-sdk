@@ -951,6 +951,9 @@ pub struct InputGroupOptions {
 /// State shown by the clear button.
 pub type InputGroupClearState = InputGroupState;
 
+mod agent;
 pub mod editor;
+pub use agent::TextAgentBinding;
+
 mod textarea;
 pub use textarea::*;

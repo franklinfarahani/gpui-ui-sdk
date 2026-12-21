@@ -2,7 +2,9 @@ use super::{
     AgentStep, App, AppContext, ChangeSource, Entity, Observation, PageAgent, Step, Subscription,
     Value, observe_changes,
 };
+use crate::agent::{self, Component};
 use gpui::Context;
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 /// A transition retained by page history.
 #[derive(Debug, Clone, PartialEq)]
@@ -144,7 +146,8 @@ fn secret(agent: &PageAgent, id: &str, cx: &App) -> bool {
         .registration(id)
         .is_some_and(|(_, _, secret)| secret)
 }
-/// Apply proposals independently, skipping unavailable actions and missing controls.
+/// Apply proposals independently, skipping missing controls, unavailable actions
+/// and private fields whose original values cannot be restored.
 #[doc(alias = "stageChanges")]
 pub fn stage_changes(agent: &PageAgent, changes: &[StagedChange], cx: &mut App) -> StagedChanges {
     let mut applied = Vec::new();
@@ -159,7 +162,8 @@ pub fn stage_changes(agent: &PageAgent, changes: &[StagedChange], cx: &mut App) 
         };
         let key = change.key.as_deref().unwrap_or("value");
         let action = setter(key);
-        if c.actions.contains(&action.as_str())
+        if !secret(agent, &c.r#ref, cx)
+            && c.actions.contains(&action.as_str())
             && agent
                 .act(
                     &[AgentStep {
@@ -220,6 +224,8 @@ pub struct History {
     count: u64,
     position: usize,
     subscription: Option<Subscription>,
+    turns: agent::CallQueue,
+    revision: u64,
 }
 impl std::fmt::Debug for History {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -292,6 +298,8 @@ pub fn create_history(agent: &PageAgent, options: HistoryOptions, cx: &mut App) 
             count: 0,
             position: 0,
             subscription: Some(subscription),
+            turns: Default::default(),
+            revision: 0,
         }
     })
 }
@@ -309,25 +317,18 @@ impl History {
     /// Stop recording.
     pub fn destroy(&mut self) {
         self.subscription = None;
+        self.revision += 1;
     }
     /// Forget the timeline without writing to controls.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.revision += 1;
         self.entries.clear();
         self.position = 0;
         cx.notify();
     }
     /// Restore each affected key once. A wholly refused seek preserves the cursor.
     pub fn seek(&mut self, to: usize, cx: &mut Context<Self>) -> Vec<StagedChange> {
-        let to = to.min(self.entries.len());
-        let from = self.position;
-        if from == to {
-            return Vec::new();
-        }
-        let mut touched: Vec<_> = (from.min(to)..from.max(to)).collect();
-        if to < from {
-            touched.reverse();
-        }
-        self.restore(to, None, touched, cx)
+        self.restore(Goal::Seek(to), cx)
     }
     /// Undo one source's applied changes, retaining later edits by others.
     pub fn undo_source(
@@ -335,69 +336,246 @@ impl History {
         source: ChangeSource,
         cx: &mut Context<Self>,
     ) -> Vec<StagedChange> {
-        let touched = (0..self.position)
-            .rev()
-            .filter(|&i| !self.entries[i].reverted && self.entries[i].source == source)
-            .collect();
-        self.restore(self.position, Some(source), touched, cx)
+        self.restore(Goal::Undo(source), cx)
     }
-    fn restore(
+
+    /// Ask the host before each write. If a person edits that property while
+    /// approval is pending, leave the edit intact and return the skipped change.
+    pub fn seek_with_approval<F: Future<Output = bool> + 'static>(
         &mut self,
         to: usize,
-        undo: Option<ChangeSource>,
-        touched: Vec<usize>,
+        allow: impl FnMut(super::AgentAction) -> F + 'static,
         cx: &mut Context<Self>,
-    ) -> Vec<StagedChange> {
-        let mut seen = std::collections::BTreeSet::new();
-        let mut failed = Vec::new();
+    ) -> gpui::Task<Vec<StagedChange>> {
+        self.with_approval(Goal::Seek(to), allow, cx)
+    }
+
+    /// Undo the requested source with the same safeguards as [`Self::seek_with_approval`].
+    pub fn undo_source_with_approval<F: Future<Output = bool> + 'static>(
+        &mut self,
+        source: ChangeSource,
+        allow: impl FnMut(super::AgentAction) -> F + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Vec<StagedChange>> {
+        self.with_approval(Goal::Undo(source), allow, cx)
+    }
+
+    fn plan(&self, goal: Goal) -> Vec<Restore> {
+        let from = self.position;
+        let (to, undo) = match goal {
+            Goal::Seek(to) => (to.min(self.entries.len()), None),
+            Goal::Undo(source) => (from, Some(source)),
+        };
+        let mut touched: Vec<_> = (if undo.is_some() { 0 } else { from.min(to) }..from.max(to))
+            .filter(|&i| {
+                undo.is_none_or(|source| {
+                    !self.entries[i].reverted && self.entries[i].source == source
+                })
+            })
+            .collect();
+        if to < from || undo.is_some() {
+            touched.reverse();
+        }
+        let mut seen = BTreeSet::new();
+        let mut plan = Vec::new();
         for index in touched {
             let entry = &self.entries[index];
-            let id = entry.r#ref.clone();
-            let key = entry.key.clone();
-            if !seen.insert((id.clone(), key.clone())) {
+            let id = &entry.r#ref;
+            let key = &entry.key;
+            if !seen.insert((id, key)) {
                 continue;
             }
-            let matches = |e: &HistoryEntry| e.r#ref == id && e.key == key;
             let mut value = None;
             let mut redacted = false;
-            for (i, e) in self.entries.iter().enumerate().filter(|(_, e)| matches(e)) {
+            for (i, e) in self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| &e.r#ref == id && &e.key == key)
+            {
                 value.get_or_insert(&e.previous);
                 redacted |= e.redacted;
                 if i < to && !e.reverted && Some(e.source) != undo {
                     value = Some(&e.value);
                 }
             }
-            let value = value.cloned().unwrap_or_default();
-            let step = Step {
+            plan.push(Restore {
                 target: id.clone(),
-                action: setter(&key),
-                args: vec![value.clone()],
-            };
-            let done = !redacted
-                && self.agent.0.update(cx, |a, cx| a.restore_page(step, cx))
-                && self
-                    .agent
-                    .snapshot(cx)
-                    .iter()
-                    .any(|c| c.r#ref == id && c.state.get(&key) == Some(&value));
-            if !done {
-                failed.push(StagedChange {
-                    r#ref: id,
-                    key: Some(key),
-                    value,
-                });
-            } else if let Some(source) = undo {
-                for e in &mut self.entries[..to] {
-                    if matches(e) && e.source == source {
-                        e.reverted = true;
-                    }
+                key: key.clone(),
+                value: value.cloned().unwrap_or_default(),
+                redacted,
+            });
+        }
+        plan
+    }
+
+    fn restore(&mut self, goal: Goal, cx: &mut Context<Self>) -> Vec<StagedChange> {
+        self.revision += 1;
+        let plan = self.plan(goal);
+        let mut failed = Vec::new();
+        for change in &plan {
+            if !self.apply(change, goal, None, cx) {
+                failed.push(change.failed());
+            }
+        }
+        if failed.len() < plan.len() {
+            self.finish(goal, cx);
+        }
+        failed
+    }
+
+    fn apply(
+        &mut self,
+        change: &Restore,
+        goal: Goal,
+        approval: Option<&Component>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if change.redacted
+            || secret(&self.agent, &change.target, cx)
+            || !self
+                .agent
+                .0
+                .update(cx, |a, cx| a.restore_page(change.step(), approval, cx))
+            || !self.agent.snapshot(cx).iter().any(|c| {
+                c.r#ref == change.target && c.state.get(&change.key) == Some(&change.value)
+            })
+        {
+            return false;
+        }
+        if let Goal::Undo(source) = goal {
+            for entry in &mut self.entries[..self.position] {
+                if entry.r#ref == change.target && entry.key == change.key && entry.source == source
+                {
+                    entry.reverted = true;
                 }
             }
         }
-        if failed.len() < seen.len() {
-            self.position = to;
-            cx.notify();
+        true
+    }
+
+    fn finish(&mut self, goal: Goal, cx: &mut Context<Self>) {
+        if let Goal::Seek(to) = goal {
+            self.position = to.min(self.entries.len());
         }
-        failed
+        cx.notify();
+    }
+
+    fn with_approval<F: Future<Output = bool> + 'static>(
+        &mut self,
+        goal: Goal,
+        mut allow: impl FnMut(super::AgentAction) -> F + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Vec<StagedChange>> {
+        let ticket = self.turns.reserve();
+        let caller = crate::kernel::Cause::current();
+        cx.spawn(async move |history, cx| {
+            ticket.enter().await;
+            let edited = Rc::new(RefCell::new(BTreeSet::new()));
+            let Ok((plan, revision, count, _watch)) = history.update(cx, |h, cx| {
+                let edits = edited.clone();
+                let watch = agent::observe(
+                    &h.agent.0,
+                    Observation::Live,
+                    move |event, _| {
+                        if event.source != agent::Source::History {
+                            edits
+                                .borrow_mut()
+                                .insert((event.id.clone(), event.key.to_owned()));
+                        }
+                    },
+                    cx,
+                );
+                // Bind every proposal to the registration present when the
+                // operation started, even if earlier prompts take a long time.
+                let agent = h.agent.0.read(cx);
+                let plan = h
+                    .plan(goal)
+                    .into_iter()
+                    .map(|change| {
+                        let target = agent.restore_target(&change.step(), cx);
+                        (change, target)
+                    })
+                    .collect::<Vec<_>>();
+                (plan, h.revision, h.count, watch)
+            }) else {
+                return Vec::new();
+            };
+            let mut failed = Vec::new();
+            for (change, target) in &plan {
+                let Some((identity, info)) = target.as_ref().filter(|_| !change.redacted) else {
+                    failed.push(change.failed());
+                    continue;
+                };
+                let request = super::AgentAction {
+                    r#ref: info.id.clone(),
+                    component: info.component.clone(),
+                    label: info.label.clone(),
+                    action: setter(&change.key),
+                    args: vec![change.value.clone()],
+                    confirm: info.confirm.clone(),
+                };
+                let ok = allow(request).await
+                    && history
+                        .update(cx, |h, cx| {
+                            if h.revision != revision
+                                || edited
+                                    .borrow()
+                                    .contains(&(change.target.clone(), change.key.clone()))
+                            {
+                                return false;
+                            }
+                            let live = h.agent.0.read(cx).restore_target(&change.step(), cx);
+                            if !live
+                                .is_some_and(|(id, current)| id == *identity && current == *info)
+                            {
+                                return false;
+                            }
+                            caller.run(|| h.apply(change, goal, Some(info), cx))
+                        })
+                        .unwrap_or(false);
+                if !ok {
+                    failed.push(change.failed());
+                }
+            }
+            if failed.len() < plan.len() {
+                _ = history.update(cx, |h, cx| {
+                    // An intervening edit belongs to the active timeline.
+                    if h.revision == revision && h.count == count {
+                        h.finish(goal, cx);
+                    }
+                });
+            }
+            failed
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Goal {
+    Seek(usize),
+    Undo(ChangeSource),
+}
+
+struct Restore {
+    target: String,
+    key: String,
+    value: Value,
+    redacted: bool,
+}
+impl Restore {
+    fn step(&self) -> Step {
+        Step {
+            target: self.target.clone(),
+            action: setter(&self.key),
+            args: vec![self.value.clone()],
+        }
+    }
+    fn failed(&self) -> StagedChange {
+        StagedChange {
+            r#ref: self.target.clone(),
+            key: Some(self.key.clone()),
+            value: self.value.clone(),
+        }
     }
 }

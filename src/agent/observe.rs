@@ -71,7 +71,7 @@ impl Agent {
             return;
         };
         let redact = |value| {
-            if entry.access == super::Access::Secret {
+            if entry.access.private() {
                 Value::from("[redacted]")
             } else {
                 value

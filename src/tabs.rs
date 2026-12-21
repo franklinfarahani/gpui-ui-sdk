@@ -200,6 +200,7 @@ pub struct TabsApi {
     direction: Cell<TabsDirection>,
     hover: RefCell<Option<SharedString>>,
     mounted_keys: RefCell<Vec<SharedString>>,
+    labels: RefCell<std::collections::HashMap<SharedString, SharedString>>,
     checked: Cell<bool>,
     observed: RefCell<Option<SharedString>>,
     retained: RefCell<std::collections::HashSet<SharedString>>,
@@ -244,6 +245,7 @@ impl Primitive for TabsApi {
             direction: Cell::default(),
             hover: RefCell::default(),
             mounted_keys: RefCell::default(),
+            labels: RefCell::default(),
             checked: Cell::new(false),
             observed: RefCell::default(),
             retained: RefCell::default(),
@@ -327,7 +329,13 @@ impl TabsApi {
     fn reconcile(&self, window: &mut Window, cx: &mut App) {
         let tabs = self.tabs();
         let keys: Vec<_> = tabs.iter().map(|tab| tab.key().clone()).collect();
-        if keys.is_empty() || *self.mounted_keys.borrow() == keys {
+        if *self.mounted_keys.borrow() == keys {
+            return;
+        }
+        self.labels
+            .borrow_mut()
+            .retain(|key, _| self.context.parts().get("tab", key).is_some());
+        if keys.is_empty() {
             return;
         }
         self.retained.borrow_mut().retain(|key| keys.contains(key));
@@ -621,6 +629,15 @@ impl PartSpec for TabsTabPart {
     type Primitive = TabsApi;
     type Props = TabsTabProps;
     type State = TabsTabState;
+
+    fn bind(part: &Part<TabsTabProps>, text: SharedString, _: &mut Window, _: &mut App) {
+        let mut labels = part.instance.labels.borrow_mut();
+        if text.is_empty() {
+            labels.remove(part.handle.key());
+        } else {
+            labels.insert(part.handle.key().clone(), text);
+        }
+    }
 
     fn slot() -> SlotDefinition<TabsApi, TabsTabProps, TabsTabState> {
         SlotDefinition::new("tab", |_, part: &Part<TabsTabProps>| TabsTabState {

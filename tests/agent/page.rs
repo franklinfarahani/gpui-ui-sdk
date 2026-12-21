@@ -117,6 +117,34 @@ fn marked_toggle_requires_approval_when_released_by_another_toggle(cx: &mut Test
             controller.get_value(),
             vec![gpui::SharedString::from("draft")]
         );
+        agent.remove("@1", cx);
+        let id = agent.track(&binding, Access::Redacted, cx);
+        agent
+            .confirm_item(&id, json!("draft"), Some("canary held draft".into()), cx)
+            .unwrap();
+        let asked = std::cell::Cell::new(false);
+        let denied = agent
+            .act_with(
+                &[step("Status", "setValue", json!(["publish"]))],
+                |info, _| {
+                    assert_eq!(
+                        info.confirm.as_deref(),
+                        Some("This action affects a private marked control.")
+                    );
+                    assert!(info.state.items.is_empty());
+                    assert_eq!(info.state.value, "[redacted]");
+                    asked.set(true);
+                    true
+                },
+                cx,
+            )
+            .unwrap_err();
+        assert!(asked.get());
+        assert!(denied.message.contains("has a disabled item"));
+        assert_eq!(
+            controller.get_value(),
+            vec![gpui::SharedString::from("draft")]
+        );
     });
 }
 

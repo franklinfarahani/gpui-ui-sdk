@@ -1,4 +1,4 @@
-use super::{Access, Agent, Component, Entry, State, Step, tools::words};
+use super::{Agent, Component, Entry, State, Step, tools::words};
 use gpui::{App, Context};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -65,10 +65,10 @@ impl Agent {
 
     // Only disclose labels from registered public sections. In particular, an
     // unsuccessful lookup must never activate a panel or expose its values.
-    fn append_closed_hint(&self, message: &mut String, cx: &App) {
+    pub(super) fn append_closed_hint(&self, message: &mut String, cx: &App) {
         let mut sections = std::collections::BTreeMap::<String, Vec<String>>::new();
         for (&key, entry) in &self.entries {
-            if entry.parent.is_none() || entry.access == Access::Secret || self.covered(key, cx) {
+            if entry.parent.is_none() || entry.access.private() || self.covered(key, cx) {
                 continue;
             }
             let Some(info) = self.current(key, cx) else {
@@ -91,6 +91,50 @@ impl Agent {
             for (name, labels) in sections.into_iter().take(10) {
                 message.push_str(&format!(" {name}: {}.", labels.join(", ")));
             }
+        }
+    }
+
+    fn append_modal_hint(&self, message: &mut String, cx: &App) {
+        let Some(host) = self
+            .overlay_host
+            .as_ref()
+            .and_then(gpui::WeakEntity::upgrade)
+        else {
+            return;
+        };
+        let Some(modal) = host.read(cx).modal_layer(cx) else {
+            return;
+        };
+        let info = self.entries.iter().find_map(|(&key, entry)| {
+            if entry.access.private() || entry.info.confirm.is_some() {
+                return None;
+            }
+            let layer = entry
+                .current_layer
+                .as_ref()
+                .and_then(|read| read(&host, cx))
+                .or(entry.layer);
+            if layer != Some(modal) || entry.info.component != "popup" {
+                return None;
+            }
+            let info = self.current(key, cx)?;
+            (!info.label.is_empty() && !info.off_page).then_some(info)
+        });
+        if let Some(info) = info {
+            use std::fmt::Write as _;
+            _ = write!(
+                message,
+                " {} ({}) is open over the rest of the page",
+                info.label, info.id
+            );
+            if !info.state.items.is_empty() {
+                _ = write!(
+                    message,
+                    ", with the buttons {}",
+                    info.state.items.join(", ")
+                );
+            }
+            message.push_str(": finish it or close it before a step on what it covers.");
         }
     }
 
@@ -157,7 +201,22 @@ impl Agent {
             };
             let action = info.action_alias(step);
             let actionable = action == "expect" || info.state.actions.contains(&action);
-            let rank = (!info.off_page, tier, actionable);
+            let shared_trigger_proxy = action == "press"
+                && step.args.is_empty()
+                && info.component == "popup"
+                && info.state.properties.get("open").and_then(Value::as_bool) == Some(false)
+                && info
+                    .state
+                    .properties
+                    .get("buttons")
+                    .and_then(Value::as_array)
+                    .is_some_and(|buttons| {
+                        buttons
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|label| crate::fold(label) == text)
+                    });
+            let rank = (!info.off_page, tier, actionable, !shared_trigger_proxy);
             if best.is_none_or(|score| rank > score) {
                 best = Some(rank);
                 matched.clear();
@@ -193,6 +252,7 @@ impl Agent {
         let Some(first) = matched.first() else {
             let mut message = format!("No component {target:?}.");
             self.append_closed_hint(&mut message, cx);
+            self.append_modal_hint(&mut message, cx);
             return Err(message);
         };
         if matched.iter().all(|item| item.exact == first.exact) {
@@ -443,6 +503,25 @@ impl Component {
             }
             *arg = self.state.choice(arg)?;
         }
+        if self.component == "tabs"
+            && matches!(request.action.as_str(), "press" | "click")
+            && let [Value::String(label)] = request.args.as_slice()
+        {
+            let folded = crate::fold(label);
+            let mut matches = self
+                .state
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| crate::fold(item) == folded);
+            if let Some((index, _)) = matches.next() {
+                if matches.next().is_some() {
+                    return Err("Ambiguous tab label, use setValue with the key".into());
+                }
+                goal.args[0] = self.state.choice_key(index);
+                return Ok(goal);
+            }
+        }
         let [arg] = goal.args.as_mut_slice() else {
             return Ok(goal);
         };
@@ -519,6 +598,25 @@ impl Component {
                     .map_err(|_| "Expected a page number")?
             );
         }
+        if goal.action == "setValue"
+            && self.state.properties.get("closedChoices") == Some(&Value::Bool(true))
+        {
+            let resolve = |arg: &Value| {
+                let value = self.state.choice(arg)?;
+                if (0..self.state.items.len()).any(|i| self.state.choice_key(i) == value) {
+                    Ok(value)
+                } else {
+                    Err(format!("Unknown option {arg}"))
+                }
+            };
+            if let Some(items) = arg.as_array_mut() {
+                for item in items {
+                    *item = resolve(item)?;
+                }
+            } else {
+                *arg = resolve(arg)?;
+            }
+        }
         if goal.action == "setValue" {
             match self.component.as_str() {
                 "input" | "textarea" if arg.is_number() && self.state.value.is_string() => {
@@ -536,7 +634,7 @@ impl Component {
                     *arg = json!(number);
                 }
                 "listbox" | "combobox" | "select" | "toggle-group" | "accordion" | "tabs"
-                | "radio" | "radio-group" | "segmented-control"
+                | "radio" | "radio-group" | "segmented-control" | "stepper"
                     if !arg.is_null() =>
                 {
                     let state = &self.state;
@@ -571,12 +669,27 @@ impl Component {
 }
 
 impl Entry {
-    pub(super) fn guarded<'a>(&self, info: &'a Component, request: &Step) -> Cow<'a, Component> {
+    pub(super) fn guarded<'a>(
+        &self,
+        info: &'a Component,
+        request: &Step,
+        cx: &App,
+    ) -> Cow<'a, Component> {
         let mut result = Cow::Borrowed(info);
         let contains = |value: &Value, key: &Value| {
             value == key || value.as_array().is_some_and(|items| items.contains(key))
         };
-        for (key, prompt) in &self.marks {
+        let live = self
+            .choice_marks
+            .as_ref()
+            .map_or_else(Vec::new, |marks| marks(cx));
+        // A private replacement can release a held mark. Asking for every
+        // marked write keeps the prompt independent of the hidden selection.
+        if self.access.private() && (!self.marks.is_empty() || !live.is_empty()) {
+            result.to_mut().confirm = Some("This action affects a private marked control.".into());
+            return result;
+        }
+        for (key, prompt) in self.marks.iter().chain(&live) {
             let prior = contains(&info.state.value, key);
             let targeted = request.args.iter().any(|v| contains(v, key));
             let touches = match request.action.as_str() {

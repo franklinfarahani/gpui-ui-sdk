@@ -90,13 +90,24 @@ impl PopupAgentButton {
 #[derive(Debug)]
 struct OpenPopup {
     id: LayerId,
+    title: String,
+    text: Vec<String>,
     labels: Vec<String>,
+}
+
+#[derive(Debug)]
+struct RegisteredTrigger {
+    order: usize,
+    id: ElementId,
+    label: SharedString,
+    payload: Option<SharedString>,
 }
 
 #[derive(Debug, Clone)]
 pub(super) struct PopupBinding {
     host: WeakEntity<OverlayHost>,
     open: Rc<RefCell<Vec<OpenPopup>>>,
+    text: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -136,7 +147,12 @@ impl Popup {
             .iter()
             .map(|button| button.label.to_string())
             .collect();
-        binding.open.borrow_mut().push(OpenPopup { id, labels });
+        binding.open.borrow_mut().push(OpenPopup {
+            id,
+            title: self.title.to_string(),
+            text: binding.text.clone(),
+            labels,
+        });
         Some(PopupRegistration { binding, id })
     }
 }
@@ -148,6 +164,7 @@ pub struct PopupControl {
     binding: PopupBinding,
     factory: Factory,
     trigger: Option<ElementId>,
+    triggers: Vec<RegisteredTrigger>,
 }
 
 impl std::fmt::Debug for PopupControl {
@@ -172,9 +189,11 @@ impl PopupControl {
             binding: PopupBinding {
                 host: host.downgrade(),
                 open: Rc::default(),
+                text: Vec::new(),
             },
             factory: Box::new(factory),
             trigger: None,
+            triggers: Vec::new(),
         }
     }
 
@@ -182,6 +201,45 @@ impl PopupControl {
     #[must_use]
     pub fn trigger(mut self, id: impl Into<ElementId>) -> Self {
         self.trigger = Some(id.into());
+        self
+    }
+
+    /// Registers a shared popup trigger in its visual order with its public name and payload.
+    #[must_use]
+    pub fn named_trigger(
+        mut self,
+        order: usize,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        payload: Option<SharedString>,
+    ) -> Self {
+        let id = id.into();
+        self.triggers.retain(|trigger| trigger.id != id);
+        self.triggers.push(RegisteredTrigger {
+            order,
+            id,
+            label: label.into(),
+            payload,
+        });
+        self.triggers.sort_by_key(|trigger| trigger.order);
+        self
+    }
+
+    /// Exposes public popup text. Supply only text intended for the agent.
+    #[must_use]
+    pub fn public_text(mut self, text: impl IntoIterator<Item = SharedString>) -> Self {
+        self.binding.text = text
+            .into_iter()
+            .take(10)
+            .map(|line| {
+                let mut chars = line.chars();
+                let mut limited: String = chars.by_ref().take(1500).collect();
+                if chars.next().is_some() {
+                    limited.push('…');
+                }
+                limited
+            })
+            .collect();
         self
     }
 
@@ -261,10 +319,32 @@ impl Control for PopupControl {
         state
             .properties
             .insert("open".into(), json!(!open.is_empty()));
-        state.items = open
-            .last()
-            .map_or_else(Vec::new, |open| open.labels.clone());
-        state.actions = vec!["press", "click"];
+        if let Some(open) = open.last() {
+            state.items.clone_from(&open.labels);
+            state
+                .properties
+                .insert("buttons".into(), json!(open.labels));
+            if !open.text.is_empty() {
+                state.properties.insert("text".into(), json!(open.text));
+            }
+            if self.label.is_empty() && !open.title.is_empty() {
+                state
+                    .properties
+                    .insert("_agentLabel".into(), json!(open.title));
+            }
+        } else if !self.triggers.is_empty() {
+            let labels = self
+                .triggers
+                .iter()
+                .map(|trigger| trigger.label.as_ref())
+                .collect::<Vec<_>>();
+            state.properties.insert("buttons".into(), json!(labels));
+        }
+        if !self.label.is_empty() || open.last().is_some_and(|open| !open.title.is_empty()) {
+            state.actions = vec!["open", "press", "click"];
+        } else {
+            return State::default();
+        }
         state
     }
 
@@ -279,7 +359,20 @@ impl Control for PopupControl {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Option<Task<Result<(), String>>>, String> {
+        let mut payload = None;
         let text = match (action, args) {
+            ("open", []) => None,
+            ("open", [Value::Object(options)])
+                if options.len() == 1 && options.contains_key("payload") =>
+            {
+                let value = &options["payload"];
+                payload = Some(SharedString::from(
+                    value
+                        .as_str()
+                        .map_or_else(|| value.to_string(), String::from),
+                ));
+                None
+            }
             ("press" | "click", []) => None,
             ("press" | "click", [Value::String(text)]) => Some(text),
             _ => return Err("Expected press with the text of a button inside the popup".into()),
@@ -290,16 +383,56 @@ impl Control for PopupControl {
             .upgrade()
             .ok_or("Popup host was removed")?;
         let open = self.layer();
+        let mut selected_trigger =
+            if open.is_none() && matches!(action, "press" | "click") && text.is_none() {
+                self.triggers.first()
+            } else {
+                None
+            };
+        if let Some(trigger) = selected_trigger {
+            payload.clone_from(&trigger.payload);
+        }
+        let text = if open.is_none()
+            && let Some(text) = text
+            && !self.triggers.is_empty()
+        {
+            let needle = folded(text);
+            let mut matching = self
+                .triggers
+                .iter()
+                .filter(|trigger| folded(&trigger.label) == needle);
+            if let Some(trigger) = matching.next() {
+                if matching.next().is_some() {
+                    return Err(format!("More than one trigger is named {text:?}."));
+                }
+                selected_trigger = Some(trigger);
+                payload.clone_from(&trigger.payload);
+                None
+            } else {
+                Some(text)
+            }
+        } else {
+            text
+        };
         let (id, opened) = if let Some(id) = open {
             (id, false)
         } else {
             let mut popup = self.bind((self.factory)().ok_or("Popup opening was refused")?);
             popup.open_reason = OpenReason::Agent;
-            popup.active_trigger = self.trigger.clone();
+            let trigger = selected_trigger
+                .map(|trigger| trigger.id.clone())
+                .or_else(|| self.trigger.clone());
+            popup.active_trigger = trigger.clone();
+            if let Some(payload) = payload {
+                popup = popup.with_payload(payload);
+            }
             let id = host
                 .update(cx, |host, cx| {
                     let (id, _) = host.request_open(popup, window, cx)?;
-                    host.entries.last_mut()?.press_trigger = self.trigger.clone();
+                    host.entries
+                        .iter_mut()
+                        .find(|entry| entry.id == id)?
+                        .press_trigger = trigger;
                     Some(id)
                 })
                 .ok_or("Popup opening was refused")?;

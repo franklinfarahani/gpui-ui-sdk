@@ -451,6 +451,16 @@ impl<T: AgentChecked + 'static> crate::agent::Control for Toggle<T> {
             ..Default::default()
         };
         state.properties.insert("checked".into(), value);
+        if let Some(value) = self
+            .options
+            .value
+            .as_ref()
+            .filter(|value| value.as_ref() != "on")
+        {
+            state
+                .properties
+                .insert("value".into(), serde_json::json!(value));
+        }
         state
             .properties
             .insert("disabled".into(), self.disabled().into());

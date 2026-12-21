@@ -1,6 +1,9 @@
 //! Upstream `components/accordion/accordion.ts`. Compose `Accordion::new()` with items and their header, trigger and panel parts.
 //! The GPUI part scope ties item parts to their owner. Native focus handles replace HTML IDs.
 
+mod agent;
+pub use agent::AccordionAgentBinding;
+
 use crate::{
     disclosure::{PendingReason, bind_panel, create_pending_reason, focus_pressed_trigger},
     kernel::{

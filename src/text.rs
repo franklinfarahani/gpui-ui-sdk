@@ -600,11 +600,11 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         self.editor_edit = (self.editor_edit.0.wrapping_add(1), user);
     }
 
-    fn disabled(&self) -> bool {
+    pub(crate) fn disabled(&self) -> bool {
         self.disabled || self.form_disabled
     }
 
-    fn editable(&self) -> bool {
+    pub(crate) fn editable(&self) -> bool {
         !self.disabled() && !self.read_only
     }
 
@@ -1646,10 +1646,19 @@ impl crate::agent::Control for TextInput {
                 serde_json::Value::String(self.placeholder.to_string()),
             );
         }
-        if !self.editable() {
-            state.actions.clear();
-        } else if self.clear_button {
+        state
+            .properties
+            .insert("disabled".into(), (!self.editable()).into());
+        state
+            .properties
+            .insert("readOnly".into(), self.read_only.into());
+        state
+            .properties
+            .insert("required".into(), self.required.into());
+        if self.editable() {
             state.actions.push("clear");
+        } else {
+            state.actions.clear();
         }
         state.editing = self.composition.is_some();
         state
@@ -1660,14 +1669,17 @@ impl crate::agent::Control for TextInput {
         args: &[serde_json::Value],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let value = match (action, args) {
+        let (value, reason) = match (action, args) {
             ("setValue", [serde_json::Value::String(value)]) if self.editable() => {
-                single_line(value)
+                (single_line(value), TextChangeReason::Imperative)
             }
-            ("clear", []) if self.editable() && self.clear_button => String::new(),
+            ("clear", []) if self.editable() => (String::new(), TextChangeReason::ClearPress),
             _ => return Err("Expected an action supported by the editable input".into()),
         };
-        if !self.request_value(&value, TextChangeReason::Imperative, cx) {
+        if value != self.committed_value()
+            && !self.request_value(&value, reason, cx)
+            && action == "clear"
+        {
             return Err("Text change canceled".into());
         }
         Ok(())

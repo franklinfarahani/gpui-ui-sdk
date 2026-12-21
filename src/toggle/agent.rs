@@ -249,6 +249,9 @@ impl Control for ToggleGroupAgentBinding {
             .insert("multiple".into(), api.multiple().into());
         state
             .properties
+            .insert("deselectable".into(), api.deselectable().into());
+        state
+            .properties
             .insert("disabled".into(), api.disabled().into());
         state.properties.insert(
             "disabledItems".into(),
@@ -327,6 +330,10 @@ impl ToggleGroupAgentBinding {
                     .map(|value| self.key(value))
                     .collect::<Result<Vec<_>, _>>()?;
                 let previous = api.get_value();
+                if !api.multiple() && !api.deselectable() && keys.is_empty() && !previous.is_empty()
+                {
+                    return Err("The selection cannot be cleared".into());
+                }
                 if previous.iter().any(|key| {
                     !keys.contains(key)
                         && self

@@ -1283,6 +1283,7 @@ impl SelectItem {
             label: None,
             disabled: false,
             index: None,
+            agent_confirm: None,
         })
     }
 
@@ -1297,6 +1298,12 @@ impl SelectItem {
     #[must_use]
     pub fn disabled(self, disabled: bool) -> Self {
         self.map_props(|props| props.disabled = disabled)
+    }
+
+    /// Requires agent approval to change this option's selection while the part is registered.
+    #[must_use]
+    pub fn agent_confirm(self, prompt: impl Into<SharedString>) -> Self {
+        self.map_props(|props| props.agent_confirm = Some(prompt.into()))
     }
 
     /// The item's position among all items, for a list that renders only some.
@@ -1373,6 +1380,11 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
             window.defer(cx, move |window, cx| select.laid_out(shown, window, cx));
         }
     };
+    if select.inspecting.get() {
+        select.listing.open();
+        window.defer(cx, move |window, cx| select.laid_out(false, window, cx));
+        return mount.hidden();
+    }
     if !select.is_open() {
         if !select.needs_list() {
             return Empty.into_any_element();

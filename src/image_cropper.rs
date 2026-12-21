@@ -253,6 +253,46 @@ pub struct ImageCropper {
 
 use ImageCropperCropChangeReason as Reason;
 
+impl crate::agent::Control for ImageCropper {
+    fn name(&self) -> (&str, &str) {
+        ("image-cropper", &self.label)
+    }
+
+    fn inspect(&self) -> crate::agent::State {
+        let mut state = crate::agent::State::default();
+        state.properties.insert("zoom".into(), self.zoom().into());
+        state
+            .properties
+            .insert("disabled".into(), self.options.disabled.into());
+        if !self.options.disabled && self.current().is_some() {
+            state.actions.push("setZoom");
+        }
+        state
+    }
+
+    fn apply(
+        &mut self,
+        action: &str,
+        args: &[serde_json::Value],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let ("setZoom", [zoom]) = (action, args) else {
+            return Err("Expected setZoom with one number".into());
+        };
+        let zoom = zoom.as_f64().ok_or("Expected a zoom level")?;
+        let (crop, natural) = self
+            .current()
+            .filter(|_| !self.options.disabled)
+            .ok_or("The cropper is unavailable")?;
+        let target = geometry::zoom(crop, natural, &self.options, zoom, None);
+        if crop == target || self.zoom_step(zoom, Reason::Imperative, cx) {
+            Ok(())
+        } else {
+            Err("Zoom change was refused".into())
+        }
+    }
+}
+
 impl ImageCropper {
     /// Creates an empty editor. Load a source with `set_source`.
     pub fn new(

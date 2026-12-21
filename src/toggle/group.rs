@@ -194,6 +194,10 @@ impl ToggleGroupApi {
             .with("debug", Boolean)
     }
 
+    pub(super) fn deselectable(&self) -> bool {
+        self.context.options().deselectable
+    }
+
     pub(super) fn multiple(&self) -> bool {
         self.context.options().multiple
     }

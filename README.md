@@ -193,9 +193,18 @@ retain up to 50 previously visible public fields after they unmount. A control
 with the same kind, name and row can reclaim its reference when it remounts.
 Call `remove` to revoke the reference and forget the saved field.
 
-Choose interactive, read-only, secret or approval-required access per view.
-`track_password` reports redacted edits and allows no actions. Use
-`Agent::with_overlay_host` and `place_in_layer` to restrict actions to the
+Choose access per view. Use `Access::Secret` or `track_password` for observation
+without actions. Use `Access::Redacted` or `track_editable_password` to let an
+agent edit a private field. An agent can see whether the field is filled and
+whether a password is visible. It cannot compare guesses with `expect`, read
+the value or inspect private choices. Supply public labels and section names.
+Page staging skips private fields because it cannot restore the original value.
+
+Use `input::TextAgentBinding` for a mounted Input or Textarea and
+`accordion::AccordionAgentBinding` for an Accordion. Give each binding the
+controller used by the view and register the binding with `Agent::track`.
+
+Use `Agent::with_overlay_host` and `place_in_layer` to restrict actions to the
 active modal. Call `confirm_item` to require approval before an agent selects
 or removes a particular option.
 
@@ -255,6 +264,11 @@ it couldn't restore.
 Use `seek` to move through history synchronously. Use `seek_in` when the
 owner must acknowledge a proposed value. For a controlled number, `seek`
 rejects the restore without sending a proposal.
+
+For page history, use `seek_with_approval` or `undo_source_with_approval`
+when the host needs time to decide. Both return the changes they skipped.
+A new edit to the same property, even an unfinished draft, supersedes a
+pending restore. An edit elsewhere leaves that restore eligible.
 
 ## Coverage and verification
 

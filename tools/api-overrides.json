@@ -2231,6 +2231,30 @@
       "reason": "design.md forced adaptations: GPUI provides paths or native clipboard images, focus handles and host capture callbacks in place of browser File, DOM targets and camera capture."
     },
     {
+      "path": "accordion::AccordionAgentBinding",
+      "reason": "The GPUI registry needs a stable entity to inspect the mounted accordion and reject actions on disabled triggers."
+    },
+    {
+      "path": "field::Field::controller",
+      "reason": "A GPUI field root must attach a controller so the agent can read validation state after a redraw."
+    },
+    {
+      "path": "field::FieldAgentBinding",
+      "reason": "The GPUI registry uses an entity to inspect only the error parts currently present on a mounted field."
+    },
+    {
+      "path": "field::FieldController",
+      "reason": "GPUI has no document tree to query. A controller holds the reference to the mounted field for inspection."
+    },
+    {
+      "path": "field::create_field_controller",
+      "reason": "The host creates a controller shared by the mounted GPUI field and its agent binding."
+    },
+    {
+      "path": "input::TextAgentBinding",
+      "reason": "GPUI agents require a stable entity to access the mounted Input or Textarea controller and its fieldset state."
+    },
+    {
       "path": "file_input::FileInputBinding",
       "reason": "A GPUI agent registers an entity for the mounted file input. The binding assigns opaque selection keys because the native file key contains the absolute path."
     },

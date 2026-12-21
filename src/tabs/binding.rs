@@ -74,8 +74,17 @@ impl Control for TabsBinding {
             actions: vec!["setValue"],
             ..Default::default()
         };
-        state.items = tabs.iter().map(|tab| tab.key().to_string()).collect();
-        state.choice_labels = Some(state.items.iter().map(|s| (json!(s), s.clone())).collect());
+        let labels = api.labels.borrow();
+        let choices = tabs
+            .iter()
+            .map(|tab| {
+                let key = tab.key();
+                let label = labels.get(key).unwrap_or(key);
+                (json!(key), label.to_string())
+            })
+            .collect::<Vec<_>>();
+        state.items = choices.iter().map(|(_, label)| label.clone()).collect();
+        state.choice_labels = Some(choices);
         state.properties.insert(
             "disabledItems".into(),
             json!(

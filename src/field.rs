@@ -25,8 +25,8 @@ use crate::{
     form::{FormApi, form_of},
     foundation::forms::{Control, Members, Owner, Validity},
     kernel::{
-        Attrs, PartContext, PartHandle, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
-        SlotDefinition,
+        Attrs, Controller, PartContext, PartHandle, Primitive, PrimitiveContext, PrimitiveInstance,
+        Scope, SlotDefinition, create_controller,
     },
     label::{LabelApi, labels_of},
     parts::{NamedRoot, PartElement, PartSpec, Provide, use_instance},
@@ -54,6 +54,7 @@ pub struct FieldOptions {
     disabled: bool,
     invalid: Option<bool>,
     set: bool,
+    controller: Option<FieldController>,
 }
 
 /// What the field remembers between frames.
@@ -193,6 +194,13 @@ impl Primitive for FieldApi {
     type Options = FieldOptions;
     type State = FieldStore;
     type Key = ();
+
+    fn controller(options: &FieldOptions) -> Option<Controller<Self>> {
+        options
+            .controller
+            .as_ref()
+            .map(|controller| controller.0.clone())
+    }
 
     fn state(_: &FieldOptions) -> FieldStore {
         FieldStore::default()
@@ -767,7 +775,77 @@ root! {
     FieldSet, FieldSetState, true
 }
 
+/// External reference to a mounted field.
+#[derive(Clone, Debug)]
+pub struct FieldController(Controller<FieldApi>);
+
+/// Creates an external reference for a field root.
+#[must_use]
+pub fn create_field_controller() -> FieldController {
+    FieldController(create_controller())
+}
+
+/// Exposes a mounted field and its visible error messages to a native agent.
+#[derive(Debug)]
+pub struct FieldAgentBinding {
+    label: SharedString,
+    controller: FieldController,
+}
+
+impl FieldAgentBinding {
+    /// Uses the controller configured on the Field root.
+    #[must_use]
+    pub fn new(label: impl Into<SharedString>, controller: FieldController) -> Self {
+        Self {
+            label: label.into(),
+            controller,
+        }
+    }
+}
+
+impl crate::agent::Control for FieldAgentBinding {
+    fn name(&self) -> (&str, &str) {
+        ("field", &self.label)
+    }
+
+    fn inspect(&self) -> crate::agent::State {
+        let Some(field) = self.controller.0.instance() else {
+            return crate::agent::State::default();
+        };
+        let state = field.field_state();
+        crate::agent::State {
+            properties: [
+                ("disabled".into(), serde_json::json!(state.disabled)),
+                ("invalid".into(), serde_json::json!(state.invalid)),
+                ("required".into(), serde_json::json!(state.required)),
+                (
+                    "errors".into(),
+                    serde_json::json!(field.part_text("error", None)),
+                ),
+            ]
+            .into(),
+            ..Default::default()
+        }
+    }
+
+    fn apply(
+        &mut self,
+        _: &str,
+        _: &[serde_json::Value],
+        _: &mut gpui::Context<Self>,
+    ) -> Result<(), String> {
+        Err("A field exposes validation state only".into())
+    }
+}
+
 impl Field {
+    /// Connects a controller to the field.
+    #[must_use]
+    pub fn controller(mut self, controller: FieldController) -> Self {
+        self.options.controller = Some(controller);
+        self
+    }
+
     /// The name the control submits under, when it doesn't set its own.
     #[must_use]
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {

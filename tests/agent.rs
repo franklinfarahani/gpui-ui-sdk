@@ -2541,3 +2541,12 @@ mod history;
 
 #[path = "agent/page.rs"]
 mod page;
+
+#[path = "agent/controls.rs"]
+mod controls;
+#[path = "agent/discovery.rs"]
+mod discovery;
+#[path = "agent/places.rs"]
+mod places;
+#[path = "agent/privacy.rs"]
+mod privacy;

@@ -67,6 +67,7 @@ pub type ComboboxChangeOptions<Reason = ChangeReason> = ChangeOptions<Reason>;
 
 type OnChange<T> = Rc<dyn Fn(&T, &mut ChangeDetails<ChangeReason, InputEvent>)>;
 type OnHighlight = Rc<dyn Fn(Option<&Value>, ListHighlightDetails)>;
+type ItemConfirmation = dyn Fn(&Value) -> Option<SharedString>;
 type ItemTextRender = dyn Fn(ComboboxItemState, ComboboxItemTextState) -> Div;
 type GroupRender = dyn Fn(SharedString) -> Div;
 type SelectAllRender = dyn Fn(ComboboxSelectAllState) -> Div;
@@ -646,6 +647,10 @@ pub struct ComboboxParts {
     pub content: Rc<dyn Fn() -> Div>,
     /// Renders an option with its matched text fragments.
     pub item_text: Option<Rc<ItemTextRender>>,
+    /// Native confirmation required before the agent changes an item's selection.
+    pub agent_item_confirmation: Option<Rc<ItemConfirmation>>,
+    /// Signals when options registered asynchronously on open can supply their agent marks.
+    pub agent_choices_ready: Option<Rc<dyn Fn() -> bool>>,
     /// Renders a result with its current state.
     pub item: Rc<dyn Fn(ComboboxItemState) -> Div>,
 }
@@ -681,6 +686,8 @@ impl Default for ComboboxParts {
             content: Rc::new(div),
             item: Rc::new(|state| div().child(state.label)),
             item_text: None,
+            agent_item_confirmation: None,
+            agent_choices_ready: None,
         }
     }
 }
@@ -753,6 +760,7 @@ pub struct ComboboxApi {
     composition: Rc<RefCell<Option<(SharedString, bool)>>>,
     composition_watch: Option<Subscription>,
     pending_close: Rc<RefCell<Option<ComboboxChangeOptions>>>,
+    agent_inspecting: Rc<Cell<bool>>,
     cleared_value: Option<Value>,
     data: Rc<RefCell<ComboboxData>>,
     filter: Rc<RefCell<ListFilter>>,
@@ -929,6 +937,7 @@ impl ComboboxApi {
             composition,
             composition_watch: None,
             pending_close: Rc::default(),
+            agent_inspecting: Rc::default(),
             cleared_value: None,
             data,
             filter,
@@ -1366,6 +1375,7 @@ impl ComboboxApi {
         let pending = self.pending_close.clone();
         let complete = self.options.on_open_change_complete.clone();
         let epoch = self.popup_epoch.clone();
+        let inspecting = self.agent_inspecting.clone();
         self.popup.configure(
             PopupOptions {
                 open: self.options.open,
@@ -1380,7 +1390,7 @@ impl ComboboxApi {
                     if let Some(callback) = &on_open_change {
                         callback(&open, details);
                     }
-                    if !details.canceled() {
+                    if !details.canceled() && !inspecting.get() {
                         if !open {
                             epoch.set(epoch.get().wrapping_add(1));
                         }
@@ -1578,11 +1588,12 @@ impl ComboboxApi {
             }
         }
         if self.options.query.is_none() {
-            self.dirty.set(
-                self.options.multiple
-                    || self.options.text_value
-                    || reason != Some(ChangeReason::ItemPress),
-            );
+            // Reset without an explicit query echoes the selected label. It
+            // must leave the other choices available just like a row press.
+            let selection_label = reason == Some(ChangeReason::ItemPress)
+                || (reason == Some(ChangeReason::Reset) && self.options.default_query.is_none());
+            self.dirty
+                .set(self.options.multiple || self.options.text_value || !selection_label);
             self.query.replace(value);
             self.create_error = None;
             self.create_highlighted = false;
@@ -3194,7 +3205,8 @@ impl Render for Combobox {
                     }),
                 );
         }
-        let open = self.is_open();
+        let inspecting = self.agent_inspecting.get();
+        let open = self.is_open() && !inspecting;
         let popup_editor = self.popup_editor();
         let editor = self.editor_element(window, cx);
         let bounds = self.bounds.clone();
@@ -3249,11 +3261,11 @@ impl Render for Combobox {
             .capture_key_down(
                 cx.listener(|this, event, window, cx| this.keydown(event, window, cx)),
             );
-        let exiting = !open && self.popup.state().mounted;
+        let exiting = !inspecting && !open && self.popup.state().mounted;
         if !open && !exiting {
             self.displayed_results = None;
         }
-        if open || exiting || self.parts.content_props.keep_mounted {
+        if !inspecting && (open || exiting || self.parts.content_props.keep_mounted) {
             let content = self.parts.content.clone();
             let empty = self.parts.empty.clone();
             let empty_with_state = self.parts.empty_with_state.clone();
