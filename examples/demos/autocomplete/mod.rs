@@ -1,6 +1,8 @@
 use gpui::IntoElement;
 
 demos!(
+    custom_rendering,
+    animation,
     auto_highlight,
     clear,
     controlled,

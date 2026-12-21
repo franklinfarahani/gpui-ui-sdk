@@ -72,7 +72,7 @@ impl Render for Preview {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| Preview {
+    window.use_state(cx, |window, cx| Preview {
         tooltip: Tooltip::new(
             TooltipOptions {
                 on_open_change: Some(Rc::new(|open, _| {

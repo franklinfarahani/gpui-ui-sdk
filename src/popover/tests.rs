@@ -105,6 +105,149 @@ fn shortcut_rebinds_and_releases_with_the_trigger(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn canceled_popover_stays_closed_and_accepted_close_finishes_after_exit(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+
+    let veto = Rc::new(Cell::new(true));
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| Fixture {
+        root: Popover::new(
+            PopoverOptions {
+                exit_duration: Duration::from_millis(160),
+                on_open_change: Some({
+                    let veto = veto.clone();
+                    Rc::new(move |_, details| {
+                        if veto.get() {
+                            details.cancel();
+                        }
+                    })
+                }),
+                on_open_change_complete: Some({
+                    let changes = changes.clone();
+                    Rc::new(move |open| changes.borrow_mut().push(open))
+                }),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ),
+        shortcut: Some("ctrl+i".into()),
+        shortcuts: SHORTCUTS(window, cx),
+        focus: cx.focus_handle().tab_stop(true),
+        content_focus: cx.focus_handle(),
+        description: Rc::default(),
+        show_trigger: true,
+    });
+    let focus = view.read_with(cx, |view, _| view.focus.clone());
+    cx.update(|window, cx| focus.focus(window, cx));
+    cx.simulate_keystrokes("ctrl-i");
+    assert!(changes.borrow().is_empty());
+    assert!(!view.read_with(cx, |view, _| view.root.api().state().mounted));
+    veto.set(false);
+    cx.simulate_keystrokes("ctrl-i");
+    crate::testing::settle(cx);
+    assert_eq!(*changes.borrow(), [true]);
+    cx.simulate_keystrokes("escape");
+    view.read_with(cx, |view, _| {
+        assert!(!view.root.api().is_open());
+        assert!(view.root.api().state().mounted);
+    });
+    assert_eq!(*changes.borrow(), [true]);
+    cx.executor().advance_clock(Duration::from_millis(160));
+    crate::testing::settle(cx);
+    assert!(!view.read_with(cx, |view, _| view.root.api().state().mounted));
+    assert_eq!(*changes.borrow(), [true, false]);
+}
+
+#[gpui::test]
+fn active_popover_trigger_replaces_the_controllers_virtual_anchor(cx: &mut TestAppContext) {
+    struct Example {
+        card: Popover<usize>,
+        first: FocusHandle,
+        trigger: FocusHandle,
+        content: FocusHandle,
+    }
+
+    impl Render for Example {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let first = PopoverTrigger::bind(
+                Some(&self.card),
+                "view".into(),
+                self.first.clone(),
+                None,
+                Default::default(),
+                window,
+                cx,
+                |_| div().w(px(100.)).h(px(24.)).child("View"),
+            );
+            let trigger = PopoverTrigger::bind(
+                None,
+                "edit".into(),
+                self.trigger.clone(),
+                None,
+                PopoverTriggerProps {
+                    controller: Some(self.card.api().clone()),
+                    payload: Some(2),
+                    ..Default::default()
+                },
+                window,
+                cx,
+                |_| div().w(px(80.)).h(px(24.)).child("Edit"),
+            );
+            let content = PopoverContent::bind(
+                &self.card,
+                self.content.clone(),
+                Default::default(),
+                window,
+                cx,
+                |_| div().w(px(85.)).h(px(60.)).child("Editor"),
+            );
+            div().child(first).child(trigger).children(content)
+        }
+    }
+
+    let controller = create_popover_controller::<usize, String>();
+    let (example, cx) = cx.add_window_view(|window, cx| Example {
+        card: Popover::new(
+            PopoverOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ),
+        first: cx.focus_handle().tab_stop(true),
+        trigger: cx.focus_handle().tab_stop(true),
+        content: cx.focus_handle(),
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, cx| {
+        let _finished = controller.open(
+            crate::popups::PopupOpenOptions {
+                payload: Some(1),
+                anchor: Some(gpui::point(px(180.), px(100.)).into()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+    });
+    crate::testing::settle(cx);
+    assert_eq!(controller.geometry().unwrap().anchor.width, px(0.));
+    assert_eq!(controller.state().trigger.as_deref(), Some("view"));
+    let focus = example.read_with(cx, |example, _| example.trigger.clone());
+    cx.update(|window, cx| focus.focus(window, cx));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    crate::testing::settle(cx);
+    assert_eq!(controller.get_payload(), Some(2));
+    assert_eq!(controller.state().trigger, Some("edit".into()));
+    assert_eq!(controller.geometry().unwrap().anchor.width, px(80.));
+}
+
+#[gpui::test]
 fn shortcut_slot_uses_explicit_keys_before_trigger_keys(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let props = PopoverTriggerProps::<(), String> {
@@ -133,17 +276,23 @@ fn shortcut_slot_uses_explicit_keys_before_trigger_keys(cx: &mut TestAppContext)
 #[gpui::test]
 fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
     use crate::platform::{PhysicalSide, PopupGeometry};
-    struct Example(Rc<Popover>, FocusHandle, Rc<RefCell<Option<PopupGeometry>>>);
+    struct Example {
+        card: Rc<Popover>,
+        focus: FocusHandle,
+        seen: Rc<RefCell<Option<PopupGeometry>>>,
+        side: Side,
+        anchor: gpui::Point<gpui::Pixels>,
+    }
     impl Render for Example {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let card = self.0.clone();
-            let seen = self.2.clone();
+            let card = self.card.clone();
+            let seen = self.seen.clone();
             let content = PopoverContent::bind(
-                &self.0,
-                self.1.clone(),
+                &self.card,
+                self.focus.clone(),
                 PopoverContentProps {
-                    side: Some(Side::Top),
-                    anchor: Some(gpui::point(px(120.), px(2.)).into()),
+                    side: Some(self.side),
+                    anchor: Some(self.anchor.into()),
                     arrow_padding: Some(px(12.)),
                     ..Default::default()
                 },
@@ -162,10 +311,14 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
             div().children(content)
         }
     }
-    let geometry = Rc::new(RefCell::new(None));
-    let (_, cx) = cx.add_window_view(|w, cx| {
-        Example(
-            Rc::new(Popover::new(
+    for (side, x, y, placed, arrow_offset) in [
+        (Side::Top, 120., 2., PhysicalSide::Bottom, 50.),
+        (Side::Bottom, 2., 90., PhysicalSide::Bottom, 12.),
+        (Side::Right, 120., 90., PhysicalSide::Right, 30.),
+    ] {
+        let seen = Rc::new(RefCell::new(None));
+        let (_, cx) = cx.add_window_view(|w, cx| Example {
+            card: Rc::new(Popover::new(
                 PopoverOptions {
                     default_open: true,
                     ..Default::default()
@@ -173,12 +326,14 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
                 w,
                 cx,
             )),
-            cx.focus_handle(),
-            geometry.clone(),
-        )
-    });
-    crate::testing::settle(cx);
-    let geometry = geometry.borrow().expect("positioned arrow");
-    assert_eq!(geometry.side, PhysicalSide::Bottom);
-    assert_eq!(geometry.arrow_offset, px(50.));
+            focus: cx.focus_handle(),
+            seen: seen.clone(),
+            side,
+            anchor: gpui::point(px(x), px(y)),
+        });
+        crate::testing::settle(cx);
+        let geometry = seen.borrow().expect("positioned arrow");
+        assert_eq!(geometry.side, placed);
+        assert_eq!(geometry.arrow_offset, px(arrow_offset));
+    }
 }

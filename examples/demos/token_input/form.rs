@@ -117,9 +117,8 @@ impl Render for Example {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let editor = editor(draft(), false, window, cx);
-    cx.new(|_| Example {
-        editor,
+    window.use_state(cx, |window, cx| Example {
+        editor: editor(draft(), false, window, cx),
         disabled: false,
         read_only: false,
     })

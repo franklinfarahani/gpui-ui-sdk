@@ -75,6 +75,11 @@ fn navigation() -> impl IntoElement {
 
 Use `NavigationMenuLink::render` to apply the part props to your app's link control.
 
+<Demo
+  name="navigation-menu/link-component"
+  caption="Choose a link to update the current page without reloading the example."
+/>
+
 ## Link and Panel
 
 Put a direct link in an item on its own, or pair a trigger and content in the same item.
@@ -105,9 +110,19 @@ Set `open_on_hover` to false when panels should open only with an explicit press
 
 Place a child root inside an outer panel. The child receives a close proposal when its parent switches or closes.
 
+<Demo
+  name="navigation-menu/nested"
+  caption="Open Components, then open Overlays or Forms. Escape closes the inner panel first."
+/>
+
 ## Animation
 
 Use the content's `motion` state to distinguish the direction from which a panel entered. Outgoing animation requires app-managed presence.
+
+<Demo
+  name="navigation-menu/animation"
+  caption="Switch between Guides and Components to see the viewport resize and the panels slide."
+/>
 
 ## Delay
 
@@ -133,6 +148,8 @@ Pass `value: Some(Some(key))` to control the active panel, or `Some(None)` to ke
 
 Pass a controller made with `create_navigation_menu_controller()` to drive the mounted menu from another control.
 
+Register a `NavigationMenuBinding` with the page agent using the same controller. The binding exposes enabled panel keys through `setValue` and accepts `null` to close the menu. Direct links keep their app-owned actions.
+
 ## Keep Mounted
 
 Set `keep_mounted` on content whose children should remain mounted while hidden.
@@ -148,6 +165,11 @@ GPUI mounts panel content in the window's deferred layer. Use a native anchor to
 ## Custom Rendering
 
 Apply a slot's part props to the native element you supply to keep its input bindings and role.
+
+<Demo
+  name="navigation-menu/custom-rendering"
+  caption="Open Guides to see its render state, then compare the current link and disabled trigger."
+/>
 
 ## Styling
 

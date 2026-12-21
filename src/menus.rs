@@ -1,4 +1,4 @@
-//! Native popup menus, application menubars, navigation menus and editor suggestions.
+//! Native command menus, menubar members, and editor suggestions.
 
 use crate::agent::{Control, State, item_index};
 use crate::direct_manipulation::{BindHoldOptions, PressBinding, PressEvent, bind_hold};
@@ -313,21 +313,15 @@ struct PendingAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuOpenChanged(pub Option<SharedString>);
 
-/// An input request for a controlled navigation menu's owner to accept.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NavigationValueRequested(pub Option<SharedString>);
-
-/// View configuration shared by the menu variants.
+/// View configuration for a command menu.
 #[derive(Clone, Copy, Debug)]
 pub struct MenuOptions {
-    /// Root trigger orientation for menubars and navigation menus.
+    /// Layout direction for a menu with multiple trigger sections.
     pub orientation: Orientation,
     /// Whether arrow navigation wraps.
     pub wrap: bool,
     /// Whether horizontal directions and submenu placement are mirrored.
     pub rtl: bool,
-    /// Whether hovering a navigation trigger opens its panel.
-    pub open_on_hover: bool,
 }
 
 impl Default for MenuOptions {
@@ -336,7 +330,6 @@ impl Default for MenuOptions {
             orientation: Orientation::Horizontal,
             wrap: true,
             rtl: false,
-            open_on_hover: true,
         }
     }
 }
@@ -354,25 +347,27 @@ enum PanelRow {
     Separator,
 }
 
-const NAVIGATION_TRANSITION: Duration = Duration::from_millis(150);
-
-fn navigation_link_opens_elsewhere(event: &ClickEvent) -> bool {
-    let modifiers = event.modifiers();
-    modifiers.platform
-        || modifiers.control
-        || modifiers.shift
-        || modifiers.alt
-        || matches!(event, ClickEvent::Mouse(event) if event.up.button == MouseButton::Middle)
+#[derive(Debug)]
+struct MenuExitPanel {
+    depth: usize,
+    bounds: Bounds<Pixels>,
+    rows: Vec<PanelRow>,
 }
 
 #[derive(Debug)]
-struct NavigationExit {
-    bounds: Bounds<Pixels>,
-    forward: Option<bool>,
+struct MenuExit {
+    panels: Vec<MenuExitPanel>,
     _finish: Task<()>,
 }
 
-type NavigationBounds = Rc<Cell<Option<(usize, Bounds<Pixels>)>>>;
+fn visual_only(mut element: gpui::Div) -> gpui::Div {
+    let interactivity = element.interactivity();
+    let style = std::mem::take(&mut interactivity.base_style);
+    *interactivity = gpui::Interactivity::default();
+    interactivity.base_style = style;
+    element
+}
+
 type Geometry = Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>;
 
 fn build_panel(entries: Vec<MenuEntry>, rows: &mut Vec<Row>) -> Vec<PanelRow> {
@@ -431,15 +426,12 @@ fn step(indices: &[usize], current: Option<usize>, forward: bool, wrap: bool) ->
 }
 
 /// A button- or context-triggered command menu.
-pub type Menu = MenuView<0>;
+pub type Menu = MenuView;
 /// A navigation landmark containing links and expandable sections.
 pub use crate::navigation_menu::NavigationMenu;
 
-#[cfg(test)]
-type LegacyNavigationMenu = MenuView<2>;
-
 /// The GPUI command menu view.
-pub struct MenuView<const MODE: u8> {
+pub struct MenuView {
     label: SharedString,
     sections: Vec<MenuSection>,
     panels: Vec<Vec<PanelRow>>,
@@ -453,7 +445,6 @@ pub struct MenuView<const MODE: u8> {
     pointer_origin: Option<Point<Pixels>>,
     geometry: Geometry,
     scroll: HashMap<usize, ScrollHandle>,
-    hover_close: Option<Task<()>>,
     submenu_hover: Option<(usize, Task<()>)>,
     opened_by_hover: bool,
     search: Typeahead,
@@ -461,22 +452,12 @@ pub struct MenuView<const MODE: u8> {
     context_only: bool,
     context_hold: Option<Entity<PressBinding>>,
     shortcuts: HashMap<usize, (String, ShortcutPlatform)>,
-    current_page: Option<SharedString>,
     async_action: Option<MenuActionHandler>,
     async_select: HashMap<Vec<SharedString>, MenuSelectHandler>,
     pending_actions: HashMap<usize, PendingAction>,
     action_errors: HashMap<usize, SharedString>,
     next_action: u64,
     open_session: u64,
-    controlled_value: bool,
-    pending_navigation_entry: Option<usize>,
-    pending_link: Option<usize>,
-    pending_navigation_hover: Option<usize>,
-    navigation_forward: Option<bool>,
-    navigation_panel_focus: Option<(FocusHandle, AnyWindowHandle)>,
-    navigation_layout: NavigationBounds,
-    navigation_exits: HashMap<usize, NavigationExit>,
-    navigation_hover_open: Option<(usize, Task<()>)>,
     menubar: Weak<MenubarInstance>,
     menubar_trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
     menubar_panel: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -484,6 +465,8 @@ pub struct MenuView<const MODE: u8> {
     parts: Option<MenuParts>,
     on_open_change: Option<Rc<OnMenuOpenChange>>,
     on_open_change_complete: Option<Rc<dyn Fn(bool)>>,
+    exit_duration: Duration,
+    exit: Option<MenuExit>,
     on_dismiss_attempt: Option<Rc<dyn Fn(crate::kernel::DismissAttemptDetails)>>,
     dismissible: bool,
     controlled_open: bool,
@@ -508,7 +491,7 @@ pub struct MenuView<const MODE: u8> {
     window: AnyWindowHandle,
 }
 
-impl<const MODE: u8> std::fmt::Debug for MenuView<MODE> {
+impl std::fmt::Debug for MenuView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MenuView")
             .field("label", &self.label)
@@ -524,7 +507,6 @@ impl<const MODE: u8> std::fmt::Debug for MenuView<MODE> {
             .field("pointer_origin", &self.pointer_origin)
             .field("geometry", &self.geometry)
             .field("scroll", &self.scroll)
-            .field("hover_close", &self.hover_close)
             .field("submenu_hover", &self.submenu_hover)
             .field("opened_by_hover", &self.opened_by_hover)
             .field("search", &self.search)
@@ -532,29 +514,18 @@ impl<const MODE: u8> std::fmt::Debug for MenuView<MODE> {
             .field("context_only", &self.context_only)
             .field("context_hold", &self.context_hold)
             .field("shortcuts", &self.shortcuts)
-            .field("current_page", &self.current_page)
             .field("pending_actions", &self.pending_actions)
             .field("action_errors", &self.action_errors)
             .field("next_action", &self.next_action)
             .field("open_session", &self.open_session)
-            .field("controlled_value", &self.controlled_value)
-            .field("pending_navigation_entry", &self.pending_navigation_entry)
-            .field("pending_link", &self.pending_link)
-            .field("pending_navigation_hover", &self.pending_navigation_hover)
-            .field("navigation_forward", &self.navigation_forward)
-            .field("navigation_panel_focus", &self.navigation_panel_focus)
-            .field("navigation_layout", &self.navigation_layout)
-            .field("navigation_exits", &self.navigation_exits)
-            .field("navigation_hover_open", &self.navigation_hover_open)
             .finish_non_exhaustive()
     }
 }
 
-impl<const MODE: u8> EventEmitter<MenuSelection> for MenuView<MODE> {}
-impl<const MODE: u8> EventEmitter<MenuOpenChanged> for MenuView<MODE> {}
-impl<const MODE: u8> EventEmitter<NavigationValueRequested> for MenuView<MODE> {}
+impl EventEmitter<MenuSelection> for MenuView {}
+impl EventEmitter<MenuOpenChanged> for MenuView {}
 
-impl<const MODE: u8> Focusable for MenuView<MODE> {
+impl Focusable for MenuView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
@@ -608,6 +579,7 @@ impl Menu {
         menu.original_options = Some(original);
         menu.options.wrap = options.r#loop;
         menu.submenu_delay = options.delay;
+        menu.exit_duration = options.exit_duration;
         menu.item_shortcuts = options.item_shortcuts;
         menu.on_action = options.on_action;
         menu.on_checked_change = options.on_checked_change;
@@ -1134,94 +1106,7 @@ impl Menu {
     }
 }
 
-#[cfg(test)]
-impl LegacyNavigationMenu {
-    /// Creates navigation sections and direct links.
-    pub fn new(
-        label: impl Into<SharedString>,
-        sections: Vec<MenuSection>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::build(label.into(), sections, window, cx)
-    }
-
-    /// Starts with the named section open if it has an enabled panel.
-    #[must_use]
-    pub fn with_default_value(mut self, value: &str) -> Self {
-        if let Some(index) = self
-            .sections
-            .iter()
-            .position(|section| section.value.as_ref() == value)
-            && self.has_panel(index)
-        {
-            self.root = index;
-            self.open = true;
-        }
-        self
-    }
-
-    /// Leaves value changes to the owner, which receives [`NavigationValueRequested`].
-    /// Use [`Self::with_default_value`] to supply an initial value.
-    #[must_use]
-    pub fn with_controlled_value(mut self) -> Self {
-        self.controlled_value = true;
-        self
-    }
-
-    /// Applies the owner's value. Invalid values leave the open panel unchanged.
-    pub fn set_value(
-        &mut self,
-        value: Option<&str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(value) = value else {
-            self.pending_navigation_entry = None;
-            self.pending_navigation_hover = None;
-            self.close_root(cx);
-            if let Some(index) = self.pending_link.take() {
-                self.root = index;
-                cx.notify();
-            }
-            return true;
-        };
-        let Some(index) = self
-            .sections
-            .iter()
-            .enumerate()
-            .find_map(|(index, section)| {
-                (section.value.as_ref() == value && self.has_panel(index)).then_some(index)
-            })
-        else {
-            return false;
-        };
-        self.pending_link = None;
-        let enter = self.pending_navigation_entry.take() == Some(index)
-            && self.root == index
-            && self.focus.is_focused(window);
-        let hover = self.pending_navigation_hover.take() == Some(index);
-        if enter || !self.open || self.root != index {
-            self.show_root(index, enter.then_some(true), None, cx);
-            self.opened_by_hover = hover && !enter;
-        }
-        if enter
-            && self.active.is_some()
-            && let Some((panel_focus, _)) = &self.navigation_panel_focus
-        {
-            panel_focus.focus(window, cx);
-        }
-        true
-    }
-
-    /// Identifies the current destination for styling and accessibility.
-    pub fn set_current_page(&mut self, value: Option<SharedString>, cx: &mut Context<Self>) {
-        self.current_page = value;
-        cx.notify();
-    }
-}
-
-impl<const MODE: u8> MenuView<MODE> {
+impl MenuView {
     /// Supplies the app-owned trigger, content, heading and item elements.
     #[must_use]
     pub fn parts(mut self, parts: MenuParts) -> Self {
@@ -1236,35 +1121,29 @@ impl<const MODE: u8> MenuView<MODE> {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
-        if MODE == 2 {
-            cx.on_focus_out(&focus, window, |this, _, _, cx| this.close(cx))
-                .detach();
-        } else {
-            cx.on_blur(&focus, window, |this, _, cx| {
-                if let Some(bar) = this.menubar.upgrade() {
-                    bar.release(cx.entity_id());
-                    if this.open
-                        && this.menubar_modal.or(Some(bar.state().modal))
-                            == Some(MenubarModal::Full)
-                    {
-                        let focus = this.focus.clone();
-                        let window = this.window;
-                        cx.defer(move |cx| {
-                            let _ = window.update(cx, |_, window, cx| focus.focus(window, cx));
-                        });
-                        return;
-                    }
+        cx.on_blur(&focus, window, |this, _, cx| {
+            if let Some(bar) = this.menubar.upgrade() {
+                bar.release(cx.entity_id());
+                if this.open
+                    && this.menubar_modal.or(Some(bar.state().modal)) == Some(MenubarModal::Full)
+                {
+                    let focus = this.focus.clone();
+                    let window = this.window;
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, cx| focus.focus(window, cx));
+                    });
+                    return;
                 }
-                this.close(cx);
-            })
-            .detach();
-            cx.on_focus_in(&focus, window, |this, _, cx| {
-                if let Some(bar) = this.menubar.upgrade() {
-                    bar.remember(cx.entity_id(), cx);
-                }
-            })
-            .detach();
-        }
+            }
+            this.close(cx);
+        })
+        .detach();
+        cx.on_focus_in(&focus, window, |this, _, cx| {
+            if let Some(bar) = this.menubar.upgrade() {
+                bar.remember(cx.entity_id(), cx);
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close(cx);
@@ -1286,7 +1165,7 @@ impl<const MODE: u8> MenuView<MODE> {
             panels,
             rows,
             options: MenuOptions {
-                wrap: MODE != 2,
+                wrap: true,
                 ..MenuOptions::default()
             },
             focus,
@@ -1297,7 +1176,6 @@ impl<const MODE: u8> MenuView<MODE> {
             pointer_origin: None,
             geometry: Rc::default(),
             scroll: HashMap::new(),
-            hover_close: None,
             submenu_hover: None,
             opened_by_hover: false,
             search: Typeahead::default(),
@@ -1305,23 +1183,12 @@ impl<const MODE: u8> MenuView<MODE> {
             context_only: false,
             context_hold: None,
             shortcuts: HashMap::new(),
-            current_page: None,
             async_action: None,
             async_select: HashMap::new(),
             pending_actions: HashMap::new(),
             action_errors: HashMap::new(),
             next_action: 0,
             open_session: 0,
-            controlled_value: false,
-            pending_navigation_entry: None,
-            pending_link: None,
-            pending_navigation_hover: None,
-            navigation_forward: None,
-            navigation_panel_focus: (MODE == 2)
-                .then(|| (cx.focus_handle(), window.window_handle())),
-            navigation_layout: Rc::default(),
-            navigation_exits: HashMap::new(),
-            navigation_hover_open: None,
             menubar: Weak::new(),
             menubar_trigger: Rc::default(),
             menubar_panel: Rc::default(),
@@ -1329,6 +1196,8 @@ impl<const MODE: u8> MenuView<MODE> {
             parts: None,
             on_open_change: None,
             on_open_change_complete: None,
+            exit_duration: Duration::ZERO,
+            exit: None,
             on_dismiss_attempt: None,
             dismissible: true,
             controlled_open: false,
@@ -1354,7 +1223,7 @@ impl<const MODE: u8> MenuView<MODE> {
         }
     }
 
-    /// Configures direction, orientation, wrapping and hover at construction.
+    /// Configures direction, orientation, and wrapping at construction.
     #[must_use]
     pub fn with_options(mut self, options: MenuOptions) -> Self {
         self.options = options;
@@ -1572,15 +1441,7 @@ impl<const MODE: u8> MenuView<MODE> {
                 return;
             }
         }
-        self.pending_link = None;
-        self.pending_navigation_entry = None;
-        self.pending_navigation_hover = None;
-        self.navigation_hover_open = None;
-        if self.controlled_value && self.open {
-            cx.emit(NavigationValueRequested(None));
-        } else {
-            self.close_root(cx);
-        }
+        self.close_root(cx);
     }
 
     fn refuses_open_change(
@@ -1604,7 +1465,6 @@ impl<const MODE: u8> MenuView<MODE> {
     }
 
     fn close_root(&mut self, cx: &mut Context<Self>) {
-        self.navigation_hover_open = None;
         if self.open {
             if let Some(crate::popups::PopupFocusTarget::Handle(final_focus)) = self
                 .content_props
@@ -1621,34 +1481,66 @@ impl<const MODE: u8> MenuView<MODE> {
                     });
                 });
             }
-            self.exit_navigation_panel(None, cx);
-            if let Some((panel_focus, window)) = self.navigation_panel_focus.clone() {
-                let trigger_focus = self.focus.clone();
-                cx.defer(move |cx| {
-                    _ = window.update(cx, |_, window, cx| {
-                        if panel_focus.is_focused(window) {
-                            trigger_focus.focus(window, cx);
-                        }
-                    });
-                });
-            }
+            self.begin_exit(cx);
             self.open = false;
             if let Some(bar) = self.menubar.upgrade() {
                 bar.changed(cx.entity_id(), false, cx);
             }
-            self.navigation_forward = None;
-            self.hover_close = None;
             self.submenu_hover = None;
             self.trail.clear();
             self.active = None;
             self.pointer_origin = None;
             self.search.reset();
             cx.emit(MenuOpenChanged(None));
-            if let Some(complete) = &self.on_open_change_complete {
+            if self.exit.is_none()
+                && let Some(complete) = &self.on_open_change_complete
+            {
                 complete(false);
             }
             cx.notify();
         }
+    }
+
+    fn begin_exit(&mut self, cx: &mut Context<Self>) {
+        if self.exit_duration.is_zero() {
+            return;
+        }
+        let first_depth = if self.resolved_sheet {
+            self.trail.len()
+        } else {
+            0
+        };
+        let panel_start = self.rows.len() + self.sections.len();
+        let panels = {
+            let geometry = self.geometry.borrow();
+            (first_depth..=self.trail.len())
+                .filter_map(|depth| {
+                    Some(MenuExitPanel {
+                        depth,
+                        bounds: *geometry.get(&(panel_start + depth))?,
+                        rows: self.panel(depth).to_vec(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        if panels.is_empty() {
+            return;
+        }
+        let timer = cx.background_executor().timer(self.exit_duration);
+        let finish = cx.spawn(async move |menu, cx| {
+            timer.await;
+            _ = menu.update(cx, |menu, cx| {
+                menu.exit.take();
+                if let Some(complete) = &menu.on_open_change_complete {
+                    complete(false);
+                }
+                cx.notify();
+            });
+        });
+        self.exit = Some(MenuExit {
+            panels,
+            _finish: finish,
+        });
     }
 
     /// Closes this section if it is still open. Returns whether it closed.
@@ -1665,7 +1557,6 @@ impl<const MODE: u8> MenuView<MODE> {
         self.sections
             .get(index)
             .is_some_and(|section| !section.disabled)
-            && (MODE != 2 || !self.panels[index].is_empty())
     }
 
     fn open_root(
@@ -1711,7 +1602,7 @@ impl<const MODE: u8> MenuView<MODE> {
         {
             return;
         }
-        if MODE == 0 && reason != ChangeReason::Imperative {
+        if reason != ChangeReason::Imperative {
             let payload = if self.context_only || position.is_some() {
                 self.context_props.payload.clone()
             } else {
@@ -1719,13 +1610,7 @@ impl<const MODE: u8> MenuView<MODE> {
             };
             self.write_payload(payload, reason, event.clone(), cx);
         }
-        if self.controlled_value && (!self.open || self.root != index) {
-            cx.emit(NavigationValueRequested(Some(
-                self.sections[index].value.clone(),
-            )));
-        } else {
-            self.show_root(index, first, position, cx);
-        }
+        self.show_root(index, first, position, cx);
     }
 
     fn show_root(
@@ -1735,19 +1620,19 @@ impl<const MODE: u8> MenuView<MODE> {
         position: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
     ) {
-        self.navigation_hover_open = None;
-        self.hover_close = None;
         self.submenu_hover = None;
         self.opened_by_hover = false;
         let was_open = self.open;
         let changed = !was_open || self.root != index;
         if changed {
-            self.navigation_forward = (MODE == 2 && self.open).then_some(index > self.root);
-            if self.open {
-                self.exit_navigation_panel(self.navigation_forward, cx);
-            }
-            self.navigation_exits.remove(&index);
             self.open_session += 1;
+        }
+        if !was_open {
+            self.exit.take();
+            if !self.exit_duration.is_zero() {
+                let panel_start = self.rows.len() + self.sections.len();
+                self.geometry.borrow_mut().retain(|id, _| *id < panel_start);
+            }
         }
         self.root = index;
         self.open = true;
@@ -1841,9 +1726,6 @@ impl<const MODE: u8> MenuView<MODE> {
         {
             return;
         }
-        self.navigation_hover_open = None;
-        self.pending_navigation_entry = None;
-        self.pending_navigation_hover = None;
         let in_menubar = self.menubar.upgrade().is_some();
         if !in_menubar || self.open && self.root == index {
             self.focus.focus(window, cx);
@@ -1851,7 +1733,6 @@ impl<const MODE: u8> MenuView<MODE> {
         if self.open && self.root == index {
             if self.opened_by_hover && source == MenuSource::Pointer {
                 self.opened_by_hover = false;
-                self.hover_close = None;
             } else {
                 self.close_with_reason(ChangeReason::TriggerPress, event, cx);
             }
@@ -1867,45 +1748,7 @@ impl<const MODE: u8> MenuView<MODE> {
             if in_menubar && self.open && self.root == index {
                 self.focus.focus(window, cx);
             }
-            if source != MenuSource::Pointer
-                && self.open
-                && self.root == index
-                && self.active.is_some()
-                && let Some((panel_focus, _)) = &self.navigation_panel_focus
-            {
-                panel_focus.focus(window, cx);
-            }
-        } else if MODE == 2 {
-            cx.emit(MenuSelection {
-                path: vec![self.sections[index].value.clone()],
-                checked: None,
-                source,
-            });
-            if self.open {
-                self.dismiss_link_after_selection(Some(index), cx);
-            } else {
-                self.root = index;
-            }
-            cx.notify();
         }
-    }
-
-    fn dismiss_link_after_selection(&self, trigger: Option<usize>, cx: &mut Context<Self>) {
-        let session = self.open_session;
-        let view = cx.weak_entity();
-        cx.defer(move |cx| {
-            _ = view.update(cx, |this, cx| {
-                if this.open && this.open_session == session {
-                    this.close(cx);
-                    if !this.open
-                        && let Some(index) = trigger
-                    {
-                        this.root = index;
-                        cx.notify();
-                    }
-                }
-            });
-        });
     }
 
     fn hover_row(&mut self, depth: usize, id: usize, window: &Window, cx: &mut Context<Self>) {
@@ -2135,11 +1978,7 @@ impl<const MODE: u8> MenuView<MODE> {
                 .then_some(self.open_session);
         if futures.is_empty() {
             if dismiss_session.is_some() {
-                if MODE == 2 && matches!(self.rows[id].item.kind, MenuItemKind::Action) {
-                    self.dismiss_link_after_selection(None, cx);
-                } else {
-                    self.close_with_reason(ChangeReason::ItemPress, event, cx);
-                }
+                self.close_with_reason(ChangeReason::ItemPress, event, cx);
             }
         } else {
             let action = self.next_action;
@@ -2199,43 +2038,7 @@ impl<const MODE: u8> MenuView<MODE> {
         cx.notify();
     }
 
-    fn move_root(&mut self, key: &str, cx: &mut Context<Self>) {
-        let indices = self
-            .sections
-            .iter()
-            .enumerate()
-            .filter_map(|(id, section)| (!section.disabled).then_some(id))
-            .collect::<Vec<_>>();
-        let target = match key {
-            "home" => indices.first().copied(),
-            "end" => indices.last().copied(),
-            _ => step(
-                &indices,
-                Some(self.root),
-                matches!(key, "right" | "down"),
-                self.options.wrap,
-            ),
-        };
-        if let Some(index) = target.filter(|&index| index != self.root) {
-            self.pending_navigation_entry = None;
-            if self.open && self.has_panel(index) {
-                self.open_root(index, (MODE != 2).then_some(true), None, cx);
-            } else {
-                self.close(cx);
-                if self.open {
-                    self.pending_link = Some(index);
-                } else {
-                    self.root = index;
-                    cx.notify();
-                }
-            }
-        }
-    }
-
     fn enter_from_trigger(&mut self, first: bool, cx: &mut Context<Self>) {
-        if self.controlled_value && !self.open {
-            self.pending_navigation_entry = Some(self.root);
-        }
         self.open_root(self.root, Some(first), None, cx);
     }
 
@@ -2251,17 +2054,9 @@ impl<const MODE: u8> MenuView<MODE> {
         }
         let stroke = &event.keystroke;
         let modifiers = stroke.modifiers;
-        if modifiers.control
-            || modifiers.alt
-            || modifiers.platform
-            || modifiers.function
-            || (MODE == 2 && modifiers.shift && stroke.key != "tab")
-        {
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
             return;
         }
-        self.navigation_hover_open = None;
-        self.pending_navigation_hover = None;
-        self.hover_close = None;
         self.submenu_hover = None;
         self.opened_by_hover = false;
         let menubar = self.menubar.upgrade();
@@ -2319,11 +2114,6 @@ impl<const MODE: u8> MenuView<MODE> {
                 return;
             }
         }
-        let root_arrow = match self.options.orientation {
-            Orientation::Vertical => matches!(key, "up" | "down"),
-            Orientation::Horizontal => matches!(key, "left" | "right"),
-            Orientation::Both => matches!(key, "left" | "right" | "up" | "down"),
-        };
         if key == "tab" {
             if let Some(origin) = tab_origin {
                 origin.focus(window, cx);
@@ -2331,7 +2121,7 @@ impl<const MODE: u8> MenuView<MODE> {
                 DialogPanels::tab_from_trigger(&self.focus, event, window, cx);
                 return;
             }
-            if MODE == 0 && self.open {
+            if self.open {
                 if self.resolved_sheet {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -2347,32 +2137,11 @@ impl<const MODE: u8> MenuView<MODE> {
                 cx.stop_propagation();
                 return;
             }
-            if MODE == 2 && self.open {
-                let panel = items(self.panel(self.trail.len())).collect::<Vec<_>>();
-                if let Some(id) = step(&panel, self.active, !modifiers.shift, false)
-                    && Some(id) != self.active
-                {
-                    self.active = Some(id);
-                    if let Some((panel_focus, _)) = &self.navigation_panel_focus {
-                        panel_focus.focus(window, cx);
-                    }
-                    cx.notify();
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    return;
-                }
-            }
-            if let Some((panel_focus, _)) = &self.navigation_panel_focus
-                && panel_focus.is_focused(window)
-            {
-                self.focus.focus(window, cx);
-            }
             self.close(cx);
             return;
         }
         if !self.open {
             match key {
-                "space" if MODE == 2 && !self.has_panel(self.root) => return,
                 "enter" | "space" if !self.context_only => self.press_root(
                     self.root,
                     MenuSource::Keyboard,
@@ -2380,27 +2149,13 @@ impl<const MODE: u8> MenuView<MODE> {
                     window,
                     cx,
                 ),
-                "f10" if MODE == 0 && modifiers.shift => self.open_root(0, Some(true), None, cx),
-                "menu" if MODE == 0 => self.open_root(0, Some(true), None, cx),
-                "down" | "up"
-                    if MODE == 0
-                        || (self.options.orientation != Orientation::Vertical
-                            && (MODE != 2 || key == "down")) =>
-                {
+                "f10" if modifiers.shift => self.open_root(0, Some(true), None, cx),
+                "menu" => self.open_root(0, Some(true), None, cx),
+                "down" | "up" => {
                     if self.context_only || !self.has_panel(self.root) {
                         return;
                     }
                     self.enter_from_trigger(key == "down", cx);
-                }
-                "right"
-                    if MODE != 0
-                        && self.options.orientation == Orientation::Vertical
-                        && self.has_panel(self.root) =>
-                {
-                    self.enter_from_trigger(true, cx);
-                }
-                _ if MODE != 0 && (root_arrow || matches!(key, "home" | "end")) => {
-                    self.move_root(key, cx)
                 }
                 _ => return,
             }
@@ -2431,27 +2186,6 @@ impl<const MODE: u8> MenuView<MODE> {
                         );
                     }
                 }
-                _ if MODE == 2
-                    && depth == 0
-                    && self.active.is_none()
-                    && (root_arrow || matches!(key, "home" | "end")) =>
-                {
-                    self.move_root(key, cx);
-                }
-                "enter" | "space" | "down" | "right"
-                    if MODE == 2 && depth == 0 && self.active.is_none() =>
-                {
-                    let first = items(self.panel(0)).next();
-                    self.active = first;
-                }
-                "left" | "up" if MODE == 2 && depth == 0 && self.active.is_none() => return,
-                "left" | "right" if MODE == 2 => {
-                    let panel = items(self.panel(depth)).collect::<Vec<_>>();
-                    if let Some(id) = step(&panel, self.active, key == "right", self.options.wrap) {
-                        self.active = Some(id);
-                    }
-                }
-                "left" | "right" if MODE != 0 && root_arrow => self.move_root(key, cx),
                 "up" | "down" | "home" | "end" => {
                     let indices = items(self.panel(depth)).collect::<Vec<_>>();
                     self.active = match key {
@@ -2460,14 +2194,6 @@ impl<const MODE: u8> MenuView<MODE> {
                         _ => step(&indices, self.active, key == "down", self.options.wrap),
                     };
                     self.search.reset();
-                }
-                "space"
-                    if MODE == 2
-                        && self.active.is_some_and(|id| {
-                            matches!(self.rows[id].item.kind, MenuItemKind::Action)
-                        }) =>
-                {
-                    return;
                 }
                 "enter" | "space"
                     if key == "enter" || !self.search.active(self.epoch.elapsed()) =>
@@ -2504,9 +2230,6 @@ impl<const MODE: u8> MenuView<MODE> {
             }
         }
         if let Some(active) = self.active {
-            if let Some((panel_focus, _)) = &self.navigation_panel_focus {
-                panel_focus.focus(window, cx);
-            }
             let depth = self.trail.len();
             let panel = self.panel(depth);
             if let Some(index) = panel
@@ -2523,7 +2246,7 @@ impl<const MODE: u8> MenuView<MODE> {
     }
 }
 
-impl<const MODE: u8> MenuView<MODE> {
+impl MenuView {
     fn render_row(
         &self,
         entry: &PanelRow,
@@ -2535,7 +2258,8 @@ impl<const MODE: u8> MenuView<MODE> {
         let id = match entry {
             PanelRow::Heading(label) => {
                 if let Some(parts) = &self.parts {
-                    return (parts.group_label)(label.clone()).into_any_element();
+                    let label = (parts.group_label)(label.clone());
+                    return if inert { visual_only(label) } else { label }.into_any_element();
                 }
                 return div().child(label.clone()).into_any_element();
             }
@@ -2544,7 +2268,7 @@ impl<const MODE: u8> MenuView<MODE> {
                     .parts
                     .as_ref()
                     .map_or_else(div, |parts| (parts.separator)());
-                return el
+                return (if inert { visual_only(el) } else { el })
                     .id(("separator", index))
                     .when(!inert, |d| d.role(Role::Splitter))
                     .into_any_element();
@@ -2558,11 +2282,8 @@ impl<const MODE: u8> MenuView<MODE> {
         let (role, checked) = match item.kind {
             MenuItemKind::Checkbox(checked) => (Role::MenuItemCheckBox, Some(checked)),
             MenuItemKind::Radio { checked, .. } => (Role::MenuItemRadio, Some(checked)),
-            MenuItemKind::Action if MODE == 2 => (Role::Link, None),
             _ => (Role::MenuItem, None),
         };
-        let current_page =
-            MODE == 2 && role == Role::Link && self.current_page.as_ref() == Some(&item.value);
         let disabled = item.disabled;
         let geometry = self.geometry.clone();
         let entity = cx.entity_id();
@@ -2598,23 +2319,12 @@ impl<const MODE: u8> MenuView<MODE> {
                 }
             })
             .child(
-                element
+                (if inert { visual_only(element) } else { element })
                     .id(("menu-item", id))
                     .when(!inert, |d| {
                         d.debug_selector(move || format!("menu-item-{id}"))
                             .role(role)
                             .aria_label(item.label.clone())
-                            .when(MODE == 2 && (current_page || disabled), |d| {
-                                d.a11y_synthetic_children(move |tree| {
-                                    let node = tree.parent_node();
-                                    if current_page {
-                                        node.set_aria_current(gpui::accesskit::AriaCurrent::Page);
-                                    }
-                                    if disabled {
-                                        node.set_disabled();
-                                    }
-                                })
-                            })
                     })
                     .when_some(self.shortcut(id), |d, shortcut| {
                         d.aria_keyshortcuts(shortcut.aria_keyshortcuts)
@@ -2627,9 +2337,6 @@ impl<const MODE: u8> MenuView<MODE> {
                         } else {
                             Toggled::False
                         })
-                    })
-                    .when(self.current_page.as_ref() == Some(&item.value), |d| {
-                        d.aria_description("Current page")
                     })
                     .when(item.disabled, |d| d.aria_description("Unavailable"))
                     .when(!inert, |d| {
@@ -2656,21 +2363,19 @@ impl<const MODE: u8> MenuView<MODE> {
                         |d| {
                             let view = cx.weak_entity();
                             d.cursor_pointer()
-                                .on_click(cx.listener(move |this, event, window, cx| {
-                                    if !window.default_prevented()
-                                        && (MODE != 2
-                                            || role != Role::Link
-                                            || !navigation_link_opens_elsewhere(event))
-                                    {
-                                        this.activate(
-                                            depth,
-                                            id,
-                                            MenuSource::Pointer,
-                                            Some(InputEvent::Click(event.clone())),
-                                            cx,
-                                        );
-                                    }
-                                }))
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        if !window.default_prevented() {
+                                            this.activate(
+                                                depth,
+                                                id,
+                                                MenuSource::Pointer,
+                                                Some(InputEvent::Click(event.clone())),
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                ))
                                 .on_a11y_action(AccessibleAction::Click, move |_, _, cx| {
                                     _ = view.update(cx, |this, cx| {
                                         this.activate(
@@ -2701,7 +2406,7 @@ impl<const MODE: u8> MenuView<MODE> {
                 Some(InputEvent::MouseDown(event.clone())),
                 cx,
             );
-            if MODE != 2 && modal != Some(MenubarModal::None) {
+            if modal != Some(MenubarModal::None) {
                 window.prevent_default();
                 cx.stop_propagation();
             }
@@ -2729,159 +2434,40 @@ impl<const MODE: u8> MenuView<MODE> {
         }
     }
 
-    fn hover_navigation_trigger(
-        &mut self,
-        index: usize,
-        hovered: bool,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        if index == self.root {
-            self.navigation_hover(hovered, window, cx);
-        }
-        if !hovered {
-            if self
-                .navigation_hover_open
+    fn render_exit_panel(&self, panel: &MenuExitPanel, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let depth = panel.depth;
+        let state = self.content_state(depth);
+        let content = visual_only(
+            self.parts
                 .as_ref()
-                .is_some_and(|(pending, _)| *pending == index)
-            {
-                self.navigation_hover_open = None;
-            }
-            return;
-        }
-        if !self.options.open_on_hover
-            || !self.has_panel(index)
-            || (self.open && self.root == index)
-        {
-            return;
-        }
-        if self.open || !self.navigation_exits.is_empty() {
-            self.open_from_hover(index, cx);
-            return;
-        }
-        let delay = cx.background_executor().timer(Duration::from_millis(50));
-        self.navigation_hover_open = Some((
-            index,
-            cx.spawn_in(window, async move |view, cx| {
-                delay.await;
-                _ = view.update_in(cx, |this, window, cx| {
-                    let inside = this
-                        .geometry
-                        .borrow()
-                        .get(&(this.rows.len() + index))
-                        .is_some_and(|bounds| bounds.contains(&window.mouse_position()));
-                    if inside && this.options.open_on_hover && this.has_panel(index) {
-                        this.open_from_hover(index, cx);
-                    }
-                });
-            }),
-        ));
-    }
-
-    fn open_from_hover(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.controlled_value {
-            self.pending_navigation_hover = Some(index);
-        }
-        self.open_root(index, None, None, cx);
-        if !self.controlled_value {
-            self.opened_by_hover = true;
-        }
-    }
-
-    fn navigation_hover(&mut self, hovered: bool, window: &Window, cx: &mut Context<Self>) {
-        if hovered {
-            self.hover_close = None;
-        } else if self.open && self.opened_by_hover {
-            let delay = cx.background_executor().timer(Duration::from_millis(180));
-            self.hover_close = Some(cx.spawn_in(window, async move |view, cx| {
-                delay.await;
-                _ = view.update_in(cx, |this, window, cx| {
-                    let position = window.mouse_position();
-                    let first_panel = this.rows.len() + this.sections.len();
-                    let inside = {
-                        let geometry = this.geometry.borrow();
-                        std::iter::once(this.rows.len() + this.root)
-                            .chain(first_panel..=first_panel + this.trail.len())
-                            .filter_map(|id| geometry.get(&id))
-                            .any(|bounds| bounds.contains(&position))
-                    };
-                    if !inside {
-                        this.close(cx);
-                    }
-                });
-            }));
-        }
-    }
-
-    fn exit_navigation_panel(&mut self, forward: Option<bool>, cx: &mut Context<Self>) {
-        if MODE != 2 {
-            return;
-        }
-        let root = self.root;
-        let Some((_, bounds)) = self
-            .navigation_layout
-            .take()
-            .filter(|(measured, _)| *measured == root)
-        else {
-            return;
-        };
-        let delay = cx.background_executor().timer(NAVIGATION_TRANSITION);
-        let finish = cx.spawn(async move |view, cx| {
-            delay.await;
-            _ = view.update(cx, |this, cx| {
-                this.navigation_exits.remove(&root);
-                cx.notify();
-            });
-        });
-        self.navigation_exits.insert(
-            root,
-            NavigationExit {
-                bounds,
-                forward,
-                _finish: finish,
-            },
+                .map_or_else(div, |parts| (parts.content)(state.clone())),
+        )
+        .children(
+            panel
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| self.render_row(row, index, depth, true, cx)),
         );
-    }
-
-    fn render_navigation_exit(
-        &self,
-        root: usize,
-        exit: &NavigationExit,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let vertical = self.options.orientation == Orientation::Vertical;
-        let distance = exit.forward.map_or(0., |forward| {
-            if forward != (!vertical && self.options.rtl) {
-                -12.
-            } else {
-                12.
-            }
-        });
-        let panel = div()
-            .debug_selector(move || format!("navigation-exit-{root}"))
-            .w(exit.bounds.size.width)
-            .h(exit.bounds.size.height)
+        let surface = match &self.viewport {
+            Some(viewport) => visual_only((viewport.0)(state)).child(content),
+            None => content,
+        };
+        let id = format!("menu-exiting-{}-{depth}", self.open_session);
+        let surface = surface
+            .w(panel.bounds.size.width)
+            .h(panel.bounds.size.height)
             .overflow_hidden()
-            .children(
-                self.panels[root]
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| self.render_row(entry, index, 0, true, cx)),
-            )
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || format!("menu-exit-{depth}"))
+            .role(Role::Group)
+            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
             .with_animation(
-                ("navigation-exit", root),
-                Animation::new(NAVIGATION_TRANSITION),
-                move |panel, progress| {
-                    let panel = panel.opacity(1. - progress);
-                    let offset = px(distance * progress);
-                    if vertical {
-                        panel.top(offset)
-                    } else {
-                        panel.left(offset)
-                    }
-                },
+                SharedString::from(id),
+                Animation::new(self.exit_duration),
+                |panel, progress| panel.opacity(1. - progress),
             );
-        deferred(anchored().position(exit.bounds.origin).child(panel)).into_any_element()
+        deferred(anchored().position(panel.bounds.origin).child(surface)).into_any_element()
     }
 
     fn render_panel(
@@ -2900,8 +2486,6 @@ impl<const MODE: u8> MenuView<MODE> {
             .unwrap_or_default();
         let geometry = self.geometry.clone();
         let panel_id = self.rows.len() + self.sections.len() + depth;
-        let navigation_layout =
-            (MODE == 2 && depth == 0).then(|| (self.root, self.navigation_layout.clone()));
         let pointer = self.pointer_origin.filter(|_| depth == 0);
         let anchor = pointer.map_or(bounds, |p| gpui::Bounds::new(p, gpui::size(px(0.), px(0.))));
         let owner = dialog.map_or(PanelOwner::Anchor(anchor), |d| PanelOwner::Layer(d.owner));
@@ -2914,16 +2498,7 @@ impl<const MODE: u8> MenuView<MODE> {
             .as_ref()
             .map_or_else(div, |parts| (parts.content)(self.content_state(depth)))
             .id(("menu-panel", depth))
-            .when(MODE == 2 && depth == 0, |panel| {
-                panel.debug_selector(|| "navigation-viewport".to_string())
-            })
-            .role(if MODE == 2 { Role::Group } else { Role::Menu })
-            .when_some(
-                self.navigation_panel_focus
-                    .as_ref()
-                    .filter(|_| depth == self.trail.len()),
-                |panel, (focus, _)| panel.track_focus(focus),
-            )
+            .role(Role::Menu)
             .aria_label(if depth == 0 {
                 self.sections[self.root].label.clone()
             } else {
@@ -2936,11 +2511,6 @@ impl<const MODE: u8> MenuView<MODE> {
             .max_h(window.viewport_size().height - px(12.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll[&bounds_id])
-            .when(MODE == 2, |panel| {
-                panel.on_hover(cx.listener(|this, hovered: &bool, window, cx| {
-                    this.navigation_hover(*hovered, window, cx)
-                }))
-            })
             .when(self.menubar.upgrade().is_some(), |panel| {
                 panel.on_hover(cx.listener(|this, hovered: &bool, _, _| {
                     if *hovered && let Some(bar) = this.menubar.upgrade() {
@@ -3012,33 +2582,10 @@ impl<const MODE: u8> MenuView<MODE> {
                     if let Some(panel) = &bar_panel {
                         panel.set(Some(bounds));
                     }
-                    if let Some((root, layout)) = &navigation_layout {
-                        layout.set(Some((*root, bounds)));
-                    }
                 }
             })
             .child(content);
-        let panel = if let Some(forward) = self.navigation_forward.filter(|_| depth == 0) {
-            let vertical = self.options.orientation == Orientation::Vertical;
-            let toward_end = forward != (!vertical && self.options.rtl);
-            let distance = if toward_end { 12.0 } else { -12.0 };
-            panel
-                .with_animation(
-                    ("navigation-panel", self.open_session as usize),
-                    Animation::new(NAVIGATION_TRANSITION),
-                    move |panel, progress| {
-                        let offset = px(distance * (1.0 - progress));
-                        if vertical {
-                            panel.top(offset)
-                        } else {
-                            panel.left(offset)
-                        }
-                    },
-                )
-                .into_any_element()
-        } else {
-            panel.into_any_element()
-        };
+        let panel = panel.into_any_element();
         let panel = if let Some(viewport) = &self.viewport {
             (viewport.0)(self.content_state(depth))
                 .child(panel)
@@ -3116,10 +2663,7 @@ impl<const MODE: u8> MenuView<MODE> {
         }
         let placement = if let Some(position) = pointer {
             anchored().position(position)
-        } else if depth == 0
-            && !vertical_bar
-            && (MODE == 0 || self.options.orientation != Orientation::Vertical)
-        {
+        } else if depth == 0 && !vertical_bar {
             below_trigger(bounds)
         } else if rtl {
             anchored()
@@ -3139,9 +2683,9 @@ impl<const MODE: u8> MenuView<MODE> {
 }
 
 #[derive(Debug)]
-struct MenuBarMember<const MODE: u8>(gpui::WeakEntity<MenuView<MODE>>, bool);
+struct MenuBarMember(gpui::WeakEntity<MenuView>, bool);
 
-impl<const MODE: u8> MenubarMember for MenuBarMember<MODE> {
+impl MenubarMember for MenuBarMember {
     fn is_open(&self, cx: &App) -> bool {
         self.0.upgrade().is_some_and(|entity| entity.read(cx).open)
     }
@@ -3185,10 +2729,10 @@ impl<const MODE: u8> MenubarMember for MenuBarMember<MODE> {
     }
 }
 
-impl<const MODE: u8> Render for MenuView<MODE> {
+impl Render for MenuView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity_id();
-        let bar = if MODE == 0 && !self.context_only {
+        let bar = if !self.context_only {
             Scope::current().find::<MenubarInstance>()
         } else {
             None
@@ -3246,8 +2790,7 @@ impl<const MODE: u8> Render for MenuView<MODE> {
         }
         if self.open && self.presentation_session != Some(self.open_session) {
             self.presentation_session = Some(self.open_session);
-            self.resolved_sheet = MODE == 0
-                && self.menubar.upgrade().is_none()
+            self.resolved_sheet = self.menubar.upgrade().is_none()
                 && !self.context_only
                 && self.pointer_origin.is_none()
                 && (self.presentation == crate::popups::Presentation::Sheet
@@ -3257,12 +2800,13 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                             window.last_input_was_touch(),
                         )));
         }
-        let outgoing = self
-            .navigation_exits
-            .iter()
-            .map(|(&root, exit)| self.render_navigation_exit(root, exit, cx))
-            .collect::<Vec<_>>();
-        let dialog = if self.open && MODE != 2 {
+        let exiting = self.exit.as_ref().map(|exit| {
+            exit.panels
+                .iter()
+                .map(|panel| self.render_exit_panel(panel, cx))
+                .collect::<Vec<_>>()
+        });
+        let dialog = if self.open {
             DialogPanels::current(window, cx)
         } else {
             None
@@ -3281,10 +2825,11 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                 .map(|depth| self.render_panel(depth, dialog.as_deref(), window, cx))
                 .collect::<Vec<_>>()
         } else {
-            if self
-                .content_props
-                .as_ref()
-                .is_some_and(|props| props.keep_mounted)
+            if self.exit.is_none()
+                && self
+                    .content_props
+                    .as_ref()
+                    .is_some_and(|props| props.keep_mounted)
                 && let Some(parts) = &self.parts
             {
                 vec![
@@ -3325,10 +2870,7 @@ impl<const MODE: u8> Render for MenuView<MODE> {
         }
         trigger
             .aria_label(self.label.clone())
-            .role(match MODE {
-                2 => Role::Navigation,
-                _ => Role::Group,
-            })
+            .role(Role::Group)
             .flex()
             .when(self.options.orientation == Orientation::Vertical, |d| {
                 d.flex_col()
@@ -3337,9 +2879,6 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                 let geometry = self.geometry.clone();
                 let trigger_id = self.rows.len() + index;
                 let expanded = self.open && self.root == index;
-                let has_panel = MODE != 2 || !self.panels[index].is_empty();
-                let current_page =
-                    MODE == 2 && !has_panel && self.current_page.as_ref() == Some(&section.value);
                 let disabled = section.disabled || bar_disabled;
                 let bar_trigger = bar.as_ref().map(|_| self.menubar_trigger.clone());
                 let view = cx.weak_entity();
@@ -3373,47 +2912,26 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                             .debug_selector(move || format!("menu-trigger-{index}"))
                             .role(if self.context_only {
                                 Role::Group
-                            } else if !has_panel {
-                                Role::Link
                             } else if bar.is_some() {
                                 Role::MenuItem
                             } else {
                                 Role::Button
                             })
                             .aria_label(section.label.clone())
-                            .when(
-                                (MODE == 2 || bar.is_some()) && (current_page || disabled),
-                                |d| {
-                                    d.a11y_synthetic_children(move |tree| {
-                                        let node = tree.parent_node();
-                                        if current_page {
-                                            node.set_aria_current(
-                                                gpui::accesskit::AriaCurrent::Page,
-                                            );
-                                        }
-                                        if disabled {
-                                            node.set_disabled();
-                                        }
-                                    })
-                                },
-                            )
-                            .when(has_panel, |d| d.aria_expanded(expanded))
-                            .when(
-                                self.root == index
-                                    && (!self.open
-                                        || (MODE == 2
-                                            && self.active.is_none()
-                                            && self.trail.is_empty())),
-                                |d| d.aria_active_descendant(),
-                            )
-                            .when(self.current_page.as_ref() == Some(&section.value), |d| {
-                                d.aria_description("Current page")
+                            .when(bar.is_some() && disabled, |trigger| {
+                                trigger.a11y_synthetic_children(|tree| {
+                                    tree.parent_node().set_disabled()
+                                })
+                            })
+                            .aria_expanded(expanded)
+                            .when(self.root == index && !self.open, |trigger| {
+                                trigger.aria_active_descendant()
                             })
                             .when_some(self.shortcut(trigger_id), |d, shortcut| {
                                 d.aria_keyshortcuts(shortcut.aria_keyshortcuts)
                             })
                             .when(disabled, |d| d.aria_description("Unavailable"))
-                            .when(!disabled && MODE == 0 && bar.is_none(), |d| {
+                            .when(!disabled && bar.is_none(), |d| {
                                 d.on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(
@@ -3434,20 +2952,19 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                             })
                             .when(!disabled && !self.context_only, |d| {
                                 d.cursor_pointer()
-                                    .on_click(cx.listener(move |this, event, window, cx| {
-                                        if !window.default_prevented()
-                                            && (has_panel
-                                                || !navigation_link_opens_elsewhere(event))
-                                        {
-                                            this.press_root(
-                                                index,
-                                                MenuSource::Pointer,
-                                                Some(InputEvent::Click(event.clone())),
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    }))
+                                    .on_click(cx.listener(
+                                        move |this, event: &ClickEvent, window, cx| {
+                                            if !window.default_prevented() {
+                                                this.press_root(
+                                                    index,
+                                                    MenuSource::Pointer,
+                                                    Some(InputEvent::Click(event.clone())),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        },
+                                    ))
                                     .on_a11y_action(
                                         AccessibleAction::Click,
                                         move |_, window, cx| {
@@ -3462,15 +2979,6 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                                             });
                                         },
                                     )
-                                    .when(MODE == 2, |trigger| {
-                                        trigger.on_hover(cx.listener(
-                                            move |this, hovered: &bool, window, cx| {
-                                                this.hover_navigation_trigger(
-                                                    index, *hovered, window, cx,
-                                                );
-                                            },
-                                        ))
-                                    })
                             })
                             .when(bar.is_some(), |trigger| {
                                 trigger
@@ -3512,47 +3020,22 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                     trigger.into_any_element()
                 }
             }))
-            .children(outgoing)
+            .children(exiting.into_iter().flatten())
             .children(panels.into_iter().map(deferred))
     }
 }
 
-impl<const MODE: u8> Control for MenuView<MODE> {
+impl Control for MenuView {
     fn name(&self) -> (&str, &str) {
-        (
-            match MODE {
-                2 => "navigation-menu",
-                _ => "menu",
-            },
-            &self.label,
-        )
+        ("menu", &self.label)
     }
 
     fn inspect(&self) -> State {
         let mut state = State::default();
         state.properties.insert("open".into(), json!(self.open));
         state.value = json!(self.value().map(AsRef::as_ref));
-        let sections = || {
-            self.sections
-                .iter()
-                .enumerate()
-                .filter_map(|(index, section)| self.has_panel(index).then_some(section))
-        };
-        if sections().next().is_some() {
+        if self.sections.iter().any(|section| !section.disabled) {
             state.actions.push("setOpen");
-            if MODE == 2 {
-                state.actions.push("setValue");
-                state.choice_labels = Some(
-                    sections()
-                        .map(|section| (json!(section.value), section.label.to_string()))
-                        .collect(),
-                );
-                if !self.open {
-                    state.items = sections()
-                        .map(|section| section.label.to_string())
-                        .collect();
-                }
-            }
         }
         if self.open {
             let panel = self.panel(self.trail.len());
@@ -3601,7 +3084,7 @@ impl<const MODE: u8> Control for MenuView<MODE> {
     }
 }
 
-impl<const MODE: u8> MenuView<MODE> {
+impl MenuView {
     fn agent_action(
         &mut self,
         action: &str,
@@ -3610,20 +3093,6 @@ impl<const MODE: u8> MenuView<MODE> {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         match (action, args) {
-            ("setValue", [Value::Null]) if MODE == 2 => self.close(cx),
-            ("setValue", [Value::String(value)]) if MODE == 2 => {
-                let index = self
-                    .sections
-                    .iter()
-                    .enumerate()
-                    .find_map(|(index, section)| {
-                        (section.value.as_ref() == value && self.has_panel(index)).then_some(index)
-                    })
-                    .ok_or("No enabled panel with that value")?;
-                if self.value().is_none_or(|open| open.as_ref() != value) {
-                    self.open_root(index, Some(true), None, cx);
-                }
-            }
             ("setOpen", [Value::Bool(false)]) => self.close(cx),
             ("setOpen", [Value::Bool(true)]) => {
                 let root = std::iter::once(self.root)
@@ -3675,6 +3144,87 @@ impl<const MODE: u8> MenuView<MODE> {
 mod tests {
     use super::*;
     use gpui::{Modifiers, TestAppContext, VisualContext};
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn menu_exit_retains_inert_panels_and_reopening_cancels_completion(cx: &mut TestAppContext) {
+        let completed = Rc::new(RefCell::new(Vec::new()));
+        let row_presses = Rc::new(Cell::new(0));
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            Menu::from_options(
+                "Animated",
+                crate::menu::MenuOptions {
+                    items: vec![
+                        MenuItem::action("back", "Back").into(),
+                        MenuItem::submenu(
+                            "tools",
+                            "More tools",
+                            vec![MenuItem::action("save", "Save page as…").into()],
+                        )
+                        .into(),
+                    ],
+                    exit_duration: Duration::from_millis(150),
+                    on_open_change_complete: Some({
+                        let completed = completed.clone();
+                        Rc::new(move |open| completed.borrow_mut().push(open))
+                    }),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .parts(MenuParts {
+                trigger: Rc::new(|state| div().w(px(100.)).h(px(32.)).child(state.label)),
+                content: Rc::new(|_| div()),
+                item: Rc::new({
+                    let row_presses = row_presses.clone();
+                    move |state| {
+                        let row_presses = row_presses.clone();
+                        div()
+                            .w(px(140.))
+                            .h(px(30.))
+                            .child(state.item.label)
+                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                row_presses.set(row_presses.get() + 1);
+                            })
+                    }
+                }),
+                ..Default::default()
+            })
+        });
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down down right");
+        crate::testing::settle(cx);
+        assert_eq!(*completed.borrow(), [true]);
+        let active = cx.debug_bounds("menu-item-0").unwrap();
+        assert!(cx.debug_bounds("menu-item-1").is_some());
+        menu.update(cx, Menu::close);
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("menu-exit-0").is_some());
+        assert!(cx.debug_bounds("menu-exit-1").is_some());
+        assert!(cx.debug_bounds("menu-item-0").is_none());
+        assert_eq!(*completed.borrow(), [true]);
+        cx.simulate_click(active.center(), Modifiers::default());
+        assert_eq!(row_presses.get(), 0);
+
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down");
+        crate::testing::settle(cx);
+        cx.executor().advance_clock(Duration::from_millis(150));
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("menu-exit-0").is_none());
+        assert!(cx.debug_bounds("menu-item-0").is_some());
+        assert_eq!(*completed.borrow(), [true, true]);
+
+        menu.update(cx, Menu::close);
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("menu-exit-0").is_some());
+        assert_eq!(*completed.borrow(), [true, true]);
+        cx.executor().advance_clock(Duration::from_millis(150));
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("menu-exit-0").is_none());
+        assert_eq!(*completed.borrow(), [true, true, false]);
+    }
 
     #[gpui::test]
     fn async_menu_waits_and_runs_only_once_while_pending(cx: &mut TestAppContext) {
@@ -4565,54 +4115,6 @@ mod tests {
         }
     }
 
-    fn navigation_view(
-        window: &mut Window,
-        cx: &mut Context<LegacyNavigationMenu>,
-    ) -> LegacyNavigationMenu {
-        LegacyNavigationMenu::new(
-            "Site",
-            vec![
-                MenuSection::new(
-                    "learn",
-                    "Learn",
-                    vec![MenuItem::action("guide", "Guide").into()],
-                ),
-                MenuSection::new(
-                    "about",
-                    "About",
-                    vec![
-                        MenuItem::action("team", "Team").into(),
-                        MenuItem::action("jobs", "Jobs").into(),
-                    ],
-                ),
-            ],
-            window,
-            cx,
-        )
-    }
-
-    #[gpui::test]
-    fn navigation_link_selection_runs_before_dismissal(cx: &mut TestAppContext) {
-        let (nav, cx) = cx
-            .add_window_view(|window, cx| navigation_view(window, cx).with_default_value("learn"));
-        let open_during_selection = Rc::new(RefCell::new(None));
-        cx.update(|_, cx| {
-            let open_during_selection = open_during_selection.clone();
-            cx.subscribe(&nav, move |nav, event: &MenuSelection, cx| {
-                assert_eq!(event.path, ["learn", "guide"].map(SharedString::from));
-                *open_during_selection.borrow_mut() = Some(nav.read(cx).value().is_some());
-            })
-            .detach();
-        });
-        cx.focus(&nav);
-        cx.simulate_keystrokes("down space");
-        assert_eq!(*open_during_selection.borrow(), None);
-        let link = cx.debug_bounds("menu-item-0").unwrap().center();
-        cx.simulate_click(link, Modifiers::default());
-        assert_eq!(*open_during_selection.borrow(), Some(true));
-        nav.read_with(cx, |nav, _| assert!(nav.value().is_none()));
-    }
-
     #[gpui::test]
     fn menu_preset_tab_closes_the_panel(cx: &mut TestAppContext) {
         struct Host {
@@ -4658,236 +4160,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn navigation_accessibility_reports_initial_expansion_current_page_and_focus(
-        cx: &mut TestAppContext,
-    ) {
-        let (nav, cx) = cx.add_window_view(|window, cx| {
-            let mut nav = navigation_view(window, cx)
-                .with_options(MenuOptions {
-                    open_on_hover: false,
-                    ..MenuOptions::default()
-                })
-                .with_default_value("about");
-            nav.set_current_page(Some("team".into()), cx);
-            nav
-        });
-        cx.focus(&nav);
-        cx.simulate_accessibility_activation();
-        let read_tree = |window: &mut Window, _: &mut App| {
-            serde_json::from_str::<Value>(&window.debug_a11y_tree_json().unwrap()).unwrap()
-        };
-        let tree = cx.update(read_tree);
-        let node = |label: &str, role: &str| {
-            tree["nodes"]
-                .as_object()
-                .unwrap()
-                .values()
-                .find_map(|node| {
-                    let aria = &node["aria"];
-                    (aria["label"] == label && aria["role"] == role).then_some(aria)
-                })
-                .unwrap()
-        };
-        assert_eq!(node("Learn", "Button")["expanded"], false);
-        assert_eq!(node("About", "Button")["expanded"], true);
-        assert_eq!(node("Team", "Link")["description"], "Current page");
-        assert!(node("Jobs", "Link")["description"].is_null());
-        assert!(cx.debug_bounds("menu-item-0").is_none());
-        assert!(cx.debug_bounds("menu-item-1").is_some());
-
-        cx.simulate_keystrokes("down");
-        let tree = cx.update(read_tree);
-        let focused = tree["active_descendant_focus"].as_str().unwrap();
-        assert_eq!(tree["nodes"][focused]["aria"]["label"], "Team");
-
-        cx.simulate_keystrokes("escape");
-        cx.update(|window, cx| assert!(nav.read(cx).focus.is_focused(window)));
-        let tree = cx.update(read_tree);
-        let focused = tree["active_descendant_focus"].as_str().unwrap();
-        assert_eq!(tree["nodes"][focused]["aria"]["label"], "About");
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.root, 1);
-            assert!(nav.highlighted().is_none());
-        });
-    }
-
-    #[gpui::test]
-    fn navigation_viewport_lays_out_the_last_panel_opened_in_one_update(cx: &mut TestAppContext) {
-        let (nav, cx) = cx.add_window_view(navigation_view);
-        nav.update(cx, |nav, cx| {
-            nav.open_root(0, None, None, cx);
-            nav.open_root(1, None, None, cx);
-        });
-        let height = cx.debug_bounds("navigation-viewport").unwrap().size.height;
-        assert!(height >= px(60.));
-        assert!(cx.debug_bounds("menu-item-0").is_none());
-        assert!(cx.debug_bounds("menu-item-2").is_some());
-
-        nav.update(cx, |nav, cx| nav.open_root(0, None, None, cx));
-        assert_eq!(
-            cx.debug_bounds("navigation-viewport").unwrap().size.height,
-            height - px(30.)
-        );
-    }
-
-    #[gpui::test]
-    fn navigation_viewport_shows_previous_panel_during_switch_and_close(cx: &mut TestAppContext) {
-        let clock = cx.background_executor.clone();
-        let (nav, cx) = cx.add_window_view(navigation_view);
-        cx.focus(&nav);
-        cx.simulate_keystrokes("down");
-        assert!(cx.debug_bounds("menu-item-0").is_some());
-
-        nav.update(cx, |nav, cx| nav.open_root(1, Some(true), None, cx));
-        assert!(cx.debug_bounds("navigation-exit-0").is_some());
-        assert!(cx.debug_bounds("menu-item-0").is_none());
-        assert!(cx.debug_bounds("menu-item-1").is_some());
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.navigation_exits[&0].forward, Some(true))
-        });
-
-        cx.simulate_keystrokes("escape");
-        assert!(cx.debug_bounds("navigation-exit-1").is_some());
-        assert!(cx.debug_bounds("menu-item-1").is_none());
-        cx.update(|window, cx| assert!(nav.read(cx).focus.is_focused(window)));
-        while clock.tick() {}
-        clock.advance_clock(NAVIGATION_TRANSITION);
-        while clock.tick() {}
-        assert!(cx.debug_bounds("navigation-exit-0").is_none());
-        assert!(cx.debug_bounds("navigation-exit-1").is_none());
-    }
-
-    #[gpui::test]
-    fn navigation_modified_and_middle_link_presses_keep_panel_open(cx: &mut TestAppContext) {
-        let (nav, cx) = cx.add_window_view(navigation_view);
-        cx.focus(&nav);
-        cx.simulate_keystrokes("down");
-        let link = cx.debug_bounds("menu-item-0").unwrap().center();
-        for mods in [
-            Modifiers {
-                control: true,
-                ..Modifiers::default()
-            },
-            Modifiers {
-                platform: true,
-                ..Modifiers::default()
-            },
-        ] {
-            cx.simulate_click(link, mods);
-            nav.read_with(cx, |nav, _| assert!(nav.value().is_some()));
-        }
-        cx.simulate_mouse_down(link, MouseButton::Middle, Modifiers::default());
-        cx.simulate_mouse_up(link, MouseButton::Middle, Modifiers::default());
-        nav.read_with(cx, |nav, _| assert!(nav.value().is_some()));
-        cx.simulate_click(link, Modifiers::default());
-        nav.read_with(cx, |nav, _| assert!(nav.value().is_none()));
-    }
-
-    #[gpui::test]
-    fn navigation_pointer_entry_waits_for_intent_and_click_keeps_panel_open(
-        cx: &mut TestAppContext,
-    ) {
-        let clock = cx.background_executor.clone();
-        let (nav, cx) = cx.add_window_view(navigation_view);
-        let trigger = cx.debug_bounds("menu-trigger-0").unwrap().center();
-        let outside = point(px(400.), px(400.));
-        let mods = Modifiers::default();
-        cx.simulate_mouse_move(trigger, None, mods);
-        cx.simulate_mouse_move(outside, None, mods);
-        while clock.tick() {}
-        clock.advance_clock(Duration::from_millis(50));
-        while clock.tick() {}
-        nav.read_with(cx, |nav, _| assert!(nav.value().is_none()));
-
-        cx.simulate_mouse_move(trigger, None, mods);
-        while clock.tick() {}
-        clock.advance_clock(Duration::from_millis(49));
-        while clock.tick() {}
-        nav.read_with(cx, |nav, _| assert!(nav.value().is_none()));
-        clock.advance_clock(Duration::from_millis(1));
-        while clock.tick() {}
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.value().unwrap().as_ref(), "learn")
-        });
-        cx.update(|window, cx| assert!(!nav.read(cx).focus.is_focused(window)));
-
-        cx.simulate_click(trigger, mods);
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.value().unwrap().as_ref(), "learn");
-            assert!(nav.highlighted().is_none());
-        });
-        cx.simulate_keystrokes("down escape");
-        nav.read_with(cx, |nav, _| assert!(nav.value().is_none()));
-        cx.update(|window, cx| assert!(nav.read(cx).focus.is_focused(window)));
-    }
-
-    #[gpui::test]
-    fn navigation_switch_motion_and_keyboard_entry(cx: &mut TestAppContext) {
-        let (nav, cx) = cx.add_window_view(|window, cx| {
-            LegacyNavigationMenu::new(
-                "Site",
-                ["home", "docs", "about"]
-                    .into_iter()
-                    .map(|value| {
-                        MenuSection::new(
-                            value,
-                            value,
-                            vec![
-                                MenuItem::action("first", "First").into(),
-                                MenuItem::action("last", "Last").into(),
-                            ],
-                        )
-                    })
-                    .collect(),
-                window,
-                cx,
-            )
-            .with_options(MenuOptions {
-                open_on_hover: false,
-                wrap: false,
-                rtl: true,
-                ..MenuOptions::default()
-            })
-        });
-        cx.focus(&nav);
-        nav.update(cx, |nav, cx| nav.open_root(0, None, None, cx));
-        nav.read_with(cx, |nav, _| assert_eq!(nav.navigation_forward, None));
-        cx.simulate_keystrokes("up");
-        nav.read_with(cx, |nav, _| assert!(nav.highlighted().is_none()));
-        cx.simulate_keystrokes("left end");
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.value().unwrap().as_ref(), "about");
-            assert_eq!(nav.navigation_forward, Some(true));
-            assert!(nav.highlighted().is_none());
-        });
-        cx.simulate_keystrokes("right");
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.value().unwrap().as_ref(), "docs");
-            assert_eq!(nav.navigation_forward, Some(false));
-            assert!(nav.highlighted().is_none());
-        });
-        let highlighted =
-            |nav: &LegacyNavigationMenu, _: &App| nav.highlighted().unwrap().value.to_string();
-        cx.simulate_keystrokes("down");
-        assert_eq!(nav.read_with(cx, highlighted), "first");
-        cx.simulate_keystrokes("down");
-        assert_eq!(nav.read_with(cx, highlighted), "last");
-        cx.simulate_keystrokes("home");
-        assert_eq!(nav.read_with(cx, highlighted), "first");
-        cx.simulate_keystrokes("left");
-        assert_eq!(nav.read_with(cx, highlighted), "last");
-        cx.simulate_keystrokes("up");
-        assert_eq!(nav.read_with(cx, highlighted), "first");
-        cx.simulate_keystrokes("end");
-        assert_eq!(nav.read_with(cx, highlighted), "last");
-        cx.simulate_keystrokes("escape");
-        nav.read_with(cx, |nav, _| {
-            assert!(nav.value().is_none());
-            assert_eq!(nav.navigation_forward, None);
-        });
-    }
-
-    #[gpui::test]
     fn vertical_menubar_closes_toward_its_trigger(cx: &mut TestAppContext) {
         for (rtl, into, back) in [(false, "right", "left"), (true, "left", "right")] {
             let controller = crate::menubar::create_menubar_controller();
@@ -4909,57 +4181,6 @@ mod tests {
             cx.simulate_keystrokes(back);
             assert!(!controller.is_open());
         }
-    }
-
-    #[gpui::test]
-    fn navigation_arrows_stop_at_trigger_and_panel_edges(cx: &mut TestAppContext) {
-        let (nav, cx) = cx.add_window_view(|window, cx| {
-            LegacyNavigationMenu::new(
-                "Site",
-                vec![
-                    MenuSection::new(
-                        "home",
-                        "Home",
-                        vec![MenuItem::action("start", "Start").into()],
-                    ),
-                    MenuSection::new(
-                        "docs",
-                        "Docs",
-                        vec![
-                            MenuItem::action("guide", "Guide").into(),
-                            MenuItem::action("api", "API").into(),
-                        ],
-                    ),
-                ],
-                window,
-                cx,
-            )
-            .with_options(MenuOptions {
-                wrap: false,
-                open_on_hover: false,
-                ..MenuOptions::default()
-            })
-        });
-        cx.focus(&nav);
-        cx.simulate_keystrokes("left up");
-        nav.read_with(cx, |nav, _| assert!(nav.value().is_none()));
-        cx.simulate_keystrokes("down");
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.value().unwrap().as_ref(), "home")
-        });
-        cx.simulate_keystrokes("escape right right down");
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.value().unwrap().as_ref(), "docs");
-            assert_eq!(nav.highlighted().unwrap().value.as_ref(), "guide");
-        });
-        cx.simulate_keystrokes("up alt-right shift-right");
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.highlighted().unwrap().value.as_ref(), "guide")
-        });
-        cx.simulate_keystrokes("right down");
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.highlighted().unwrap().value.as_ref(), "api")
-        });
     }
 
     #[cfg(debug_assertions)]
@@ -5119,122 +4340,5 @@ mod tests {
         assert_eq!(events[0].path, events[1].path);
         assert_eq!(events[0].source, MenuSource::Keyboard);
         assert_eq!(events[1].source, MenuSource::Agent);
-    }
-
-    #[gpui::test]
-    fn navigation_control_exposes_and_opens_only_panels(cx: &mut TestAppContext) {
-        let (nav, cx) = cx.add_window_view(|window, cx| {
-            LegacyNavigationMenu::new(
-                "Site",
-                vec![
-                    MenuSection::new("pricing", "Pricing", vec![]),
-                    MenuSection::new("careers", "Careers", vec![]),
-                    MenuSection::new(
-                        "products",
-                        "Products",
-                        vec![MenuItem::action("all", "All products").into()],
-                    ),
-                ],
-                window,
-                cx,
-            )
-        });
-        nav.update(cx, |nav, cx| {
-            let state = nav.inspect();
-            assert_eq!(state.items, ["Products"]);
-            assert_eq!(state.choice_labels.unwrap()[0].0, json!("products"));
-            for value in [json!("pricing"), json!("careers"), json!(3)] {
-                assert!(nav.apply("setValue", &[value], cx).is_err());
-                assert!(nav.value().is_none());
-            }
-            nav.apply("setValue", &[json!("products")], cx).unwrap();
-            assert_eq!(nav.value().unwrap().as_ref(), "products");
-            nav.apply("setValue", &[Value::Null], cx).unwrap();
-            assert!(nav.value().is_none());
-        });
-    }
-
-    #[gpui::test]
-    fn controlled_navigation_keeps_the_destination_after_closing(cx: &mut TestAppContext) {
-        let (nav, cx) = cx.add_window_view(|window, cx| {
-            LegacyNavigationMenu::new(
-                "Site",
-                vec![
-                    MenuSection::new("learn", "Learn", vec![MenuItem::action("a", "A").into()]),
-                    MenuSection::new("pricing", "Pricing", vec![]),
-                ],
-                window,
-                cx,
-            )
-            .with_default_value("learn")
-            .with_controlled_value()
-        });
-        cx.focus(&nav);
-        cx.simulate_keystrokes("right");
-        nav.update_in(cx, |nav, window, cx| {
-            assert!(nav.open);
-            assert!(nav.set_value(None, window, cx));
-            assert_eq!(nav.root, 1);
-        });
-        cx.simulate_keystrokes("enter");
-        nav.read_with(cx, |nav, _| assert!(!nav.open));
-    }
-
-    #[gpui::test]
-    fn navigation_links_only_have_no_panel_value(cx: &mut TestAppContext) {
-        let (nav, cx) = cx.add_window_view(|window, cx| {
-            LegacyNavigationMenu::new(
-                "Site",
-                vec![MenuSection::new("pricing", "Pricing", vec![])],
-                window,
-                cx,
-            )
-        });
-        let selections = Rc::new(RefCell::new(Vec::new()));
-        cx.update(|_, cx| {
-            let selections = selections.clone();
-            cx.subscribe(&nav, move |_, selection: &MenuSelection, _| {
-                selections.borrow_mut().push(selection.path.clone());
-            })
-            .detach();
-        });
-        nav.update(cx, |nav, cx| {
-            assert!(nav.apply("setValue", &[json!("pricing")], cx).is_err());
-            assert!(nav.value().is_none());
-        });
-        cx.focus(&nav);
-        cx.simulate_keystrokes("space");
-        assert!(selections.borrow().is_empty());
-        cx.simulate_keystrokes("enter");
-        assert_eq!(*selections.borrow(), [vec![SharedString::from("pricing")]]);
-        nav.read_with(cx, |nav, _| assert!(nav.value().is_none()));
-    }
-
-    #[gpui::test]
-    fn navigation_skips_disabled_trigger_and_enters_content(cx: &mut TestAppContext) {
-        let (nav, cx) = cx.add_window_view(|window, cx| {
-            let mut unavailable = MenuSection::new("disabled", "Disabled", Vec::new());
-            unavailable.disabled = true;
-            LegacyNavigationMenu::new(
-                "Site",
-                vec![
-                    MenuSection::new("home", "Home", Vec::new()),
-                    unavailable,
-                    MenuSection::new(
-                        "docs",
-                        "Docs",
-                        vec![MenuItem::action("guide", "Guide").into()],
-                    ),
-                ],
-                window,
-                cx,
-            )
-        });
-        cx.focus(&nav);
-        cx.simulate_keystrokes("right down");
-        nav.read_with(cx, |nav, _| {
-            assert_eq!(nav.value().unwrap().as_ref(), "docs");
-            assert_eq!(nav.highlighted().unwrap().value.as_ref(), "guide");
-        });
     }
 }

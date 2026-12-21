@@ -373,6 +373,29 @@ fn trigger_menu_follows_its_editor_again_after_reattaching(cx: &mut TestAppConte
     menu.update(cx, |menu, cx| menu.follow_token_editor(Some(&editor), cx));
     cx.simulate_input("a");
     assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+    menu.update(cx, |menu, cx| {
+        assert!(menu.handle_key(&Keystroke::parse("down").unwrap(), cx));
+        assert!(menu.handle_key(&Keystroke::parse("enter").unwrap(), cx));
+        assert!(!menu.is_open());
+    });
+    editor.read_with(cx, |editor, _| {
+        let value = editor.value();
+        let TokenSegment::Token(token) = &value[1] else {
+            panic!("{value:?}")
+        };
+        assert_eq!(token.value.as_str(), "alan");
+    });
+    cx.simulate_input(" @bo");
+    assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+    menu.update(cx, |menu, cx| {
+        menu.follow_token_editor(None, cx);
+        assert!(!menu.is_open());
+        assert!(menu.matched().is_none());
+        assert!(!menu.handle_key(&Keystroke::parse("enter").unwrap(), cx));
+    });
+    editor.read_with(cx, |editor, _| {
+        assert!(editor.label_text().ends_with("@bo"))
+    });
 }
 
 #[gpui::test]

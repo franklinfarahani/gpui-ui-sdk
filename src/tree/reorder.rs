@@ -30,7 +30,7 @@ pub(super) fn bind_row(
 pub(super) fn start_drag(
     part: &Part<TreeItemProps>,
     event: &MouseDownEvent,
-    _: &mut Window,
+    window: &mut Window,
     cx: &mut App,
 ) {
     let options = part.instance.context.options();
@@ -44,6 +44,7 @@ pub(super) fn start_drag(
         return;
     }
     if let Some(drag) = TreeReorder::pointerdown(model, event, &part.props.value, options.rtl) {
+        part.handle.focus().focus(window, cx);
         part.instance.drag.replace(Some(drag));
         part.instance.context.notify(cx);
         cx.stop_propagation();
@@ -81,6 +82,17 @@ pub(super) fn keydown(
 }
 
 impl TreeApi {
+    pub(super) fn cancel_keyboard_reorder_away_from(&self, target: &str) {
+        if let Some(model) = &self.context.options().reorder
+            && let Ok(mut model) = model.try_borrow_mut()
+            && model
+                .grabbed()
+                .is_some_and(|key| key != target && !model.dragging(key))
+        {
+            model.cancel();
+        }
+    }
+
     pub(super) fn cancel_reorder(&self) {
         if let Some(drag) = self.drag.take() {
             drag.stop();

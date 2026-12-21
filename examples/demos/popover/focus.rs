@@ -152,12 +152,14 @@ impl Render for Preview {
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     div().flex().flex_wrap().gap_2().children(
         [Example::Rename, Example::Publish, Example::Status].map(|example| {
-            cx.new(|cx| Preview {
-                example,
-                card: Rc::new(Popover::new(Default::default(), window, cx)),
-                trigger: cx.focus_handle().tab_stop(true),
-                content: cx.focus_handle(),
-                confirm: cx.focus_handle().tab_stop(true),
+            window.use_keyed_state(("focus-example", example as usize), cx, |window, cx| {
+                Preview {
+                    example,
+                    card: Rc::new(Popover::new(Default::default(), window, cx)),
+                    trigger: cx.focus_handle().tab_stop(true),
+                    content: cx.focus_handle(),
+                    confirm: cx.focus_handle().tab_stop(true),
+                }
             })
         }),
     )

@@ -1,6 +1,7 @@
 use gpui::IntoElement;
 
 demos!(
+    render,
     basic,
     groups,
     virtual_focus,

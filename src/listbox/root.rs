@@ -982,39 +982,12 @@ impl ListboxApi {
         let modifiers = event.keystroke.modifiers;
         let mac = crate::platform::is_apple(cx);
         let input = Some(InputEvent::Key(event.clone()));
-        if !options.virtual_focus
-            && key == "enter"
-            && !modifiers.modified()
-            && let Some(row) = rows
-                .iter()
-                .find(|row| !row.disabled && Some(&row.key) == active.as_ref())
-        {
-            window.prevent_default();
-            cx.stop_propagation();
-            if !event.is_held {
-                self.choose(
-                    &row.value,
-                    options.activation != Some(ListboxActivation::Automatic),
-                    EventDetails {
-                        reason: ListboxValueChangeReason::ItemPress,
-                        source: ChangeSource::Keyboard,
-                        event: input,
-                    },
-                    cx,
-                );
-            }
+        if modifiers.alt {
             return;
         }
-        if options.multiple
-            && key == "a"
-            && (if mac {
-                modifiers.platform
-            } else {
-                modifiers.control
-            })
-            && !modifiers.alt
-            && !modifiers.shift
-        {
+        let modified = modifiers.control || modifiers.platform;
+        let manual = options.activation != Some(ListboxActivation::Automatic);
+        if options.multiple && key == "a" && modified && !modifiers.shift {
             self.toggle_all(&rows, input, cx);
             window.prevent_default();
             cx.stop_propagation();
@@ -1042,6 +1015,8 @@ impl ListboxApi {
         let movement = match key {
             "home" => Some(Step::First),
             "end" => Some(Step::Last),
+            _ if arrow == "down" => Some(Step::Next),
+            _ if arrow == "up" => Some(Step::Previous),
             _ => arrow_step(arrow, modifiers, mac),
         };
         let next = if let Some(movement) = movement {
@@ -1049,7 +1024,7 @@ impl ListboxApi {
                 &rows,
                 active.as_deref(),
                 movement,
-                options.r#loop && !modifiers.shift,
+                options.r#loop && !(options.multiple && modifiers.shift),
             )
         } else if matches!(key, "pageup" | "pagedown") {
             let reverse = key == "pageup";
@@ -1083,24 +1058,33 @@ impl ListboxApi {
             None
         };
         let Some(row) = next.and_then(|i| rows.get(i)) else {
-            if options.virtual_focus
-                && matches!(key, "space" | "enter")
+            // GPUI activates the focused option on Space release. With virtual
+            // focus the root owns that key and must activate the row itself.
+            if (key == "enter" || (options.virtual_focus && key == "space"))
                 && let Some(row) = rows
                     .iter()
                     .find(|row| !row.disabled && Some(&row.key) == active.as_ref())
             {
                 window.prevent_default();
                 cx.stop_propagation();
-                self.choose(
-                    &row.value,
-                    true,
-                    EventDetails {
-                        reason: ListboxValueChangeReason::ItemPress,
-                        source: ChangeSource::Keyboard,
-                        event: input,
-                    },
-                    cx,
-                );
+                if event.is_held {
+                    return;
+                }
+                let details = EventDetails {
+                    reason: ListboxValueChangeReason::ItemPress,
+                    source: ChangeSource::Keyboard,
+                    event: input,
+                };
+                if options.multiple && modifiers.shift {
+                    self.extend(&rows, active, row, details, manual || modified, cx);
+                } else {
+                    self.choose(
+                        &row.value,
+                        !options.multiple || manual || modified,
+                        details,
+                        cx,
+                    );
+                }
             }
             return;
         };
@@ -1129,9 +1113,17 @@ impl ListboxApi {
                     source: ChangeSource::Keyboard,
                     event: input,
                 },
-                modifiers.platform || modifiers.control,
+                manual || modified,
                 cx,
             );
+            return;
+        }
+        if modified
+            && matches!(
+                key,
+                "up" | "down" | "left" | "right" | "pageup" | "pagedown" | "end" | "home"
+            )
+        {
             return;
         }
         self.range.take();
@@ -1690,7 +1682,11 @@ impl PartSpec for ListboxItemPart {
                 .event
                 .map(gpui::ClickEvent::modifiers)
                 .unwrap_or_default();
-            if options.multiple && modifiers.shift {
+            let manual = options.activation != Some(ListboxActivation::Automatic);
+            let modified = modifiers.control || modifiers.platform;
+            let can_modify = press.event.is_some()
+                && !matches!(press.source, ChangeSource::Touch | ChangeSource::Virtual);
+            if options.multiple && can_modify && modifiers.shift {
                 let rows = part.instance.rows();
                 if let Some(target) = rows.iter().find(|row| row.key == *part.handle.key()) {
                     part.instance.extend(
@@ -1702,17 +1698,13 @@ impl PartSpec for ListboxItemPart {
                             source: press.source,
                             event: input,
                         },
-                        modifiers.control || modifiers.platform,
+                        manual || modified,
                         cx,
                     );
                 }
                 return;
             }
-            let toggle = !options.multiple
-                || options.activation != Some(ListboxActivation::Automatic)
-                || press
-                    .event
-                    .is_some_and(|event| event.modifiers().control || event.modifiers().platform);
+            let toggle = !options.multiple || manual || !can_modify || modified;
             part.instance.choose(
                 &part.props.value,
                 toggle,
@@ -3059,5 +3051,227 @@ mod tests {
         assert_eq!(controller.get_highlighted(), Some("row-20".into()));
         cx.simulate_keystrokes("pagedown pagedown");
         assert_eq!(controller.get_highlighted(), Some("row-48".into()));
+    }
+    struct Stops {
+        options: ListboxOptions,
+        before: gpui::FocusHandle,
+        after: gpui::FocusHandle,
+        show_last: bool,
+        mounted: bool,
+    }
+
+    impl Render for Stops {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .child(gpui::div().id("before").track_focus(&self.before))
+                .when(self.mounted, |page| {
+                    page.child(
+                        Listbox::with_options(self.options.clone())
+                            .id("stops")
+                            .child(ListboxItem::new("banana").disabled(true).child("Banana"))
+                            .child(ListboxItem::new("apple").child("Apple"))
+                            .when(self.show_last, |list| {
+                                list.child(ListboxItem::new("cherry").child("Cherry"))
+                            }),
+                    )
+                })
+                .child(gpui::div().id("after").track_focus(&self.after))
+        }
+    }
+
+    fn stops(controller: &ListboxController, cx: &mut App) -> Stops {
+        let mut options = fruit(controller);
+        options.default_value = Some(ListboxValue::Single(Some("cherry".into())));
+        Stops {
+            options,
+            before: cx.focus_handle().tab_stop(true),
+            after: cx.focus_handle().tab_stop(true),
+            show_last: true,
+            mounted: true,
+        }
+    }
+
+    #[gpui::test]
+    fn listbox_has_one_tab_stop_and_clears_virtual_highlight_on_exit(cx: &mut TestAppContext) {
+        for (selected, disabled, virtual_focus, target) in [
+            (true, false, false, "cherry"),
+            (false, false, false, "apple"),
+            (true, false, true, "root"),
+            (true, true, false, "after"),
+            (true, true, true, "after"),
+        ] {
+            let controller = create_listbox_controller();
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                let mut page = stops(&controller, cx);
+                page.options.disabled = disabled;
+                page.options.virtual_focus = virtual_focus;
+                if !selected {
+                    page.options.default_value = None;
+                }
+                page
+            });
+            crate::testing::settle(cx);
+            view.update_in(cx, |page, window, cx| {
+                page.before.focus(window, cx);
+                window.focus_next(cx);
+            });
+            crate::testing::settle(cx);
+            view.update_in(cx, |page, window, cx| {
+                let expected = match target {
+                    "root" => controller.root_focus().unwrap(),
+                    "after" => page.after.clone(),
+                    key => controller.item_focus(key).unwrap(),
+                };
+                assert!(expected.is_focused(window), "expected {target}");
+                if !disabled {
+                    window.focus_next(cx);
+                    assert!(page.after.is_focused(window));
+                }
+            });
+            crate::testing::settle(cx);
+            if virtual_focus {
+                assert!(
+                    controller.get_highlighted().is_none(),
+                    "after leaving {target} {:?}",
+                    controller.get_highlighted()
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_remounted_row_recovers_focus_only_while_the_list_owns_it(cx: &mut TestAppContext) {
+        for action in ["stay", "leave", "unmount", "navigate"] {
+            let controller = create_listbox_controller();
+            let (view, cx) = cx.add_window_view(|_, cx| stops(&controller, cx));
+            crate::testing::settle(cx);
+            cx.update(|window, cx| controller.focus(window, cx));
+            crate::testing::settle(cx);
+            cx.update(|window, _| {
+                assert!(controller.item_focus("cherry").unwrap().is_focused(window))
+            });
+            view.update(cx, |page, cx| {
+                page.show_last = false;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            match action {
+                "stay" => assert_eq!(controller.get_highlighted(), Some("cherry".into())),
+                "leave" => view.update_in(cx, |page, window, cx| page.after.focus(window, cx)),
+                "navigate" => cx.simulate_keystrokes("home"),
+                _ => view.update(cx, |page, cx| {
+                    page.mounted = false;
+                    cx.notify();
+                }),
+            }
+            crate::testing::settle(cx);
+            view.update(cx, |page, cx| {
+                page.show_last = true;
+                page.mounted = true;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            view.update_in(cx, |page, window, _| {
+                assert_eq!(
+                    controller.item_focus("cherry").unwrap().is_focused(window),
+                    action == "stay",
+                    "{action}"
+                );
+                match action {
+                    "leave" => assert!(page.after.is_focused(window)),
+                    "navigate" => {
+                        assert!(controller.item_focus("apple").unwrap().is_focused(window))
+                    }
+                    "unmount" => assert!(controller.get_highlighted().is_none()),
+                    _ => {}
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn automatic_listbox_modifier_navigation_moves_focus_without_replacing_selection(
+        cx: &mut TestAppContext,
+    ) {
+        for virtual_focus in [false, true] {
+            let controller = create_listbox_controller();
+            let (_, cx) = cx.add_window_view(|_, _| {
+                let mut options = fruit(&controller);
+                options.virtual_focus = virtual_focus;
+                options.multiple = true;
+                options.default_value = Some(ListboxValue::Multiple(vec!["apple".into()]));
+                options.activation = Some(ListboxActivation::Automatic);
+                KeyboardExample { options }
+            });
+            crate::testing::settle(cx);
+            cx.update(|window, cx| controller.focus(window, cx));
+            cx.simulate_keystrokes("ctrl-down");
+            assert_eq!(controller.get_highlighted(), Some("cherry".into()));
+            assert_eq!(
+                controller.get_value(),
+                Some(ListboxValue::Multiple(vec!["apple".into()]))
+            );
+            cx.simulate_keystrokes("ctrl-enter");
+            assert_eq!(
+                controller.get_value(),
+                Some(ListboxValue::Multiple(vec![
+                    "apple".into(),
+                    "cherry".into()
+                ]))
+            );
+            cx.simulate_keystrokes("enter");
+            assert_eq!(
+                controller.get_value(),
+                Some(ListboxValue::Multiple(vec!["cherry".into()]))
+            );
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn listbox_taps_toggle_multiple_choices_in_both_activation_modes(cx: &mut TestAppContext) {
+        for activation in [ListboxActivation::Automatic, ListboxActivation::Manual] {
+            let controller = create_listbox_controller();
+            let (_, cx) = cx.add_window_view(|_, _| {
+                let mut options = fruit(&controller);
+                options.multiple = true;
+                options.default_value = None;
+                options.activation = Some(activation);
+                KeyboardExample { options }
+            });
+            crate::testing::settle(cx);
+            for (index, key) in [
+                "listbox-item-cherry",
+                "listbox-item-apple",
+                "listbox-item-cherry",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let position = cx.debug_bounds(key).unwrap().center();
+                for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
+                    cx.simulate_event(gpui::TouchEvent {
+                        id: gpui::TouchId(index as u64),
+                        phase,
+                        position,
+                        ..Default::default()
+                    });
+                }
+                crate::testing::settle(cx);
+                if index == 1 {
+                    assert_eq!(
+                        controller.get_value(),
+                        Some(ListboxValue::Multiple(vec![
+                            "cherry".into(),
+                            "apple".into()
+                        ]))
+                    );
+                }
+            }
+            assert_eq!(
+                controller.get_value(),
+                Some(ListboxValue::Multiple(vec!["apple".into()]))
+            );
+        }
     }
 }

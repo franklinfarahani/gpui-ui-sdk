@@ -615,3 +615,54 @@ fn select_positioning_exposes_both_controls_and_the_font(cx: &mut TestAppContext
     assert_eq!(nodes("ComboBox", cx).len(), 3);
     assert_eq!(nodes("CheckBox", cx).len(), 1);
 }
+
+#[gpui::test]
+fn collection_and_popup_examples_mount_their_native_views(cx: &mut TestAppContext) {
+    let components = [
+        "autocomplete",
+        "combobox",
+        "command",
+        "listbox",
+        "menu",
+        "navigation-menu",
+        "popover",
+        "tabs",
+        "toggle",
+        "token-input",
+        "tooltip",
+        "tree",
+        "trigger-menu",
+        "waterfall",
+    ];
+    for id in shared::ids() {
+        if !components.contains(&id.split_once('/').unwrap().0) {
+            continue;
+        }
+        let view = mount(&id, cx);
+        let tree = view.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: Value = serde_json::from_str(&tree).unwrap();
+        assert!(tree["nodes"].as_object().unwrap().len() > 1, "{id}");
+        view.update(|window, _| window.remove_window());
+    }
+}
+
+#[gpui::test]
+fn command_popover_runs_an_action_and_closes(cx: &mut TestAppContext) {
+    let cx = mount("command/popover", cx);
+    press("tab enter", cx);
+    assert!(!nodes("ListBox", cx).is_empty());
+    press("enter", cx);
+    assert!(nodes("ListBox", cx).is_empty());
+    assert!(LOGGED.take().iter().any(|line| line == "Ran calendar"));
+}
+
+#[gpui::test]
+fn command_dialog_clears_the_search_before_escape_dismisses_it(cx: &mut TestAppContext) {
+    let cx = mount("command/dialog", cx);
+    press("tab ctrl-k", cx);
+    assert!(!nodes("ListBox", cx).is_empty());
+    press("b i l escape", cx);
+    assert!(!nodes("ListBox", cx).is_empty());
+    press("escape", cx);
+    assert!(nodes("ListBox", cx).is_empty());
+}

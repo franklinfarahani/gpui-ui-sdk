@@ -112,8 +112,6 @@ pub mod token_input;
 pub mod toolbar;
 pub mod tooltip;
 pub mod tree;
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "tree_view")))]
-mod tree_view;
 #[doc(alias = "trigger-menu")]
 pub mod trigger_menu;
 pub mod waterfall;

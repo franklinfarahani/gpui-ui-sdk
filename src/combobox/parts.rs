@@ -28,6 +28,8 @@ pub struct ComboboxContentProps {
     /// Keeps the popup children mounted while hidden.
     #[doc(alias = "keepMounted")]
     pub keep_mounted: bool,
+    /// Fade out the mounted results for this duration after closing.
+    pub exit_duration: Duration,
 }
 
 /// Data available from the popup content.
@@ -61,7 +63,14 @@ impl ComboboxContent {
     ) -> Option<gpui::AnyElement> {
         let props = combo.parts.content_props.clone();
         let anchor_bounds = combo.bounds.clone();
-        let items = combo.list.read(cx).items();
+        let items = combo
+            .displayed_results
+            .as_ref()
+            .filter(|_| !combo.is_open() && combo.popup.state().mounted)
+            .map_or_else(
+                || combo.list.read(cx).items(),
+                |displayed| displayed.items.clone(),
+            );
         let multiple = combo.options.multiple;
         let status = combo.options.status;
         popup_content(
@@ -80,6 +89,11 @@ impl ComboboxContent {
                 collision_padding: props.collision_padding,
                 arrow_padding: props.arrow_padding,
                 keep_mounted: props.keep_mounted,
+                label: if combo.popup.state().presentation == Presentation::Sheet {
+                    combo.trigger_label().cloned()
+                } else {
+                    None
+                },
                 initial_focus: if combo.popup_editor() && !window.last_input_was_touch() {
                     combo
                         .editor
@@ -98,7 +112,6 @@ impl ComboboxContent {
                 } else {
                     PopupFocusTarget::None
                 }),
-                ..Default::default()
             },
             window,
             cx,
@@ -449,7 +462,7 @@ impl ComboboxChips {
     /// Renders the chip container and its app-defined layout.
     #[must_use]
     pub fn bind(element: Div) -> gpui::Stateful<Div> {
-        element.id("combobox-chips").role(Role::Group)
+        element.id("combobox-chips").role(Role::Toolbar)
     }
 }
 
@@ -770,10 +783,21 @@ impl ComboboxSelectAll {
     /// Describes the state of the selection across the current results.
     #[must_use]
     pub fn state(combo: &Combobox, cx: &App) -> ComboboxSelectAllState {
-        let results = combo.list.read(cx).visible_rows();
-        let enabled = results.iter().filter(|row| !row.disabled);
-        let count = enabled.clone().count();
-        let selected = enabled
+        Self::scoped_state(
+            combo,
+            &SelectAllScope::All,
+            &combo.list.read(cx).visible_rows(),
+        )
+    }
+
+    pub(super) fn scoped_state(
+        combo: &Combobox,
+        scope: &SelectAllScope,
+        rows: &[crate::lists::Row],
+    ) -> ComboboxSelectAllState {
+        let covered = rows.iter().filter(|row| scope.covers(row));
+        let count = covered.clone().count();
+        let selected = covered
             .filter(|row| {
                 combo
                     .options
@@ -789,10 +813,11 @@ impl ComboboxSelectAll {
                 || combo.options.read_only
                 || count == 0
                 || (selected < count
-                    && combo.options.max_selected.is_some_and(|max| {
-                        combo.selected.values().len() + (count - selected) > max
-                    })),
-            highlighted: combo.select_all_highlighted,
+                    && combo
+                        .options
+                        .max_selected
+                        .is_some_and(|max| combo.selected.values().len() + count - selected > max)),
+            highlighted: combo.select_all_highlighted.as_ref() == Some(scope),
         }
     }
 
@@ -803,11 +828,17 @@ impl ComboboxSelectAll {
         state: ComboboxSelectAllState,
         controller: ComboboxController,
     ) -> crate::button::Button {
-        button.disabled(state.disabled).on_click(move |_, _, cx| {
-            if let Some(root) = controller.entity() {
-                root.update(cx, |combo, cx| combo.toggle_all(cx));
-            }
-        })
+        button
+            .disabled(state.disabled)
+            .on_click(move |details, _, cx| {
+                if let Some(root) = controller.entity() {
+                    crate::kernel::with_source(details.source, || {
+                        root.update(cx, |combo, cx| {
+                            combo.toggle_scoped_all(&SelectAllScope::All, None, cx);
+                        });
+                    });
+                }
+            })
     }
 }
 

@@ -281,9 +281,18 @@ impl SelectApi {
         window: &mut Window,
         cx: &mut App,
     ) -> impl Future<Output = (ChangeReason, ChangeSource)> + ActionResult + use<> {
-        let closed = self.wait();
-        self.set_open(true, options, window, cx);
-        SelectClosed(self.is_open().then_some(closed))
+        self.open_result(options, window, cx)
+    }
+
+    pub(super) fn open_result(
+        &self,
+        options: SelectChangeOptions<SelectOpenChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> SelectClosed {
+        let request = options.interaction();
+        self.show(InitialHighlight::Selected, request.clone(), window, cx);
+        SelectClosed(Some(self.wait(request)))
     }
     /// Close and return focus to the trigger.
     pub fn close(

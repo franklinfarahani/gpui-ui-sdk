@@ -2,6 +2,10 @@
 //! Compose a `NavigationMenu` with a list, keyed item triggers and content.
 //! Native popup layers replace DOM portals.
 
+mod binding;
+
+pub use binding::NavigationMenuBinding;
+
 use crate::{
     kernel::{
         Attrs, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
@@ -517,6 +521,11 @@ impl NavigationMenuApi {
                         .filter(|item| item.key().starts_with("top:")),
                 )
                 .collect();
+            // GPUI can retain a focus node for a display-none child.
+            tabs.retain(|tab| {
+                tab.focus().is_rendered(window)
+                    && tab.bounds().is_some_and(|bounds| !bounds.is_empty())
+            });
             crate::kernel::in_document_order(&mut tabs);
             let Some(current) = tabs.iter().position(|item| Rc::ptr_eq(item, part)) else {
                 return;
@@ -1728,7 +1737,13 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
 
-    struct Example(NavigationMenuOptions);
+    struct Example(NavigationMenuOptions, Option<Rc<dyn Fn()>>);
+
+    impl From<NavigationMenuOptions> for Example {
+        fn from(options: NavigationMenuOptions) -> Self {
+            Self(options, None)
+        }
+    }
 
     impl gpui::Render for Example {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -1740,6 +1755,7 @@ mod tests {
                         ("disabled", "Disabled"),
                     ]
                     .map(|(value, label)| {
+                        let on_link = self.1.clone();
                         NavigationMenuItem::with_props(NavigationMenuItemProps {
                         value: Some(value.into()),
                     })
@@ -1761,11 +1777,15 @@ mod tests {
                                     current: value == "docs", ..Default::default()
                                 })
                                     .aria_label("Read more")
-                                            .render(|mut props, state, _, _| {
+                                            .render(move |mut props, state, _, _| {
                                                 let attrs = props.attrs_mut();
                                                 let current = state.current && attrs.role == Some(Role::Link);
                                                 assert_eq!(attrs.current, current.then_some(gpui::accesskit::AriaCurrent::Page));
-                                                props.apply(div())
+                                                props.apply(div().id("app-read-more").on_click(move |event, _, _| {
+                                                    if !event.modifiers().modified() && let Some(on_link) = &on_link {
+                                                        on_link();
+                                                    }
+                                                }))
                                             })
                                     .child("Read more"),
                                     )
@@ -1787,7 +1807,7 @@ mod tests {
             let controller = create_navigation_menu_controller();
             let requested = Rc::new(RefCell::new(None));
             let (example, cx) = cx.add_window_view(|_, _| {
-                Example(NavigationMenuOptions {
+                Example::from(NavigationMenuOptions {
                     value: Some(None),
                     controller: Some(controller.clone()),
                     on_value_change: Some({
@@ -1835,7 +1855,7 @@ mod tests {
     fn native_navigation_arrows_skip_disabled_triggers_and_stop_at_edges(cx: &mut TestAppContext) {
         let controller = create_navigation_menu_controller();
         let (_, cx) = cx.add_window_view(|_, _| {
-            Example(NavigationMenuOptions {
+            Example::from(NavigationMenuOptions {
                 controller: Some(controller.clone()),
                 rtl: true,
                 open_on_hover: false,
@@ -1865,51 +1885,145 @@ mod tests {
     }
 
     #[gpui::test]
+    fn navigation_skips_hidden_links_and_leaves_editing_keys_with_the_field(
+        cx: &mut TestAppContext,
+    ) {
+        struct Bar(NavigationMenuController, gpui::FocusHandle);
+
+        impl gpui::Render for Bar {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let section = |name: &'static str| {
+                    NavigationMenuItem::with_props(NavigationMenuItemProps {
+                        value: Some(name.into()),
+                    })
+                    .child(NavigationMenuTrigger::with_props(Default::default()).child(name))
+                    .child(
+                        NavigationMenuContent::with_props(Default::default())
+                            .child(NavigationMenuLink::with_props(Default::default()).child("Docs"))
+                            .child(
+                                div()
+                                    .id("search")
+                                    .track_focus(&self.1)
+                                    .role(Role::TextInput)
+                                    .child("Search"),
+                            )
+                            .child(
+                                NavigationMenuLink::with_props(Default::default()).child("Team"),
+                            ),
+                    )
+                };
+                NavigationMenu::with_options(NavigationMenuOptions {
+                    controller: Some(self.0.clone()),
+                    open_on_hover: false,
+                    ..Default::default()
+                })
+                .child(
+                    NavigationMenuList::with_props(())
+                        .flex()
+                        .child(section("Learn"))
+                        .child(
+                            NavigationMenuItem::with_props(NavigationMenuItemProps {
+                                value: Some("blog".into()),
+                            })
+                            .child(
+                                NavigationMenuLink::with_props(Default::default())
+                                    .hidden()
+                                    .child("Blog"),
+                            ),
+                        )
+                        .child(section("About")),
+                )
+            }
+        }
+        let controller = create_navigation_menu_controller();
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Bar(controller.clone(), cx.focus_handle().tab_stop(true)));
+        crate::testing::settle(cx);
+        cx.update(|window, cx| controller.focus(Some("Learn"), window, cx));
+        cx.simulate_keystrokes("right down");
+        crate::testing::settle(cx);
+        assert_eq!(controller.get_value().as_deref(), Some("About"));
+        view.update_in(cx, |bar, window, cx| bar.1.focus(window, cx));
+        cx.simulate_keystrokes("home right left end up down");
+        view.update_in(cx, |bar, window, _| assert!(bar.1.is_focused(window)));
+    }
+
+    #[gpui::test]
     fn native_navigation_direct_link_is_an_action_without_a_panel_value(cx: &mut TestAppContext) {
         struct DirectLink {
             controller: NavigationMenuController,
             visits: Rc<Cell<usize>>,
+            panel: Option<SharedString>,
         }
         impl gpui::Render for DirectLink {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 let visits = self.visits.clone();
                 NavigationMenu::with_options(NavigationMenuOptions {
                     controller: Some(self.controller.clone()),
+                    value: Some(self.panel.clone()),
+                    open_on_hover: false,
                     ..Default::default()
                 })
                 .child(
-                    NavigationMenuList::with_props(()).child(
-                        NavigationMenuItem::with_props(NavigationMenuItemProps {
-                            value: Some("pricing".into()),
-                        })
+                    NavigationMenuList::with_props(())
+                        .flex()
                         .child(
-                            NavigationMenuLink::with_props(Default::default())
-                                .on_click(move |_, _, _| visits.set(visits.get() + 1))
-                                .child("Pricing"),
+                            NavigationMenuItem::with_props(NavigationMenuItemProps {
+                                value: Some("learn".into()),
+                            })
+                            .child(
+                                NavigationMenuTrigger::with_props(Default::default())
+                                    .child("Learn"),
+                            )
+                            .child(
+                                NavigationMenuContent::with_props(Default::default()).child(
+                                    NavigationMenuLink::with_props(Default::default())
+                                        .child("Guide"),
+                                ),
+                            ),
+                        )
+                        .child(
+                            NavigationMenuItem::with_props(NavigationMenuItemProps {
+                                value: Some("pricing".into()),
+                            })
+                            .child(
+                                NavigationMenuLink::with_props(Default::default())
+                                    .on_click(move |_, _, _| visits.set(visits.get() + 1))
+                                    .child("Pricing"),
+                            ),
                         ),
-                    ),
                 )
             }
         }
         let controller = create_navigation_menu_controller();
         let visits = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view(|_, _| DirectLink {
+        let (example, cx) = cx.add_window_view(|_, _| DirectLink {
             controller: controller.clone(),
             visits: visits.clone(),
+            panel: Some("learn".into()),
         });
         crate::testing::settle(cx);
         cx.update(|window, cx| {
             assert!(!controller.set_value(Some("pricing".into()), Default::default(), window, cx));
-            controller
-                .0
-                .instance()
-                .unwrap()
-                .context
-                .parts()
-                .get("link", "top:pricing")
-                .unwrap()
-                .focus()
-                .focus(window, cx);
+            controller.focus(Some("learn"), window, cx);
+        });
+        cx.simulate_keystrokes("right");
+        assert_eq!(controller.get_value(), Some("learn".into()));
+        example.update(cx, |example, cx| {
+            example.panel = None;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, _| {
+            let api = controller.0.instance().unwrap();
+            assert!(
+                api.context
+                    .parts()
+                    .get("link", "top:pricing")
+                    .unwrap()
+                    .focus()
+                    .is_focused(window)
+            );
         });
         let key = |name: &'static str, cx: &mut gpui::VisualTestContext| {
             let key = gpui::Keystroke::parse(name).unwrap();
@@ -1927,12 +2041,63 @@ mod tests {
         assert!(!controller.is_open());
     }
 
+    #[gpui::test]
+    fn navigation_control_exposes_and_opens_only_panels(cx: &mut TestAppContext) {
+        use crate::agent::Control;
+        use serde_json::{Value, json};
+
+        let controller = create_navigation_menu_controller();
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| {
+            Example::from(NavigationMenuOptions {
+                controller: Some(controller.clone()),
+                open_on_hover: false,
+                on_value_change: Some({
+                    let proposals = proposals.clone();
+                    Rc::new(move |value, details, _, _| {
+                        proposals
+                            .borrow_mut()
+                            .push((value.clone(), details.interaction.source));
+                    })
+                }),
+                ..Default::default()
+            })
+        });
+        crate::testing::settle(cx);
+        let binding = cx.update(|window, cx| {
+            cx.new(|_| NavigationMenuBinding::new("Site", &controller, window))
+        });
+        binding.update(cx, |binding, cx| {
+            let state = binding.inspect();
+            assert_eq!(state.items, ["Products", "Docs"]);
+            assert_eq!(state.choice_labels.unwrap()[0].0, json!("products"));
+            for value in [json!("pricing"), json!("disabled"), json!(3)] {
+                assert!(binding.apply("setValue", &[value], cx).is_err());
+                assert_eq!(binding.inspect().value, Value::Null);
+            }
+            binding.apply("setValue", &[json!("products")], cx).unwrap();
+            assert_eq!(binding.inspect().value, json!("products"));
+            binding.apply("setValue", &[json!("docs")], cx).unwrap();
+            assert_eq!(binding.inspect().value, json!("docs"));
+            binding.apply("setValue", &[Value::Null], cx).unwrap();
+            assert_eq!(binding.inspect().value, Value::Null);
+        });
+        assert_eq!(
+            *proposals.borrow(),
+            [
+                (Some("products".into()), crate::kernel::ChangeSource::Agent),
+                (Some("docs".into()), crate::kernel::ChangeSource::Agent),
+                (None, crate::kernel::ChangeSource::Agent),
+            ]
+        );
+    }
+
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn native_navigation_waits_for_hover_and_keeps_the_first_click_open(cx: &mut TestAppContext) {
         let controller = create_navigation_menu_controller();
         let (_, cx) = cx.add_window_view(|_, _| {
-            Example(NavigationMenuOptions {
+            Example::from(NavigationMenuOptions {
                 controller: Some(controller.clone()),
                 ..Default::default()
             })
@@ -1970,24 +2135,32 @@ mod tests {
     fn native_navigation_link_dismisses_only_for_plain_activation(cx: &mut TestAppContext) {
         let controller = create_navigation_menu_controller();
         let proposals = Rc::new(RefCell::new(Vec::new()));
+        let before_close = Rc::new(Cell::new(None));
         let (_, cx) = cx.add_window_view(|_, _| {
-            Example(NavigationMenuOptions {
-                default_value: Some("docs".into()),
-                open_on_hover: false,
-                controller: Some(controller.clone()),
-                on_value_change: Some({
-                    let proposals = proposals.clone();
+            Example(
+                NavigationMenuOptions {
+                    default_value: Some("docs".into()),
+                    open_on_hover: false,
+                    controller: Some(controller.clone()),
+                    on_value_change: Some({
+                        let proposals = proposals.clone();
+                        let controller = controller.clone();
+                        Rc::new(move |value, details, _, _| {
+                            proposals.borrow_mut().push((
+                                value.clone(),
+                                details.interaction.reason,
+                                controller.is_open(),
+                            ));
+                        })
+                    }),
+                    ..Default::default()
+                },
+                Some({
+                    let before_close = before_close.clone();
                     let controller = controller.clone();
-                    Rc::new(move |value, details, _, _| {
-                        proposals.borrow_mut().push((
-                            value.clone(),
-                            details.interaction.reason,
-                            controller.is_open(),
-                        ));
-                    })
+                    Rc::new(move || before_close.set(Some(controller.is_open())))
                 }),
-                ..Default::default()
-            })
+            )
         });
         crate::testing::settle(cx);
         cx.update(|window, cx| controller.focus(Some("docs"), window, cx));
@@ -2025,6 +2198,7 @@ mod tests {
         cx.simulate_mouse_up(link, gpui::MouseButton::Middle, mods);
         assert!(controller.is_open());
         cx.simulate_click(link, mods);
+        assert_eq!(before_close.get(), Some(true));
         assert_eq!(
             *proposals.borrow(),
             [(None, NavigationMenuValueChangeReason::LinkPress, true)]
@@ -2090,6 +2264,12 @@ mod tests {
         });
         crate::testing::settle(cx);
         assert!(cx.debug_bounds("navigation-exit-docs").is_some());
+        let api = controller.0.instance().unwrap();
+        assert_eq!(api.motion.get(), Some(NavigationMenuMotion::FromStart));
+        assert_eq!(
+            api.exiting.borrow()["docs"].motion,
+            Some(NavigationMenuMotion::ToEnd)
+        );
         assert_eq!(
             cx.debug_bounds("navigation-menu-viewport")
                 .unwrap()
@@ -2110,6 +2290,111 @@ mod tests {
         assert!(cx.debug_bounds("navigation-exit-products").is_none());
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn standalone_navigation_panel_remains_during_its_exit(cx: &mut TestAppContext) {
+        let controller = create_navigation_menu_controller();
+        let (_, cx) = cx.add_window_view(|_, _| {
+            Example::from(NavigationMenuOptions {
+                controller: Some(controller.clone()),
+                default_value: Some("docs".into()),
+                open_on_hover: false,
+                ..Default::default()
+            })
+        });
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("navigation-menu-viewport").is_none());
+        let open = cx.debug_bounds("navigation-menu-content-docs").unwrap();
+        cx.update(|window, cx| {
+            assert!(controller.close(Default::default(), window, cx));
+        });
+        crate::testing::settle(cx);
+        assert_eq!(cx.debug_bounds("navigation-exit-docs"), Some(open));
+        cx.executor().advance_clock(PANEL_TRANSITION);
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("navigation-menu-content-docs").is_none());
+    }
+
+    #[gpui::test]
+    fn vertical_nested_navigation_closes_with_its_parent(cx: &mut TestAppContext) {
+        struct Nested {
+            parent: NavigationMenuController,
+            child: NavigationMenuController,
+        }
+
+        impl gpui::Render for Nested {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let child = NavigationMenu::with_options(NavigationMenuOptions {
+                    controller: Some(self.child.clone()),
+                    orientation: NavigationMenuOrientation::Vertical,
+                    open_on_hover: false,
+                    ..Default::default()
+                })
+                .id("child-nav")
+                .child(
+                    NavigationMenuList::with_props(())
+                        .flex()
+                        .flex_col()
+                        .children(["overlays", "forms"].map(|key| {
+                            NavigationMenuItem::with_props(NavigationMenuItemProps {
+                                value: Some(key.into()),
+                            })
+                            .child(NavigationMenuTrigger::with_props(Default::default()).child(key))
+                            .child(
+                                NavigationMenuContent::with_props(Default::default()).child(
+                                    NavigationMenuLink::with_props(Default::default())
+                                        .child("First link"),
+                                ),
+                            )
+                        })),
+                );
+                NavigationMenu::with_options(NavigationMenuOptions {
+                    controller: Some(self.parent.clone()),
+                    default_value: Some("components".into()),
+                    open_on_hover: false,
+                    ..Default::default()
+                })
+                .id("parent-nav")
+                .child(
+                    NavigationMenuList::with_props(()).child(
+                        NavigationMenuItem::with_props(NavigationMenuItemProps {
+                            value: Some("components".into()),
+                        })
+                        .child(
+                            NavigationMenuTrigger::with_props(Default::default())
+                                .child("Components"),
+                        )
+                        .child(NavigationMenuContent::with_props(Default::default()).child(child)),
+                    ),
+                )
+            }
+        }
+
+        let parent = create_navigation_menu_controller();
+        let child = create_navigation_menu_controller();
+        let (_, cx) = cx.add_window_view(|_, _| Nested {
+            parent: parent.clone(),
+            child: child.clone(),
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| child.focus(Some("overlays"), window, cx));
+        cx.simulate_keystrokes("down down right");
+        crate::testing::settle(cx);
+        assert_eq!(child.get_value(), Some("forms".into()));
+        let api = child.0.instance().unwrap();
+        cx.update(|window, _| {
+            assert!(
+                api.panel_links("forms", window)[0]
+                    .focus()
+                    .is_focused(window)
+            );
+        });
+        cx.update(|window, cx| assert!(parent.close(Default::default(), window, cx)));
+        crate::testing::settle(cx);
+        assert_eq!(parent.get_value(), None);
+        assert_eq!(child.get_value(), None);
+    }
+
     #[gpui::test]
     fn escape_requests_close_and_retains_a_vetoed_panel(cx: &mut TestAppContext) {
         let controller = create_navigation_menu_controller();
@@ -2126,7 +2411,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let (_, cx) = cx.add_window_view(|_, _| Example(options));
+        let (_, cx) = cx.add_window_view(|_, _| Example::from(options));
         cx.run_until_parked();
         cx.update(|window, cx| controller.focus(Some("products"), window, cx));
         crate::testing::settle(cx);

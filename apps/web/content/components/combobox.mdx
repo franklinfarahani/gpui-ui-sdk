@@ -175,7 +175,9 @@ Set `multiple` and use `ComboboxSelection::Multiple` for selected values. Item p
 
 ## Select All
 
-Use `ComboboxSelectAll::bind` on a Button to select or clear the enabled results for the current query. A group-scoped select-all row remains pending.
+Use `ComboboxParts::select_all` for a row above the list and `group_select_all` for a row below each visible group heading. Each row selects or clears the enabled matches it covers. Items outside its scope stay selected. If adding every covered match would exceed `max_selected`, the row is disabled. The renderer receives checked, mixed, disabled, and highlighted state.
+
+Use `ComboboxSelectAll::bind` on a separate Button to offer the same global action outside the list.
 
 <Demo
   name="combobox/select-all"
@@ -283,7 +285,12 @@ Set `content_props` on the app’s `ComboboxParts` to specify a side and alignme
 
 ## Animation
 
-Use the popup state in your render functions and `on_open_change_complete` to observe completion. The native equivalent of browser starting and ending styles is still pending for Combobox.
+Use the popup state in your render functions and `on_open_change_complete` to observe completion. Set `exit_duration` on the content to retain the last results while they fade out.
+
+<Demo
+  name="combobox/animation"
+  caption="Open the list and press Escape. The results fade out before the list unmounts."
+/>
 
 ## Presentation
 

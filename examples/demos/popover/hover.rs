@@ -88,7 +88,7 @@ impl Render for Preview {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| Preview {
+    window.use_state(cx, |window, cx| Preview {
         card: Rc::new(Popover::new(
             PopoverOptions {
                 open_on_hover: true,

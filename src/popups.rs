@@ -217,6 +217,8 @@ pub struct PopupOptions<P = ()> {
     pub delay: Option<std::time::Duration>,
     /// Override the delay before hover closure.
     pub close_delay: Option<std::time::Duration>,
+    /// Keep the closing surface mounted for this exit animation duration.
+    pub exit_duration: std::time::Duration,
     /// Suppress interaction-driven opening.
     pub disabled: bool,
     /// Whether Escape or an outside press can close the popup.
@@ -247,6 +249,7 @@ impl<P> Default for PopupOptions<P> {
             open_on_hover: false,
             delay: None,
             close_delay: None,
+            exit_duration: std::time::Duration::ZERO,
             disabled: false,
             dismissible: None,
             on_open_change: None,
@@ -290,11 +293,13 @@ struct Popup<P, R> {
     abort: Vec<gpui::Task<()>>,
     next_hover: Option<gpui::Task<()>>,
     next_focus: Option<gpui::Task<()>>,
+    exit: Option<gpui::Task<()>>,
     content_focus: Option<FocusHandle>,
     content_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     restore_preview_focus: bool,
     initial_focus_pending: Option<ChangeSource>,
     opening_reason: ChangeReason,
+    session: u64,
     instant: bool,
     tooltip_interaction: TriggerInteraction,
     final_focus: PopupFocusTarget,
@@ -322,7 +327,13 @@ fn result<R>(
     }
 }
 
-struct PopupLease<P, R>(std::rc::Weak<RefCell<Popup<P, R>>>);
+pub(crate) struct PopupLease<P, R>(std::rc::Weak<RefCell<Popup<P, R>>>);
+
+impl<P, R> std::fmt::Debug for PopupLease<P, R> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("PopupLease").finish_non_exhaustive()
+    }
+}
 
 impl<P, R> Drop for PopupLease<P, R> {
     fn drop(&mut self) {
@@ -379,6 +390,7 @@ pub fn create_popup<P, R>(
         initial_focus_pending: (state.open && preset.behavior == PopupBehavior::Dialog)
             .then_some(ChangeSource::Programmatic),
         opening_reason: ChangeReason::Imperative,
+        session: 0,
         instant: false,
         tooltip_interaction: TriggerInteraction::default(),
         state,
@@ -401,6 +413,7 @@ pub fn create_popup<P, R>(
         abort: Vec::new(),
         next_hover: None,
         next_focus: None,
+        exit: None,
         content_focus: None,
         content_bounds: Rc::default(),
         restore_preview_focus: false,
@@ -410,7 +423,7 @@ pub fn create_popup<P, R>(
 }
 
 impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
-    fn mount(&self) -> PopupLease<P, R> {
+    pub(crate) fn mount(&self) -> PopupLease<P, R> {
         self.0.borrow_mut().mounts += 1;
         PopupLease(Rc::downgrade(&self.0))
     }
@@ -470,9 +483,10 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
     pub fn configure(&self, options: PopupOptions<P>, window: &mut Window, cx: &mut gpui::App) {
         let mut popup = self.0.borrow_mut();
         let previous = (popup.state.presentation, popup.state.modal);
-        let presentation = presentation(popup.preset, options.presentation, window);
-        popup.state.presentation = presentation;
-        popup.state.modal = effective_modal(options.modal, presentation, popup.preset);
+        if !popup.state.mounted || popup.options.presentation != options.presentation {
+            popup.state.presentation = presentation(popup.preset, options.presentation, window);
+        }
+        popup.state.modal = effective_modal(options.modal, popup.state.presentation, popup.preset);
         let presentation_changed = previous != (popup.state.presentation, popup.state.modal);
         let open = options.open;
         let changed = open.is_some_and(|open| open != popup.state.open);
@@ -745,8 +759,12 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         if open {
             popup.instant = instant;
         }
+        popup.exit.take();
+        let duration = popup.options.exit_duration;
+        let exiting = !open && !duration.is_zero() && popup.content_bounds.get().is_some();
         popup.state.open = open;
-        popup.state.mounted = open;
+        popup.session = popup.session.wrapping_add(1);
+        popup.state.mounted = open || exiting;
         if open {
             popup.opener = window.focused(cx).filter(|focus| {
                 outcome.reason == ChangeReason::Imperative
@@ -771,7 +789,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         let reason = outcome.reason;
         if !open {
             popup.open_anchor = None;
-            popup.content_bounds.set(None);
+            if !exiting {
+                popup.content_bounds.set(None);
+            }
             popup.next_focus.take();
             for waiter in popup.waiters.drain(..) {
                 let _ = waiter.send(outcome.clone());
@@ -811,7 +831,26 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             }
         }
         warm::change(self, open, reason, true, window, cx);
-        if let Some(complete) = on_complete {
+        if exiting {
+            let weak = Rc::downgrade(&self.0);
+            let executor = cx.background_executor().clone();
+            self.0.borrow_mut().exit = Some(window.spawn(cx, async move |cx| {
+                executor.timer(duration).await;
+                if let Some(popup) = weak.upgrade() {
+                    _ = cx.update(|window, _| {
+                        {
+                            let mut state = popup.borrow_mut();
+                            state.state.mounted = false;
+                            state.content_bounds.set(None);
+                        }
+                        if let Some(complete) = on_complete {
+                            complete(false);
+                        }
+                        window.refresh();
+                    });
+                }
+            }));
+        } else if let Some(complete) = on_complete {
             complete(open);
         }
         window.refresh();

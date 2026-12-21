@@ -121,6 +121,11 @@ Supply `load_children` for an empty branch that loads on demand. Publish the upd
 
 Use `lists::visible_tree_rows` to calculate the rows in order. `on_highlight` provides the visible index so a virtualized renderer can scroll to the intended row.
 
+<Demo
+  name="tree/virtualized"
+  caption="Expand folders or press End to focus Folder 100. The tree has 10,100 items, but only nearby rows render."
+/>
+
 ## Find in Page
 
 GPUI does not expose the browser's hidden-until-found behavior. An app search can reveal a result through the tree controller.

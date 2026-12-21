@@ -13,6 +13,7 @@ demos!(
     context_menu,
     disabled,
     arrow,
+    animation,
     presentation,
     icons,
     payload

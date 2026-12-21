@@ -19,6 +19,8 @@ extern "C" {
     fn preview_ready(update: JsValue);
     #[wasm_bindgen(js_name = previewLog)]
     fn preview_log_js(message: &str);
+    #[wasm_bindgen(js_name = previewFragment)]
+    fn preview_fragment(fragment: &str);
     #[wasm_bindgen(js_name = previewLeave)]
     fn preview_leave_js(backwards: bool);
 }

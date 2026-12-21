@@ -93,6 +93,24 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                             item.child(if state.checked { "✓" } else { "−" })
                         })
                 })),
+                group_select_all: Some(Rc::new(move |group, state| {
+                    let label = if state.checked {
+                        format!("Clear {group}")
+                    } else {
+                        format!("Select all in {group}")
+                    };
+                    div()
+                        .flex()
+                        .justify_between()
+                        .px_2()
+                        .py_1()
+                        .child(label)
+                        .when(state.disabled, |item| item.opacity(0.5))
+                        .when(state.highlighted, |item| item.bg(colors.surface_2))
+                        .when(state.checked || state.indeterminate, |item| {
+                            item.child(if state.checked { "✓" } else { "−" })
+                        })
+                })),
                 input: Rc::new(move |input| {
                     let controller = controller.clone();
                     div().flex().flex_col().gap_2().child("Timezones").child(

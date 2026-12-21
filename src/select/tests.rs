@@ -1864,3 +1864,64 @@ fn canceled_clear_and_agent_actions_keep_value_and_popup(cx: &mut TestAppContext
     assert!(page.select.is_open());
     assert_eq!(page.value().as_deref(), Some("viewer"));
 }
+
+#[gpui::test]
+async fn refused_select_open_resolves_with_its_initiating_reason(cx: &mut TestAppContext) {
+    let page = mount(cx, |select| {
+        roles(select.on_open_change(|_, details, _, _| details.cancel()))
+    });
+    let result = page.cx.update(|window, cx| {
+        page.select.open(
+            SelectChangeOptions {
+                reason: Some(SelectOpenChangeReason::TriggerPress),
+                event: None,
+            },
+            window,
+            cx,
+        )
+    });
+    assert!(!page.select.is_open());
+    assert_eq!(
+        result.await,
+        (ChangeReason::TriggerPress, ChangeSource::Programmatic)
+    );
+}
+
+#[gpui::test]
+async fn pending_select_open_reports_unmount_without_a_close_request(cx: &mut TestAppContext) {
+    let select = SelectController::new();
+    let controller = select.clone();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let changes = calls.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| Page {
+        build: Box::new(move |_, _| {
+            let changes = changes.clone();
+            roles(Select::new().controller(&controller).on_open_change(
+                move |open, details, _, _| {
+                    changes.borrow_mut().push((open, details.reason));
+                },
+            ))
+            .into_any_element()
+        }),
+        before: cx.focus_handle(),
+        after: cx.focus_handle(),
+    });
+    crate::testing::settle(cx);
+    let result = cx.update(|window, cx| select.open(Default::default(), window, cx));
+    crate::testing::settle(cx);
+    assert!(select.is_open());
+    view.update(cx, |page, cx| {
+        page.build = Box::new(|_, _| div().into_any_element());
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert!(!select.is_open());
+    assert_eq!(
+        result.await,
+        (ChangeReason::Unmount, ChangeSource::Programmatic)
+    );
+    assert_eq!(
+        calls.borrow().as_slice(),
+        &[(true, ChangeReason::Imperative)]
+    );
+}

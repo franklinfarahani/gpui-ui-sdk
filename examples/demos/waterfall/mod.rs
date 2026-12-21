@@ -1,3 +1,3 @@
 use gpui::IntoElement;
 
-demos!(network, trace, zoom);
+demos!(network, trace, zoom, virtualized);

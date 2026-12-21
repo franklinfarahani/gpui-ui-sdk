@@ -388,7 +388,13 @@ class Page {
     else if (data === "gpui-exit") demo.stop();
     else if (data === "gpui-error") demo.fail();
     else if (data?.type === "gpui-log" && typeof data.message === "string") demo.log(data.message);
-    else if (data?.type === "gpui-leave") demo.leave(data.backwards === true);
+    else if (
+      data?.type === "gpui-fragment" &&
+      typeof data.fragment === "string" &&
+      /^[a-z][a-z0-9-]*$/.test(data.fragment)
+    ) {
+      location.hash = data.fragment;
+    } else if (data?.type === "gpui-leave") demo.leave(data.backwards === true);
   }
 
   dispose() {

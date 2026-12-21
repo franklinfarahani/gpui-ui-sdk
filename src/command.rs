@@ -855,6 +855,28 @@ impl Command {
         self
     }
 
+    /// Switch to a built-in filter and rerank the current query.
+    pub fn set_filter(&mut self, mode: MatchMode, cx: &mut Context<Self>) {
+        self.options.filter = Some(mode);
+        self.engine
+            .update(cx, |engine, cx| engine.set_match_mode(mode, cx));
+    }
+
+    /// Score a command by its key, label, keywords and query. Positive scores
+    /// appear in descending order. Switching to a built-in filter clears this callback.
+    pub fn set_custom_filter(
+        &mut self,
+        score: impl Fn(&str, &str, &[String], &str) -> f64 + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.engine.update(cx, |engine, cx| {
+            engine.set_filter(
+                move |row, query| score(&row.key, &row.label, &row.keywords, query),
+                cx,
+            );
+        });
+    }
+
     /// Replace asynchronous results while retaining the active command if possible.
     pub fn set_items(
         &mut self,
@@ -1554,6 +1576,49 @@ mod tests {
             format_shortcut("mod+p", ShortcutPlatform::Other)
         );
     }
+    #[gpui::test]
+    fn changing_a_command_filter_reranks_the_existing_query(cx: &mut TestAppContext) {
+        let controller = create_command_controller();
+        let (command, cx) = cx.add_window_view(|window, cx| {
+            Command::new(
+                "Search",
+                CommandOptions {
+                    items: vec!["Downloads".into(), "New file".into(), "New folder".into()],
+                    controller: Some(controller.clone()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.update(|_, cx| assert!(controller.set_query("nf", cx)));
+        let visible = |root: &Command, cx: &App| {
+            root.engine
+                .read(cx)
+                .visible()
+                .into_iter()
+                .map(|row| row.label.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(command.read_with(cx, visible).len(), 2);
+        command.update(cx, |cmd, cx| {
+            cmd.set_custom_filter(
+                |_, label, _, query| {
+                    if query == "nf" && label == "New folder" {
+                        1.
+                    } else {
+                        0.
+                    }
+                },
+                cx,
+            )
+        });
+        assert_eq!(command.read_with(cx, visible), ["New folder"]);
+        command.update(cx, |cmd, cx| cmd.set_filter(MatchMode::Contains, cx));
+        assert!(command.read_with(cx, visible).is_empty());
+        cx.update(|_, cx| assert_eq!(controller.get_query(cx), "nf"));
+    }
+
     #[gpui::test]
     fn a_mounted_command_restores_the_parent_search_and_releases_its_controller(
         cx: &mut TestAppContext,

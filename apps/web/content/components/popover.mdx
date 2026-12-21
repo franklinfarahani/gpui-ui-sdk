@@ -47,6 +47,11 @@ Place native field and input parts inside the content. Their focus handles parti
 
 Use the open-change callback to refuse a dismissal while a draft is in progress. A refused gesture leaves the existing content mounted.
 
+<Demo
+  name="popover/draft"
+  caption="Open Add Note, type something, then press Escape or click outside. Keep Editing returns to the field; Discard closes the popover and clears the note."
+/>
+
 ## Placement
 
 The default placement is below the trigger and centered. Set `side` and `align` on `PopoverContentProps` to change it.
@@ -132,9 +137,19 @@ Set the trigger’s `shortcut` to bind it to the window registry. The shortcut p
 
 Share a `PopoverController` between triggers and content in the same window. A trigger can pass a typed payload, which the content receives in its render state.
 
+<Demo
+  name="popover/payload"
+  caption="Edit Inès Moreau or Kofi Mensah and save a new role. The owner can't be edited. Edit Newest Member opens the same editor from code, and the console logs how it closed."
+/>
+
 ## Animation
 
-Use the open state to animate the elements returned by your renderers. `keep_mounted` preserves hidden content across close and open transitions.
+Set `exit_duration` in `PopoverOptions` to retain the closing card during its fade. `on_open_change_complete` fires after the fade. `keep_mounted` preserves hidden content after the transition.
+
+<Demo
+  name="popover/animation"
+  caption="Open What's New, then press Got It. The console logs Opening, Open, Closing, and Closed."
+/>
 
 ## Presentation
 
@@ -161,6 +176,11 @@ Set `inline` on `PopoverContentProps` to keep the content in the surrounding GPU
 ## Custom Rendering
 
 The trigger and content renderers return application elements. The binding adds native interaction, focus, accessibility and placement behavior.
+
+<Demo
+  name="popover/custom-rendering"
+  caption="Open Show Updates. The trigger's label comes from its state, the title renders as an h3, and Close renders as a link."
+/>
 
 ## Styling
 

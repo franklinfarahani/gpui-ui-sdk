@@ -140,7 +140,12 @@ The menu mounts native panels in the same window as their anchor. A menu inside 
 
 ## Animation
 
-App renderers can animate their content on entry. The native menu completes dismissal as its panel unmounts, so there is no retained panel for the upstream exit animation.
+Set `exit_duration` in `MenuOptions` to retain the closing menu and its open submenus during a fade. The closing panels cease accepting input immediately. `on_open_change_complete` reports the close once the fade finishes. Opening the menu again cancels that pending completion.
+
+<Demo
+  name="menu/animation"
+  caption="Open Animated, then its More tools submenu, and close them. The console logs Opening or Closing, then when the animation finishes."
+/>
 
 ## Presentation
 

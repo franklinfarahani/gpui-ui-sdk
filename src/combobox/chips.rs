@@ -35,7 +35,13 @@ impl ChipMeasurements {
         self.widths.borrow().get(key).copied()
     }
 
-    fn chip(self: &Rc<Self>, key: SharedString, focus: &FocusHandle, child: Div) -> AnyElement {
+    fn chip(
+        self: &Rc<Self>,
+        key: SharedString,
+        label: SharedString,
+        focus: &FocusHandle,
+        child: Div,
+    ) -> AnyElement {
         let measurements = self.clone();
         let measured_key = key.clone();
         let observer = canvas(
@@ -55,7 +61,8 @@ impl ChipMeasurements {
             .id(key)
             .track_focus(focus)
             .tab_stop(false)
-            .role(Role::ListItem)
+            .role(Role::Group)
+            .aria_label(label)
             .relative()
             .child(observer)
             .into_any_element()
@@ -170,6 +177,7 @@ impl ComboboxApi {
                         });
                     }),
                 };
+                let label = state.label.clone();
                 let child = render(state, remove);
                 let focus = self
                     .chip_focus
@@ -178,13 +186,14 @@ impl ComboboxApi {
                     .or_insert_with(|| cx.focus_handle())
                     .clone();
                 if self.parts.chips_overflow.is_some() {
-                    self.chip_measurements.chip(key, &focus, child)
+                    self.chip_measurements.chip(key, label, &focus, child)
                 } else {
                     child
                         .id(key)
                         .track_focus(&focus)
                         .tab_stop(false)
-                        .role(Role::ListItem)
+                        .role(Role::Group)
+                        .aria_label(label)
                         .into_any_element()
                 }
             })

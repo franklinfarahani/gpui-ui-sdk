@@ -1497,10 +1497,15 @@ impl SelectApi {
         self.focus_of("trigger", "", cx).focus(window, cx);
     }
 
-    /// Hears the next close.
-    pub(super) fn wait(&self) -> Receiver<Interaction> {
+    /// An opening veto returns the request immediately. Only a mounted, open
+    /// list retains a sender until dismissal or unmount.
+    pub(super) fn wait(&self, request: Interaction) -> Receiver<Interaction> {
         let (send, receive) = channel();
-        self.results.borrow_mut().push(send);
+        if self.is_open() {
+            self.results.borrow_mut().push(send);
+        } else {
+            let _ = send.send(request);
+        }
         receive
     }
 

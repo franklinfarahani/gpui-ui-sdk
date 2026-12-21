@@ -388,6 +388,12 @@ struct TreeDataCache {
     disabled: HashSet<SharedString>,
 }
 
+#[derive(Debug)]
+struct ExpandAll {
+    interaction: How<TreeExpandedChangeReason>,
+    known: HashSet<SharedString>,
+}
+
 /// The tree primitive API.
 #[derive(Debug)]
 pub struct TreeApi {
@@ -408,6 +414,7 @@ pub struct TreeApi {
     range: RefCell<Option<TreeRange>>,
     pending_focus: RefCell<Option<deferred_focus::PendingFocus>>,
     deep_open: RefCell<Vec<(SharedString, HashSet<SharedString>)>>,
+    expand_all: RefCell<Option<ExpandAll>>,
 }
 
 /// The native tree primitive.
@@ -486,6 +493,7 @@ impl Primitive for TreeApi {
             range: RefCell::default(),
             pending_focus: RefCell::default(),
             deep_open: RefCell::default(),
+            expand_all: RefCell::default(),
             checked: create_change(
                 context.store().clone(),
                 (),
@@ -562,7 +570,17 @@ impl TreeApi {
         cx: &mut App,
     ) -> bool {
         let branches = self.branches();
-        self.set_expanded(branches, how, window, cx)
+        self.expand_all.replace(Some(ExpandAll {
+            interaction: how.clone(),
+            known: branches.iter().cloned().collect(),
+        }));
+        let mut next = self.get_expanded();
+        for branch in branches {
+            if !next.contains(&branch) {
+                next.push(branch);
+            }
+        }
+        self.set_expanded(next, how, window, cx)
     }
 
     /// Closes every branch.
@@ -573,6 +591,8 @@ impl TreeApi {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        self.expand_all.take();
+        self.deep_open.borrow_mut().clear();
         self.set_expanded(Vec::new(), how, window, cx)
     }
 
@@ -614,9 +634,16 @@ impl TreeApi {
     }
     fn branches(&self) -> Vec<SharedString> {
         let tree = self.collection();
+        let can_load = self.context.options().load_children.is_some();
+        let loads = self.loads.borrow();
         tree.keys()
             .into_iter()
-            .filter(|key| tree.is_branch(key))
+            .filter(|key| {
+                tree.is_branch(key)
+                    && (!can_load
+                        || !tree.children(Some(key)).is_empty()
+                        || matches!(loads.get(key), Some(ChildLoad::Loaded)))
+            })
             .collect()
     }
 
@@ -784,6 +811,7 @@ impl TreeApi {
                 .or_else(|| visible.iter().find_map(|key| parts.get("item", key))),
         };
         if let Some(row) = row {
+            self.cancel_keyboard_reorder_away_from(row.key());
             row.focus().focus(window, cx);
         }
     }
@@ -1154,7 +1182,6 @@ impl TreeApi {
     fn reconcile_deep_expansion(&self, window: &mut Window, cx: &mut App) {
         if self.context.options().expanded.is_some() {
             self.deep_open.borrow_mut().clear();
-            return;
         }
         let tree = self.collection();
         let current = self.get_expanded();
@@ -1181,13 +1208,25 @@ impl TreeApi {
                 *known = branches;
             }
         }
+        let interaction = self.expand_all.borrow_mut().as_mut().map(|all| {
+            let branches = self.branches();
+            for key in &branches {
+                if !all.known.contains(key) && !expanded.contains(key) {
+                    expanded.push(key.clone());
+                }
+            }
+            all.known = branches.into_iter().collect();
+            all.interaction.clone()
+        });
         if current != expanded {
             self.set_expanded(
                 expanded,
-                interaction(
-                    ChangeOptions::default(),
-                    TreeExpandedChangeReason::Imperative,
-                ),
+                interaction.unwrap_or_else(|| {
+                    self::interaction(
+                        ChangeOptions::default(),
+                        TreeExpandedChangeReason::Imperative,
+                    )
+                }),
                 window,
                 cx,
             );
@@ -1354,6 +1393,13 @@ impl TreeApi {
             return;
         }
         let options = self.context.options();
+        if press.event.is_some_and(|event| {
+            matches!(event, gpui::ClickEvent::Keyboard(click)
+                if options.reorder.is_some()
+                    || (options.checkable && click.button == gpui::KeyboardButton::Space))
+        }) {
+            return;
+        }
         let event = press.event.cloned().map(InputEvent::Click);
         let key = props.value.clone();
         let previous = self.get_value();
@@ -1409,33 +1455,33 @@ impl TreeApi {
                 );
             }
         }
+        if state.branch && options.expand_on_press {
+            self.set_branch(
+                key.clone(),
+                !state.expanded,
+                EventDetails {
+                    reason: TreeExpandedChangeReason::ItemPress,
+                    event: event.clone(),
+                    source: press.source,
+                },
+                window,
+                cx,
+            );
+        }
         if !options.read_only
             && let Some(action) = &options.on_action
             && !state.pending
             && let Some(task) = action(
                 &key,
                 TreeActionDetails {
-                    event: event.clone(),
+                    event,
                     source: press.source,
                 },
                 window,
                 cx,
             )
         {
-            self.pending_action(key.clone(), task, window, cx);
-        }
-        if state.branch && options.expand_on_press {
-            self.set_branch(
-                key,
-                !state.expanded,
-                EventDetails {
-                    reason: TreeExpandedChangeReason::ItemPress,
-                    event,
-                    source: press.source,
-                },
-                window,
-                cx,
-            );
+            self.pending_action(key, task, window, cx);
         }
     }
 
@@ -1544,6 +1590,17 @@ impl PartSpec for TreePart {
     type Props = ();
     type State = TreeState;
 
+    fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
+        let drag = mount.context().instance.drag.borrow().clone();
+        if let Some(drag) = drag {
+            mount
+                .style(|element| drag.keyboard(element))
+                .build(window, cx)
+        } else {
+            mount.build(window, cx)
+        }
+    }
+
     fn slot() -> SlotDefinition<TreeApi, (), TreeState> {
         SlotDefinition::new("root", |_, part: &Part<()>| {
             let options = part.instance.context.options();
@@ -1589,7 +1646,10 @@ impl RootPart for TreePart {
         let options = instance.context.options();
         crate::field::Around::find(scope, options.form.as_ref(), None).join(instance.clone());
         instance.repair_collapsed_focus(window, cx);
-        if instance.pending_focus.borrow().is_some() || !instance.deep_open.borrow().is_empty() {
+        if instance.pending_focus.borrow().is_some()
+            || !instance.deep_open.borrow().is_empty()
+            || instance.expand_all.borrow().is_some()
+        {
             let weak = Rc::downgrade(instance);
             window.defer(cx, move |window, cx| {
                 if let Some(tree) = weak.upgrade() {
@@ -1628,6 +1688,14 @@ impl PartSpec for TreeItemPart {
     type Primitive = TreeApi;
     type Props = TreeItemProps;
     type State = TreeItemState;
+
+    fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
+        use gpui::StatefulInteractiveElement as _;
+
+        let part = mount.context();
+        let level = part.instance.collection().level(&part.props.value).max(1);
+        mount.style(|item| item.aria_level(level)).build(window, cx)
+    }
 
     fn provide(part: &Part<TreeItemProps>) -> Scope {
         part.around.clone().with(part.props.clone())
@@ -2206,6 +2274,10 @@ mod tests {
                 ),
             )
         }
+    }
+
+    mod parity {
+        include!("tree/parity.rs");
     }
 
     #[gpui::test]

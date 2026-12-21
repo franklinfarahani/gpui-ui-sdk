@@ -1,6 +1,7 @@
 use gpui::IntoElement;
 
 demos!(
+    animation,
     demo,
     multiple,
     chips_overflow,

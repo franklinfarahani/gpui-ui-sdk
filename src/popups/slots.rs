@@ -7,8 +7,8 @@ use crate::platform::{
     Align, Anchor, Contains, PositionOptions, Side, VirtualAnchor, bind_popup_layer, position,
 };
 use gpui::{
-    AnyElement, App, Bounds, Div, FocusHandle, Pixels, Role, SharedString, Window, canvas,
-    deferred, div, prelude::*,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, Div, FocusHandle, Pixels, Role,
+    SharedString, Window, anchored, canvas, deferred, div, prelude::*,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -733,13 +733,17 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     window.use_keyed_state(key, cx, |window, cx| ContentBinding {
         _mount: controller.mount(),
         _watch: window.on_focus_out(focus, cx, move |_, window, cx| {
+            let Some(session) = owner.upgrade().map(|popup| popup.borrow().session) else {
+                return;
+            };
             let owner = owner.clone();
             let focus = focus_target.clone();
             window.defer(cx, move |window, cx| {
                 let Some(popup) = owner.upgrade() else { return };
                 let controller = PopupController(popup);
                 let popup = controller.0.borrow();
-                if !popup.state.open
+                if popup.session != session
+                    || !popup.state.open
                     || focus.contains_focused(window, cx)
                     || !window.is_window_active()
                 {
@@ -808,7 +812,29 @@ pub(crate) fn popup_content_with_options<P: Clone + PartialEq + 'static, R: Clon
         payload: popup.state.payload.clone(),
     };
     if !state.open {
+        let duration = popup.options.exit_duration;
+        let exiting = popup
+            .state
+            .mounted
+            .then(|| popup.content_bounds.get())
+            .flatten();
         drop(popup);
+        if let Some(bounds) = exiting {
+            watch_content_focus(controller, &focus, window, cx);
+            let id = SharedString::from(format!("popup-exit-{:p}", Rc::as_ptr(&controller.0)));
+            let panel = render(state)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .overflow_hidden()
+                .id(id.clone())
+                .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
+                .with_animation(id, Animation::new(duration), |panel, progress| {
+                    panel.opacity(1. - progress)
+                });
+            return Some(
+                deferred(anchored().position(bounds.origin).child(panel)).into_any_element(),
+            );
+        }
         return props
             .keep_mounted
             .then(|| render(state).hidden().into_any_element());

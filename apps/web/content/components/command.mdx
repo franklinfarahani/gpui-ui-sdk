@@ -38,9 +38,19 @@ Give every action a stable value. Labels can change independently of the keys us
 
 Place the palette in a dialog body and focus the editor after opening. Let Escape clear a query or pop a page before the dialog handles it.
 
+<Demo
+  name="command/dialog"
+  caption="Press Search or use Cmd+K / Ctrl+K on the trigger. Choose a command to run it and close the palette."
+/>
+
 ## Popover
 
 Open a Popover from the trigger and render the Command entity as its content. Close the popup when the selected action succeeds.
+
+<Demo
+  name="command/popover"
+  caption="Press Actions and type to filter. Use the arrows and Enter to run an action and close the popover."
+/>
 
 ## Shortcuts
 
@@ -63,6 +73,11 @@ Use `CommandItemText::state` with the same match mode as the root to split a lab
 ## Filter and Keywords
 
 The default fuzzy search ranks by label and keywords. Set `MatchMode::Unfiltered` for prefiltered results.
+
+<Demo
+  name="command/filter"
+  caption="Type “nf” with Fuzzy to find New file. Choose Words and type “zo in” for Zoom in. Switch to Contains and try “smiley” to find Search emoji through a keyword."
+/>
 
 ## Pages
 
@@ -130,6 +145,11 @@ Create a controller with `create_command_controller()` and pass a clone to the r
 ## Custom Rendering
 
 Use the row state to display the active command, disable a pending action and present errors alongside the matching row.
+
+<Demo
+  name="command/custom-rendering"
+  caption="Search for Installation and press Enter to follow the link to that section."
+/>
 
 ## Styling
 

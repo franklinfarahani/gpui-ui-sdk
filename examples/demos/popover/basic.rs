@@ -156,7 +156,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
 }
 
 pub(super) fn preview(window: &mut Window, cx: &mut App, invite: bool) -> impl IntoElement {
-    cx.new(|cx| Preview {
+    window.use_state(cx, |window, cx| Preview {
         popover: Rc::new(Popover::new(Default::default(), window, cx)),
         trigger: cx.focus_handle().tab_stop(true),
         content: cx.focus_handle(),

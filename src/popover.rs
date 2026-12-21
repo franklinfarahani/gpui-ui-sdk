@@ -156,6 +156,8 @@ pub struct PopoverOptions<P = (), R = String> {
     /// The time before leaving the trigger and card closes it.
     #[doc(alias = "closeDelay")]
     pub close_delay: Option<Duration>,
+    /// Keeps the closing card mounted for the native exit animation.
+    pub exit_duration: Duration,
     /// Modality of the popover.
     pub modal: Option<Modal>,
     /// Whether pointer hover also opens the popover.
@@ -190,6 +192,7 @@ impl<P, R> Default for PopoverOptions<P, R> {
             default_open: false,
             delay: None,
             close_delay: None,
+            exit_duration: Duration::ZERO,
             modal: None,
             open_on_hover: false,
             presentation: None,
@@ -211,6 +214,7 @@ impl<P, R> std::fmt::Debug for PopoverOptions<P, R> {
             .field("default_open", &self.default_open)
             .field("delay", &self.delay)
             .field("close_delay", &self.close_delay)
+            .field("exit_duration", &self.exit_duration)
             .field("modal", &self.modal)
             .field("presentation", &self.presentation)
             .field("debug", &self.debug)
@@ -334,6 +338,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Popover<P, R> {
                 on_dismiss_attempt: options.on_dismiss_attempt,
                 delay: Some(options.delay.unwrap_or(Duration::from_millis(300))),
                 close_delay: options.close_delay,
+                exit_duration: options.exit_duration,
                 on_open_change,
                 on_payload_change,
                 on_open_change_complete: options.on_open_change_complete,

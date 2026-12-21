@@ -3,15 +3,19 @@ use gpui::IntoElement;
 demos!(
     basic,
     form,
+    draft,
     placement,
     offsets,
     arrow,
-    modal,
     anchor,
+    modal,
     focus,
-    controlled,
     hover,
-    inline,
+    controlled,
+    shortcut,
+    payload,
+    animation,
     presentation,
-    shortcut
+    inline,
+    custom_rendering
 );

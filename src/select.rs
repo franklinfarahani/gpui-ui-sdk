@@ -753,12 +753,11 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
         window: &mut Window,
         cx: &mut App,
     ) -> impl Future<Output = (ChangeReason, ChangeSource)> + ActionResult + use<T, M> {
-        let closed = self.0.for_action("open").and_then(|select| {
-            let closed = select.wait();
-            select.set_open(true, options, window, cx);
-            select.is_open().then_some(closed)
-        });
-        SelectClosed(closed)
+        self.0
+            .for_action("open")
+            .map_or(SelectClosed(None), |select| {
+                select.open_result(options, window, cx)
+            })
     }
 
     /// Close and return focus to the trigger.

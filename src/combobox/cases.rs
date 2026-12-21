@@ -457,37 +457,107 @@ fn select_all_is_mixed_and_unavailable_when_over_the_limit(cx: &mut TestAppConte
     view.update(cx, |combo, cx| {
         let state = ComboboxSelectAll::state(combo, cx);
         assert!(state.indeterminate && state.disabled && !state.checked);
-        combo.toggle_all(cx);
+        combo.toggle_scoped_all(&SelectAllScope::All, None, cx);
         assert_eq!(combo.get_value().values(), &["banana".into()]);
     });
 }
 
 #[gpui::test]
 fn group_toggle_limits_changes_to_enabled_search_matches(cx: &mut TestAppContext) {
-    let fruits: ListData = vec![
-        "apple".into(),
-        "banana".into(),
-        "orange".into(),
-        ListItem::new("plantain", "Plantain").disabled(true).into(),
-    ]
-    .into();
+    let fruits = Rc::from([
+        ListEntry::Group {
+            label: "Citrus and mango".into(),
+            items: vec![
+                ListItem::new("orange", "Orange"),
+                ListItem::new("mango", "Mango"),
+                ListItem::new("lemon", "Lemon"),
+            ],
+        },
+        ListEntry::Group {
+            label: "Orchard".into(),
+            items: vec![
+                ListItem::new("apple", "Apple"),
+                ListItem::new("banana", "Banana"),
+                ListItem::new("plantain", "Plantain").disabled(true),
+            ],
+        },
+    ]);
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut options = ComboboxOptions::default().items(fruits);
+        let mut options = ComboboxOptions::default().items(fruits).max_selected(3);
         options.multiple = true;
         options.default_value = Some(ComboboxSelection::Multiple(vec!["apple".into()]));
-        Combobox::new(options, cx)
+        let mut combo = Combobox::new(options, cx);
+        combo.set_parts(
+            ComboboxParts {
+                select_all: Some(Rc::new(|_| div().child("Select all"))),
+                group_select_all: Some(Rc::new(|label, _| {
+                    div()
+                        .h(px(32.))
+                        .debug_selector({
+                            let label = label.clone();
+                            move || format!("bulk-{label}")
+                        })
+                        .child(label)
+                })),
+                content: Rc::new(|| div().h(px(240.))),
+                item: Rc::new(|row| div().h(px(25.)).child(row.label)),
+                ..Default::default()
+            },
+            cx,
+        );
+        combo
     });
-    view.update_in(cx, |combo, window, cx| {
-        combo.set_open(true, Default::default(), window, cx);
-        combo.set_query("an", Default::default(), window, cx);
-        combo.toggle_all(cx);
+    view.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+    cx.simulate_keystrokes("a n");
+    crate::testing::settle(cx);
+    view.read_with(cx, |combo, cx| {
+        assert!(ComboboxSelectAll::state(combo, cx).disabled);
+    });
+    cx.simulate_keystrokes("down enter");
+    view.read_with(cx, |combo, cx| {
+        let citrus = SelectAllScope::Group("group-0".into());
+        let orchard = SelectAllScope::Group("group-1".into());
+        let rows = combo.list.read(cx).visible_rows();
+        assert_eq!(combo.select_all_highlighted, Some(citrus.clone()));
+        assert!(ComboboxSelectAll::scoped_state(combo, &citrus, &rows).checked);
+        assert!(ComboboxSelectAll::scoped_state(combo, &orchard, &rows).disabled);
         assert_eq!(
             combo.get_value().values(),
-            &["apple".into(), "banana".into(), "orange".into()]
+            &["apple".into(), "orange".into(), "mango".into()]
         );
+        assert_eq!(combo.get_query(), "an");
+    });
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |combo, _| {
+        assert_eq!(combo.get_value().values(), &["apple".into()])
+    });
+    #[cfg(debug_assertions)]
+    {
+        crate::testing::settle(cx);
+        let orchard = cx.debug_bounds("bulk-Orchard").unwrap().center();
+        cx.simulate_click(orchard, gpui::Modifiers::default());
+    }
+    #[cfg(not(debug_assertions))]
+    view.update(cx, |combo, cx| {
+        combo.toggle_scoped_all(&SelectAllScope::Group("group-1".into()), None, cx);
+    });
+    view.read_with(cx, |combo, _| {
+        assert_eq!(
+            combo.get_value().values(),
+            &["apple".into(), "banana".into()]
+        );
+    });
+    view.update_in(cx, |combo, window, cx| {
+        combo.set_query("ba", Default::default(), window, cx);
         assert!(ComboboxSelectAll::state(combo, cx).checked);
-        combo.toggle_all(cx);
+        combo.toggle_scoped_all(&SelectAllScope::All, None, cx);
         assert_eq!(combo.get_value().values(), &["apple".into()]);
+        combo.set_query("or", Default::default(), window, cx);
+        combo.toggle_scoped_all(&SelectAllScope::All, None, cx);
+        assert_eq!(
+            combo.get_value().values(),
+            &["apple".into(), "orange".into()]
+        );
     });
 }
 
@@ -745,5 +815,664 @@ fn external_autocomplete_text_replaces_the_filter(cx: &mut TestAppContext) {
             rows.iter().map(|row| row.key.as_ref()).collect::<Vec<_>>(),
             ["astro"]
         );
+    });
+}
+
+#[gpui::test]
+fn combobox_retries_automatic_highlight_but_retains_keyboard_highlight(cx: &mut TestAppContext) {
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        Combobox::new(
+            ComboboxOptions::default()
+                .items(Rc::from([ListItem::new("ada", "Ada").into()]))
+                .default_open(true)
+                .auto_highlight(ComboboxAutoHighlight::Always),
+            cx,
+        )
+    });
+    root.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+    cx.simulate_keystrokes("a");
+    root.update_in(cx, |combo, window, cx| {
+        combo.set_items(
+            Rc::from([
+                ListItem::new("ava", "Ava").into(),
+                ListItem::new("ada", "Ada").into(),
+            ]),
+            window,
+            cx,
+        );
+        assert_eq!(combo.get_highlighted(cx), Some("ava".into()));
+    });
+    cx.simulate_keystrokes("down up");
+    root.update_in(cx, |combo, window, cx| {
+        combo.set_items(
+            Rc::from([
+                ListItem::new("grace", "Grace").into(),
+                ListItem::new("ava", "Ava").into(),
+            ]),
+            window,
+            cx,
+        );
+        assert_eq!(combo.get_highlighted(cx), Some("ava".into()));
+    });
+}
+
+#[gpui::test]
+fn combobox_chips_expose_native_group_and_toolbar_names(cx: &mut TestAppContext) {
+    struct ChipField(Entity<Combobox>);
+    impl Render for ChipField {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::field::Field::new()
+                .name("frameworks")
+                .child(crate::field::FieldLabel::new().child("Frameworks"))
+                .child(Combobox::bind(&self.0))
+        }
+    }
+
+    for custom in [None, Some("Chosen frameworks")] {
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let combo = cx.new(|cx| {
+                let mut combo = Combobox::new(
+                    ComboboxOptions {
+                        multiple: true,
+                        default_value: Some(ComboboxSelection::Multiple(vec!["astro".into()])),
+                        ..Default::default()
+                    }
+                    .items(frameworks()),
+                    cx,
+                );
+                combo.set_parts(
+                    ComboboxParts {
+                        chips_label: custom.map(Into::into),
+                        chip: Some(Rc::new(|state, remove| {
+                            let label = format!("Remove {}", state.label);
+                            div()
+                                .child(state.label)
+                                .child(remove.bind(div().child("×"), label))
+                        })),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                combo
+            });
+            ChipField(combo)
+        });
+        cx.simulate_accessibility_activation();
+        crate::testing::settle(cx);
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let named = |role, label| {
+            nodes
+                .values()
+                .any(|node| node["aria"]["role"] == role && node["aria"]["label"] == label)
+        };
+        assert!(named("Group", "Astro"), "{json}");
+        assert!(named("Toolbar", custom.unwrap_or("Frameworks")), "{json}");
+    }
+}
+
+#[gpui::test]
+fn combobox_async_creation_rejects_retries_and_cancels(cx: &mut TestAppContext) {
+    let executor = cx.executor();
+    let attempts = Rc::new(Cell::new(0));
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut combo = Combobox::new(ComboboxOptions::default().items(frameworks()), cx);
+        combo.set_parts(
+            ComboboxParts {
+                create: Some((
+                    ComboboxCreateProps {
+                        min_length: 2,
+                        on_create: Rc::new(move |_| {
+                            let attempt = attempts.get();
+                            attempts.set(attempt + 1);
+                            let timer = executor.timer(Duration::from_millis(20));
+                            Box::pin(async move {
+                                timer.await;
+                                if attempt == 0 {
+                                    Err("offline".into())
+                                } else {
+                                    Ok(None)
+                                }
+                            })
+                        }),
+                    },
+                    Rc::new(|state| div().child(state.query)),
+                )),
+                ..Default::default()
+            },
+            cx,
+        );
+        combo
+    });
+    root.update_in(cx, |combo, window, cx| {
+        combo.set_open(true, Default::default(), window, cx);
+        combo.set_query("Astro", Default::default(), window, cx);
+        combo.create(None, window, cx);
+        assert!(combo.create_task.is_none());
+        combo.set_query("Kiwi", Default::default(), window, cx);
+        combo.create(None, window, cx);
+        assert!(combo.create_task.is_some());
+    });
+    cx.executor().advance_clock(Duration::from_millis(20));
+    cx.run_until_parked();
+    root.update_in(cx, |combo, window, cx| {
+        assert_eq!(combo.create_error.as_deref(), Some("offline"));
+        assert!(combo.create_task.is_none());
+        assert!(combo.is_open());
+        assert_eq!(combo.get_query(), "Kiwi");
+        combo.create(None, window, cx);
+        assert!(combo.create_error.is_none());
+        assert!(combo.create_task.is_some());
+        combo.cancel_create(cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(20));
+    cx.run_until_parked();
+    root.update_in(cx, |combo, window, cx| {
+        assert!(combo.create_task.is_none());
+        assert!(combo.create_error.is_none());
+        assert!(combo.is_open());
+        combo.create(None, window, cx);
+        assert!(combo.create_task.is_some());
+    });
+    cx.executor().advance_clock(Duration::from_millis(20));
+    cx.run_until_parked();
+    root.read_with(cx, |combo, _| {
+        assert!(!combo.is_open());
+        assert!(combo.create_task.is_none());
+    });
+}
+
+#[gpui::test]
+async fn aborting_a_combobox_open_request_closes_with_the_imperative_reason(
+    cx: &mut TestAppContext,
+) {
+    let (root, cx) = cx.add_window_view(|_, cx| Combobox::new(ComboboxOptions::default(), cx));
+    let (abort, signal) = futures_channel::oneshot::channel();
+    let result = root.update_in(cx, |combo, window, cx| {
+        combo.open(
+            crate::popups::PopupOpenOptions {
+                signal: Some(signal),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    assert!(root.read_with(cx, |combo, _| combo.is_open()));
+    abort.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(result.await.reason, ChangeReason::Imperative);
+    assert!(!root.read_with(cx, |combo, _| combo.is_open()));
+}
+
+#[gpui::test]
+async fn a_preaborted_combobox_open_request_never_opens(cx: &mut TestAppContext) {
+    let (root, cx) = cx.add_window_view(|_, cx| Combobox::new(ComboboxOptions::default(), cx));
+    let (abort, signal) = futures_channel::oneshot::channel();
+    abort.send(()).unwrap();
+    let result = root.update_in(cx, |combo, window, cx| {
+        combo.open(
+            crate::popups::PopupOpenOptions {
+                signal: Some(signal),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(result.await.reason, ChangeReason::Imperative);
+    assert!(!root.read_with(cx, |combo, _| combo.is_open()));
+}
+
+#[gpui::test]
+fn combobox_exit_keeps_filter_until_unmount_and_reopens_with_new_text(cx: &mut TestAppContext) {
+    for (multiple, choose, recent) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        let completed = Rc::new(RefCell::new(Vec::new()));
+        let recorded = completed.clone();
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut options = ComboboxOptions::default()
+                .items(Rc::from(
+                    ["Angular", "Astro", "Next.js", "Nuxt"]
+                        .map(|name| ListItem::new(name, name).into()),
+                ))
+                .on_open_change_complete(move |open| recorded.borrow_mut().push(open));
+            options.multiple = multiple;
+            options.empty_items =
+                recent.then(|| Rc::from([ListItem::new("Recent", "Recent").into()]) as ListData);
+            let mut combo = Combobox::new(options, cx);
+            combo.set_parts(
+                ComboboxParts {
+                    content_props: ComboboxContentProps {
+                        exit_duration: Duration::from_millis(100),
+                        ..Default::default()
+                    },
+                    item: Rc::new(|row| div().child(row.label)),
+                    ..Default::default()
+                },
+                cx,
+            );
+            combo
+        });
+        let labels = |combo: &Combobox, cx: &App| {
+            if !combo.is_open() && combo.popup.state().mounted {
+                combo
+                    .displayed_results
+                    .as_ref()
+                    .unwrap()
+                    .rows
+                    .iter()
+                    .map(|row| row.key.clone())
+                    .collect::<Vec<_>>()
+            } else {
+                combo
+                    .list
+                    .read(cx)
+                    .visible_rows()
+                    .iter()
+                    .map(|row| row.key.clone())
+                    .collect()
+            }
+        };
+        root.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+        cx.simulate_keystrokes("n");
+        crate::testing::settle(cx);
+        root.read_with(cx, |combo, cx| {
+            assert_eq!(labels(combo, cx), ["Angular", "Next.js", "Nuxt"])
+        });
+        if choose {
+            root.update_in(cx, |combo, window, cx| {
+                combo.choose("Nuxt".into(), None, window, cx)
+            });
+        } else {
+            cx.simulate_keystrokes("escape");
+        }
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        root.read_with(cx, |combo, cx| {
+            assert!(!combo.is_open());
+            assert!(combo.popup.state().mounted);
+            assert_eq!(combo.get_query(), if choose { "Nuxt" } else { "" });
+            assert_eq!(labels(combo, cx), ["Angular", "Next.js", "Nuxt"]);
+        });
+        assert_eq!(*completed.borrow(), [true]);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        root.read_with(cx, |combo, cx| {
+            assert!(!combo.popup.state().mounted);
+            if recent {
+                assert_eq!(labels(combo, cx), ["Recent"]);
+            } else {
+                assert_eq!(labels(combo, cx), ["Angular", "Astro", "Next.js", "Nuxt"]);
+            }
+        });
+        assert_eq!(*completed.borrow(), [true, false]);
+        if !choose {
+            root.update_in(cx, |combo, window, cx| {
+                combo.set_query("", Default::default(), window, cx);
+                combo.focus(window, cx);
+            });
+            crate::testing::settle(cx);
+            cx.update(|window, cx| {
+                let combo = root.read(cx);
+                let focus = combo.editor.as_ref().unwrap().read(cx).focus();
+                assert!(
+                    focus.is_rendered(window),
+                    "anchor editor missing after exit"
+                );
+                assert!(
+                    focus.is_focused(window),
+                    "anchor editor lost focus after exit"
+                );
+            });
+            cx.simulate_keystrokes("n");
+            root.read_with(cx, |combo, cx| {
+                let editor = combo.editor.as_ref().unwrap().read(cx);
+                assert!(
+                    combo.is_open(),
+                    "second open, query {}, editor {}",
+                    combo.get_query(),
+                    editor.value()
+                );
+            });
+            crate::testing::settle(cx);
+            cx.simulate_keystrokes("escape");
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            root.read_with(cx, |combo, _| {
+                assert!(!combo.is_open(), "second close");
+                assert!(combo.popup.state().mounted, "second exit did not mount");
+            });
+            cx.update(|window, cx| {
+                let focus = root.read(cx).editor.as_ref().unwrap().read(cx).focus();
+                assert!(
+                    focus.is_focused(window),
+                    "closing took away the anchor editor focus"
+                );
+            });
+            cx.simulate_keystrokes("a s");
+            root.read_with(cx, |combo, cx| {
+                assert!(combo.is_open());
+                assert_eq!(labels(combo, cx), ["Astro"]);
+            });
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            root.read_with(cx, |combo, _| assert!(combo.popup.state().mounted));
+            assert_eq!(*completed.borrow(), [true, false, true, true]);
+        }
+    }
+}
+
+#[gpui::test]
+fn combobox_popup_editor_keeps_selection_but_sheet_editor_clears_it(cx: &mut TestAppContext) {
+    for presentation in [ComboboxPresentation::Popover, ComboboxPresentation::Sheet] {
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut options = ComboboxOptions::default().items(Rc::from([
+                ListItem::new("jp", "Japan").into(),
+                ListItem::new("de", "Germany").into(),
+            ]));
+            options.default_value = Some(single("jp"));
+            options.presentation = Some(presentation);
+            options.label = Some("Search countries".into());
+            let mut combo = Combobox::new(options, cx);
+            combo.set_parts(
+                ComboboxParts {
+                    trigger_label: Some("Country".into()),
+                    input_placement: ComboboxInputPlacement::Popup,
+                    trigger: Some(Rc::new(|_, trigger| div().child(trigger.child("Country")))),
+                    ..Default::default()
+                },
+                cx,
+            );
+            combo
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.simulate_accessibility_activation();
+        root.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+        crate::testing::settle(cx);
+        let named = |cx: &mut gpui::VisualTestContext, role: &str, name: &str| {
+            let json = cx
+                .update(|window, _| window.debug_a11y_tree_json())
+                .unwrap();
+            let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| node["aria"]["role"] == role && node["aria"]["label"] == name)
+        };
+        assert!(named(cx, "Button", "Country"));
+        assert!(!named(cx, "ComboBox", "Search countries"));
+        cx.simulate_keystrokes("enter");
+        crate::testing::settle(cx);
+        root.read_with(cx, |combo, _| {
+            assert!(combo.is_open());
+            assert_eq!(combo.popup.state().presentation, presentation.into());
+            assert_eq!(crate::agent::Control::name(combo), ("combobox", "Country"));
+        });
+        assert!(named(cx, "ComboBox", "Search countries"));
+        assert_eq!(
+            named(cx, "Dialog", "Country"),
+            presentation == ComboboxPresentation::Sheet
+        );
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a g e r cmd-a backspace"
+        } else {
+            "ctrl-a g e r ctrl-a backspace"
+        });
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.blur(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.run_until_parked();
+        root.read_with(cx, |combo, _| {
+            assert!(!combo.is_open());
+            assert_eq!(
+                combo.get_value(),
+                &if presentation == ComboboxPresentation::Sheet {
+                    ComboboxSelection::Single(None)
+                } else {
+                    single("jp")
+                }
+            );
+        });
+    }
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn adaptive_popup_avoids_the_keyboard_on_touch(cx: &mut TestAppContext) {
+    use gpui::{TouchEvent, TouchId, TouchPhase, px, size};
+
+    let proposals = Rc::new(RefCell::new(Vec::new()));
+    let captured = proposals.clone();
+    let controller = create_combobox_controller();
+    let (root, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default()
+            .items(frameworks())
+            .on_open_change(move |open, details| {
+                captured.borrow_mut().push((*open, details.reason))
+            });
+        options.presentation = Some(ComboboxPresentation::Auto);
+        options.controller = Some(controller.clone());
+        let mut combo = Combobox::new(options, cx);
+        combo.set_parts(
+            ComboboxParts {
+                input_placement: ComboboxInputPlacement::Popup,
+                trigger: Some(Rc::new(move |_, _| {
+                    let controller = controller.clone();
+                    div().child(
+                        div()
+                            .id("combobox-touch-trigger")
+                            .debug_selector(|| "combobox-test-trigger".to_string())
+                            .w(px(120.))
+                            .h(px(32.))
+                            .child("Open options")
+                            .on_click(move |event, window, cx| {
+                                controller.set_open(
+                                    true,
+                                    ComboboxChangeOptions {
+                                        reason: Some(ChangeReason::TriggerPress),
+                                        event: Some(InputEvent::Click(event.clone())),
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }),
+                    )
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        combo
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_resize(size(px(480.), px(540.)));
+    crate::testing::settle(cx);
+    let bounds = cx.debug_bounds("combobox-test-trigger").unwrap();
+    let point = gpui::point(bounds.origin.x + px(15.), bounds.origin.y + px(15.));
+    for phase in [TouchPhase::Started, TouchPhase::Ended] {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            phase,
+            position: point,
+            ..Default::default()
+        });
+    }
+    crate::testing::settle(cx);
+    root.read_with(cx, |combo, _| {
+        assert!(
+            combo.is_open(),
+            "touch open proposals: {:?}",
+            proposals.borrow()
+        );
+        assert_eq!(combo.popup.state().presentation, Presentation::Sheet);
+    });
+    cx.update(|window, cx| {
+        let editor = root.read(cx).editor.as_ref().unwrap();
+        assert!(!editor.read(cx).focus().is_focused(window));
+    });
+    cx.simulate_resize(size(px(800.), px(540.)));
+    crate::testing::settle(cx);
+    root.read_with(cx, |combo, _| {
+        assert_eq!(combo.popup.state().presentation, Presentation::Sheet)
+    });
+    root.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+    cx.simulate_keystrokes("escape");
+    crate::testing::settle(cx);
+    root.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+    cx.simulate_keystrokes("enter");
+    crate::testing::settle(cx);
+    root.read_with(cx, |combo, _| {
+        assert!(combo.is_open());
+        assert_eq!(combo.popup.state().presentation, Presentation::Popover);
+    });
+}
+
+#[gpui::test]
+fn search_forms_reset_and_agent_actions_follow_current_policy(cx: &mut TestAppContext) {
+    use crate::agent::Control;
+    use crate::autocomplete::{Autocomplete, AutocompleteOptions};
+    use crate::form::{Form, FormController, FormData};
+    use serde_json::json;
+
+    struct SearchForm {
+        combo: Entity<Combobox>,
+        text: Entity<Autocomplete>,
+        form: FormController,
+        submitted: Rc<RefCell<FormData>>,
+    }
+
+    impl Render for SearchForm {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let submitted = self.submitted.clone();
+            Form::new()
+                .controller(&self.form)
+                .on_submit(move |data, _, _| {
+                    submitted.replace(data.clone());
+                })
+                .child(Combobox::bind(&self.combo))
+                .child(self.text.clone())
+        }
+    }
+
+    let form = FormController::new();
+    let submitted = Rc::new(RefCell::new(FormData::default()));
+    let (root, cx) = cx.add_window_view(|_, cx| SearchForm {
+        combo: cx.new(|cx| {
+            let mut options = ComboboxOptions::default()
+                .name(Some("choice".into()))
+                .items(Rc::from([
+                    ListItem::new(1, "One").into(),
+                    ListItem::new(2, "Two").into(),
+                    ListItem::new(3, "Blocked").disabled(true).into(),
+                ]));
+            options.default_value = Some(single(1));
+            Combobox::new(options, cx)
+        }),
+        text: cx.new(|cx| {
+            Autocomplete::new(
+                AutocompleteOptions {
+                    name: Some("city".into()),
+                    default_value: Some("Initial".into()),
+                    ..Default::default()
+                },
+                cx,
+            )
+        }),
+        form: form.clone(),
+        submitted: submitted.clone(),
+    });
+    let (combo, text) = root.read_with(cx, |root, _| (root.combo.clone(), root.text.clone()));
+    combo.update(cx, |combo, cx| {
+        combo.apply("setValue", &[json!("Two")], cx).unwrap();
+        assert!(combo.apply("setValue", &[json!(3)], cx).is_err());
+        combo.options.read_only = true;
+        assert!(combo.apply("clear", &[], cx).is_err());
+    });
+    text.update_in(cx, |text, window, cx| {
+        text.apply_in("setValue", &[json!("Replacement")], window, cx)
+            .unwrap();
+    });
+    cx.update(|window, cx| form.submit(window, cx));
+    assert_eq!(
+        submitted.borrow().get("choice").map(AsRef::as_ref),
+        Some("2")
+    );
+    assert_eq!(
+        submitted.borrow().get("city").map(AsRef::as_ref),
+        Some("Replacement")
+    );
+
+    combo.update(cx, |combo, cx| combo.set_disabled(true, cx));
+    text.update(cx, |text, cx| text.set_disabled(true, cx));
+    crate::testing::settle(cx);
+    text.read_with(cx, |text, _| assert!(text.inspect().actions.is_empty()));
+    cx.update(|window, cx| {
+        form.submit(window, cx);
+        form.reset(window, cx);
+    });
+    assert!(submitted.borrow().is_empty());
+
+    text.update(cx, |text, cx| text.set_disabled(false, cx));
+    combo.update(cx, |combo, cx| {
+        combo.options.read_only = false;
+        combo.set_disabled(false, cx);
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, cx| form.submit(window, cx));
+    assert_eq!(
+        submitted.borrow().get("choice").map(AsRef::as_ref),
+        Some("1")
+    );
+    assert_eq!(
+        submitted.borrow().get("city").map(AsRef::as_ref),
+        Some("Initial")
+    );
+    combo.update(cx, |combo, cx| {
+        assert_eq!(combo.get_query(), "One");
+        combo.apply("setValue", &[json!(2)], cx).unwrap();
+    });
+}
+
+#[gpui::test]
+fn default_open_and_live_auto_highlight_use_current_list_policy(cx: &mut TestAppContext) {
+    for (policy, selected, highlighted) in [
+        (ComboboxAutoHighlight::Always, None, Some("next")),
+        (ComboboxAutoHighlight::Selected, None, None),
+        (
+            ComboboxAutoHighlight::Selected,
+            Some("astro"),
+            Some("astro"),
+        ),
+    ] {
+        let (root, cx) = cx.add_window_view(|_, cx| {
+            let mut options = ComboboxOptions::default()
+                .default_open(true)
+                .items(frameworks())
+                .auto_highlight(policy);
+            options.default_value = selected.map(single);
+            Combobox::new(options, cx)
+        });
+        root.read_with(cx, |combo, cx| {
+            assert_eq!(combo.get_highlighted(cx), highlighted.map(Value::from));
+        });
+    }
+    let (root, cx) = cx
+        .add_window_view(|_, cx| Combobox::new(ComboboxOptions::default().items(frameworks()), cx));
+    root.update_in(cx, |combo, window, cx| combo.focus(window, cx));
+    cx.simulate_keystrokes("a s");
+    root.update_in(cx, |combo, window, cx| {
+        assert_eq!(combo.get_highlighted(cx), None);
+        combo.set_auto_highlight(ComboboxAutoHighlight::OnQuery, window, cx);
+        assert_eq!(combo.get_highlighted(cx), Some("astro".into()));
     });
 }

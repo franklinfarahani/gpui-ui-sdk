@@ -1,6 +1,7 @@
 use gpui::IntoElement;
 
 demos!(
+    links,
     basic,
     vertical,
     manual,

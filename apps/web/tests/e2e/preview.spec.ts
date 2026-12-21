@@ -214,6 +214,20 @@ test.describe("runtime with a stand-in module", () => {
     }
   });
 
+  test("guide links accept only local fragments from an active demo", async ({ page }) => {
+    await fakeWasm(page);
+    await page.goto("/components/select/");
+    const { frame, state } = demo(page, "select/demo");
+    await state("live");
+    await frame.locator("html").evaluate(() => {
+      const follow = (window as Window & { previewFragment?: (value: string) => void })
+        .previewFragment!;
+      follow("installation");
+      follow("https://example.com");
+    });
+    await expect(page).toHaveURL(/components\/select\/#installation$/);
+  });
+
   test("console rows from previewLog reach a demo that logs", async ({ page }) => {
     await fakeWasm(page);
     // The Select demo shows a console only when its source calls log(), so use a page

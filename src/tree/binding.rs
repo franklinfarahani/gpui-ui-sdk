@@ -52,6 +52,7 @@ impl FormControl for PrimitiveInstance<TreeApi> {
         self.range.take();
         self.pending_focus.take();
         self.deep_open.borrow_mut().clear();
+        self.expand_all.take();
         self.cancel_reorder();
         self.loads.borrow_mut().clear();
         self.typeahead.borrow_mut().reset();

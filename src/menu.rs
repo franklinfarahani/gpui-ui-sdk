@@ -302,6 +302,8 @@ pub struct MenuOptions {
     pub items: MenuData,
     /// Delay before opening a submenu on hover.
     pub delay: std::time::Duration,
+    /// Keeps closing panels mounted for a native exit animation.
+    pub exit_duration: std::time::Duration,
     /// Whether item shortcuts run while the menu is closed.
     #[doc(alias = "itemShortcuts")]
     pub item_shortcuts: bool,
@@ -351,6 +353,7 @@ impl Default for MenuOptions {
             presentation: crate::popups::Presentation::Popover,
             items: Vec::new(),
             delay: std::time::Duration::from_millis(100),
+            exit_duration: std::time::Duration::ZERO,
             item_shortcuts: true,
             on_action: None,
             on_payload_change: None,

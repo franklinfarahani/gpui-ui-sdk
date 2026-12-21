@@ -17,7 +17,11 @@ impl Control for ComboboxApi {
     fn name(&self) -> (&str, &str) {
         (
             "combobox",
-            self.options.label.as_deref().unwrap_or_default(),
+            if self.popup_editor() {
+                self.trigger_label().map_or("", AsRef::as_ref)
+            } else {
+                self.options.label.as_deref().unwrap_or_default()
+            },
         )
     }
     fn inspect(&self) -> State {
@@ -85,11 +89,27 @@ impl Control for ComboboxApi {
             return Err("Combobox is unavailable".into());
         }
         let rows = self.agent_rows();
-        let read = |key: &Json| {
-            rows.iter()
-                .find(|row| !row.disabled && key.as_str() == Some(row.key.as_str()))
-                .map(|r| r.value.clone())
-                .ok_or_else(|| "Unknown or disabled option".to_string())
+        let read = |value: &Json| {
+            let numeric;
+            let key = if let Some(key) = value.as_str() {
+                key
+            } else if let Some(number) = value.as_number() {
+                numeric = number.to_string();
+                &numeric
+            } else {
+                return Err("Expected an option key or label".to_string());
+            };
+            let row = rows.iter().find(|row| row.key == key).or_else(|| {
+                let key = crate::fold(key);
+                let mut matches = rows
+                    .iter()
+                    .filter(|row| crate::fold(&value_label(&self.options, &row.value)) == key);
+                let first = matches.next()?;
+                matches.next().is_none().then_some(first)
+            });
+            row.filter(|row| !row.disabled)
+                .map(|row| row.value.clone())
+                .ok_or_else(|| "Unknown, ambiguous or disabled option".to_string())
         };
         let next = match (action, args, self.options.multiple) {
             ("clear", [], true) => ComboboxSelection::Multiple(Vec::new()),

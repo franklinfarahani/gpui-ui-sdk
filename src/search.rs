@@ -10,8 +10,6 @@ use std::{future::Future, pin::Pin};
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "search", sdk_focus = "command")))]
 mod command_tests;
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "search")))]
-mod legacy;
 
 /// Option or command shown in a search list.
 #[derive(Clone, Debug)]
@@ -903,8 +901,14 @@ impl<K: Clone + Eq + 'static> Command<K> {
             })
     }
 
-    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "search", sdk_focus = "command")))]
-    fn set_filter(
+    pub(crate) fn set_match_mode(&mut self, mode: MatchMode, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.filter = None;
+        self.reconcile(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_filter(
         &mut self,
         filter: impl Fn(&SearchItem<K>, &str) -> f64 + 'static,
         cx: &mut Context<Self>,

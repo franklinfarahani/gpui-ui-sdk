@@ -377,6 +377,14 @@ impl Autocomplete {
         })
     }
 
+    /// Enables or disables editing and excludes a disabled field from form submission.
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        self.suggestions
+            .update(cx, |combo, cx| combo.set_disabled(disabled, cx));
+        self.snapshot = agent::Snapshot::read(self.suggestions.read(cx));
+        cx.notify();
+    }
+
     /// Clears the text.
     pub fn clear(
         &mut self,
@@ -574,6 +582,94 @@ mod tests {
     use super::*;
     use crate::lists::ListItem;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn inline_completion_selects_a_suffix_and_keeps_the_typed_query(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Autocomplete::new(
+                AutocompleteOptions {
+                    items: Rc::from([
+                        ListItem::new("black", "blackberry").into(),
+                        ListItem::new("blue", "blueberry").into(),
+                    ]),
+                    inline_complete: true,
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        view.update_in(cx, |input, window, cx| input.focus(window, cx));
+        let editor = view.read_with(cx, |input, cx| {
+            input
+                .suggestions
+                .read(cx)
+                .input_controller()
+                .editor()
+                .unwrap()
+        });
+        cx.simulate_keystrokes("b l");
+        view.read_with(cx, |input, cx| {
+            assert_eq!(input.get_value(cx), "bl");
+            assert_eq!(editor.read(cx).value(), "blackberry");
+        });
+        cx.simulate_keystrokes("backspace");
+        editor.read_with(cx, |editor, _| assert_eq!(editor.value(), "bl"));
+        cx.simulate_keystrokes("down");
+        editor.read_with(cx, |editor, _| assert_eq!(editor.value(), "blueberry"));
+        cx.simulate_keystrokes("end");
+        view.read_with(cx, |input, cx| assert_eq!(input.get_value(cx), "blueberry"));
+        view.update_in(cx, |input, window, cx| {
+            input.set_value("", Default::default(), window, cx);
+        });
+        cx.simulate_keystrokes("b escape");
+        editor.read_with(cx, |editor, _| assert_eq!(editor.value(), "b"));
+    }
+
+    #[gpui::test]
+    fn autocomplete_applies_controlled_replacements_and_rejects_edits(cx: &mut TestAppContext) {
+        let changes = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let accepted = changes.clone();
+        let (view, cx) = cx.add_window_view(move |_, cx| {
+            Autocomplete::new(
+                AutocompleteOptions {
+                    items: Rc::from([
+                        ListItem::new("apple", "Apple").into(),
+                        ListItem::new("banana", "Banana").into(),
+                    ]),
+                    value: Some("".into()),
+                    ..Default::default()
+                }
+                .on_value_change(move |text, details| {
+                    if text == "a" {
+                        accepted.borrow_mut().push(SharedString::from("ban"));
+                    } else {
+                        details.cancel();
+                    }
+                }),
+                cx,
+            )
+        });
+        view.update_in(cx, |input, window, cx| input.focus(window, cx));
+        cx.simulate_keystrokes("a");
+        assert_eq!(*changes.borrow(), ["ban"]);
+        view.update_in(cx, |input, window, cx| {
+            input.sync(changes.borrow().last().cloned(), Some(true), window, cx);
+        });
+        crate::testing::settle(cx);
+        cx.simulate_keystrokes("x down");
+        view.read_with(cx, |input, cx| {
+            let editor = input
+                .suggestions
+                .read(cx)
+                .input_controller()
+                .editor()
+                .unwrap();
+            assert_eq!(input.get_value(cx), "ban");
+            assert_eq!(editor.read(cx).value(), "ban");
+            assert_eq!(input.get_highlighted(cx), Some("banana".into()));
+        });
+        assert_eq!(*changes.borrow(), ["ban"]);
+    }
 
     #[gpui::test]
     fn autocomplete_submits_the_chosen_suggestion_with_its_key(cx: &mut TestAppContext) {

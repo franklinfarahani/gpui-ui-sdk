@@ -19,6 +19,14 @@ pub(crate) fn log(message: impl AsRef<str>) {
     crate::preview_log(message.as_ref());
 }
 
+/// Route a guide link to its containing page. Standalone demos print the destination.
+pub(crate) fn follow_fragment(fragment: &str) {
+    #[cfg(target_family = "wasm")]
+    crate::preview_fragment(fragment);
+    #[cfg(not(target_family = "wasm"))]
+    log(format!("#{fragment}"));
+}
+
 #[cfg(test)]
 thread_local!(pub static LOGGED: std::cell::RefCell<Vec<String>> = Default::default());
 

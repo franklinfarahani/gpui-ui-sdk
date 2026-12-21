@@ -60,6 +60,8 @@ impl Render for FileRow {
             cx,
             |_| {
                 div()
+                    .id(name)
+                    .role(gpui::Role::Label)
                     .flex()
                     .items_center()
                     .gap_2()
@@ -92,7 +94,7 @@ impl Render for FileRow {
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     div().flex().flex_col().gap_1().children(FILES.map(|name| {
-        cx.new(|cx| FileRow {
+        window.use_keyed_state(name, cx, |window, cx| FileRow {
             name,
             tooltip: Tooltip::new(Default::default(), window, cx),
             trigger: cx.focus_handle().tab_stop(true),

@@ -96,16 +96,20 @@ impl Control for Member {
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(root) = self.root.upgrade() {
-            let input = root.read(cx).input_controller();
-            input.focus(window, cx);
+        if let Some(focus) = self
+            .root
+            .upgrade()
+            .and_then(|root| root.read(cx).focus_target(cx))
+        {
+            focus.focus(window, cx);
         }
     }
 
     fn is_focused(&self, window: &Window, cx: &App) -> bool {
         self.root
             .upgrade()
-            .is_some_and(|root| root.read(cx).input.is_focused(window, cx))
+            .and_then(|root| root.read(cx).focus_target(cx))
+            .is_some_and(|focus| focus.contains_focused(window, cx))
     }
 
     fn bounds(&self) -> Option<Bounds<Pixels>> {
