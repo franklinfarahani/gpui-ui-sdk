@@ -343,6 +343,11 @@ pub(super) fn input() -> SlotDefinition<SelectApi, SelectInputProps, SelectInput
 /// Makes the text field the first time, and keeps its text and the search the same.
 pub(super) fn join_input(part: &Part<SelectInputProps>, window: &mut Window, cx: &mut App) {
     let api = &part.instance;
+    // A hidden pass registers options for navigation and permission checks.
+    // The editor belongs to the interactive popup, including its IME state.
+    if !api.is_open() || api.inspecting.get() {
+        return;
+    }
     if api.field.borrow().is_none() {
         let props = part.props.clone();
         let input = cx.new(|cx| {

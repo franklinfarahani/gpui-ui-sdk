@@ -208,6 +208,12 @@ Use `Agent::with_overlay_host` and `place_in_layer` to restrict actions to the
 active modal. Call `confirm_item` to require approval before an agent selects
 or removes a particular option.
 
+Use `call_in` for Select and Combobox writes that need to inspect options
+mounted on open. This includes clearing a marked selection. Synchronous
+calls refuse these writes when they cannot check the option marks. For
+asynchronous Combobox options, supply `agent_choices_ready` so the agent
+waits for the marks even if the user already opened the list.
+
 For file inputs, register a `file_input::FileInputBinding` with the same
 controller as the mounted root. The agent sees filenames and opaque keys.
 Use the key from `query` to remove one of two files with the same name.

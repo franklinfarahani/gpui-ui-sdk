@@ -493,7 +493,7 @@ impl History {
                     .plan(goal)
                     .into_iter()
                     .map(|change| {
-                        let target = agent.restore_target(&change.step(), cx);
+                        let target = agent.restore_registration(&change.target);
                         (change, target)
                     })
                     .collect::<Vec<_>>();
@@ -502,8 +502,23 @@ impl History {
                 return Vec::new();
             };
             let mut failed = Vec::new();
-            for (change, target) in &plan {
-                let Some((identity, info)) = target.as_ref().filter(|_| !change.redacted) else {
+            for (change, registration) in &plan {
+                // Restoring a preceding tab can reveal this control. Capture its
+                // current state for this prompt, keeping the original identity.
+                let property = (change.target.clone(), change.key.clone());
+                let stale =
+                    |h: &History| h.revision != revision || edited.borrow().contains(&property);
+                let target = history
+                    .update(cx, |h, cx| {
+                        if change.redacted || stale(h) {
+                            return None;
+                        }
+                        h.agent.0.read(cx).restore_target(&change.step(), cx)
+                    })
+                    .ok()
+                    .flatten();
+                let Some((identity, info)) = target.filter(|(key, _)| Some(*key) == *registration)
+                else {
                     failed.push(change.failed());
                     continue;
                 };
@@ -518,20 +533,15 @@ impl History {
                 let ok = allow(request).await
                     && history
                         .update(cx, |h, cx| {
-                            if h.revision != revision
-                                || edited
-                                    .borrow()
-                                    .contains(&(change.target.clone(), change.key.clone()))
-                            {
+                            if stale(h) {
                                 return false;
                             }
                             let live = h.agent.0.read(cx).restore_target(&change.step(), cx);
-                            if !live
-                                .is_some_and(|(id, current)| id == *identity && current == *info)
+                            if !live.is_some_and(|(id, current)| id == identity && current == info)
                             {
                                 return false;
                             }
-                            caller.run(|| h.apply(change, goal, Some(info), cx))
+                            caller.run(|| h.apply(change, goal, Some(&info), cx))
                         })
                         .unwrap_or(false);
                 if !ok {

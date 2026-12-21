@@ -11,6 +11,7 @@ struct DiscoveryPage {
     data: bool,
     modal: bool,
     refuse: bool,
+    veto_close: bool,
     late_mark: bool,
     requested: Rc<RefCell<Vec<bool>>>,
 }
@@ -21,6 +22,7 @@ impl gpui::Render for DiscoveryPage {
         let owner = cx.weak_entity();
         let requested = self.requested.clone();
         let refuse = self.refuse;
+        let veto_close = self.veto_close;
         let late = self.late_mark;
         let content = SelectContent::new().child(SelectInput::new("Search plans"));
         let content = if self.opened {
@@ -51,7 +53,7 @@ impl gpui::Render for DiscoveryPage {
             })
             .on_open_change(move |open, details, window, cx| {
                 requested.borrow_mut().push(open);
-                if refuse {
+                if refuse || (!open && veto_close) {
                     details.cancel();
                 } else if late && open {
                     let owner = owner.clone();
@@ -105,6 +107,7 @@ fn mount_discovery(
         data,
         modal,
         refuse,
+        veto_close: false,
         late_mark,
         requested: Rc::default(),
     });
@@ -461,6 +464,28 @@ async fn combobox_empty_suggestions_and_filtered_marks_are_resolved_safely(
             );
             assert!(!combo.is_open());
         });
+        if !show_empty {
+            let select = json!({"steps":[
+                {"ref":"combobox","action":"setQuery","args":[""]},
+                {"ref":"combobox","action":"setValue","args":["pro"]},
+                {"ref":"combobox","action":"setQuery","args":["ba"]}
+            ]});
+            let result = agent
+                .update_in(cx, |agent, window, cx| {
+                    agent.call_in_with("act", &select, |_, _| true, window, cx)
+                })
+                .await;
+            assert_eq!(result["ok"], true, "{result}");
+            let clear = json!({"steps":[{"ref":"combobox","action":"clear"}]});
+            let refused = agent.update(cx, |agent, cx| agent.call("act", &clear, cx));
+            assert_eq!(refused["ok"], false, "{refused}");
+            view.read_with(cx, |combo, _| {
+                assert_eq!(
+                    combo.get_value(),
+                    &ComboboxSelection::Single(Some("pro".into()))
+                )
+            });
+        }
     }
 }
 
@@ -1154,38 +1179,144 @@ async fn combobox_discovery_waits_for_a_late_option_mark_before_applying(cx: &mu
         agent.track(&view, Access::Interactive, cx);
         agent
     });
-    let task = agent.update_in(cx, |agent, window, cx| {
-        agent.call_in(
-            "act",
-            &json!({"steps":[{"ref":"combobox","action":"setValue","args":["Pro"]}]}),
-            window,
-            cx,
-        )
+    agent.update(cx, |agent, cx| {
+        assert!(
+            agent
+                .act(&[step("combobox", "setValue", json!("pro"))], cx)
+                .is_err()
+        );
     });
-    cx.run_until_parked();
-    assert_eq!(*opened.borrow(), [true]);
-    assert!(marks.borrow().is_empty());
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.get_value(), &ComboboxSelection::Single(None))
-    });
+    for already_open in [false, true] {
+        if already_open {
+            ready.set(false);
+            marks.borrow_mut().clear();
+            opened.borrow_mut().clear();
+            let result = agent
+                .update_in(cx, |a, window, cx| {
+                    a.call_in(
+                        "act",
+                        &json!({"steps":[{"ref":"combobox","action":"open"}]}),
+                        window,
+                        cx,
+                    )
+                })
+                .await;
+            assert_eq!(result["ok"], true, "{result}");
+        }
+        let task = agent.update_in(cx, |agent, window, cx| {
+            agent.call_in(
+                "act",
+                &json!({"steps":[{"ref":"combobox","action":"setValue","args":["Pro"]}]}),
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert_eq!(*opened.borrow(), [true]);
+        assert!(marks.borrow().is_empty());
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.get_value(), &ComboboxSelection::Single(None))
+        });
 
-    clock.advance_clock(Duration::from_millis(30));
-    ready.set(true);
-    clock.advance_clock(Duration::from_millis(10));
-    cx.run_until_parked();
-    let denied = task.await;
+        clock.advance_clock(Duration::from_millis(30));
+        ready.set(true);
+        clock.advance_clock(Duration::from_millis(10));
+        cx.run_until_parked();
+        let denied = task.await;
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert!(
+            denied["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("person"),
+            "{denied}"
+        );
+        assert_eq!(*marks.borrow(), ["pro"]);
+        assert_eq!(
+            *opened.borrow(),
+            if already_open {
+                vec![true]
+            } else {
+                vec![true, false]
+            }
+        );
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.get_value(), &ComboboxSelection::Single(None));
+            assert_eq!(view.is_open(), already_open);
+        });
+    }
+}
+
+#[gpui::test]
+fn synchronous_writes_cannot_skip_conditional_choice_marks(cx: &mut TestAppContext) {
+    let (page, agent, cx) = mount_discovery(cx, true, false, false, false);
+    agent.update(cx, |agent, cx| {
+        let request = step("Plan", "setValue", json!("pro"));
+        assert!(agent.act(&[request], cx).is_err());
+        assert!(page.read(cx).select.get_value().is_none());
+        assert!(page.read(cx).requested.borrow().is_empty());
+    });
+}
+
+#[gpui::test]
+async fn clearing_a_closed_select_checks_the_held_options_mark(cx: &mut TestAppContext) {
+    let (page, agent, cx) = mount_discovery(cx, true, false, false, false);
+    let accepted = agent
+        .update_in(cx, |agent, window, cx| {
+            agent.call_in_with(
+                "act",
+                &json!({"steps":[{"ref":"Plan","action":"setValue","args":["pro"]}]}),
+                |_, _| true,
+                window,
+                cx,
+            )
+        })
+        .await;
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    gpui_ui_sdk::testing::settle(cx);
+    for clear in [
+        json!({"ref":"Plan","action":"clear"}),
+        json!({"ref":"Plan","action":"setValue","args":[null]}),
+    ] {
+        let denied = agent
+            .update_in(cx, |agent, window, cx| {
+                agent.call_in("act", &json!({"steps":[clear]}), window, cx)
+            })
+            .await;
+        assert_eq!(denied["ok"], false, "{denied}");
+        assert!(
+            denied["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("person"),
+            "{denied}"
+        );
+        page.read_with(cx, |page, _| {
+            assert_eq!(page.select.get_value().as_deref(), Some("pro"));
+            assert!(!page.select.is_open());
+        });
+    }
+}
+
+#[gpui::test]
+async fn vetoing_the_end_of_a_select_inspection_keeps_the_open_popup_visible(
+    cx: &mut TestAppContext,
+) {
+    let (page, agent, cx) = mount_discovery(cx, true, false, false, false);
+    page.update(cx, |page, cx| {
+        page.veto_close = true;
+        cx.notify();
+    });
+    gpui_ui_sdk::testing::settle(cx);
+    let denied = choose(&agent, cx, json!("pro")).await;
     assert_eq!(denied["ok"], false, "{denied}");
-    assert!(
-        denied["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("person"),
-        "{denied}"
-    );
-    assert_eq!(*marks.borrow(), ["pro"]);
-    assert_eq!(*opened.borrow(), [true, false]);
-    view.read_with(cx, |view, _| {
-        assert_eq!(view.get_value(), &ComboboxSelection::Single(None));
-        assert!(!view.is_open());
+    gpui_ui_sdk::testing::settle(cx);
+    page.read_with(cx, |page, _| {
+        assert!(page.select.is_open());
+        assert!(page.select.get_value().is_none());
+        assert_eq!(*page.requested.borrow(), [true, false]);
+    });
+    agent.update(cx, |a, cx| {
+        assert_eq!(a.call("snapshot", &json!({}), cx)[0]["open"], true)
     });
 }

@@ -32,18 +32,43 @@ impl Control for ComboboxApi {
         let Some(confirm) = &self.parts.agent_item_confirmation else {
             return Vec::new();
         };
-        self.list
+        // A filtered-out selection can still be released by clear or a
+        // replacement. Prefer the current row when its payload has changed.
+        let mut held = self
+            .selected
+            .values()
+            .iter()
+            .map(|value| (self.options.control.to_key(value), value))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut marks = Vec::new();
+        for row in self
+            .list
             .read(cx)
             .visible_rows()
             .iter()
-            .filter(|row| !row.disabled && !row.pinned)
-            .filter_map(|row| {
-                confirm(&row.value).map(|prompt| (json!(row.key), prompt.to_string()))
-            })
-            .collect()
+            .filter(|row| !row.pinned)
+        {
+            let selected = held.remove(&row.key).is_some();
+            if (selected || !row.disabled)
+                && let Some(prompt) = confirm(&row.value)
+            {
+                marks.push((json!(row.key), prompt.to_string()));
+            }
+        }
+        for (key, value) in held {
+            if let Some(prompt) = confirm(value) {
+                marks.push((json!(key), prompt.to_string()));
+            }
+        }
+        marks
     }
     fn wants_choice_discovery(&self) -> bool {
-        !self.is_open() && !self.is_disabled() && self.parts.agent_choices_ready.is_some()
+        !self.is_disabled()
+            && self
+                .parts
+                .agent_choices_ready
+                .as_ref()
+                .is_some_and(|ready| !self.is_open() || !ready())
     }
     fn begin_choice_discovery(
         &self,
@@ -55,6 +80,10 @@ impl Control for ComboboxApi {
             .agent_choices_ready
             .clone()
             .ok_or("No authored option inspection")?;
+        if self.is_open() {
+            // Only wait for the metadata. The user owns this popup.
+            return Ok(crate::agent::ChoiceDiscovery::new(|_, _| {}).when_ready(move || ready()));
+        }
         self.agent_inspecting.set(true);
         self.popup.set_open(true, Default::default(), window, cx);
         if !self.is_open() {
@@ -137,6 +166,14 @@ impl Control for ComboboxApi {
     fn apply(&mut self, action: &str, args: &[Json], cx: &mut Context<Self>) -> Result<(), String> {
         if self.is_disabled() || self.options.read_only {
             return Err("Combobox is unavailable".into());
+        }
+        if self
+            .parts
+            .agent_choices_ready
+            .as_ref()
+            .is_some_and(|ready| !ready())
+        {
+            return Err("Combobox options are still loading".into());
         }
         let rows = self.agent_rows();
         let read = |value: &Json| {

@@ -649,7 +649,9 @@ impl SelectApi {
     /// The options in the list: those that rendered, or the data when none has.
     pub(super) fn rows(&self) -> Vec<Row> {
         let rows = self.listing.rows();
-        let unknown = rows.is_empty() && !self.listing.is_fresh();
+        // Hidden content registers authored parts only. An empty closed
+        // mount says nothing about the data available for trigger typeahead.
+        let unknown = rows.is_empty() && (!self.is_open() || !self.listing.is_fresh());
         match self.shown_items() {
             Some(items) if unknown || renders_some(&rows) => {
                 let mut rows = flatten_data(&items, |value| self.to_key(value));
@@ -765,6 +767,16 @@ impl SelectApi {
     pub(super) fn needs_list(&self) -> bool {
         let options = self.options();
         if self.content.borrow().keep_mounted {
+            return true;
+        }
+        // A controller can be registered with an agent after this frame.
+        // Keep explicitly authored items available to check their marks.
+        // Hidden mounts never generate children from the data collection.
+        if options.controller.is_some()
+            && options.items.is_some()
+            && !self.is_disabled()
+            && (options.on_open_change.is_some() || !options.bindings.borrow().is_empty())
+        {
             return true;
         }
         if options.items.is_none() && !self.is_disabled() && self.near_trigger.get() {
@@ -1418,6 +1430,21 @@ impl SelectApi {
 
     pub(super) fn needs_settling(&self) -> bool {
         self.settled_open.get() != self.is_open()
+    }
+
+    pub(super) fn finish_inspection(&self, window: &mut Window, cx: &mut App) {
+        if !self.inspecting.get() {
+            return;
+        }
+        self.hide(how(ChangeReason::Imperative, None), false, window, cx);
+        // A veto or controlled owner can leave the popup open. In that case
+        // run the normal opening work that the hidden inspection deferred.
+        if self.inspecting.replace(false) && self.is_open() {
+            self.closing.take();
+            self.opened(window, cx);
+            self.context.notify(cx);
+            self.notify_bindings(cx);
+        }
     }
 
     fn opened(&self, window: &mut Window, cx: &mut App) {

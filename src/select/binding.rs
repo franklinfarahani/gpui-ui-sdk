@@ -210,7 +210,7 @@ impl Control for SelectBinding {
         let Some(api) = self.controller.instance() else {
             return Vec::new();
         };
-        let rows = api.rows();
+        let rows = api.agent_rows();
         rows.iter()
             .filter_map(|row| {
                 let props = api.context.props::<SelectItemProps>("item", &row.key)?;
@@ -225,7 +225,15 @@ impl Control for SelectBinding {
             !api.is_open()
                 && !api.is_locked()
                 && opts.on_open_change.is_some()
-                && (opts.items.is_some() || api.rows().is_empty())
+                && if opts.items.is_some() {
+                    api.agent_rows().iter().any(|row| {
+                        api.context
+                            .props::<SelectItemProps>("item", &row.key)
+                            .is_none()
+                    })
+                } else {
+                    api.rows().is_empty()
+                }
         })
     }
     fn normalize_choice_discovery(&self, step: &crate::agent::Step) -> crate::agent::Step {
@@ -255,10 +263,8 @@ impl Control for SelectBinding {
         }
         let weak = Rc::downgrade(&api);
         Ok(crate::agent::ChoiceDiscovery::new(move |window, cx| {
-            if let Some(api) = weak.upgrade()
-                && api.inspecting.get()
-            {
-                api.hide(core::how(ChangeReason::Imperative, None), false, window, cx);
+            if let Some(api) = weak.upgrade() {
+                api.finish_inspection(window, cx);
             }
         }))
     }

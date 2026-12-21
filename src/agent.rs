@@ -384,7 +384,7 @@ impl ChoiceDiscovery {
 
 #[derive(Default)]
 struct Discovery {
-    started: bool,
+    registration: Option<u64>,
     finish: Option<ChoiceDiscovery>,
 }
 
@@ -432,6 +432,16 @@ impl std::fmt::Debug for Entry {
 }
 
 impl Entry {
+    // Both selecting and releasing a choice can require its approval mark.
+    fn discovery_for(
+        &self,
+        action: &str,
+        cx: &App,
+    ) -> Option<(&NormalizeDiscovery, &BeginDiscovery)> {
+        let (wants, normalize, begin) = self.discovery.as_ref()?;
+        (matches!(action, "setValue" | "clear") && wants(cx)).then_some((normalize, begin))
+    }
+
     fn current(&self, cx: &App) -> Option<Component> {
         let mut info = self.info.clone();
         if self.access != Access::Secret {
@@ -1036,6 +1046,10 @@ impl Agent {
         cx: &mut Context<Self>,
     ) -> Result<Outcome, String> {
         let key = self.resolve_step(request, cx)?;
+        let inspected = discovery.as_ref().and_then(|state| state.registration);
+        if inspected.is_some_and(|original| original != key) {
+            return Err("The control changed during option inspection".into());
+        }
         let info = self.current(key, cx).ok_or("Control was removed")?;
         if self.entries[&key].access == Access::Secret {
             return Err("Private control".into());
@@ -1134,22 +1148,19 @@ impl Agent {
         if current.off_page {
             return Err("Control is off the page".into());
         }
-        if request.action == "setValue"
-            && matches!(
-                self.entries[&key].access,
-                Access::Interactive | Access::Confirm(_)
-            )
-            && let Some(discovery) = discovery.filter(|state| !state.started)
-            && let Some(window) = window.as_deref_mut()
-            && let Some((wants, normalize, begin)) = self.entries[&key].discovery.as_ref()
-            && wants(cx)
-            && !matches!(request.args.as_slice(), [Value::Null] | [Value::Array(_)] if request.args[0].as_array().is_none_or(Vec::is_empty))
+        if inspected.is_none()
+            && let Some((normalize, begin)) = self.entries[&key].discovery_for(&request.action, cx)
         {
+            let (Some(discovery), Some(window)) = (discovery, window.as_deref_mut()) else {
+                return Err(
+                    "Use call_in to check the list's options before changing its selection".into(),
+                );
+            };
             let preflight = normalize(request, cx);
             if !allow(key, &current, &preflight) {
                 return Err("Needs a person".into());
             }
-            discovery.started = true;
+            discovery.registration = Some(key);
             discovery.finish = Some(
                 crate::kernel::Cause {
                     source: Some(crate::kernel::ChangeSource::Agent),
@@ -1544,7 +1555,9 @@ impl Agent {
             action: action.into(),
             args: vec![after.clone()],
         };
-        if entry.guarded(&info, &restore, cx).confirm.is_some() {
+        if entry.discovery_for(action, cx).is_some()
+            || entry.guarded(&info, &restore, cx).confirm.is_some()
+        {
             return Err("Cannot restore this change".into());
         }
         if entry.access != Access::Interactive || state.editing || *before != state.value {
@@ -1818,8 +1831,11 @@ impl Agent {
             entry.access.private() || entry.info.component == "password-input",
         ))
     }
+    pub(crate) fn restore_registration(&self, target: &str) -> Option<u64> {
+        self.resolve(target).ok()
+    }
     pub(crate) fn restore_target(&self, step: &Step, cx: &App) -> Option<(u64, Component)> {
-        let key = self.resolve(&step.target).ok()?;
+        let key = self.restore_registration(&step.target)?;
         let entry = self.entries.get(&key)?;
         if entry.access.private() || entry.access == Access::ReadOnly {
             return None;

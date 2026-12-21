@@ -391,7 +391,7 @@ impl gpui::Render for HistoryTabs {
 }
 
 #[gpui::test]
-fn history_seeks_and_undoes_a_tab_child_before_closing_the_tab(cx: &mut TestAppContext) {
+async fn history_seeks_and_undoes_a_tab_child_before_closing_the_tab(cx: &mut TestAppContext) {
     use crate::tabs::{TabsBinding, create_tabs_controller};
 
     let tabs = create_tabs_controller();
@@ -456,6 +456,17 @@ fn history_seeks_and_undoes_a_tab_child_before_closing_the_tab(cx: &mut TestAppC
         assert!(*digest.read(cx));
         assert_eq!(tabs.get_value().as_deref(), Some("general"));
         assert!(history.seek(history.entries().len(), cx).is_empty());
+        assert!(!*digest.read(cx));
+        assert_eq!(tabs.get_value().as_deref(), Some("notifications"));
+        assert!(history.seek(0, cx).is_empty());
+    });
+    let forward = history.update(cx, |history, cx| {
+        history.seek_with_approval(history.entries().len(), |_| std::future::ready(true), cx)
+    });
+    cx.run_until_parked();
+    let failures = forward.await;
+    assert!(failures.is_empty(), "{failures:?}");
+    history.update(cx, |history, cx| {
         assert!(!*digest.read(cx));
         assert_eq!(tabs.get_value().as_deref(), Some("notifications"));
         assert!(history.undo_source(ChangeSource::Agent, cx).is_empty());
