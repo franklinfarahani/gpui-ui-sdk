@@ -534,7 +534,8 @@ fn japanese_era_prefix(text: &str) -> Option<(&'static JapaneseEra, &str)> {
 }
 
 /// Formats a Gregorian date in numbers, in the format's field order.
-pub(crate) fn format_numeric_date(date: Date, format: DateFormat) -> String {
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "dates")))]
+fn format_numeric_date(date: Date, format: DateFormat) -> String {
     let fields = [
         if format == DateFormat::RepublicOfChina {
             (date.year() + format.year_offset()).to_string()

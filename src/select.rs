@@ -31,7 +31,7 @@
 //!   Rust child can't be either a node or a function.
 //! - `loop` → `r#loop`: a Rust keyword, kept as a raw identifier.
 //! - `itemKey` reads an object value's `value` or `id` at runtime → the
-//!   [`ItemValue`] trait gives the default key: Rust can't read a field a type
+//!   [`ItemKey`](crate::kernel::ItemKey) trait gives the default key: Rust can't read a field a type
 //!   doesn't declare.
 //! - `value: T | T[]` by `multiple` → `.multiple()` returns `Select<T, Multiple>`:
 //!   one Rust method has one type.
@@ -81,11 +81,12 @@ mod slots;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "select")))]
 mod tests;
 
-pub use crate::foundation::list::{ItemValue, ListData, ListEntry, ListItem, Value};
+pub use crate::lists::{AsyncOptionsStatus, ListAnnouncement, ListData, ListItem, describe_list};
+use crate::lists::{ListEntry, Value};
 pub use core::{
-    AsyncOptionsStatus, ListAnnouncement, SelectApi, SelectContentProps, SelectDetails,
-    SelectDismissAttempt, SelectFilter, SelectFinalFocus, SelectHighlight, SelectInitialFocus,
-    SelectKey, SelectModal, SelectOptions, SelectPresentation, SelectState, describe_list,
+    SelectApi, SelectContentProps, SelectDetails, SelectDismissAttempt, SelectFilter,
+    SelectFinalFocus, SelectHighlight, SelectInitialFocus, SelectKey, SelectModal, SelectOptions,
+    SelectPresentation, SelectState,
 };
 pub use slots::{
     SelectArrowState, SelectClearProps, SelectClearState, SelectContentState, SelectEmptyState,
@@ -173,24 +174,41 @@ impl<T: Into<Value> + Clone + 'static> SelectMode<T> for Multiple {
     message = "`{Self}` can't be a select's value",
     label = "not an item value or an `Option` of one",
     note = "upstream `value` and `defaultValue` take an item's value or null",
-    note = "pass a value that converts into `Value`, such as `\"fr\"`, `Some(\"fr\")` or `None::<&str>`, or implement `ItemValue` for your type"
+    note = "pass a value that converts into `Value`, such as `\"fr\"`, `Some(\"fr\")` or `None::<&str>`, or implement `kernel::ItemKey` for your type"
 )]
-pub trait IntoSelected {
+pub trait IntoSelected<T = SharedString> {
     /// The values it selects.
     fn into_selected(self) -> Vec<Value>;
 }
 
-impl<V: Into<Value>> IntoSelected for V {
+impl<V: Into<Value>> IntoSelected<V> for V {
     fn into_selected(self) -> Vec<Value> {
         vec![self.into()]
     }
 }
 
-impl<V: Into<Value>> IntoSelected for Option<V> {
+impl<V: Into<Value>> IntoSelected<V> for Option<V> {
     fn into_selected(self) -> Vec<Value> {
         self.into_iter().map(Into::into).collect()
     }
 }
+
+macro_rules! text_selection {
+    ($text:ty) => {
+        impl IntoSelected<SharedString> for $text {
+            fn into_selected(self) -> Vec<Value> {
+                vec![self.into()]
+            }
+        }
+        impl IntoSelected<SharedString> for Option<$text> {
+            fn into_selected(self) -> Vec<Value> {
+                self.into_iter().map(Value::from).collect()
+            }
+        }
+    };
+}
+text_selection!(&'static str);
+text_selection!(String);
 
 /// The root of a select. It holds the value and whether the list is open, and
 /// its parts find it wherever they are inside it.
@@ -257,7 +275,7 @@ impl<T: 'static> Select<T> {
 
     /// The selected value. Pass it to control the select. `None` selects nothing.
     #[must_use]
-    pub fn value(mut self, value: impl IntoSelected) -> Self {
+    pub fn value(mut self, value: impl IntoSelected<T>) -> Self {
         self.options.value = Some(value.into_selected());
         self
     }
@@ -265,7 +283,7 @@ impl<T: 'static> Select<T> {
     /// The value selected at first, when uncontrolled.
     #[doc(alias = "defaultValue")]
     #[must_use]
-    pub fn default_value(mut self, value: impl IntoSelected) -> Self {
+    pub fn default_value(mut self, value: impl IntoSelected<T>) -> Self {
         self.options.default_value = value.into_selected();
         self.options.has_default = true;
         self
@@ -309,6 +327,54 @@ impl<T: 'static, M: 'static> Select<T, M> {
     fn set(mut self, set: impl FnOnce(&mut SelectOptions)) -> Self {
         set(&mut self.options);
         self
+    }
+
+    /// Returns the key used for registration, lookup and submission.
+    ///
+    /// # Panics
+    /// Evaluating this callback panics if a child supplies a value of a different
+    /// type from the root's `T`. GPUI erases the types of child elements.
+    #[must_use]
+    #[doc(alias = "itemToValue")]
+    pub fn item_to_value(self, key: impl Fn(&T) -> SharedString + 'static) -> Self {
+        self.set(|options| {
+            options.list.item_to_value = Some(Rc::new(move |item| {
+                key(item.get().expect("item of the root's type"))
+            }))
+        })
+    }
+
+    /// Returns the displayed label, taking precedence over rendered text.
+    ///
+    /// # Panics
+    /// Evaluating this callback panics if a child supplies a value of a different
+    /// type from the root's `T`. GPUI erases the types of child elements.
+    #[must_use]
+    #[doc(alias = "itemToLabel")]
+    pub fn item_to_label(self, label: impl Fn(&T) -> SharedString + 'static) -> Self {
+        self.set(|options| {
+            options.list.item_to_label = Some(Rc::new(move |item| {
+                label(item.get().expect("item of the root's type"))
+            }))
+        })
+    }
+
+    /// Tests an item against a selected value. Defaults to comparing keys.
+    ///
+    /// # Panics
+    /// Evaluating this callback panics if a child supplies a value of a different
+    /// type from the root's `T`. GPUI erases the types of child elements.
+    #[must_use]
+    #[doc(alias = "isItemEqualToValue")]
+    pub fn is_item_equal_to_value(self, equal: impl Fn(&T, &T) -> bool + 'static) -> Self {
+        self.set(|options| {
+            options.list.is_item_equal_to_value = Some(Rc::new(move |item, value| {
+                equal(
+                    item.get().expect("item of the root's type"),
+                    value.get().expect("value of the root's type"),
+                )
+            }))
+        })
     }
 
     /// Tells the select apart from others made in the same place.
@@ -844,6 +910,10 @@ parts! {
 
     /// One option.
     SelectItem = ItemPart { SelectItemProps, SelectItemState, slots::item(),
+        fn key(props: &SelectItemProps, around: &Scope) -> SharedString {
+            around.find::<PrimitiveInstance<SelectApi>>().map(|root| root.to_key(&props.value)).unwrap_or_default()
+        }
+
         fn bind(part: &Part<SelectItemProps>, text: SharedString, _: &mut Window, _: &mut App) {
             slots::join_item(part, text);
         }
@@ -851,7 +921,7 @@ parts! {
         fn provide(part: &Part<SelectItemProps>) -> Scope {
             part.around.clone().with(Rc::new(AroundItem {
                 owner: Rc::downgrade(&part.instance),
-                key: part.props.value.key().clone(),
+                key: part.handle.key().clone(),
                 value: part.props.value.clone(),
                 labeled: part.props.label.is_some(),
             }))
@@ -881,7 +951,7 @@ parts! {
             if let (Some(item), Some(icon)) = (part.around.find::<AroundItem>(), &part.props.icon) {
                 let mut icons = part.instance.icons.borrow_mut();
                 let first = icons.insert(item.key.clone(), icon.clone()).is_none();
-                if first && part.instance.value().contains(&item.value) {
+                if first && part.instance.selected(&part.instance.value(), &item.value) {
                     part.instance.context.notify(cx);
                 }
             }
@@ -900,7 +970,7 @@ parts! {
 
         fn children(part: &Part<()>, _: &SelectIconState) -> Option<AnyElement> {
             let value = part.instance.value();
-            let icon = part.instance.icons.borrow().get(value.first()?.key()).cloned();
+            let icon = part.instance.icons.borrow().get(&part.instance.to_key(value.first()?)).cloned();
             icon.map(|icon| icon())
         }
     }

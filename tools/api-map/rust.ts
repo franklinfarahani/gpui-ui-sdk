@@ -229,3 +229,26 @@ export function publicItems(json: Json) {
   walk(json.root, "")
   return out.sort((a, b) => a.path.localeCompare(b.path))
 }
+
+/** Where members of `owner` live: its own, and for an alias, those of what it names. */
+export function memberPool(
+  owner: RustItem,
+  byId: ReadonlyMap<number, RustItem>,
+  membersByOwner: ReadonlyMap<number, RustItem[]>,
+) {
+  const pool: RustItem[] = [...(membersByOwner.get(owner.id) ?? [])]
+  // Component state often names another component's alias for a shared state.
+  // Follow the chain while retaining specialization of the outer part.
+  const visited = new Set([owner.id])
+  let target = owner.target
+  let spec = target?.spec
+  while (target && !visited.has(target.id)) {
+    visited.add(target.id)
+    for (const member of membersByOwner.get(target.id) ?? []) {
+      if (!member.spec || member.spec === spec) pool.push(member)
+    }
+    target = byId.get(target.id)?.target
+    spec ??= target?.spec
+  }
+  return pool
+}

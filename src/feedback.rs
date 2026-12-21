@@ -24,15 +24,8 @@ type ElementFactory = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 #[derive(Debug)]
 pub struct TooltipKind;
 
-/// An interactive overlay shown by a hover-card trigger.
-#[derive(Debug)]
-pub struct HoverCardKind;
-
 /// A short description shown on pointer hover or keyboard focus.
 pub type Tooltip<P = ()> = HoverOverlay<TooltipKind, P>;
-
-/// An interactive preview that stays open while the trigger or preview is in use.
-pub type HoverCard<P = ()> = HoverOverlay<HoverCardKind, P>;
 
 type HoverContent<P> = Box<dyn Fn(Option<&P>, &mut Window, &mut App) -> AnyElement>;
 
@@ -268,17 +261,6 @@ impl Default for HoverOptions {
     }
 }
 
-impl HoverOptions {
-    /// Returns the upstream defaults for a hover card.
-    #[must_use]
-    pub fn hover_card() -> Self {
-        Self {
-            close_delay: Duration::from_millis(300),
-            ..Self::default()
-        }
-    }
-}
-
 /// Why an overlay opened or closed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HoverReason {
@@ -425,45 +407,6 @@ impl<P: Clone + 'static> Tooltip<P> {
     pub fn in_group(mut self, group: &TooltipGroup) -> Self {
         self.group = Some(group.clone());
         self
-    }
-}
-
-impl HoverCard {
-    /// Creates a hover card around a trigger and an interactive content renderer.
-    pub fn new(
-        trigger: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
-        content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
-        options: HoverOptions,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::with_payload(
-            trigger,
-            move |_, window, cx| content(window, cx),
-            options,
-            window,
-            cx,
-        )
-    }
-}
-
-impl<P: Clone + 'static> HoverCard<P> {
-    /// Creates a hover card whose content can read a typed trigger or controller payload.
-    pub fn with_payload(
-        trigger: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
-        content: impl Fn(Option<&P>, &mut Window, &mut App) -> AnyElement + 'static,
-        options: HoverOptions,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::build(
-            None,
-            Box::new(trigger),
-            Box::new(content),
-            options,
-            window,
-            cx,
-        )
     }
 }
 
@@ -2670,89 +2613,6 @@ mod tests {
 
     #[gpui::test]
     #[cfg(debug_assertions)]
-    fn hover_card_opens_after_delay_and_stays_open_in_content(cx: &mut TestAppContext) {
-        let clock = cx.background_executor.clone();
-        let (card, cx) = cx.add_window_view(|window, cx| {
-            HoverCard::new(
-                |_, _| div().px_3().child("Profile").into_any_element(),
-                |_, _| {
-                    div()
-                        .id("link")
-                        .tab_index(0)
-                        .child("Visit profile")
-                        .into_any_element()
-                },
-                HoverOptions::hover_card(),
-                window,
-                cx,
-            )
-        });
-        let trigger = cx.debug_bounds("hover-trigger").unwrap();
-        let pointer = gpui::point(trigger.left() + px(10.), trigger.top() + px(6.));
-        cx.simulate_mouse_move(pointer, None, Modifiers::default());
-        clock.advance_clock(Duration::from_millis(599));
-        cx.run_until_parked();
-        assert!(!card.read_with(cx, |card, _| card.is_open()));
-        clock.advance_clock(Duration::from_millis(1));
-        cx.run_until_parked();
-        assert!(card.read_with(cx, |card, _| card.is_open()));
-        let panel = cx.debug_bounds("hover-content").unwrap();
-        cx.simulate_mouse_move(panel.center(), None, Modifiers::default());
-        clock.advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
-        assert!(card.read_with(cx, |card, _| card.is_open()));
-        cx.simulate_keystrokes("escape");
-        assert!(!card.read_with(cx, |card, _| card.is_open()));
-    }
-
-    #[gpui::test]
-    fn keyboard_can_tab_into_hover_card_and_escape_back_to_trigger(cx: &mut TestAppContext) {
-        let clock = cx.background_executor.clone();
-        let (card, cx) = cx.add_window_view(|window, cx| {
-            HoverCard::new(
-                |_, _| div().child("Profile").into_any_element(),
-                |_, _| {
-                    div()
-                        .id("profile-link")
-                        .role(Role::Link)
-                        .tab_index(0)
-                        .child("Visit profile")
-                        .into_any_element()
-                },
-                HoverOptions::hover_card(),
-                window,
-                cx,
-            )
-        });
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        cx.simulate_keystrokes("tab");
-        cx.update(|window, cx| {
-            card.read(cx).focus_handle(cx).focus(window, cx);
-            window.draw(cx).clear(cx);
-        });
-        cx.run_until_parked();
-        clock.advance_clock(Duration::from_millis(600));
-        cx.run_until_parked();
-        assert!(card.read_with(cx, |view, _| view.is_open()));
-        cx.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.focus_next(cx);
-            window.draw(cx).clear(cx);
-            assert!(card.read(cx).panel_focus.contains_focused(window, cx));
-        });
-        cx.simulate_keystrokes("escape");
-        cx.update(|window, cx| {
-            assert!(!card.read(cx).is_open());
-            assert!(card.read(cx).focus_handle(cx).is_focused(window));
-        });
-        clock.advance_clock(Duration::from_millis(600));
-        cx.run_until_parked();
-        assert!(!card.read_with(cx, |view, _| view.is_open()));
-    }
-
-    #[gpui::test]
-    #[cfg(debug_assertions)]
     fn tooltips_take_over_and_cool_down(cx: &mut TestAppContext) {
         struct Pair(gpui::Entity<Tooltip>, gpui::Entity<Tooltip>);
 
@@ -2896,106 +2756,6 @@ mod tests {
         cx.simulate_mouse_move(outside, None, Modifiers::default());
         cx.run_until_parked();
         assert!(!outer.read_with(cx, |view, _| view.is_open()));
-    }
-
-    #[gpui::test]
-    #[cfg(debug_assertions)]
-    fn nested_hover_card_restores_outer_after_inner_close_delay(cx: &mut TestAppContext) {
-        let clock = cx.background_executor.clone();
-        let (outer, cx) = cx.add_window_view(|window, cx| {
-            let options = HoverOptions {
-                delay: Duration::ZERO,
-                ..HoverOptions::hover_card()
-            };
-            let inner = cx.new(|cx| {
-                HoverCard::new(
-                    |_, _| {
-                        div()
-                            .id("inner")
-                            .debug_selector(|| "inner".into())
-                            .w(px(30.))
-                            .h(px(20.))
-                            .into_any_element()
-                    },
-                    |_, _| div().child("Inner preview").into_any_element(),
-                    options,
-                    window,
-                    cx,
-                )
-            });
-            HoverCard::new(
-                move |_, _| {
-                    div()
-                        .id("outer")
-                        .debug_selector(|| "outer".into())
-                        .w(px(260.))
-                        .h(px(60.))
-                        .p_2()
-                        .child(inner.clone())
-                        .into_any_element()
-                },
-                |_, _| div().child("Outer preview").into_any_element(),
-                options,
-                window,
-                cx,
-            )
-        });
-        let outer_bounds = cx.debug_bounds("outer").unwrap();
-        let outer_point = gpui::point(
-            outer_bounds.right() - px(8.),
-            outer_bounds.bottom() - px(8.),
-        );
-        let inner_point = cx.debug_bounds("inner").unwrap().center();
-
-        cx.simulate_mouse_move(outer_point, None, Modifiers::default());
-        assert!(outer.read_with(cx, |view, _| view.is_open()));
-        cx.simulate_mouse_move(inner_point, None, Modifiers::default());
-        assert!(!outer.read_with(cx, |view, _| view.is_open()));
-        cx.simulate_mouse_move(outer_point, None, Modifiers::default());
-        cx.run_until_parked();
-        clock.advance_clock(Duration::from_millis(299));
-        cx.run_until_parked();
-        assert!(!outer.read_with(cx, |view, _| view.is_open()));
-        clock.advance_clock(Duration::from_millis(1));
-        cx.run_until_parked();
-        assert!(outer.read_with(cx, |view, _| view.is_open()));
-    }
-
-    #[gpui::test]
-    #[cfg(debug_assertions)]
-    fn unmounted_hover_card_drops_its_pending_open(cx: &mut TestAppContext) {
-        struct Page(Option<gpui::Entity<HoverCard>>);
-
-        impl Render for Page {
-            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                div().children(self.0.clone())
-            }
-        }
-
-        let clock = cx.background_executor.clone();
-        let (page, cx) = cx.add_window_view(|window, cx| {
-            Page(Some(cx.new(|cx| {
-                HoverCard::new(
-                    |_, _| div().w(px(80.)).h(px(20.)).into_any_element(),
-                    |_, _| div().child("Preview").into_any_element(),
-                    HoverOptions::hover_card(),
-                    window,
-                    cx,
-                )
-            })))
-        });
-        let pointer = cx.debug_bounds("hover-trigger").unwrap().center();
-        cx.simulate_mouse_move(pointer, None, Modifiers::default());
-        let card = page.update(cx, |page, cx| {
-            let card = page.0.take().unwrap();
-            assert!(card.read(cx).timer.is_some());
-            cx.notify();
-            card
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        clock.advance_clock(Duration::from_secs(1));
-        cx.run_until_parked();
-        assert!(card.read_with(cx, |card, _| !card.is_open() && card.timer.is_none()));
     }
 
     #[gpui::test]
@@ -3268,28 +3028,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn hover_card_open_veto_leaves_content_unmounted(cx: &mut TestAppContext) {
-        let (card, cx) = cx.add_window_view(|window, cx| {
-            HoverCard::new(
-                |_, _| div().child("Trigger").into_any_element(),
-                |_, _| div().child("Content").into_any_element(),
-                HoverOptions::hover_card(),
-                window,
-                cx,
-            )
-            .with_open_guard(|_, _| false)
-        });
-        let controller = HoverCard::controller(&card);
-        cx.update(|window, cx| {
-            assert!(!controller.open(Some(()), None, cx));
-            assert!(!controller.is_open(cx));
-            assert_eq!(controller.payload(cx), None);
-            window.draw(cx).clear(cx);
-        });
-        assert!(cx.debug_bounds("hover-content").is_none());
-    }
-
-    #[gpui::test]
     fn toast_timeout_veto_restarts_original_duration(cx: &mut TestAppContext) {
         let clock = cx.background_executor.clone();
         let (toaster, cx) = cx.add_window_view(Toaster::new);
@@ -3321,39 +3059,6 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(*attempts.borrow(), [ToastDismissReason::Timeout; 2]);
         assert!(!toaster.read_with(cx, |view, _| view.contains(&id)));
-    }
-
-    #[gpui::test]
-    fn hover_controller_replaces_and_retains_payload(cx: &mut TestAppContext) {
-        let rendered = Rc::new(Cell::new(None));
-        let observed = rendered.clone();
-        let (card, cx) = cx.add_window_view(|window, cx| {
-            HoverCard::with_payload(
-                |_, _| div().child("Trigger").into_any_element(),
-                move |payload: Option<&u32>, _, _| {
-                    observed.set(payload.copied());
-                    div().into_any_element()
-                },
-                HoverOptions::hover_card(),
-                window,
-                cx,
-            )
-            .with_trigger_payload(1)
-        });
-        let controller = HoverCard::controller(&card);
-        cx.update(|window, cx| {
-            assert!(controller.set_open(true, cx));
-            assert_eq!(controller.payload(cx), Some(1));
-            let anchor = Bounds::new(gpui::point(px(20.), px(20.)), gpui::size(px(30.), px(10.)));
-            assert!(controller.open(Some(2), Some(anchor), cx));
-            window.draw(cx).clear(cx);
-        });
-        assert_eq!(rendered.get(), Some(2));
-        cx.simulate_keystrokes("escape");
-        cx.update(|_, cx| {
-            assert!(!controller.is_open(cx));
-            assert_eq!(controller.payload(cx), Some(2));
-        });
     }
 
     #[gpui::test]

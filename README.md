@@ -118,7 +118,7 @@ shortcut. Keep the form's `Rc` alive while the editor needs it.
 - Use `PickerOption` with `Select::set_options` when labels can change or repeat.
   Save option keys to restore choices across filtering and reordering.
 - Use `search::Combobox` to search by label and select by key. Attach
-  `search::AsyncOptions` to cancel stale requests. Call `set_create_action`
+  `lists::AsyncOptions` to cancel stale requests. Call `set_create_action`
   to let users add a missing choice. For free text, use `search::Autocomplete`.
 - Call `set_adaptive_popup` on either search control to show a sheet on narrow
   touchscreens. The editor gets keyboard focus when the user taps it.

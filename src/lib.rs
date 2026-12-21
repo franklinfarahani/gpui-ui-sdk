@@ -28,11 +28,13 @@ pub mod checks;
 pub mod collapsible;
 pub mod collections;
 pub mod color;
-pub mod colors;
+#[doc(alias = "color-picker")]
+pub mod color_picker;
 pub mod controls;
-pub mod crop;
 pub mod date;
 pub mod date_input;
+#[doc(alias = "date-picker")]
+pub mod date_picker;
 pub mod dates;
 #[doc(alias = "direct-manipulation")]
 pub mod direct_manipulation;
@@ -47,18 +49,25 @@ pub mod form;
 pub mod forms;
 pub mod gauge;
 pub mod grid;
+#[doc(alias = "hover-card")]
+pub mod hover_card;
 pub mod image;
+#[doc(alias = "image-cropper")]
+pub mod image_cropper;
 pub mod input;
 pub mod inputs;
 pub mod kernel;
 pub mod label;
 pub mod layout;
+pub mod lists;
+pub mod menubar;
 pub mod menus;
 pub mod meter;
 pub mod motion;
 pub mod navigation;
 pub mod number;
-pub mod numeric;
+#[doc(alias = "number-input")]
+pub mod number_input;
 pub mod otp_input;
 pub mod overlays;
 pub mod pagination;
@@ -80,6 +89,7 @@ pub mod segmented_control;
 pub mod select;
 pub mod selection;
 pub mod separator;
+pub mod shortcuts;
 pub mod slider;
 pub mod storage;
 pub mod switch;
@@ -92,7 +102,6 @@ pub mod toolbar;
 pub mod tree_view;
 pub mod widgets;
 
-mod calendar_view;
 mod choice;
 mod foundation;
 mod listbox;

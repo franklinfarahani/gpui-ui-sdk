@@ -1,3 +1,5 @@
+mod navigation;
+mod selection;
 use super::*;
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext, div,

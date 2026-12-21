@@ -168,7 +168,14 @@ fn watch_trigger_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<gpui::Subscription> {
+    let owner = Rc::downgrade(&controller.0);
     let enter = window.on_focus_in(focus, cx, move |window, cx| {
+        if owner
+            .upgrade()
+            .is_some_and(|popup| std::mem::take(&mut popup.borrow_mut().restore_preview_focus))
+        {
+            return;
+        }
         if crate::kernel::is_focus_from_keyboard(window)
             && let Some(action) = action.upgrade().and_then(|a| a.borrow().clone())
         {
@@ -272,7 +279,7 @@ where
     if preset.press {
         el = el.role(Role::Button).aria_expanded(open);
     }
-    if preset.press || disabled {
+    if preset.press || (disabled && preset.behavior != PopupBehavior::HoverCard) {
         el = el.a11y_synthetic_children(move |tree| {
             trigger_accessibility(tree.parent_node(), preset, disabled);
         });
@@ -330,6 +337,14 @@ where
     }
     if disabled {
         binding.read(cx).focus.take();
+        if hover_enabled && open && preset.behavior == PopupBehavior::HoverCard {
+            let controller = controller.clone();
+            el = el.on_hover(move |hovered, window, cx| {
+                if !*hovered {
+                    schedule_hover_close(&controller, close_delay, window, cx);
+                }
+            });
+        }
         return el.into_any_element();
     }
     let lease = Rc::downgrade(&target);
@@ -401,18 +416,40 @@ where
         }
     });
     if preset.press {
-        let activate = activate.clone();
-        el = el.on_click(move |event, window, cx| {
-            if !window.default_prevented() {
-                activate(
-                    true,
-                    ChangeReason::TriggerPress,
-                    Some(InputEvent::Click(event.clone())),
-                    window,
-                    cx,
-                );
-            }
-        });
+        let activate_enter = activate.clone();
+        let activate_click = activate.clone();
+        el = el
+            .on_key_down(move |event, window, cx| {
+                let stroke = &event.keystroke;
+                if !window.default_prevented()
+                    && stroke.key == "enter"
+                    && !stroke.modifiers.modified()
+                    && !event.is_held
+                {
+                    activate_enter(
+                        true,
+                        ChangeReason::TriggerPress,
+                        Some(InputEvent::Key(event.clone())),
+                        window,
+                        cx,
+                    );
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            })
+            .on_click(move |event, window, cx| {
+                if !window.default_prevented()
+                    && !matches!(event, gpui::ClickEvent::Keyboard(click) if click.button == gpui::KeyboardButton::Enter)
+                {
+                    activate_click(
+                        true,
+                        ChangeReason::TriggerPress,
+                        Some(InputEvent::Click(event.clone())),
+                        window,
+                        cx,
+                    );
+                }
+            });
     }
     if preset.focus {
         let activate = activate.clone();
@@ -458,7 +495,7 @@ where
                 controller.schedule(delay, window, cx, move |_, window, cx| {
                     activate(false, ChangeReason::TriggerHover, None, window, cx);
                 });
-            } else {
+            } else if !over_popup(&controller, window) {
                 schedule_hover_close(&controller, close_delay, window, cx);
             }
         });
@@ -483,6 +520,20 @@ where
     el.into_any_element()
 }
 
+fn over_popup<P, R>(controller: &PopupController<P, R>, window: &Window) -> bool {
+    let point = window.mouse_position();
+    let popup = controller.0.borrow();
+    popup
+        .content_bounds
+        .get()
+        .is_some_and(|bounds| bounds.contains(&point))
+        || popup
+            .triggers
+            .iter()
+            .filter_map(|target| target.upgrade())
+            .any(|target| target.bounds.get().contains(&point))
+}
+
 fn schedule_hover_close<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     controller: &PopupController<P, R>,
     delay: std::time::Duration,
@@ -490,6 +541,9 @@ fn schedule_hover_close<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     cx: &mut App,
 ) {
     controller.schedule(delay, window, cx, |controller, window, cx| {
+        if over_popup(&controller, window) {
+            return;
+        }
         let retain = {
             let popup = controller.0.borrow();
             (popup.preset.press && popup.opening_reason != ChangeReason::TriggerHover)
@@ -628,6 +682,7 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     popup.final_focus = props.final_focus.unwrap_or(PopupFocusTarget::Auto);
     let focus_pending = std::mem::take(&mut popup.initial_focus_pending);
     let focus_initial = focus.clone();
+    let content_bounds = popup.content_bounds.clone();
     drop(popup);
     super::warm::change(
         controller,
@@ -662,7 +717,17 @@ pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             popup.title = None;
             popup.description = None;
         }
+        let measured = content_bounds.clone();
         let mut el = render(state.clone())
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, _| measured.set(Some(bounds)),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .id("popup-content")
             .track_focus(&focus);
         {

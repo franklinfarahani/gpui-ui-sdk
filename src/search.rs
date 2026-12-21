@@ -1,9 +1,7 @@
 //! Native search fields, command palettes, async loading, and match highlighting.
 
-mod async_options;
-
+use crate::lists::{AsyncOptions, AsyncOptionsStatus};
 use crate::text::{MatchMode, fuzzy_score, match_ranges, match_segments};
-pub use async_options::{AsyncOptions, AsyncOptionsConfig, AsyncOptionsStatus, OptionsPage};
 
 use crate::{
     agent::{Control, State},
@@ -1288,7 +1286,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Search<K, O> {
         if state.query() != self.query && !self.committed_label {
             return;
         }
-        self.status = state.status().clone();
+        self.status = *state.status();
         self.more = state.has_more();
         if self.async_results_pending && self.status == AsyncOptionsStatus::Loading {
             self.reconcile(cx);
@@ -1466,7 +1464,7 @@ impl<K: Clone + Eq + 'static, O: 'static> Search<K, O> {
                 source.set_query(self.query.clone(), false, cx)
             });
             let source = source.read(cx);
-            self.status = source.status().clone();
+            self.status = *source.status();
             self.more = source.has_more();
         }
         if !self.controlled_query {
@@ -2848,7 +2846,12 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
             })
             .when_some(
                 match &self.status {
-                    AsyncOptionsStatus::Error(error) => Some(error.clone()),
+                    AsyncOptionsStatus::Error => Some(
+                        self.source
+                            .as_ref()
+                            .and_then(|(source, _)| source.read(cx).get_state().error.cloned())
+                            .unwrap_or_else(|| "Could not load options".into()),
+                    ),
                     _ => None,
                 },
                 |list, error| {
@@ -3110,10 +3113,24 @@ impl<K: Clone + Eq + 'static, O: 'static> Render for Search<K, O> {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "search")))]
 mod tests {
     use super::{
-        AsyncOptions, AsyncOptionsConfig, AsyncOptionsStatus, Autocomplete, AutocompleteOptions,
-        Combobox, ComboboxOptions, Command, CommandOptions, OptionsPage, SearchEvent, SearchItem,
+        AsyncOptions, AsyncOptionsStatus, Autocomplete, AutocompleteOptions, Combobox,
+        ComboboxOptions, Command, CommandOptions, SearchEvent, SearchItem,
     };
-    use gpui::{AppContext, Keystroke, TestAppContext, VisualContext};
+    use crate::lists::{AsyncOptionsOptions, OptionsPage};
+    use gpui::{AppContext, Context, Keystroke, SharedString, TestAppContext, VisualContext};
+
+    fn async_options<T: 'static, F>(
+        mut options: AsyncOptionsOptions<T>,
+        load: impl Fn(String, usize) -> F + 'static,
+        cx: &mut Context<AsyncOptions<T>>,
+    ) -> AsyncOptions<T>
+    where
+        F: Future<Output = Result<OptionsPage<T>, SharedString>> + 'static,
+    {
+        options.load = Box::new(move |query, context| Box::pin(load(query, context.page)));
+        AsyncOptions::new(options, cx)
+    }
+
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     #[test]
@@ -4890,8 +4907,8 @@ mod tests {
         let fail = Rc::new(std::cell::Cell::new(false));
         let source = cx.new(|cx| {
             let fail = fail.clone();
-            AsyncOptions::new(
-                AsyncOptionsConfig {
+            async_options(
+                AsyncOptionsOptions {
                     debounce: Duration::ZERO,
                     ..Default::default()
                 },
@@ -4917,7 +4934,8 @@ mod tests {
         source.update(cx, |s, cx| s.load_more(cx));
         cx.run_until_parked();
         source.update(cx, |s, cx| {
-            assert_eq!(s.status(), &AsyncOptionsStatus::Error("offline".into()));
+            assert_eq!(s.get_state().status, AsyncOptionsStatus::Error);
+            assert_eq!(s.get_state().error.map(|e| e.as_ref()), Some("offline"));
             assert_eq!(s.items(), ["x-0"]);
             s.load_more(cx);
         });
@@ -4936,7 +4954,8 @@ mod tests {
         });
         cx.run_until_parked();
         source.update(cx, |s, cx| {
-            assert_eq!(s.status(), &AsyncOptionsStatus::Error("offline".into()));
+            assert_eq!(s.get_state().status, AsyncOptionsStatus::Error);
+            assert_eq!(s.get_state().error.map(|e| e.as_ref()), Some("offline"));
             s.load_more(cx);
         });
         cx.run_until_parked();
@@ -4950,12 +4969,13 @@ mod tests {
         let loads = Rc::new(RefCell::new(Vec::new()));
         let source = cx.new(|cx| {
             let loads = loads.clone();
-            AsyncOptions::new(
-                AsyncOptionsConfig {
+            async_options(
+                AsyncOptionsOptions {
                     min_length: 2,
                     query: "a".into(),
                     immediate: true,
                     debounce: Duration::ZERO,
+                    ..Default::default()
                 },
                 move |query: String, _| {
                     loads.borrow_mut().push(query.clone());
@@ -5177,8 +5197,8 @@ mod tests {
     #[gpui::test]
     fn async_options_replace_stale_requests_and_append_pages(cx: &mut TestAppContext) {
         let source = cx.new(|cx| {
-            AsyncOptions::new(
-                AsyncOptionsConfig {
+            async_options(
+                AsyncOptionsOptions {
                     immediate: true,
                     query: "slow".into(),
                     ..Default::default()
@@ -5199,7 +5219,7 @@ mod tests {
         source.update(cx, |source, cx| source.set_query("new", false, cx));
         source.update(cx, |source, cx| source.set_query("unfinished", true, cx));
         assert_eq!(
-            source.read_with(cx, |source, _| source.status().clone()),
+            source.read_with(cx, |source, _| *source.status()),
             AsyncOptionsStatus::Loading
         );
         cx.executor().advance_clock(Duration::from_millis(200));
@@ -5217,8 +5237,8 @@ mod tests {
     fn async_inline_completion_uses_only_results_for_the_current_edit(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let source = cx.new(|cx| {
-                AsyncOptions::new(
-                    AsyncOptionsConfig {
+                async_options(
+                    AsyncOptionsOptions {
                         immediate: true,
                         ..Default::default()
                     },
@@ -5559,8 +5579,8 @@ mod tests {
     fn async_options_short_query_cancels_the_current_request(cx: &mut TestAppContext) {
         let executor = cx.executor();
         let source = cx.new(|cx| {
-            AsyncOptions::new(
-                AsyncOptionsConfig {
+            async_options(
+                AsyncOptionsOptions {
                     debounce: Duration::ZERO,
                     min_length: 2,
                     ..Default::default()

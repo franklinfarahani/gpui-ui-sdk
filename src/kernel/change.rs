@@ -131,6 +131,8 @@ reasons! {
     next_press => NextPress, "next-press", InputEvent, InputEvent::source;
     #[doc(alias = "outside-press")]
     outside_press => OutsidePress, "outside-press", InputEvent, InputEvent::source;
+    #[doc(alias = "preset-press")]
+    preset_press => PresetPress, "preset-press";
     #[doc(alias = "page-hide")]
     page_hide => PageHide, "page-hide", InputEvent, InputEvent::source;
     #[doc(alias = "parent-close")]

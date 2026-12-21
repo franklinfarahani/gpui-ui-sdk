@@ -103,7 +103,7 @@ test("search converges UI SDK and Rust names on one page", async ({ page }) => {
   const landing: Record<string, RegExp> = {
     "create-typeahead": /\/create-typeahead\/?$/,
     createTypeahead: /\/create-typeahead\/?$/,
-    "navigation::Typeahead": /\/create-typeahead\/?$/,
+    "text::create_typeahead": /\/create-typeahead\/?$/,
     Select: /\/components\/select\/?$/,
   };
   const firsts = new Set<string | null>();
@@ -187,7 +187,7 @@ test("Markdown exports include native evidence, source links and snippets", asyn
   expect(agent).toContain("agent.undo_source(Source::Agent, cx)");
   expect(agent).toContain("pub enum Access");
   const inventory = await (await request.get("/inventory.md")).text();
-  expect(inventory).toContain("navigation::Typeahead");
+  expect(inventory).toContain("text::create_typeahead");
   expect(inventory).not.toContain("<Inventory");
 });
 
@@ -202,9 +202,7 @@ test("the main documentation remains readable without JavaScript", async ({ brow
   await expect(page.locator("[data-demo] [role=tablist]")).toBeHidden();
   await expect(page.locator("[data-demo]")).toContainText("cargo run --locked --example gallery");
   await expect(page.locator("[data-demo] iframe")).toHaveCount(0);
-  await expect(
-    page.getByRole("main").getByText("Number::new(15., 120., 15.)").first(),
-  ).toBeVisible();
+  await expect(page.getByRole("main").getByText("step: 15.,").first()).toBeVisible();
   await page.locator("aside").getByRole("link", { name: "Port status" }).click();
   await expect(page.getByRole("main")).toContainText("How to read the evidence");
   await page.close();
@@ -223,10 +221,10 @@ test("the introduction and the component grid lead into the guides", async ({ pa
   const cards = page.locator("[data-components] a");
   await expect(cards).toHaveCount(55);
   const guides = page.locator('[data-components] a[data-guide="yes"]');
-  await expect(guides).toHaveCount(3);
+  await expect(guides).toHaveCount(9);
   await expect(page.locator('[data-components] a[href="/components/select/"]')).toBeVisible();
   const api = page.locator('[data-components] a[data-guide="api-only"]');
-  await expect(api).toHaveCount(52);
+  await expect(api).toHaveCount(46);
   await expect(api.filter({ hasText: "Alert Dialog" })).toHaveAttribute(
     "href",
     "/inventory/#alert-dialog",

@@ -3,11 +3,12 @@
 use crate::drag_and_drop::{TreeReorder, TreeReorderRow, TreeReordered, create_tree_reorder};
 
 use crate::agent::{Control, State};
-use crate::collections::{CheckStrategy, Tree as TreeModel, TreeDirection, TreeNavigation};
+use crate::collections::{Tree as TreeModel, TreeDirection, TreeNavigation};
 use crate::controls::CheckState;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "tree_view")))]
 use crate::drag_and_drop::TreeReorderReason;
 use crate::forms::{FormControl, FormValue, Violation};
+use crate::lists::TreeCheckStrategy;
 use crate::navigation::{Item, SelectionMode};
 use crate::text::Typeahead;
 use gpui::{
@@ -24,70 +25,18 @@ use web_time::Instant;
 /// A labeled node in a native tree.
 pub type TreeItem = crate::collections::TreeNode<SharedString, SharedString>;
 
-/// Builds tree items from slash-separated paths in depth-first order.
-///
-/// # Panics
-///
-/// Only on a broken internal invariant: each path is listed under one parent.
-pub fn tree_items_from_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<TreeItem> {
-    let mut items: Vec<TreeItem> = Vec::new();
-    let mut indices = HashMap::new();
-    let mut children = HashMap::<Option<SharedString>, Vec<usize>>::new();
-    for path in paths {
-        let path = path.as_ref();
-        if path.is_empty() {
-            continue;
-        }
-        let folder = path.ends_with('/');
-        let mut segments = path.strip_suffix('/').unwrap_or(path).split('/').peekable();
-        let mut prefix = String::new();
-        let mut parent = None;
-        while let Some(segment) = segments.next() {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(segment);
-            let key = SharedString::from(prefix.clone());
-            let branch = segments.peek().is_some() || folder;
-            if let Some(&index) = indices.get(&key) {
-                let item: &mut TreeItem = &mut items[index];
-                item.branch |= branch;
-            } else {
-                let index = items.len();
-                indices.insert(key.clone(), index);
-                children.entry(parent.clone()).or_default().push(index);
-                items.push(TreeItem {
-                    key: key.clone(),
-                    parent,
-                    branch,
-                    disabled: false,
-                    data: segment.to_owned().into(),
-                });
-            }
-            parent = Some(key);
-        }
-    }
-    for siblings in children.values_mut() {
-        siblings.sort_by_key(|&index| !items[index].branch);
-    }
-    let mut stack: Vec<_> = children
-        .remove(&None)
-        .unwrap_or_default()
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "tree_view")))]
+fn tree_items_from_paths(paths: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<TreeItem> {
+    crate::lists::tree_data_nodes(&crate::lists::tree_from_paths(paths))
         .into_iter()
-        .rev()
-        .collect();
-    let mut items: Vec<_> = items.into_iter().map(Some).collect();
-    let mut result = Vec::with_capacity(items.len());
-    while let Some(index) = stack.pop() {
-        let item = items[index]
-            .take()
-            .expect("each path occurs in one sibling list");
-        if let Some(nested) = children.remove(&Some(item.key.clone())) {
-            stack.extend(nested.into_iter().rev());
-        }
-        result.push(item);
-    }
-    result
+        .map(|(node, item)| TreeItem {
+            key: node.key,
+            parent: node.parent,
+            branch: node.branch,
+            disabled: item.disabled,
+            data: item.label.clone(),
+        })
+        .collect()
 }
 
 /// Initial values and interaction policy for a tree.
@@ -102,7 +51,7 @@ pub struct TreeOptions {
     /// Expand or collapse a branch when pressing its row.
     pub expand_on_press: bool,
     /// Checkbox strategy, or none to hide checkboxes.
-    pub check_strategy: Option<CheckStrategy>,
+    pub check_strategy: Option<TreeCheckStrategy>,
     /// Initially selected keys.
     pub selected: Vec<SharedString>,
     /// Initially checked keys.
@@ -2408,7 +2357,7 @@ mod tests {
                 files_model(),
                 TreeOptions {
                     selection: Some(SelectionMode::Multiple),
-                    check_strategy: Some(CheckStrategy::Leaf),
+                    check_strategy: Some(TreeCheckStrategy::Leaf),
                     ..Default::default()
                 },
                 cx,
@@ -2704,10 +2653,10 @@ mod tests {
     fn tree_checked_strategies_report_and_toggle_branches(cx: &mut TestAppContext) {
         cx.update(|app| {
             for (strategy, value) in [
-                (CheckStrategy::Leaf, vec!["alpha", "beta"]),
-                (CheckStrategy::Branch, vec!["root", "alpha", "beta"]),
-                (CheckStrategy::Trunk, vec!["root"]),
-                (CheckStrategy::Independent, vec!["root"]),
+                (TreeCheckStrategy::Leaf, vec!["alpha", "beta"]),
+                (TreeCheckStrategy::Branch, vec!["root", "alpha", "beta"]),
+                (TreeCheckStrategy::Trunk, vec!["root"]),
+                (TreeCheckStrategy::Independent, vec!["root"]),
             ] {
                 let view = app.new(|cx| {
                     Tree::new(
@@ -2725,7 +2674,7 @@ mod tests {
                     tree.toggle_checked(&"root".into(), cx);
                     assert_eq!(tree.checked(), value);
                     assert_eq!(tree.checked_state(&"root".into()), CheckState::Checked);
-                    if strategy == CheckStrategy::Independent {
+                    if strategy == TreeCheckStrategy::Independent {
                         tree.toggle_checked(&"alpha".into(), cx);
                         assert_eq!(tree.checked(), &["root", "alpha"]);
                         assert_eq!(tree.checked_state(&"beta".into()), CheckState::Unchecked);
@@ -2735,7 +2684,7 @@ mod tests {
                     }
                     tree.toggle_checked(&"root".into(), cx);
                     assert!(tree.checked().is_empty());
-                    if strategy != CheckStrategy::Independent {
+                    if strategy != TreeCheckStrategy::Independent {
                         tree.set_checked(vec!["root".into()], cx);
                         assert_eq!(tree.checked_state(&"alpha".into()), CheckState::Checked);
                         assert_eq!(tree.checked_state(&"beta".into()), CheckState::Checked);
@@ -2752,7 +2701,7 @@ mod tests {
                     "Files",
                     TreeModel::new(remote_items(false)).unwrap(),
                     TreeOptions {
-                        check_strategy: Some(CheckStrategy::Leaf),
+                        check_strategy: Some(TreeCheckStrategy::Leaf),
                         checked: vec!["remote".into()],
                         ..Default::default()
                     },
@@ -3268,7 +3217,7 @@ mod tests {
                 "Files",
                 TreeModel::new(nodes).unwrap(),
                 TreeOptions {
-                    check_strategy: Some(CheckStrategy::Leaf),
+                    check_strategy: Some(TreeCheckStrategy::Leaf),
                     selection: None,
                     ..Default::default()
                 },
@@ -3441,7 +3390,7 @@ mod tests {
                 "Files",
                 model(),
                 TreeOptions {
-                    check_strategy: Some(CheckStrategy::Leaf),
+                    check_strategy: Some(TreeCheckStrategy::Leaf),
                     ..TreeOptions::default()
                 },
                 cx,
@@ -3487,7 +3436,7 @@ mod tests {
                 "Files",
                 model(),
                 TreeOptions {
-                    check_strategy: Some(CheckStrategy::Leaf),
+                    check_strategy: Some(TreeCheckStrategy::Leaf),
                     ..TreeOptions::default()
                 },
                 cx,
@@ -3941,7 +3890,7 @@ mod tests {
                 model(),
                 TreeOptions {
                     selected: vec!["root".into()],
-                    check_strategy: Some(CheckStrategy::Independent),
+                    check_strategy: Some(TreeCheckStrategy::Independent),
                     ..Default::default()
                 },
                 cx,

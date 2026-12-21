@@ -1561,6 +1561,7 @@ dependencies = [
  "gpui",
  "gpui-ui-sdk",
  "gpui_platform",
+ "image",
  "serde_json",
  "wasm-bindgen",
 ]

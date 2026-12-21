@@ -79,8 +79,10 @@ pub struct ImageCrop {
 pub enum CropImageShape {
     /// `"rectangle"`: every pixel of the crop.
     #[default]
+    #[doc(alias = "rectangle")]
     Rectangle,
     /// `"circle"`: the ellipse inside the crop.
+    #[doc(alias = "circle")]
     Circle,
 }
 

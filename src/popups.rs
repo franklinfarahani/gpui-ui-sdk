@@ -11,8 +11,11 @@ use crate::kernel::{
 };
 use crate::platform::{Anchor, LayerDismissReason, Side};
 use futures_channel::oneshot;
-use gpui::{FocusHandle, Window};
-use std::{cell::RefCell, rc::Rc};
+use gpui::{Bounds, FocusHandle, Pixels, Window};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 mod presets;
 mod sheet;
@@ -283,6 +286,8 @@ struct Popup<P, R> {
     next_hover: Option<gpui::Task<()>>,
     next_focus: Option<gpui::Task<()>>,
     content_focus: Option<FocusHandle>,
+    content_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    restore_preview_focus: bool,
     initial_focus_pending: Option<ChangeSource>,
     opening_reason: ChangeReason,
     final_focus: PopupFocusTarget,
@@ -387,6 +392,8 @@ pub fn create_popup<P, R>(
         next_hover: None,
         next_focus: None,
         content_focus: None,
+        content_bounds: Rc::default(),
+        restore_preview_focus: false,
         final_focus: PopupFocusTarget::Trigger,
         mounts: 0,
     })))
@@ -577,7 +584,12 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> bool {
-        if self.is_open() == open || !self.accepts(open, &options) {
+        if self.is_open() == open {
+            return false;
+        }
+        if !self.accepts(open, &options) {
+            // The owner may render feedback about a rejected dismissal.
+            window.refresh();
             return false;
         }
         let reason = options.reason.unwrap_or(ChangeReason::Imperative);
@@ -726,6 +738,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         let reason = outcome.reason;
         if !open {
             popup.open_anchor = None;
+            popup.content_bounds.set(None);
             popup.next_focus.take();
             for waiter in popup.waiters.drain(..) {
                 let _ = waiter.send(outcome.clone());
@@ -739,6 +752,16 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                 .is_some_and(|focus| focus.contains_focused(window, cx));
         let final_focus = popup.final_focus.clone();
         let opener = if !open { popup.opener.take() } else { None };
+        if restore
+            && matches!(
+                popup.preset.behavior,
+                PopupBehavior::HoverCard | PopupBehavior::Tooltip
+            )
+            && (matches!(final_focus, PopupFocusTarget::Trigger)
+                || (matches!(final_focus, PopupFocusTarget::Auto) && opener.is_none()))
+        {
+            popup.restore_preview_focus = true;
+        }
         drop(popup);
         if restore {
             match final_focus {

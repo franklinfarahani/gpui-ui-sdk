@@ -127,14 +127,23 @@ export function Methods({
   return rowList(check(`${file} impl ${of}`, rows), label);
 }
 
-/** The reasons a callback can report. Each must be a variant of `ChangeReason`. */
-export function Reasons({ names, label }: { names: string[]; label: string }) {
+/** The reasons a callback can report, checked against its Rust enum. */
+export function Reasons({
+  names,
+  label,
+  file = "src/kernel/change.rs",
+  of = "ChangeReason",
+}: {
+  names: string[];
+  label: string;
+  file?: string;
+  of?: string;
+}) {
   asMarkdown();
-  const file = "src/kernel/change.rs";
-  const known = variants(sourceOf(file), "ChangeReason");
+  const known = variants(sourceOf(file), of);
   const rows = names.map<Row>((name) => {
     const variant = known.find((entry) => kebab(entry.name) === name);
-    if (!variant) throw new Error(`${file}: ChangeReason has no reason "${name}"`);
+    if (!variant) throw new Error(`${file}: ${of} has no reason "${name}"`);
     const doc = isPlaceholder(variant.doc) ? "" : variant.doc;
     return {
       name,

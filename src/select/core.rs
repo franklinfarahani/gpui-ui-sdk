@@ -5,13 +5,16 @@ use crate::{
     field::FieldProps,
     foundation::{
         forms::{Control, FormData, Missing, Validity},
-        list::{ListData, Listing, Row, Step, Value, data_rows, step},
         popup::PopupLayout,
     },
     kernel::{
         Change, ChangeDetails, ChangeOptions, ChangeReason, ChangeSource, Controller, EventDetails,
         InputEvent, PartHandle, Press, Primitive, PrimitiveContext, PrimitiveInstance,
         create_change,
+    },
+    lists::{
+        AsyncOptionsStatus, ListAnnouncement, ListControlOptions, ListData, Listing, Row, Step,
+        Value, describe_list, flatten_data, step,
     },
     platform::{PopupGeometry, PositionProps, compute_arrow},
     text::{MatchMode, TextInput, Typeahead, match_ranges, match_segments},
@@ -34,18 +37,6 @@ pub(crate) type Interaction = EventDetails<ChangeReason, InputEvent>;
 
 pub(super) type OnChange<T> = Rc<dyn Fn(&T, &mut SelectDetails, &mut Window, &mut App)>;
 pub(super) type IconRender = Rc<dyn Fn() -> AnyElement>;
-
-/// Whether results are loading or failed.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum AsyncOptionsStatus {
-    /// Results are shown.
-    #[default]
-    Idle,
-    /// Results are on their way.
-    Loading,
-    /// The last load failed.
-    Error,
-}
 
 /// How a `SelectInput` narrows the list.
 #[derive(Clone, Default)]
@@ -82,38 +73,6 @@ pub enum SelectModal {
     Full,
     /// It closes the list and reaches what it hit.
     Off,
-}
-
-/// What a list says to screen readers: how many items match after typing.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ListAnnouncement {
-    /// Typing paused.
-    Results {
-        /// How many items match.
-        count: usize,
-        /// The text they match.
-        query: SharedString,
-        /// Whether results are still loading.
-        loading: bool,
-    },
-    /// A value was removed.
-    Removed {
-        /// The label of the value that was removed.
-        label: SharedString,
-    },
-}
-
-/// What a list says by default, in English: "3 results", "No results",
-/// "Loading" or "Pear removed".
-#[must_use]
-pub fn describe_list(change: &ListAnnouncement) -> Option<SharedString> {
-    Some(match change {
-        ListAnnouncement::Removed { label } => format!("{label} removed").into(),
-        ListAnnouncement::Results { loading: true, .. } => "Loading".into(),
-        ListAnnouncement::Results { count: 0, .. } => "No results".into(),
-        ListAnnouncement::Results { count: 1, .. } => "1 result".into(),
-        ListAnnouncement::Results { count, .. } => format!("{count} results").into(),
-    })
 }
 
 type Announce = Rc<dyn Fn(&ListAnnouncement) -> Option<SharedString>>;
@@ -160,15 +119,6 @@ pub enum SelectFinalFocus {
     Handle(FocusHandle),
 }
 
-/// Where the highlight is among the items, for a list that renders only some.
-#[derive(Clone, Debug)]
-pub struct SelectHighlight {
-    /// The item's index among the visible items.
-    pub index: Option<usize>,
-    /// The event that moved it.
-    pub event: Option<InputEvent>,
-}
-
 /// A dismissal that `dismissible(false)` refused.
 pub type SelectDismissAttempt = EventDetails<ChangeReason, InputEvent>;
 
@@ -181,6 +131,7 @@ type OnDismissAttempt = Rc<dyn Fn(&SelectDismissAttempt, &mut Window, &mut App)>
 /// The select's options. `Select` takes each as a method.
 #[derive(Clone)]
 pub struct SelectOptions {
+    pub(super) list: ListControlOptions,
     pub(super) controller: Option<Controller<SelectApi>>,
     pub(super) value: Option<Vec<Value>>,
     pub(super) default_value: Vec<Value>,
@@ -253,6 +204,7 @@ impl std::fmt::Debug for SelectOptions {
 impl Default for SelectOptions {
     fn default() -> Self {
         Self {
+            list: ListControlOptions::default(),
             controller: None,
             value: None,
             default_value: Vec::new(),
@@ -620,7 +572,7 @@ impl SelectApi {
         let unknown = rows.is_empty() && !self.listing.is_fresh();
         match self.shown_items() {
             Some(items) if unknown || renders_some(&rows) => {
-                let mut rows = data_rows(&items);
+                let mut rows = flatten_data(&items, |value| self.to_key(value));
                 rows.retain(|row| self.matches(&row.label));
                 rows
             }
@@ -686,19 +638,34 @@ impl SelectApi {
         self.options()
             .items
             .as_ref()
-            .map(|items| data_rows(items).len())
+            .map(|items| flatten_data(items, |value| self.to_key(value)).len())
+    }
+
+    pub(super) fn to_key(&self, value: &Value) -> SharedString {
+        self.options().list.to_key(value)
+    }
+
+    pub(super) fn selected(&self, values: &[Value], item: &Value) -> bool {
+        self.options().list.selected(values, item)
     }
 
     pub(super) fn label_of(&self, value: &Value) -> Option<SharedString> {
-        self.listing
-            .label(value.key())
-            .or_else(|| self.state().labels.get(value.key()).cloned())
-            .or_else(|| {
-                let items = self.options().items.clone()?;
-                let rows = data_rows(&items);
-                Some(rows.into_iter().find(|row| row.key == *value.key())?.label)
-            })
-            .or_else(|| value.label().cloned())
+        let options = self.options();
+        options.list.label(value, || {
+            let key = self.to_key(value);
+            options
+                .items
+                .iter()
+                .chain(&options.empty_items)
+                .find_map(|data| {
+                    flatten_data(data, |item| self.to_key(item))
+                        .into_iter()
+                        .find(|row| row.key == key)
+                        .map(|row| row.label)
+                })
+                .or_else(|| self.listing.label(&key))
+                .or_else(|| self.state().labels.get(&key).cloned())
+        })
     }
 
     /// Each selected value's label. A value whose label isn't known yet shows its key.
@@ -706,7 +673,10 @@ impl SelectApi {
         let value = self.value();
         value
             .iter()
-            .map(|value| self.label_of(value).unwrap_or_else(|| value.key().clone()))
+            .map(|value| {
+                self.label_of(value)
+                    .unwrap_or_else(|| self.options().list.fallback(value))
+            })
             .collect()
     }
 
@@ -723,7 +693,7 @@ impl SelectApi {
         let icons = self.icons.borrow();
         self.value().iter().any(|value| {
             self.label_of(value).is_none()
-                || (self.shows_icon.get() && !icons.contains_key(value.key()))
+                || (self.shows_icon.get() && !icons.contains_key(&self.to_key(value)))
         })
     }
 
@@ -731,7 +701,7 @@ impl SelectApi {
         let value = self.value();
         let learned: Vec<_> = rows
             .iter()
-            .filter(|row| !row.label.is_empty() && value.contains(&row.value))
+            .filter(|row| !row.pinned && !row.label.is_empty() && self.selected(&value, &row.value))
             .collect();
         self.context
             .store()
@@ -801,7 +771,7 @@ impl SelectApi {
         match initial {
             InitialHighlight::Selected => items
                 .clone()
-                .find(|row| value.contains(&row.value))
+                .find(|row| !row.pinned && self.selected(&value, &row.value))
                 .or_else(|| items.next()),
             InitialHighlight::First => items.next(),
             InitialHighlight::Last => items.next_back(),
@@ -1004,15 +974,16 @@ impl SelectApi {
         };
         let view = scroller.scroll().bounds();
         let padding = self.content.borrow().scroll_padding;
-        let (top, bottom) = (view.top() + padding, view.bottom() - padding);
-        let shift = if item.top() < top {
-            top - item.top()
-        } else if item.bottom() > bottom {
-            bottom - item.bottom()
-        } else {
-            return false;
-        };
-        self.scroll_by(shift)
+        let scroll = -scroller.scroll().offset().y;
+        let start = item.top() - view.top() + scroll;
+        let shown = crate::lists::reveal_in_list(
+            scroll,
+            view.size.height,
+            start..start + item.size.height,
+            padding,
+            scroller.scroll().max_offset().y.abs(),
+        );
+        shown != scroll && self.scroll_by(scroll - shown)
     }
 
     /// Scrolls the list by a distance, within its ends.
@@ -1091,7 +1062,12 @@ impl SelectApi {
             return;
         }
         if let Some(covered) = key.strip_prefix(SELECT_ALL) {
-            return self.toggle_all(covered, how, window, cx);
+            return self.toggle_all(
+                covered.strip_prefix(':').unwrap_or(covered),
+                how,
+                window,
+                cx,
+            );
         }
         let rows = self.rows();
         let Some(row) = rows.iter().find(|row| row.key == key && !row.disabled) else {
@@ -1099,8 +1075,8 @@ impl SelectApi {
         };
         if self.options().multiple {
             let mut value = self.value();
-            if value.contains(&row.value) {
-                value.retain(|other| *other != row.value);
+            if self.selected(&value, &row.value) {
+                value.retain(|other| !self.options().list.equal(&row.value, other));
             } else {
                 value.push(row.value.clone());
             }
@@ -1125,11 +1101,15 @@ impl SelectApi {
     fn toggle_all(&self, group: &str, how: Interaction, window: &mut Window, cx: &mut App) {
         let covered = self.covered(group, self.rows());
         let mut value = self.value();
-        if covered.iter().all(|row| value.contains(&row.value)) {
-            value.retain(|value| !covered.iter().any(|row| row.value == *value));
+        if covered.iter().all(|row| self.selected(&value, &row.value)) {
+            value.retain(|value| {
+                !covered
+                    .iter()
+                    .any(|row| self.options().list.equal(&row.value, value))
+            });
         } else {
             for row in covered {
-                if !value.contains(&row.value) {
+                if !self.selected(&value, &row.value) {
                     value.push(row.value);
                 }
             }
@@ -1480,7 +1460,7 @@ impl SelectApi {
         let trigger: Bounds<Pixels> = parts.first("trigger")?.bounds()?;
         if self.item_offset.get().is_none() {
             let value = self.value();
-            let item = parts.get("item", value.first()?.key())?.layout()?;
+            let item = parts.get("item", &self.to_key(value.first()?))?.layout()?;
             let content = parts.first("content")?.layout()?;
             let offset =
                 window.layout_bounds(item).center().y - window.layout_bounds(content).top();
@@ -1542,8 +1522,8 @@ fn row_slot(key: &str) -> &'static str {
     }
 }
 
-/// What the key of a select-all option starts with. No value's key does.
-pub(super) const SELECT_ALL: &str = "\u{e000}";
+pub use crate::lists::ListHighlightDetails as SelectHighlight;
+pub(super) use crate::lists::SELECT_ALL;
 
 impl Control for PrimitiveInstance<SelectApi> {
     fn part(&self) -> Option<std::rc::Rc<crate::kernel::PartHandle>> {
@@ -1570,7 +1550,7 @@ impl Control for PrimitiveInstance<SelectApi> {
         let options = self.options();
         if let Some(name) = options.name.clone().or_else(|| options.field.name.clone()) {
             for value in self.value() {
-                data.append(name.clone(), value.key().clone());
+                data.append(name.clone(), self.to_key(&value));
             }
         }
     }

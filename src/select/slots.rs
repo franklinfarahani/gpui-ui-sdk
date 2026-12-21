@@ -1,16 +1,16 @@
 //! A select's parts: their roles, accessibility, state and events.
 
 use super::core::{
-    AsyncOptionsStatus, SELECT_ALL, SearchField, SelectApi, SelectContentProps, SelectKey,
-    SelectPresentation, SelectState, how,
+    SELECT_ALL, SearchField, SelectApi, SelectContentProps, SelectKey, SelectPresentation,
+    SelectState, how,
 };
 use crate::{
     field::Around,
-    foundation::list::{ListData, Row, Value, join_labels},
     kernel::{
         Attrs, ChangeReason, Controller, Focusable, PartContext, PrimitiveInstance, Scope,
         SlotDefinition, is_composing, live, selects,
     },
+    lists::{AsyncOptionsStatus, ListData, Row, Value, join_labels},
     platform::PopupGeometry,
     text::TextInput,
 };
@@ -364,7 +364,7 @@ pub struct SelectItemState {
 pub(super) fn join_item(part: &Part<SelectItemProps>, text: SharedString) {
     let api = &part.instance;
     let props = &part.props;
-    let key = props.value.key();
+    let key = part.handle.key();
     let label = props
         .label
         .clone()
@@ -399,23 +399,17 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
     SlotDefinition::new(
         "item",
         |state: &SelectState, part: &Part<SelectItemProps>| SelectItemState {
-            highlighted: state.highlighted.as_ref() == Some(part.props.value.key()),
-            selected: state.value.contains(&part.props.value),
+            highlighted: state.highlighted.as_ref() == Some(part.handle.key()),
+            selected: part.instance.selected(&state.value, &part.props.value),
             disabled: part.props.disabled,
         },
     )
-    .key(|props| props.value.key().clone())
     .role(Role::ListBoxOption)
-    .present(|_, part| {
-        part.instance
-            .listing
-            .place(part.props.value.key())
-            .is_some()
-    })
+    .present(|_, part| part.instance.listing.place(part.handle.key()).is_some())
     .focusable(|_, _| Focusable::Programmatic)
     .attrs(|state, part| {
         let api = &part.instance;
-        let key = part.props.value.key();
+        let key = part.handle.key();
         let (place, count) = match part.props.index {
             Some(index) => (Some(index), api.data_len()),
             None => (api.listing.place(key), Some(api.listing.settled_len())),
@@ -423,7 +417,7 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
         Attrs {
             label: api.listing.label(key),
             description: part.props.disabled.then(|| "Unavailable".into()),
-            selected: Some(state.value.contains(&part.props.value)),
+            selected: Some(part.instance.selected(&state.value, &part.props.value)),
             position_in_set: place.map(|place| place + 1),
             size_of_set: count.filter(|count| *count > 0),
 
@@ -431,13 +425,13 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
         }
     })
     .live(live::<SelectApi, SelectItemProps>(|state, part, attrs| {
-        attrs.active_descendant = part.instance.is_virtual()
-            && state.highlighted.as_ref() == Some(part.props.value.key());
+        attrs.active_descendant =
+            part.instance.is_virtual() && state.highlighted.as_ref() == Some(part.handle.key());
     }))
     .selects(selects::<SelectApi, SelectItemProps>(
         SelectKey::Highlighted,
         "highlighted",
-        |part| vec![part.props.value.key().clone()],
+        |part| vec![part.handle.key().clone()],
         |state| {
             state
                 .highlighted
@@ -446,7 +440,7 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
         },
     ))
     .on_mouse_move(|part, event, window, cx| {
-        let key = part.props.value.key();
+        let key = part.handle.key();
         part.instance.hover(key, event, window, cx)
     })
     .on_mouse_down(|part, _, window, _| {
@@ -458,11 +452,11 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
         }
     })
     .on_mouse_up(|part, event, window, cx| {
-        let key = part.props.value.key();
+        let key = part.handle.key();
         part.instance.release_over(key, event, window, cx)
     })
     .press(|part, press, window, cx| {
-        let key = part.props.value.key();
+        let key = part.handle.key();
         part.instance.item_press(key, press, window, cx)
     })
 }
@@ -499,11 +493,16 @@ pub(super) fn item_indicator()
     SlotDefinition::new(
         "item-indicator",
         |state: &SelectState, part: &Part<SelectItemIndicatorProps>| SelectItemIndicatorState {
-            selected: state.value.contains(&around_item(part).value),
+            selected: part
+                .instance
+                .selected(&state.value, &around_item(part).value),
         },
     )
     .present(|state, part| {
-        part.props.keep_mounted || state.value.contains(&around_item(part).value)
+        part.props.keep_mounted
+            || part
+                .instance
+                .selected(&state.value, &around_item(part).value)
     })
     .requires_scope(has_item)
 }
@@ -586,10 +585,12 @@ pub(super) fn value_icon() -> SlotDefinition<SelectApi, (), SelectIconState> {
         highlighted: false,
     })
     .present(|state, part| {
-        state
-            .value
-            .first()
-            .is_some_and(|value| part.instance.icons.borrow().contains_key(value.key()))
+        state.value.first().is_some_and(|value| {
+            part.instance
+                .icons
+                .borrow()
+                .contains_key(&part.instance.to_key(value))
+        })
     })
 }
 
@@ -716,23 +717,10 @@ pub(super) fn arrow() -> SlotDefinition<SelectApi, (), SelectArrowState> {
     })
 }
 
-/// What [`SelectSelectAll`](super::SelectSelectAll) shows.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SelectSelectAllState {
-    /// Whether every item it covers is selected.
-    pub checked: bool,
-    /// Whether only some are.
-    pub indeterminate: bool,
-    /// Whether it has keyboard focus or is under the pointer.
-    pub highlighted: bool,
-    /// Whether it covers nothing that can be chosen.
-    pub disabled: bool,
-}
-
+pub use crate::lists::ListSelectAllState as SelectSelectAllState;
 pub(super) fn select_all_key(around: &Scope) -> SharedString {
     let group = around.find::<AroundGroup>();
-    let group = group.as_ref().map_or("", |group| group.0.as_ref());
-    format!("{SELECT_ALL}{group}").into()
+    crate::lists::select_all_key(group.as_ref().map(|group| group.0.as_ref()))
 }
 
 /// Puts the option in the list, where arrows and typing find it.
@@ -755,11 +743,16 @@ fn select_all_state(part: &Part<()>) -> SelectSelectAllState {
     let key = part.handle.key().clone();
     // The items it covers come after it, so this frame doesn't know them yet.
     let rows = part.instance.listing.settled();
-    let covered = part.instance.covered(&key[SELECT_ALL.len()..], rows);
+    let covered = part.instance.covered(
+        key[SELECT_ALL.len()..]
+            .strip_prefix(':')
+            .unwrap_or_default(),
+        rows,
+    );
     let state = part.instance.state();
     let selected = covered
         .iter()
-        .filter(|row| state.value.contains(&row.value))
+        .filter(|row| part.instance.selected(&state.value, &row.value))
         .count();
     SelectSelectAllState {
         checked: selected > 0 && selected == covered.len(),

@@ -218,7 +218,7 @@ fn grid_state(s: &CalendarStore, offset: usize) -> CalendarGridState {
         weeks,
     }
 }
-fn day_state(s: &CalendarStore, p: &CalendarDayProps) -> CalendarDayState {
+pub(super) fn day_state(s: &CalendarStore, p: &CalendarDayProps) -> CalendarDayState {
     let d = parse_iso_date(&p.value);
     let range = s.shown_range();
     let in_range = range
@@ -471,6 +471,24 @@ impl PartSpec for CalendarGridPart {
     type Primitive = CalendarApi;
     type Props = CalendarGridProps;
     type State = CalendarGridState;
+    fn place(
+        mount: crate::parts::Mount<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::AnyElement {
+        use gpui::StatefulInteractiveElement;
+        let instance = Rc::downgrade(&mount.context().instance);
+        mount
+            .style(|part| {
+                part.on_hover(move |hovered, _, cx| {
+                    if !hovered && let Some(instance) = instance.upgrade() {
+                        instance.hover(None, cx);
+                    }
+                })
+            })
+            .build(window, cx)
+    }
+
     fn slot() -> SlotDefinition<CalendarApi, CalendarGridProps, CalendarGridState> {
         SlotDefinition::<CalendarApi, CalendarGridProps, _>::new("grid", |s, p| {
             grid_state(s, p.props.offset)
@@ -564,6 +582,48 @@ impl PartSpec for CalendarDayPart {
     type Primitive = CalendarApi;
     type Props = CalendarDayProps;
     type State = CalendarDayState;
+    // A previously outside day can become the focused day without remounting.
+    fn bind(
+        p: &PartContext<CalendarApi, CalendarDayProps>,
+        _: gpui::SharedString,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let handle = p.handle.focus().clone();
+        if p.instance
+            .pending
+            .borrow()
+            .as_ref()
+            .map(|request| &request.date)
+            == Some(&p.props.value)
+            && month_of(&p.props.value)
+                == month_add(&p.instance.get().root.month, p.props.offset as i64)
+        {
+            let instance = Rc::downgrade(&p.instance);
+            let date = p.props.value.clone();
+            window.defer(cx, move |window, cx| {
+                if let Some(instance) = instance.upgrade() {
+                    let Some(request) = instance.take_pending_day(&date, window) else {
+                        return;
+                    };
+                    if handle.is_rendered(window) {
+                        handle.focus(window, cx);
+                    } else {
+                        *instance.pending.borrow_mut() = Some(request);
+                        let instance = Rc::downgrade(&instance);
+                        window.on_next_frame(move |window, cx| {
+                            if let Some(instance) = instance.upgrade()
+                                && let Some(request) = instance.take_pending_day(&date, window)
+                            {
+                                instance.land(&date, request.keyboard_origin, window, cx);
+                            }
+                        });
+                    }
+                }
+            });
+        }
+    }
+
     fn slot() -> SlotDefinition<CalendarApi, CalendarDayProps, CalendarDayState> {
         SlotDefinition::<CalendarApi, CalendarDayProps, _>::new("day", |s, p| {
             day_state(s, &p.props)
@@ -631,6 +691,13 @@ impl PartSpec for CalendarDayPart {
                 );
             }
         })
+        .on(crate::kernel::On::MouseDown(|p, _, window, _| {
+            if parse_iso_date(&p.props.value)
+                .is_none_or(|day| !bounds(&p.instance.get().options).contains(day))
+            {
+                window.prevent_default();
+            }
+        }))
         .on(crate::kernel::On::MouseMove(|p, _, _, cx| {
             p.instance.hover(Some(p.props.value.clone()), cx)
         }))
@@ -715,38 +782,6 @@ fn bind_day(
             }
         }
     });
-    if p.instance
-        .pending
-        .borrow()
-        .as_ref()
-        .map(|request| &request.date)
-        == Some(&p.props.value)
-        && month_of(&p.props.value)
-            == month_add(&p.instance.get().root.month, p.props.offset as i64)
-    {
-        let instance = Rc::downgrade(&p.instance);
-        let date = p.props.value.clone();
-        window.defer(cx, move |window, cx| {
-            if let Some(instance) = instance.upgrade() {
-                let Some(request) = instance.take_pending_day(&date, window) else {
-                    return;
-                };
-                if handle.is_rendered(window) {
-                    handle.focus(window, cx);
-                } else {
-                    *instance.pending.borrow_mut() = Some(request);
-                    let instance = Rc::downgrade(&instance);
-                    window.on_next_frame(move |window, cx| {
-                        if let Some(instance) = instance.upgrade()
-                            && let Some(request) = instance.take_pending_day(&date, window)
-                        {
-                            instance.land(&date, request.keyboard_origin, window, cx);
-                        }
-                    });
-                }
-            }
-        });
-    }
     Subscription::new(move || drop((subscription, blur)))
 }
 

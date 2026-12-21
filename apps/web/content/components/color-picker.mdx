@@ -1,0 +1,299 @@
+---
+title: Color Picker
+description: Choose and edit a color with an area, channel sliders, text inputs, presets, or a native screen sampler.
+---
+
+import { Fields, Reasons, Specs } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/color-picker.mdx">UI SDK Color Picker page</Upstream> at <Revision of="upstream" />.
+
+Use a color picker to set a theme, accent or label color. The picker keeps its controls in sync and writes the result in the chosen CSS color notation.
+
+<Demo
+  name="color-picker/basic"
+  caption="Drag across the area or along the sliders, or choose a preset. Choose HSL to write the color another way, or type one like rebeccapurple and press Enter."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+ColorPicker
+├── ColorPickerArea
+│   ├── ColorPickerAreaCanvas
+│   └── ColorPickerAreaThumb
+├── ColorPickerSlider
+│   └── ColorPickerSliderThumb
+├── ColorPickerInput
+├── ColorPickerChannelInput
+├── ColorPickerSwatch
+├── ColorPickerEyeDropper
+└── ColorPickerSwatches
+    └── ColorPickerSwatchItem
+```
+
+The parts share a native picker entity. Use the area for two coordinates and sliders for individual channels. An area canvas paints the color plane. The swatch previews the current color, while the swatch list provides presets. A screen sampler appears when the picker has an available provider.
+
+## Usage
+
+Create an entity and bind its parts inside `ColorPicker::bind`. Supply dimensions for the area and sliders, and style the thumbs in your render callback.
+
+```rust
+use gpui::{App, AppContext, Entity};
+use gpui_ui_sdk::color_picker::{ColorPicker, ColorPickerOptions};
+
+fn brand_color(cx: &mut App) -> Entity<ColorPicker> {
+    cx.new(|cx| {
+        ColorPicker::from_options(
+            ColorPickerOptions {
+                default_value: Some("#0ea5e9".into()),
+                ..Default::default()
+            },
+            cx,
+        )
+    })
+}
+```
+
+## Spaces and Channels
+
+Use `space` to choose editable coordinates and `format` to choose the written notation. The same color can be edited in HSV and written as HSL or RGB.
+
+| Space   | Coordinates                 |
+| ------- | --------------------------- |
+| `Hsv`   | Hue, saturation, brightness |
+| `Hsl`   | Hue, saturation, lightness  |
+| `Srgb`  | Red, green, blue            |
+| `Oklch` | Lightness, chroma, hue      |
+
+Area props select horizontal and vertical coordinates. Slider props select one channel and its orientation. Alpha is available in every space.
+
+## OKLCH
+
+Choose `ColorPickerSpace::Oklch` to edit lightness, chroma and hue. The area canvas shows the supported color region. The picker defaults to the sRGB gamut and projects an out-of-gamut committed value into it.
+
+<Demo
+  name="color-picker/oklch"
+  caption="Drag the thumb right, past the painted edge, and let go. The thumb moves back to the closest color inside."
+/>
+
+## Presets and Channel Inputs
+
+Register the preset values through `ColorPickerSwatches::bind`, then bind each swatch item by position. Channel inputs edit display units, such as RGB values from 0 through 255.
+
+<Demo
+  name="color-picker/swatches"
+  caption="Choose a preset, or use the arrow keys between them. Type 255 into the first number to set red."
+/>
+
+## Popover
+
+Reuse the picker entity inside the popup so the swatch and editing parts stay in sync. Let the popup manage placement and dismissal.
+
+<Demo
+  name="color-picker/popover"
+  caption="Press the Background swatch to open the picker, then drag to change the color."
+/>
+
+## Disabled
+
+Set `disabled` to remove the picker controls from keyboard editing and prevent changes. The app supplies the disabled styles.
+
+<Demo name="color-picker/disabled" caption="The thumbs can't be focused or dragged." />
+
+## Controlled
+
+Pass `value` in the options. The owner receives proposals through `on_value_change` and supplies accepted values back through `configure`. Call `details.cancel()` to decline a proposal. Use `on_value_commit` for one notification after a completed interaction.
+
+<Demo
+  name="color-picker/controlled"
+  caption="Drag across the area and let go, or press Use Purple. The console logs each committed color and its reason."
+/>
+
+## Form
+
+Give the picker a `name` and bind it inside a native `Form`. The chosen CSS value submits under that name. Reset restores the initial color.
+
+<Demo
+  name="color-picker/form"
+  caption="Change the color and press Save to log the submitted value. Reset restores the orange."
+/>
+
+## Custom Rendering
+
+Compose the native parts in your render callback. Call `state()` on the root or read a part's state to make the rendered content and styles follow the current color.
+
+## Styling
+
+The app supplies layout, dimensions and decoration. The native parts handle input and provide color rendering, thumb positions and accessible state.
+
+### ColorPicker
+
+Lay out the parts and use the root state to style a disabled or read-only picker.
+
+### ColorPickerArea
+
+Give the area a size and position its canvas and thumb inside it.
+
+### ColorPickerAreaThumb
+
+Give the positioned element dimensions and center it on its coordinate.
+
+### ColorPickerSlider
+
+Set the track size and select its channel.
+
+### ColorPickerSliderThumb
+
+Center the styled thumb on the track position returned by the binding.
+
+### ColorPickerSwatch
+
+Read the color from the root state and use it to paint the accessible swatch.
+
+### ColorPickerSwatchItem
+
+Paint the preset color and use the item's selected state for its accent.
+
+## Data Attributes
+
+Native state replaces DOM data attributes.
+
+### ColorPicker
+
+Read the selected color, CSS value, editable space and disabled, read-only or required flags.
+
+### ColorPickerArea
+
+Read root state for the color and its gamut status.
+
+### ColorPickerAreaThumb
+
+The binding supplies the current position from the area's coordinates.
+
+### ColorPickerSlider
+
+Read the channel, displayed value, orientation and lock state.
+
+### ColorPickerSliderThumb
+
+The thumb binding follows the current channel.
+
+### ColorPickerInput
+
+The native text draft commits on Enter or blur.
+
+### ColorPickerChannelInput
+
+The bound input reads and writes the selected channel.
+
+### ColorPickerSwatch
+
+The native swatch reports an accessible description of the color.
+
+### ColorPickerEyeDropper
+
+The binding is available when the app can sample a screen color.
+
+### ColorPickerSwatches
+
+The binding registers preset order for keyboard navigation.
+
+### ColorPickerSwatchItem
+
+Read the selected and disabled flags from its state.
+
+## API Reference
+
+### ColorPicker
+
+<Fields file="src/color_picker/picker/parts.rs" name="ColorPickerOptions" />
+
+### ColorPickerArea
+
+<Fields file="src/color_picker/picker/parts.rs" name="ColorPickerAreaProps" />
+
+### ColorPickerSlider
+
+<Fields file="src/color_picker/picker/parts.rs" name="ColorPickerSliderProps" />
+
+### ColorPickerChannelInput
+
+<Fields file="src/color_picker/picker/parts.rs" name="ColorPickerChannelInputProps" />
+
+### ColorPickerSwatchItem
+
+<Fields file="src/color_picker/picker/parts.rs" name="ColorPickerSwatchItemProps" />
+
+### State
+
+<Fields file="src/color_picker/picker/parts.rs" name="ColorPickerState" />
+
+<Fields file="src/color_picker/picker/parts.rs" name="ColorPickerSliderState" />
+
+<Fields file="src/color_picker/picker/parts.rs" name="ColorPickerSwatchItemState" />
+
+### Reasons
+
+<Reasons
+  file="src/color_picker/picker/parts.rs"
+  of="ColorPickerValueChangeReason"
+  label="Color changes"
+  names={[
+    "track-press",
+    "drag",
+    "step-key",
+    "input-commit",
+    "item-press",
+    "eye-dropper-pick",
+    "reset",
+    "restore",
+    "imperative",
+  ]}
+/>
+
+### Controller
+
+Pass a controller from `create_color_picker_controller()` in the options.
+
+| Method      | Effect                                                           |
+| ----------- | ---------------------------------------------------------------- |
+| `get_value` | Reads the attached picker's CSS value.                           |
+| `set_value` | Proposes a valid color with optional reason and event overrides. |
+| `focus`     | Focuses the first mounted editing part.                          |
+
+### Events
+
+| Option            | Callback                                       |
+| ----------------- | ---------------------------------------------- |
+| `on_value_change` | The proposed CSS value and cancelable details. |
+| `on_value_commit` | The final value and commit details.            |
+
+## Accessibility
+
+The area and channel surfaces expose native slider semantics. The area describes both coordinates, such as “Saturation 76%, Brightness 96%”. Presets form a listbox and expose names derived from their colors.
+
+### Keyboard
+
+| Key                  | Action                                          |
+| -------------------- | ----------------------------------------------- |
+| Arrow keys           | Move a thumb one step along its axis.           |
+| Shift with an arrow  | Move ten steps.                                 |
+| Page Up or Page Down | Move by a tenth of the channel range.           |
+| Home or End          | Move to the start or end of the range.          |
+| Enter                | Commit the input text or activate a preset.     |
+| Escape               | Restore the input draft from the current value. |
+
+### Tested Behavior
+
+<Specs file="src/color_picker/picker.rs" />

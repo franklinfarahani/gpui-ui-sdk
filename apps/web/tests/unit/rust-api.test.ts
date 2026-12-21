@@ -128,3 +128,16 @@ test("names read as sentences and as reasons", () => {
   expect(kebab("ItemPress")).toBe("item-press");
   expect(kebab("Press")).toBe("press");
 });
+
+test("reason tables link the macro's actual variants to their declaration lines", () => {
+  const reasons = `reasons! {
+    #[doc(alias = "item-press")]
+    item_press => ItemPress, "item-press", InputEvent, InputEvent::source;
+    // obsolete => Obsolete, "obsolete";
+    reset => Reset, "reset";
+}`;
+  expect(variants(reasons, "ChangeReason").map(({ name, line }) => [name, line])).toEqual([
+    ["ItemPress", 3],
+    ["Reset", 5],
+  ]);
+});

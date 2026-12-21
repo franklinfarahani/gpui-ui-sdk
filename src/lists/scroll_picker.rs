@@ -1,0 +1,874 @@
+//! Wheel selection from `foundation/lists/scroll-picker.ts`.
+//!
+//! Use [`bind_scroll_picker`] to mount a wheel. GPUI focus handles identify
+//! rows and native scroll offsets and measurements replace CSS scroll snap.
+
+use crate::kernel::InputEvent;
+use std::{fmt, rc::Rc};
+
+/// Selection details for a wheel option.
+#[derive(Clone, Debug)]
+pub struct ScrollPickerSelectDetails {
+    /// Focus handle identifying the selected native option.
+    pub element: FocusHandle,
+    /// The originating key or click, when present.
+    pub event: Option<InputEvent>,
+}
+
+/// Callback for a wheel option selected by the user.
+pub type ScrollPickerSelect = Rc<dyn Fn(usize, ScrollPickerSelectDetails)>;
+
+/// Native wheel orientation and selection callback.
+#[derive(Clone, Default)]
+pub struct ScrollPickerOptions {
+    /// Axis along which the picker scrolls.
+    pub orientation: ScrollAxis,
+    /// Invoked when a user interaction selects a different option.
+    #[doc(alias = "onSelect")]
+    pub on_select: Option<ScrollPickerSelect>,
+}
+
+impl fmt::Debug for ScrollPickerOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScrollPickerOptions")
+            .field("orientation", &self.orientation)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Binds the wheel to native options, with a pixel estimate before layout.
+#[doc(alias = "bindScrollPicker")]
+pub fn bind_scroll_picker(
+    options: ScrollPickerOptions,
+    items: Vec<ScrollPickerOption>,
+    selected: Option<usize>,
+    item_extent: f32,
+    cx: &mut App,
+) -> gpui::Entity<ScrollPicker> {
+    cx.new(|cx| {
+        let mut picker = ScrollPicker::new(items, selected, options.orientation, item_extent, cx);
+        picker.on_select = options.on_select;
+        picker
+    })
+}
+
+use crate::scroll::ScrollAxis;
+use gpui::{
+    App, AppContext, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Window, accesskit::Role, div, px,
+};
+use std::collections::VecDeque;
+use web_time::Instant;
+
+/// Converts a content coordinate into a fractional index among sorted centers.
+#[must_use]
+pub fn picker_position(centers: &[f64], at: f64) -> f64 {
+    if centers.len() < 2 {
+        return 0.0;
+    }
+    let low = centers
+        .partition_point(|center| *center <= at)
+        .saturating_sub(1)
+        .min(centers.len() - 2);
+    let span = centers[low + 1] - centers[low];
+    if span > 0.0 {
+        low as f64 + (at - centers[low]) / span
+    } else {
+        low as f64
+    }
+}
+
+/// Finds the enabled option nearest a fractional index.
+pub fn nearest_enabled(
+    position: f64,
+    count: usize,
+    disabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let start = (position.round() as usize).min(count - 1);
+    let lean_right = position >= start as f64;
+    for distance in 0..count {
+        let left = start.checked_sub(distance);
+        let right = start.checked_add(distance).filter(|index| *index < count);
+        let sides = if lean_right {
+            [right, left]
+        } else {
+            [left, right]
+        };
+        if let Some(index) = sides.into_iter().flatten().find(|index| !disabled(*index)) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// An option in a native scroll picker.
+#[derive(Clone, Debug)]
+pub struct ScrollPickerOption {
+    /// Accessible and visible option name.
+    pub label: SharedString,
+    /// Whether the option is excluded from user selection.
+    pub disabled: bool,
+}
+
+/// A selection made with the pointer, keyboard, or scroll wheel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrollPickerSelection {
+    /// Index of the selected option.
+    pub index: usize,
+}
+
+#[derive(Debug)]
+struct PickerDrag {
+    from: f64,
+    offset: f64,
+    samples: VecDeque<(Instant, f64)>,
+}
+
+impl PickerDrag {
+    fn sample(&mut self, position: f64) {
+        let now = Instant::now();
+        while self
+            .samples
+            .front()
+            .is_some_and(|(time, _)| (now - *time).as_millis() > 70)
+        {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((now, position));
+    }
+
+    fn projection(&self) -> f64 {
+        let Some(&(latest, end)) = self.samples.back() else {
+            return 0.0;
+        };
+        let Some(&(first, start)) = self.samples.front() else {
+            return 0.0;
+        };
+        let time = (latest - first).as_secs_f64() * 1000.0;
+        if time < 1.0 || latest.elapsed().as_millis() > 40 {
+            return 0.0;
+        }
+        let rate = 0.998;
+        ((end - start) / time).clamp(-8.0, 8.0) * rate / (1.0 - rate)
+    }
+}
+
+/// An accessible native wheel picker that centers the selected option.
+pub struct ScrollPicker {
+    on_select: Option<ScrollPickerSelect>,
+    options: Vec<ScrollPickerOption>,
+    selected: Option<usize>,
+    axis: ScrollAxis,
+    item_extent: f64,
+    viewport: f64,
+    extents: Vec<f64>,
+    centers: Vec<f64>,
+    scroll: ScrollHandle,
+    focus: FocusHandle,
+    option_focus: Vec<FocusHandle>,
+    rendered_selection: Option<usize>,
+    offset: f64,
+    drag: Option<PickerDrag>,
+    dragged: bool,
+    settle: Option<gpui::Task<()>>,
+}
+
+impl fmt::Debug for ScrollPicker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScrollPicker")
+            .field("options", &self.options)
+            .field("selected", &self.selected)
+            .field("axis", &self.axis)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ScrollPicker {
+    /// Creates a wheel with uniform items. The extent is clamped to at least one pixel.
+    pub fn new(
+        options: Vec<ScrollPickerOption>,
+        selected: Option<usize>,
+        axis: ScrollAxis,
+        item_extent: f32,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let item_extent = if item_extent.is_finite() {
+            f64::from(item_extent.max(1.0))
+        } else {
+            1.0
+        };
+        let extents = vec![item_extent; options.len()];
+        let centers = (0..options.len())
+            .map(|index| (index as f64 + 0.5) * item_extent)
+            .collect();
+        let option_focus = options.iter().map(|_| cx.focus_handle()).collect();
+        let mut picker = Self {
+            options,
+            on_select: None,
+            selected: None,
+            axis,
+            item_extent,
+            extents,
+            centers,
+            viewport: 0.0,
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle().tab_stop(true),
+            option_focus,
+            rendered_selection: None,
+            offset: 0.0,
+            drag: None,
+            dragged: false,
+            settle: None,
+        };
+        picker.selected = selected.filter(|index| picker.enabled(*index));
+        picker
+    }
+
+    /// The currently selected index.
+    #[must_use]
+    pub fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// Centers an enabled option without emitting a user selection event.
+    pub fn set_selected(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        if !self.enabled(index) {
+            return false;
+        }
+        self.settle = None;
+        self.drag = None;
+        self.selected = Some(index);
+        self.write(self.centers[index] + self.inset(true) - self.viewport / 2.0);
+        cx.notify();
+        true
+    }
+
+    /// Sets measured option extents and recenters the current selection.
+    /// Invalid geometry leaves the current sizes in place.
+    pub fn set_option_extents(&mut self, extents: &[f32], cx: &mut Context<Self>) -> bool {
+        if extents.len() != self.options.len()
+            || extents.iter().any(|size| !size.is_finite() || *size <= 0.0)
+        {
+            return false;
+        }
+        let mut start = 0.0;
+        self.extents = extents.iter().map(|size| f64::from(*size)).collect();
+        self.centers = self
+            .extents
+            .iter()
+            .map(|size| {
+                let center = start + size / 2.0;
+                start += size;
+                center
+            })
+            .collect();
+        if let Some(index) = self.selected {
+            self.set_selected(index, cx);
+        } else {
+            self.write(self.offset);
+            cx.notify();
+        }
+        true
+    }
+
+    /// The option's signed distance from the center in item units.
+    #[must_use]
+    pub fn option_offset(&self, index: usize) -> f64 {
+        index as f64 - self.position()
+    }
+
+    fn position(&self) -> f64 {
+        picker_position(
+            &self.centers,
+            self.offset + self.viewport / 2.0 - self.inset(true),
+        )
+    }
+
+    fn inset(&self, leading: bool) -> f64 {
+        let extent = if leading {
+            self.extents.first()
+        } else {
+            self.extents.last()
+        };
+        extent.map_or(0.0, |extent| ((self.viewport - extent) / 2.0).max(0.0))
+    }
+
+    fn enabled(&self, index: usize) -> bool {
+        self.options
+            .get(index)
+            .is_some_and(|option| !option.disabled)
+    }
+
+    fn write(&mut self, offset: f64) {
+        let end = self
+            .centers
+            .last()
+            .zip(self.extents.last())
+            .map_or(0.0, |(center, extent)| center + extent / 2.0);
+        let max = (end + self.inset(true) + self.inset(false) - self.viewport).max(0.0);
+        self.offset = offset.clamp(0.0, max);
+        self.axis.write(&self.scroll, self.offset);
+    }
+
+    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.choose_with(index, None, cx);
+    }
+
+    fn emit_selection(&self, index: usize, event: Option<InputEvent>, cx: &mut Context<Self>) {
+        cx.emit(ScrollPickerSelection { index });
+        if let Some(on_select) = self.on_select.clone() {
+            let element = self.option_focus[index].clone();
+            cx.defer(move |_| on_select(index, ScrollPickerSelectDetails { element, event }));
+        }
+    }
+
+    fn choose_with(&mut self, index: usize, event: Option<InputEvent>, cx: &mut Context<Self>) {
+        let changed = self.selected != Some(index);
+        if self.set_selected(index, cx) && changed {
+            self.emit_selection(index, event, cx);
+        }
+    }
+
+    fn follow_position(&mut self, cx: &mut Context<Self>) {
+        let index = self.position().round() as usize;
+        if self.enabled(index) && self.selected != Some(index) {
+            self.selected = Some(index);
+            self.emit_selection(index, None, cx);
+        }
+    }
+
+    fn finish_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.drag.take()
+            && self.dragged
+        {
+            let projected_center =
+                self.offset - drag.projection() + self.viewport / 2.0 - self.inset(true);
+            self.select_near(picker_position(&self.centers, projected_center), cx);
+        }
+    }
+
+    fn select_near(&mut self, position: f64, cx: &mut Context<Self>) {
+        if let Some(index) =
+            nearest_enabled(position, self.options.len(), |index| !self.enabled(index))
+        {
+            self.choose(index, cx);
+        }
+    }
+}
+
+impl EventEmitter<ScrollPickerSelection> for ScrollPicker {}
+
+impl Focusable for ScrollPicker {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for ScrollPicker {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui::{MouseButton, ScrollEvent};
+
+        if self.rendered_selection != self.selected
+            && let (Some(previous), Some(selected)) = (self.rendered_selection, self.selected)
+            && self.option_focus[previous].is_focused(window)
+        {
+            let previous = self.option_focus[previous].clone();
+            let next = self.option_focus[selected].clone();
+            window.defer(cx, move |window, cx| {
+                if previous.is_focused(window) {
+                    next.focus(window, cx);
+                }
+            });
+        }
+        self.rendered_selection = self.selected;
+
+        let axis = self.axis;
+        let (leading, trailing) = (px(self.inset(true) as f32), px(self.inset(false) as f32));
+        let weak = cx.entity().downgrade();
+        let scroll = self.scroll.clone();
+        let viewport = div()
+            .on_children_prepainted(move |_, window, cx| {
+                let size = axis.extent(scroll.bounds());
+                let weak = weak.clone();
+                window.defer(cx, move |_, cx| {
+                    let _ = weak.update(cx, |picker, cx| {
+                        if picker.viewport != size {
+                            picker.viewport = size;
+                            if let Some(selected) = picker.selected {
+                                picker.set_selected(selected, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }
+                    });
+                });
+            })
+            .id("scroll-picker")
+            .size_full()
+            .role(Role::ListBox)
+            .aria_orientation(match axis {
+                ScrollAxis::Vertical => gpui::accesskit::Orientation::Vertical,
+                ScrollAxis::Horizontal => gpui::accesskit::Orientation::Horizontal,
+            })
+            .track_focus(&self.focus)
+            .tab_stop(true)
+            .track_scroll(&self.scroll)
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let spacing = this
+                    .centers
+                    .last()
+                    .zip(this.centers.first())
+                    .filter(|_| this.centers.len() > 1)
+                    .map_or(this.item_extent, |(last, first)| {
+                        (last - first) / (this.centers.len() - 1) as f64
+                    });
+                let page = (this.viewport / spacing).round().max(2.0) as isize - 1;
+                let from = this
+                    .selected
+                    .unwrap_or_else(|| this.position().round() as usize);
+                let (step, initial) = match (this.axis, event.keystroke.key.as_str()) {
+                    (_, "pageup" | "pagedown") if this.options.len() >= 2 => {
+                        let delta = if event.keystroke.key == "pageup" {
+                            -page
+                        } else {
+                            page
+                        };
+                        let target = from
+                            .saturating_add_signed(delta)
+                            .min(this.options.len() - 1);
+                        this.select_near(target as f64, cx);
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    (_, "home") => (1, 0),
+                    (_, "end") => (-1, this.options.len().saturating_sub(1)),
+                    (ScrollAxis::Vertical, "up") | (ScrollAxis::Horizontal, "left") => {
+                        (-1, from.saturating_sub(1))
+                    }
+                    (ScrollAxis::Vertical, "down") | (ScrollAxis::Horizontal, "right") => {
+                        (1, from.saturating_add(1))
+                    }
+                    _ => return,
+                };
+                let mut next = initial;
+                while next < this.options.len() {
+                    if this.enabled(next) {
+                        this.choose_with(next, Some(InputEvent::Key(event.clone())), cx);
+                        break;
+                    }
+                    let Some(index) = next.checked_add_signed(step) else {
+                        break;
+                    };
+                    next = index;
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                let delta = event.delta.pixel_delta(px(this.item_extent as f32));
+                let movement = f64::from(f32::from(this.axis.component(delta)));
+                if movement == 0.0 || (!cfg!(target_os = "macos") && event.modifiers.shift) {
+                    cx.stop_propagation();
+                    return;
+                }
+                this.write(this.offset - movement);
+                this.follow_position(cx);
+                this.settle = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(100))
+                        .await;
+                    let _ = this.update(cx, |picker, cx| picker.select_near(picker.position(), cx));
+                }));
+                cx.notify();
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, _| this.settle = None),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.dragged = false;
+                    let from = f64::from(f32::from(this.axis.component(event.position)));
+                    this.settle = None;
+                    this.drag = Some(PickerDrag {
+                        from,
+                        offset: this.offset,
+                        samples: VecDeque::from([(Instant::now(), from)]),
+                    });
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if let Some(drag) = &mut this.drag {
+                    let position = f64::from(f32::from(this.axis.component(event.position)));
+                    let delta = position - drag.from;
+                    if this.dragged || delta.abs() >= 4.0 {
+                        drag.sample(position);
+                        let offset = drag.offset - delta;
+                        this.dragged = true;
+                        this.write(offset);
+                        this.follow_position(cx);
+                        cx.notify();
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_drag(cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.finish_drag(cx);
+                }),
+            );
+        let viewport = match axis {
+            ScrollAxis::Vertical => viewport
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .restrict_scroll_to_axis()
+                .pt(leading)
+                .pb(trailing),
+            ScrollAxis::Horizontal => viewport
+                .flex()
+                .flex_row()
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .pl(leading)
+                .pr(trailing),
+        };
+        let entity = cx.entity().downgrade();
+        viewport.children(self.options.iter().enumerate().map(|(index, option)| {
+            let extent = px(self.extents[index] as f32);
+            let entity = entity.clone();
+            let item = div()
+                .id(index)
+                .role(Role::ListBoxOption)
+                .track_focus(&self.option_focus[index])
+                .aria_selected(self.selected == Some(index))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(option.label.clone())
+                .on_a11y_action(gpui::accesskit::Action::Click, move |_, _, cx| {
+                    let _ = entity.update(cx, |picker, cx| picker.choose(index, cx));
+                })
+                .on_click(
+                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        if !this.dragged && this.enabled(index) {
+                            this.option_focus[index].focus(window, cx);
+                            this.choose_with(index, Some(InputEvent::Click(event.clone())), cx);
+                        }
+                    }),
+                );
+            match axis {
+                ScrollAxis::Vertical => item.h(extent).w_full(),
+                ScrollAxis::Horizontal => item.w(extent).h_full(),
+            }
+        }))
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
+mod tests {
+    use super::*;
+    use gpui::VisualContext;
+
+    #[gpui::test]
+    fn keyboard_navigation_centers_enabled_options(cx: &mut gpui::TestAppContext) {
+        let (picker, visual) = cx.add_window_view(|_, cx| {
+            let options = (0..30)
+                .map(|index| ScrollPickerOption {
+                    label: index.to_string().into(),
+                    disabled: index == 1,
+                })
+                .collect();
+            ScrollPicker::new(options, Some(0), ScrollAxis::Vertical, 24.0, cx)
+        });
+        visual.focus(&picker);
+        visual.simulate_keystrokes("down");
+        picker.read_with(visual, |picker, _| assert_eq!(picker.selected(), Some(2)));
+        visual.simulate_keystrokes("end");
+        visual.run_until_parked();
+        picker.read_with(visual, |picker, _| {
+            assert_eq!(picker.selected(), Some(29));
+            assert_eq!(picker.axis.offset(&picker.scroll), 29.0 * 24.0);
+        });
+        picker.update(visual, |picker, cx| {
+            let mut extents = [24.0; 30];
+            extents[0] = 44.0;
+            extents[29] = 34.0;
+            assert!(picker.set_option_extents(&extents, cx));
+        });
+        visual.run_until_parked();
+        picker.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), 29.0 * 24.0 + 15.0);
+            assert_eq!(picker.option_offset(29), 0.0);
+        });
+    }
+
+    #[gpui::test]
+    fn page_down_reports_the_centered_option_once(cx: &mut gpui::TestAppContext) {
+        let (picker, visual) = cx.add_window_view(|_, cx| {
+            let options = (0..3)
+                .map(|index| ScrollPickerOption {
+                    label: index.to_string().into(),
+                    disabled: false,
+                })
+                .collect();
+            ScrollPicker::new(options, Some(1), ScrollAxis::Vertical, 36.0, cx)
+        });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let recorded = events.clone();
+        let _subscription = visual.update(|_, cx| {
+            cx.subscribe(&picker, move |_, event: &ScrollPickerSelection, _| {
+                recorded.borrow_mut().push(event.index);
+            })
+        });
+        visual.run_until_parked();
+        assert!(events.borrow().is_empty());
+        visual.focus(&picker);
+        visual.simulate_keystrokes("pagedown");
+        assert_eq!(*events.borrow(), [2]);
+        visual.run_until_parked();
+        assert_eq!(*events.borrow(), [2]);
+        picker.read_with(visual, |picker, _| {
+            assert_eq!(picker.selected(), Some(2));
+            assert_eq!(picker.option_offset(2), 0.0);
+        });
+    }
+
+    #[gpui::test]
+    fn page_down_falls_back_from_a_disabled_last_option(cx: &mut gpui::TestAppContext) {
+        let (picker, visual) = cx.add_window_view(|_, cx| {
+            let options = (0..4)
+                .map(|index| ScrollPickerOption {
+                    label: index.to_string().into(),
+                    disabled: index == 3,
+                })
+                .collect();
+            ScrollPicker::new(options, Some(0), ScrollAxis::Vertical, 36.0, cx)
+        });
+        visual.run_until_parked();
+        visual.focus(&picker);
+        visual.simulate_keystrokes("pagedown");
+        picker.read_with(visual, |picker, _| assert_eq!(picker.selected(), Some(2)));
+    }
+
+    #[test]
+    fn position_interpolates_unequal_centers_and_extrapolates() {
+        let centers = [10.0, 20.0, 50.0];
+        assert_eq!(picker_position(&centers, 5.0), -0.5);
+        assert_eq!(picker_position(&centers, 35.0), 1.5);
+        assert_eq!(picker_position(&centers, 80.0), 3.0);
+    }
+
+    #[test]
+    fn disabled_neighbors_are_resolved_in_the_direction_of_the_center() {
+        assert_eq!(nearest_enabled(2.2, 5, |index| index == 2), Some(3));
+        assert_eq!(nearest_enabled(1.8, 5, |index| index == 2), Some(1));
+        assert_eq!(nearest_enabled(0.0, 5, |_| true), None);
+    }
+
+    #[gpui::test]
+    fn external_selection_centers_silently_and_moves_option_focus(cx: &mut gpui::TestAppContext) {
+        let (view, visual) = cx.add_window_view(|_, cx| {
+            ScrollPicker::new(
+                (0..3)
+                    .map(|index| ScrollPickerOption {
+                        label: index.to_string().into(),
+                        disabled: false,
+                    })
+                    .collect(),
+                Some(1),
+                ScrollAxis::Vertical,
+                36.,
+                cx,
+            )
+        });
+        let _subscription = visual.update(|_, cx| {
+            cx.subscribe(&view, |_, _: &ScrollPickerSelection, _| {
+                panic!("controlled selection emitted a user event");
+            })
+        });
+        visual.run_until_parked();
+        let old = view.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), 36.);
+            assert_eq!(
+                (0..3)
+                    .map(|index| picker.option_offset(index))
+                    .collect::<Vec<_>>(),
+                [-1., 0., 1.]
+            );
+            picker.option_focus[1].clone()
+        });
+        visual.update(|window, cx| old.focus(window, cx));
+        view.update(visual, |picker, cx| assert!(picker.set_selected(0, cx)));
+        visual.run_until_parked();
+        let next = view.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), 0.);
+            picker.option_focus[0].clone()
+        });
+        visual.update(|window, _| assert!(next.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn wheel_idle_centers_once_and_middle_press_cancels_settle(cx: &mut gpui::TestAppContext) {
+        let (view, visual) = cx.add_window_view(|_, cx| {
+            ScrollPicker::new(
+                (0..5)
+                    .map(|index| ScrollPickerOption {
+                        label: index.to_string().into(),
+                        disabled: false,
+                    })
+                    .collect(),
+                Some(1),
+                ScrollAxis::Vertical,
+                36.,
+                cx,
+            )
+        });
+        visual.run_until_parked();
+        let wheel = |visual: &mut gpui::VisualTestContext, x, y, shift| {
+            visual.simulate_event(gpui::ScrollEvent {
+                position: gpui::point(px(30.), px(30.)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+                modifiers: gpui::Modifiers {
+                    shift,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        };
+        wheel(visual, 0., -24., false);
+        visual.run_until_parked();
+        view.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), 60.);
+            assert_eq!(picker.selected(), Some(2));
+        });
+        visual.simulate_event(gpui::ScrollEvent {
+            position: gpui::point(px(30.), px(30.)),
+            touch_phase: gpui::TouchPhase::Ended,
+            ..Default::default()
+        });
+        view.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), 60.)
+        });
+        wheel(visual, -40., 0., false);
+        if !cfg!(target_os = "macos") {
+            wheel(visual, 0., -40., true);
+        }
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(120));
+        visual.run_until_parked();
+        view.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), 72.)
+        });
+
+        wheel(visual, 0., -24., false);
+        visual.run_until_parked();
+        visual.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Middle,
+            position: gpui::point(px(30.), px(30.)),
+            ..Default::default()
+        });
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(120));
+        visual.run_until_parked();
+        view.read_with(visual, |picker, _| {
+            assert_eq!(picker.axis.offset(&picker.scroll), 96.)
+        });
+    }
+
+    #[test]
+    fn picker_geometry_rounds_and_clamps() {
+        let centers = [20., 60., 100., 140.];
+        for (offset, position) in [
+            (20., 0.),
+            (100., 2.),
+            (140., 3.),
+            (70., 1.25),
+            (80., 1.5),
+            (0., -0.5),
+            (160., 3.5),
+        ] {
+            assert_eq!(picker_position(&centers, offset), position);
+        }
+        assert_eq!(picker_position(&[], 50.), 0.);
+        assert_eq!(picker_position(&[25.], 50.), 0.);
+        for (position, nearest) in [(1.4, 1), (1.6, 2), (-0.8, 0), (7., 4)] {
+            assert_eq!(nearest_enabled(position, 5, |_| false), Some(nearest));
+        }
+        assert_eq!(nearest_enabled(4., 5, |index| index >= 2), Some(1));
+        assert_eq!(nearest_enabled(1., 3, |_| true), None);
+    }
+
+    #[gpui::test]
+    fn a_picker_centers_silently_when_first_given_a_fractional_viewport(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::AppContext;
+        struct PickerHost {
+            height: f32,
+            picker: gpui::Entity<ScrollPicker>,
+        }
+
+        impl Render for PickerHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .w(px(180.))
+                    .h(px(self.height))
+                    .child(self.picker.clone())
+            }
+        }
+
+        let (host, visual) = cx.add_window_view(|_, cx| PickerHost {
+            height: 0.,
+            picker: cx.new(|cx| {
+                ScrollPicker::new(
+                    (0..3)
+                        .map(|index| ScrollPickerOption {
+                            label: index.to_string().into(),
+                            disabled: false,
+                        })
+                        .collect(),
+                    Some(1),
+                    ScrollAxis::Vertical,
+                    36.,
+                    cx,
+                )
+            }),
+        });
+        visual.run_until_parked();
+        let picker = host.read_with(visual, |host, _| host.picker.clone());
+        let _subscription = visual.update(|_, cx| {
+            cx.subscribe(&picker, |_, _: &ScrollPickerSelection, _| {
+                panic!("layout emitted a selection event");
+            })
+        });
+        picker.read_with(visual, |picker, _| assert_eq!(picker.viewport, 0.));
+        host.update(visual, |host, cx| {
+            host.height = 180.5;
+            cx.notify();
+        });
+        visual.run_until_parked();
+        picker.read_with(visual, |picker, _| {
+            assert!(picker.viewport > 0.);
+            assert_eq!(picker.axis.offset(&picker.scroll), 36.);
+            assert_eq!(picker.option_offset(1), 0.);
+        });
+    }
+}

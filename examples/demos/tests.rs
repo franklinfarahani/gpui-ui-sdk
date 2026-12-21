@@ -6,7 +6,7 @@ use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use serde_json::Value;
 use std::time::Duration;
 
-fn mount<'a>(id: &str, cx: &'a mut TestAppContext) -> &'a mut VisualTestContext {
+pub(crate) fn mount<'a>(id: &str, cx: &'a mut TestAppContext) -> &'a mut VisualTestContext {
     LOGGED.take();
     let (_, cx) = cx.add_window_view(|window, cx| {
         let stage = shared::open(id, window, cx);
@@ -30,21 +30,21 @@ impl gpui::Render for Host {
     }
 }
 
-fn press(keys: &str, cx: &mut VisualTestContext) {
+pub(crate) fn press(keys: &str, cx: &mut VisualTestContext) {
     for key in keys.split(' ') {
         cx.simulate_keystrokes(key);
         cx.run_until_parked();
     }
 }
 
-fn click(part: &'static str, cx: &mut VisualTestContext) {
+pub(crate) fn click(part: &'static str, cx: &mut VisualTestContext) {
     let bounds = cx.debug_bounds(part);
     let at = bounds.unwrap_or_else(|| panic!("no {part}")).center();
     cx.simulate_click(at, Modifiers::none());
     cx.run_until_parked();
 }
 
-fn nodes(role: &str, cx: &mut VisualTestContext) -> Vec<Value> {
+pub(crate) fn nodes(role: &str, cx: &mut VisualTestContext) -> Vec<Value> {
     let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
     let tree: Value = serde_json::from_str(&tree).unwrap();
     let nodes = tree["nodes"].as_object().unwrap().values();
@@ -54,7 +54,7 @@ fn nodes(role: &str, cx: &mut VisualTestContext) -> Vec<Value> {
         .collect()
 }
 
-fn focused(cx: &mut VisualTestContext) -> Value {
+pub(crate) fn focused(cx: &mut VisualTestContext) -> Value {
     let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
     let tree: Value = serde_json::from_str(&tree).unwrap();
     let focus = tree["gpui_focus"].as_str().expect("something has focus");
@@ -103,7 +103,10 @@ fn unknown_ids_fail(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn every_demo_names_its_select(cx: &mut TestAppContext) {
-    for id in shared::ids() {
+    for id in shared::ids()
+        .into_iter()
+        .filter(|id| id.starts_with("select/"))
+    {
         let cx = mount(&id, cx);
         let triggers = nodes("ComboBox", cx);
         assert!(!triggers.is_empty(), "{id}");
@@ -231,7 +234,7 @@ fn multiple(cx: &mut TestAppContext) {
 fn select_all(cx: &mut TestAppContext) {
     let cx = mount("select/select-all", cx);
     press("tab down", cx);
-    let all = "select-select-all-\u{e000}";
+    let all = "select-select-all-\0select-all";
     let says = |cx: &mut VisualTestContext| {
         let all = nodes("ListBoxOption", cx);
         let all = all.iter().find(|node| node["label"] == "Select all");
@@ -518,4 +521,74 @@ fn rtl(cx: &mut TestAppContext) {
     assert_eq!(value(cx), "اختر لغة");
     press("tab down down enter", cx);
     assert_eq!(value(cx), "الإنجليزية");
+}
+
+#[gpui::test]
+fn image_cropper_basic_selection_is_accessible_and_moves_with_arrow_keys(cx: &mut TestAppContext) {
+    assert!(shared::ids().iter().any(|id| id == "image-cropper/basic"));
+    let cx = mount("image-cropper/basic", cx);
+    let selection = |cx: &mut VisualTestContext| {
+        nodes("Slider", cx)
+            .into_iter()
+            .find(|node| node["label"] == "Photo")
+            .expect("named crop selection")
+    };
+    let initial = selection(cx);
+    assert!(initial["value"].as_str().unwrap().contains("pixels"));
+    click("image-cropper-viewport", cx);
+    assert_eq!(focused(cx)["label"], "Photo");
+    press("right", cx);
+    let moved = selection(cx);
+    assert_ne!(moved["value"], initial["value"]);
+    press("left", cx);
+    assert_eq!(selection(cx)["value"], initial["value"]);
+}
+
+#[gpui::test]
+fn image_cropper_basic_changes_ratio_and_saves_pressed_crop(cx: &mut TestAppContext) {
+    let cx = mount("image-cropper/basic", cx);
+    press("tab down end enter", cx);
+    assert_eq!(value(cx), "16:9");
+    assert!(cx.debug_bounds("crop-preview").is_none());
+    press("tab enter", cx);
+    assert!(cx.debug_bounds("crop-preview").is_some());
+}
+
+#[gpui::test]
+fn image_cropper_aspect_ratio_changes_the_selection_and_can_flip(cx: &mut TestAppContext) {
+    let cx = mount("image-cropper/aspect-ratio", cx);
+    let crop_value = |cx: &mut VisualTestContext| {
+        nodes("Slider", cx)
+            .into_iter()
+            .find(|node| node["label"] == "Photo")
+            .expect("named selection")["value"]
+            .clone()
+    };
+    let initial = crop_value(cx);
+    press("tab tab enter", cx);
+    let square = crop_value(cx);
+    assert_ne!(initial, square);
+    let text = square.as_str().unwrap();
+    let dimensions: Vec<_> = text.split_whitespace().take(3).collect();
+    assert_eq!(dimensions[0], dimensions[2]);
+    click("image-cropper-viewport", cx);
+    press("shift-right", cx);
+    let moved = crop_value(cx);
+    assert_ne!(moved, square);
+    click("Flip", cx);
+    assert_ne!(crop_value(cx), moved);
+    assert!(cx.debug_bounds("Flip Vertically").is_some());
+}
+
+#[gpui::test]
+fn image_cropper_avatar_zooms_and_saves_the_circular_crop(cx: &mut TestAppContext) {
+    let cx = mount("image-cropper/avatar", cx);
+    press("tab tab", cx);
+    assert_eq!(focused(cx)["label"], "Zoom");
+    let previous = focused(cx)["value"].clone();
+    press("right", cx);
+    assert_ne!(focused(cx)["value"], previous);
+    assert!(cx.debug_bounds("saved-avatar").is_none());
+    press("tab tab enter", cx);
+    assert!(cx.debug_bounds("saved-avatar").is_some());
 }

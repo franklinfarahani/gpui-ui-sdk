@@ -125,21 +125,51 @@ macro_rules! demos {
     };
 }
 
+#[path = "color_picker/mod.rs"]
+pub(crate) mod color_picker;
+#[path = "date_picker/mod.rs"]
+pub(crate) mod date_picker;
+#[path = "hover_card/mod.rs"]
+pub(crate) mod hover_card;
+#[path = "image_cropper/mod.rs"]
+pub(crate) mod image_cropper;
+#[path = "menubar/mod.rs"]
+pub(crate) mod menubar;
+#[path = "number_input/mod.rs"]
+pub(crate) mod number_input;
 #[path = "select/mod.rs"]
 pub(crate) mod select;
 
 /// Every demo id, such as `select/search-groups`.
 pub(crate) fn ids() -> Vec<String> {
-    select::names()
-        .iter()
-        .map(|name| format!("select/{name}"))
-        .collect()
+    [
+        ("color-picker", color_picker::names()),
+        ("date-picker", date_picker::names()),
+        ("hover-card", hover_card::names()),
+        ("image-cropper", image_cropper::names()),
+        ("menubar", menubar::names()),
+        ("number-input", number_input::names()),
+        ("select", select::names()),
+    ]
+    .into_iter()
+    .flat_map(|(component, names)| {
+        names
+            .into_iter()
+            .map(move |name| format!("{component}/{name}"))
+    })
+    .collect()
 }
 
 /// Builds the demo for an id. An unknown id is `None`.
 pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity<Stage>> {
     let (component, name) = id.split_once('/')?;
     let example = match component {
+        "color-picker" => color_picker::example(name)?,
+        "date-picker" => date_picker::example(name)?,
+        "hover-card" => hover_card::example(name)?,
+        "image-cropper" => image_cropper::example(name)?,
+        "menubar" => menubar::example(name)?,
+        "number-input" => number_input::example(name)?,
         "select" => select::example(name)?,
         _ => return None,
     };

@@ -93,6 +93,8 @@ pub struct InputOptions {
     auto_complete: Option<SharedString>,
     r#type: InputType,
     field: FieldProps,
+    embedded: bool,
+    embedded_label: Option<SharedString>,
 }
 
 impl std::fmt::Debug for InputOptions {
@@ -340,7 +342,11 @@ impl InputApi {
         let value = this.value.get();
         let editable = this.editable();
         let disabled = this.is_disabled();
-        let label = options.field.label.clone().unwrap_or_default();
+        let label = options
+            .embedded_label
+            .clone()
+            .or_else(|| options.field.label.clone())
+            .unwrap_or_default();
         let described = described(this, &options);
         input.update(cx, |input, cx| {
             if !input.is_composing() && input.value() != value.as_ref() {
@@ -506,11 +512,17 @@ impl RootPart for InputPart {
             next.field = props;
             input.set_options(next);
         }
-        let form = around.form();
+        let form = if options.embedded {
+            None
+        } else {
+            around.form()
+        };
         input
             .form
             .replace(form.as_ref().map_or_else(Weak::new, Rc::downgrade));
-        around.join(input.clone());
+        if !options.embedded {
+            around.join(input.clone());
+        }
         if let Some(group) = scope.find::<PrimitiveInstance<InputGroupApi>>() {
             group.input.replace(Rc::downgrade(input));
         }
@@ -522,6 +534,14 @@ impl RootPart for InputPart {
 pub type Input = Root<InputPart>;
 
 impl Input {
+    pub(crate) fn embedded(self) -> Self {
+        let label = self.configured_label();
+        self.set(|options| {
+            options.embedded = true;
+            options.embedded_label = label;
+        })
+    }
+
     /// Enables primitive diagnostics.
     #[must_use]
     pub fn debug(self, debug: bool) -> Self {
@@ -665,6 +685,12 @@ impl InputController {
         let input = self.0.instance();
         let how = how(ChangeReason::Imperative, None);
         input.is_some_and(|input| input.clear(how, window, cx))
+    }
+
+    pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.0
+            .instance()
+            .is_some_and(|input| input.is_focused(window, cx))
     }
 
     /// Moves focus to the field.

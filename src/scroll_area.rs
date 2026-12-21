@@ -18,8 +18,9 @@ use gpui::{
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 mod parts;
 pub use parts::*;

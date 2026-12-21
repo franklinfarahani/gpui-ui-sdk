@@ -105,15 +105,5 @@ impl Palette {
     }
 }
 
-// Media overlays need fixed contrast against arbitrary image data.
-pub(crate) mod media {
-    pub(crate) const CANVAS: u32 = 0x202124;
-    pub(crate) const HANDLE: u32 = 0xffffff;
-    pub(crate) const HANDLE_OUTLINE: u32 = 0x161616;
-    pub(crate) const FOCUS: u32 = 0x70baff;
-    pub(crate) const MASK: u32 = 0x00000099;
-    pub(crate) const GUIDE: u32 = 0xffffff80;
-    pub(crate) const CHECKER: u32 = 0xc7c7c7;
-}
 /// Translucent backdrop over arbitrary content (RGBA).
 pub(crate) const SCRIM: u32 = 0x00000066;

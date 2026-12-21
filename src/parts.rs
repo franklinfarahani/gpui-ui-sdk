@@ -702,6 +702,10 @@ impl<S: RootPart> Root<S> {
         self
     }
 
+    pub(crate) fn configured_label(&self) -> Option<SharedString> {
+        self.part.attrs.label.clone()
+    }
+
     /// Styles it, or adds children, by its state.
     #[must_use]
     pub fn with_state(

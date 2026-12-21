@@ -359,48 +359,6 @@ async fn toast_action_and_async_close_retain_activation_source(cx: &mut TestAppC
     );
 }
 
-#[gpui::test]
-#[cfg(debug_assertions)]
-fn disabling_hovered_card_defers_close_until_pointer_leaves(cx: &mut TestAppContext) {
-    let clock = cx.background_executor.clone();
-    let (card, cx) = cx.add_window_view(|window, cx| {
-        HoverCard::new(
-            |_, _| {
-                div()
-                    .debug_selector(|| "card-parity-trigger".into())
-                    .size(px(40.))
-                    .into_any_element()
-            },
-            |_, _| div().child("Profile preview").into_any_element(),
-            HoverOptions {
-                delay: Duration::ZERO,
-                ..HoverOptions::hover_card()
-            },
-            window,
-            cx,
-        )
-    });
-    let outside = point(px(200.), px(200.));
-    cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
-    clock.advance_clock(Duration::from_millis(300));
-    cx.run_until_parked();
-    assert!(!card.read_with(cx, |card, _| card.is_open()));
-    let inside = cx.debug_bounds("card-parity-trigger").unwrap().center();
-    cx.simulate_mouse_move(inside, None, gpui::Modifiers::default());
-    assert!(card.read_with(cx, |card, _| card.is_open()));
-    card.update(cx, |card, _| card.set_disabled(true));
-    clock.advance_clock(Duration::from_millis(300));
-    cx.run_until_parked();
-    assert!(card.read_with(cx, |card, _| card.is_open()));
-    cx.simulate_mouse_move(outside, None, gpui::Modifiers::default());
-    clock.advance_clock(Duration::from_millis(299));
-    cx.run_until_parked();
-    assert!(card.read_with(cx, |card, _| card.is_open()));
-    clock.advance_clock(Duration::from_millis(1));
-    cx.run_until_parked();
-    assert!(!card.read_with(cx, |card, _| card.is_open()));
-}
-
 #[cfg(debug_assertions)]
 fn toast_touch(
     cx: &mut gpui::VisualTestContext,

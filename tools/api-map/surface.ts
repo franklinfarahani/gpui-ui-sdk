@@ -121,12 +121,12 @@ export function extractSurface(ts: typeof TS, root: string): Surface {
   /** Public, string-named properties in declaration order. */
   function propertiesOf(type: TS.Type, role: Member["role"], skip: string[] = []) {
     if (type.flags & ts.TypeFlags.Any) return []
-    const stringIntersection = type.isIntersection() && type.types.some((part) => part.flags & ts.TypeFlags.StringLike)
+    const inheritsBuiltins = checker.isArrayType(type) || type.isIntersection() && type.types.some((part) => part.flags & ts.TypeFlags.StringLike)
     return checker
       .getPropertiesOfType(type)
       .filter((symbol) => !skip.includes(symbol.name) && !symbol.name.startsWith("__@") && !isInternal(symbol))
-      // A string intersection can expose the standard library's String members.
-      .filter((symbol) => !stringIntersection || (symbol.declarations?.some((declaration) =>
+      // Array aliases and string intersections inherit standard library methods.
+      .filter((symbol) => !inheritsBuiltins || (symbol.declarations?.some((declaration) =>
         !program.isSourceFileDefaultLibrary(declaration.getSourceFile())
       ) ?? true))
       .map((symbol) => member(symbol, role))

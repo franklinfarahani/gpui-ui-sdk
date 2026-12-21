@@ -321,15 +321,11 @@ fn dialog_menu_keeps_its_tab_position_and_click_target_when_trigger_scrolls_away
 fn tab_from_open_menu_wraps_at_dialog_edges(cx: &mut TestAppContext) {
     let (host, cx) = cx.add_window_view(OverlayHost::empty);
     let (first, middle, last) = cx.update(|window, cx| {
-        use crate::menus::{MenuSection, Menubar};
+        use crate::menubar::Menubar;
         let first = cx.new(|cx| {
-            Menubar::new(
-                "App",
-                vec![MenuSection::new(
-                    "file",
-                    "File",
-                    vec![MenuItem::action("save", "Save").into()],
-                )],
+            Menu::new(
+                "File",
+                vec![MenuItem::action("save", "Save").into()],
                 window,
                 cx,
             )
@@ -348,7 +344,7 @@ fn tab_from_open_menu_wraps_at_dialog_edges(cx: &mut TestAppContext) {
             host.open(
                 Dialog::build("Editor", move |_, _| {
                     div()
-                        .child(start.clone())
+                        .child(Menubar::new().child(start.clone()))
                         .child(div().track_focus(&stop).child("Other"))
                         .child(end.clone())
                         .into_any_element()

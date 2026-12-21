@@ -17,7 +17,7 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Overrides, Row } from "./api-map/map"
-import { buildRustdoc, publicItems, readRustdoc, rustdocPath, type RustItem } from "./api-map/rust"
+import { buildRustdoc, memberPool, publicItems, readRustdoc, rustdocPath, type RustItem } from "./api-map/rust"
 
 const repo = resolve(import.meta.dir, "..")
 const args = Bun.argv.slice(2)
@@ -72,17 +72,6 @@ const lookup = (module: string, name: string, kinds: string[]) => {
   return resolved.get(key)!
 }
 
-/** Where members of `owner` live: its own, and for an alias, those of what it names. */
-function memberPool(owner: RustItem) {
-  const pool: RustItem[] = [...(membersByOwner.get(owner.id) ?? [])]
-  if (owner.target) {
-    for (const member of membersByOwner.get(owner.target.id) ?? []) {
-      if (!member.spec || member.spec === owner.target.spec) pool.push(member)
-    }
-  }
-  return pool
-}
-
 const ownerKinds = ["struct", "type", "enum", "trait", "union"]
 for (const row of map.rows) {
   if (row.waived) {
@@ -105,14 +94,15 @@ for (const row of map.rows) {
   let status: Status = "missing"
   let at: string | undefined
   const hits: RustItem[] = []
+  const misplaced: RustItem[] = []
   for (const ownerName of owners) {
     const { placed, elsewhere } = lookup(module, ownerName, ownerKinds)
     for (const [group, kind] of [[placed, "present"], [elsewhere, "misplaced"]] as const) {
       for (const owner of group) {
-        const hit = memberPool(owner).find((member) => member.name === bare(name) && kinds.includes(member.kind))
+        const hit = memberPool(owner, byId, membersByOwner).find((member) => member.name === bare(name) && kinds.includes(member.kind))
         if (!hit) continue
-        accounted.add(hit.id)
         if (kind === "present") hits.push(hit)
+        else misplaced.push(hit)
         if (status === "missing" || (status === "misplaced" && kind === "present")) {
           status = kind
           at = hit.path
@@ -120,6 +110,9 @@ for (const row of map.rows) {
       }
     }
   }
+  // An alias in another module can lead to a different type with a
+  // same-named method. Only the definitions that satisfy this row count.
+  for (const hit of hits.length ? hits : misplaced) accounted.add(hit.id)
   results.push({ row, status, at, hits: status === "present" ? hits : [] })
 }
 

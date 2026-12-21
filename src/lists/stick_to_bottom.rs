@@ -1,0 +1,366 @@
+//! Bottom following from `foundation/lists/stick-to-bottom.ts`.
+//!
+//! Call [`create_stick_to_bottom`], connect the viewport's handle, and report
+//! measured layout and reader scrolling. GPUI supplies measurements during
+//! layout in place of browser mutation and resize observers.
+
+use gpui::{ScrollHandle, px};
+use std::fmt;
+use std::rc::{Rc, Weak};
+
+type Listener = Rc<dyn Fn(StickToBottomState)>;
+
+/// Initial follow mode, end tolerance and change hook.
+#[derive(Clone)]
+pub struct StickToBottomOptions {
+    /// Number of pixels considered near the bottom.
+    pub threshold: f64,
+    /// Whether to start following.
+    pub initial: bool,
+    /// Runs after the observable state changes.
+    #[doc(alias = "onChange")]
+    pub on_change: Option<Listener>,
+}
+
+impl Default for StickToBottomOptions {
+    fn default() -> Self {
+        Self {
+            threshold: 24.0,
+            initial: true,
+            on_change: None,
+        }
+    }
+}
+
+impl fmt::Debug for StickToBottomOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StickToBottomOptions")
+            .field("threshold", &self.threshold)
+            .field("initial", &self.initial)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Creates a tracker. Connect it to a viewport to apply its calculated scroll offsets.
+#[must_use]
+#[doc(alias = "createStickToBottom")]
+pub fn create_stick_to_bottom(options: StickToBottomOptions) -> StickToBottom {
+    let mut tracker = StickToBottom::new(options.initial, options.threshold);
+    tracker.on_change = options.on_change;
+    tracker
+}
+
+impl fmt::Debug for StickToBottom {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StickToBottom")
+            .field("state", &self.state)
+            .field("offset", &self.offset)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StickToBottom {
+    /// Binds a viewport. Connect `None` when the viewport unmounts.
+    pub fn connect(&mut self, handle: Option<ScrollHandle>) {
+        self.handle = handle;
+        self.apply_offset();
+    }
+
+    /// Observes state changes while the returned callback handle is retained.
+    #[must_use]
+    pub fn subscribe(&mut self, listener: impl Fn(StickToBottomState) + 'static) -> Listener {
+        let listener: Listener = Rc::new(listener);
+        self.listeners.push(Rc::downgrade(&listener));
+        listener
+    }
+
+    fn apply_offset(&self) {
+        if let Some(handle) = &self.handle {
+            let mut point = handle.offset();
+            point.y = px(-(self.offset as f32));
+            handle.set_offset(point);
+        }
+    }
+
+    fn emit(&mut self, previous: StickToBottomState) {
+        if self.state == previous {
+            return;
+        }
+        if let Some(on_change) = &self.on_change {
+            on_change(self.state);
+        }
+        self.listeners.retain(|listener| {
+            let Some(listener) = listener.upgrade() else {
+                return false;
+            };
+            listener(self.state);
+            true
+        });
+    }
+}
+
+/// The observable state of a bottom-following scroll area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StickToBottomState {
+    /// New content is brought into view automatically.
+    pub following: bool,
+    /// The viewport is within the configured distance of the end.
+    #[doc(alias = "atBottom")]
+    pub at_bottom: bool,
+    /// Content arrived below the viewport while following was paused.
+    pub unseen: bool,
+}
+
+/// Tracks bottom following independently from the scroll area rendering it.
+pub struct StickToBottom {
+    state: StickToBottomState,
+    threshold: f64,
+    offset: f64,
+    extent: f64,
+    viewport: f64,
+    prepend_distance: Option<f64>,
+    has_layout: bool,
+    on_change: Option<Listener>,
+    listeners: Vec<Weak<dyn Fn(StickToBottomState)>>,
+    handle: Option<ScrollHandle>,
+}
+
+impl Default for StickToBottom {
+    fn default() -> Self {
+        Self::new(true, 24.0)
+    }
+}
+
+impl StickToBottom {
+    /// Creates a tracker with the initial follow mode and bottom tolerance.
+    #[must_use]
+    pub(crate) fn new(initial: bool, threshold: f64) -> Self {
+        Self {
+            state: StickToBottomState {
+                following: initial,
+                at_bottom: true,
+                unseen: false,
+            },
+            threshold: threshold.max(0.0),
+            offset: 0.0,
+            extent: 0.0,
+            viewport: 0.0,
+            prepend_distance: None,
+            has_layout: false,
+            on_change: None,
+            listeners: vec![],
+            handle: None,
+        }
+    }
+
+    /// Returns the current following, bottom, and unseen flags.
+    #[must_use]
+    pub fn get(&self) -> StickToBottomState {
+        self.state
+    }
+
+    fn end(&self) -> f64 {
+        (self.extent - self.viewport).max(0.0)
+    }
+
+    fn update_bottom(&mut self) {
+        self.state.at_bottom = self.end() - self.offset <= self.threshold;
+        if self.state.at_bottom {
+            self.state.unseen = false;
+        }
+    }
+
+    /// Stops following without moving the viewport.
+    pub fn release(&mut self) {
+        let previous = self.state;
+        self.state.following = false;
+        self.emit(previous);
+    }
+
+    /// Records the next extent change as growth above the viewport.
+    pub fn prepend(&mut self) {
+        self.prepend_distance = Some(self.extent - self.viewport - self.offset);
+    }
+
+    /// Resumes following and returns the offset to apply.
+    #[doc(alias = "scrollToBottom")]
+    pub fn scroll_to_bottom(&mut self) -> f64 {
+        let previous = self.state;
+        self.state.following = true;
+        self.offset = self.end();
+        self.update_bottom();
+        self.apply_offset();
+        self.emit(previous);
+        self.offset
+    }
+
+    pub(crate) fn positioned(&mut self, offset: f64) {
+        let previous = self.state;
+        self.offset = offset.clamp(0.0, self.end());
+        self.update_bottom();
+        self.emit(previous);
+    }
+
+    /// Observes an offset produced by reader input or an external controller.
+    pub fn scrolled(&mut self, offset: f64) {
+        if !offset.is_finite() {
+            return;
+        }
+        let before = self.state;
+        let previous = self.offset;
+        self.offset = offset.clamp(0.0, self.end());
+        self.update_bottom();
+        if self.offset != previous {
+            if self.state.at_bottom {
+                self.state.following = true;
+            } else if self.offset < previous - 1.0 {
+                self.state.following = false;
+            }
+        }
+        self.emit(before);
+    }
+
+    /// Updates layout and returns the offset to apply. Anchor movement is the
+    /// change in content coordinates of the same visible row across layouts.
+    pub fn resize(&mut self, extent: f64, viewport: f64, anchor_movement: f64) -> f64 {
+        if !extent.is_finite() || !viewport.is_finite() || !anchor_movement.is_finite() {
+            return self.offset;
+        }
+        let previous = self.state;
+        let change = extent.max(0.0) - self.extent;
+        self.extent = extent.max(0.0);
+        self.viewport = viewport.max(0.0);
+        if change != 0.0
+            && let Some(distance) = self.prepend_distance.take()
+        {
+            self.offset = self.extent - self.viewport - distance;
+        } else if self.state.following {
+            self.offset = self.end();
+        } else {
+            self.offset += anchor_movement;
+            self.state.unseen |= self.has_layout && change > anchor_movement;
+        }
+        self.has_layout = true;
+        self.offset = self.offset.clamp(0.0, self.end());
+        self.update_bottom();
+        self.apply_offset();
+        self.emit(previous);
+        self.offset
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "lists")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stick_to_bottom_observers_receive_only_state_changes() {
+        let changes = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observer = changes.clone();
+        let mut tracker = create_stick_to_bottom(StickToBottomOptions::default());
+        let subscription = tracker.subscribe(move |state| observer.borrow_mut().push(state));
+        tracker.resize(400.0, 100.0, 0.0);
+        assert!(changes.borrow().is_empty());
+        tracker.scrolled(80.0);
+        assert_eq!(changes.borrow().last(), Some(&tracker.get()));
+        assert_eq!(changes.borrow().len(), 1);
+        tracker.scrolled(70.0);
+        assert_eq!(changes.borrow().len(), 1);
+        drop(subscription);
+        tracker.scroll_to_bottom();
+        assert_eq!(changes.borrow().len(), 1);
+    }
+
+    #[test]
+    fn paused_anchor_can_move_up_while_new_content_arrives_below() {
+        let mut log = StickToBottom::default();
+        assert_eq!(log.resize(200.0, 50.0, 0.0), 150.0);
+        log.scrolled(75.0);
+        assert_eq!(log.resize(210.0, 50.0, -15.0), 60.0);
+        assert_eq!(
+            log.get(),
+            StickToBottomState {
+                following: false,
+                at_bottom: false,
+                unseen: true,
+            }
+        );
+        assert_eq!(log.scroll_to_bottom(), 160.0);
+        assert!(!log.get().unseen);
+    }
+
+    #[test]
+    fn prepend_keeps_the_recorded_distance_when_the_viewport_also_resizes() {
+        let mut log = StickToBottom::new(false, 0.0);
+        log.resize(200.0, 50.0, 0.0);
+        log.scrolled(75.0);
+        log.prepend();
+        assert_eq!(log.resize(240.0, 60.0, 0.0), 105.0);
+        assert!(!log.get().unseen);
+    }
+
+    #[test]
+    fn explicit_prepend_retains_view_without_marking_unseen() {
+        let mut log = StickToBottom::new(false, 0.0);
+        log.resize(200.0, 50.0, 0.0);
+        log.prepend();
+        assert_eq!(log.resize(225.0, 50.0, 0.0), 25.0);
+        assert!(!log.get().unseen);
+    }
+
+    #[test]
+    fn reader_can_pause_following_and_resume_after_unseen_growth() {
+        let mut log = StickToBottom::default();
+        assert_eq!(log.resize(500., 100., 0.), 400.);
+        log.scrolled(200.);
+        assert_eq!(
+            log.get(),
+            StickToBottomState {
+                following: false,
+                at_bottom: false,
+                unseen: false
+            }
+        );
+        assert_eq!(log.scroll_to_bottom(), 400.);
+        assert!(log.get().following);
+
+        log.release();
+        assert_eq!(
+            log.get(),
+            StickToBottomState {
+                following: false,
+                at_bottom: true,
+                unseen: false
+            }
+        );
+        assert_eq!(log.resize(600., 100., 0.), 400.);
+        assert_eq!(
+            log.get(),
+            StickToBottomState {
+                following: false,
+                at_bottom: false,
+                unseen: true
+            }
+        );
+        log.scrolled(500.);
+        assert_eq!(
+            log.get(),
+            StickToBottomState {
+                following: true,
+                at_bottom: true,
+                unseen: false
+            }
+        );
+    }
+
+    #[test]
+    fn prepend_uses_last_measured_extent() {
+        for (new_extent, expected) in [(800., 400.), (820., 420.)] {
+            let mut log = StickToBottom::new(false, 0.);
+            log.resize(500., 100., 0.);
+            log.scrolled(100.);
+            log.prepend();
+            assert_eq!(log.resize(new_extent, 100., 0.), expected);
+        }
+    }
+}

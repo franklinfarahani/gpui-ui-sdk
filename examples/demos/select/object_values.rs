@@ -15,13 +15,9 @@ struct Member {
     email: &'static str,
 }
 
-impl ItemValue for Member {
-    fn key(&self) -> SharedString {
+impl gpui_ui_sdk::kernel::ItemKey for Member {
+    fn item_key(&self) -> SharedString {
         self.id.to_string().into()
-    }
-
-    fn label(&self) -> Option<SharedString> {
-        Some(self.name.into())
     }
 }
 
@@ -54,7 +50,11 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         .child(FieldLabel::new().map(styles::field_label).child("Assignee"))
         .child(
             Select::of::<Member>()
+                .item_to_value(|member| member.id.to_string().into())
+                .item_to_label(|member| member.name.into())
+                .is_item_equal_to_value(|item, value| item.id == value.id)
                 .default_value(MEMBERS[1].clone())
+                .name("assignee")
                 .on_value_change(|member, _, _, _| {
                     let id = member.as_ref().map(|member| member.id.to_string());
                     log(format!("Submits assignee={}", id.unwrap_or_default()))

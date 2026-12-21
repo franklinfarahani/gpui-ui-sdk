@@ -36,8 +36,10 @@ impl WarmPopup {
             .and_then(Anchor::rect)
             .is_some_and(|bounds| {
                 bounds != inner
-                    && bounds.contains(&inner.origin)
-                    && bounds.contains(&inner.bottom_right())
+                    && bounds.left() <= inner.left()
+                    && bounds.top() <= inner.top()
+                    && bounds.right() >= inner.right()
+                    && bounds.bottom() >= inner.bottom()
             })
     }
 

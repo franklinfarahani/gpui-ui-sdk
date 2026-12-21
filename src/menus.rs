@@ -2,9 +2,15 @@
 
 use crate::agent::{Control, State, item_index};
 use crate::direct_manipulation::{BindHoldOptions, PressBinding, PressEvent, bind_hold};
+use crate::kernel::{ChangeReason, InputEvent, Scope};
+use crate::menubar::{
+    Member as BarMember, MenubarApi, MenubarInstance, MenubarMember, MenubarMemberClose,
+    MenubarMemberFocus, MenubarMemberOpen, MenubarModal, MenubarOrientation,
+};
 use crate::navigation::{Item, Orientation};
 use crate::overlays::{DialogPanels, PanelOwner};
-use crate::platform::{ShortcutId, ShortcutOptions, ShortcutPlatform, Shortcuts, shortcut_of};
+use crate::platform::ShortcutPlatform;
+use crate::shortcuts::{ShortcutId, ShortcutOptions, Shortcuts, shortcut_of};
 use crate::text::Typeahead;
 use gpui::{
     AccessibleAction, Anchor, Animation, AnimationExt, AnyWindowHandle, App, Bounds, ClickEvent,
@@ -18,7 +24,7 @@ use std::{
     collections::HashMap,
     future::Future,
     pin::Pin,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Duration,
 };
 use web_time::Instant;
@@ -319,12 +325,10 @@ fn step(indices: &[usize], current: Option<usize>, forward: bool, wrap: bool) ->
 
 /// A button- or context-triggered command menu.
 pub type Menu = MenuView<0>;
-/// A roving set of application command menus.
-pub type Menubar = MenuView<1>;
 /// A navigation landmark containing links and expandable sections.
 pub type NavigationMenu = MenuView<2>;
 
-/// The shared GPUI view behind [Menu], [Menubar], and [`NavigationMenu`].
+/// The shared GPUI view behind [Menu] and [`NavigationMenu`].
 pub struct MenuView<const MODE: u8> {
     label: SharedString,
     sections: Vec<MenuSection>,
@@ -363,6 +367,11 @@ pub struct MenuView<const MODE: u8> {
     navigation_layout: NavigationBounds,
     navigation_exits: HashMap<usize, NavigationExit>,
     navigation_hover_open: Option<(usize, Task<()>)>,
+    menubar: Weak<MenubarInstance>,
+    menubar_trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
+    menubar_panel: Rc<Cell<Option<Bounds<Pixels>>>>,
+    menubar_modal: Option<MenubarModal>,
+    window: AnyWindowHandle,
 }
 
 impl<const MODE: u8> std::fmt::Debug for MenuView<MODE> {
@@ -441,6 +450,13 @@ impl Menu {
         self
     }
 
+    /// Overrides the modality inherited from the enclosing menubar.
+    #[must_use]
+    pub fn modal(mut self, modal: MenubarModal) -> Self {
+        self.menubar_modal = Some(modal);
+        self
+    }
+
     /// Opens at a window-coordinate pointer position.
     pub fn open_at(
         &mut self,
@@ -450,18 +466,6 @@ impl Menu {
     ) {
         self.focus.focus(window, cx);
         self.open_root(0, None, Some(position), cx);
-    }
-}
-
-impl Menubar {
-    /// Creates a menubar from command sections.
-    pub fn new(
-        label: impl Into<SharedString>,
-        sections: Vec<MenuSection>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        Self::build(label.into(), sections, window, cx)
     }
 }
 
@@ -563,8 +567,30 @@ impl<const MODE: u8> MenuView<MODE> {
             cx.on_focus_out(&focus, window, |this, _, _, cx| this.close(cx))
                 .detach();
         } else {
-            cx.on_blur(&focus, window, |this, _, cx| this.close(cx))
-                .detach();
+            cx.on_blur(&focus, window, |this, _, cx| {
+                if let Some(bar) = this.menubar.upgrade() {
+                    bar.release(cx.entity_id());
+                    if this.open
+                        && this.menubar_modal.or(Some(bar.state().modal))
+                            == Some(MenubarModal::Full)
+                    {
+                        let focus = this.focus.clone();
+                        let window = this.window;
+                        cx.defer(move |cx| {
+                            let _ = window.update(cx, |_, window, cx| focus.focus(window, cx));
+                        });
+                        return;
+                    }
+                }
+                this.close(cx);
+            })
+            .detach();
+            cx.on_focus_in(&focus, window, |this, _, cx| {
+                if let Some(bar) = this.menubar.upgrade() {
+                    bar.remember(cx.entity_id(), cx);
+                }
+            })
+            .detach();
         }
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
@@ -623,6 +649,11 @@ impl<const MODE: u8> MenuView<MODE> {
             navigation_layout: Rc::default(),
             navigation_exits: HashMap::new(),
             navigation_hover_open: None,
+            menubar: Weak::new(),
+            menubar_trigger: Rc::default(),
+            menubar_panel: Rc::default(),
+            menubar_modal: None,
+            window: window.window_handle(),
         }
     }
 
@@ -718,9 +749,19 @@ impl<const MODE: u8> MenuView<MODE> {
         if !self.has_panel(index) {
             return false;
         }
-        self.focus.focus(window, cx);
-        self.open_root(index, Some(true), None, cx);
-        true
+        if self.menubar.upgrade().is_some() {
+            self.open_root(index, Some(true), None, cx);
+            if self.open && self.root == index {
+                self.focus.focus(window, cx);
+                true
+            } else {
+                false
+            }
+        } else {
+            self.focus.focus(window, cx);
+            self.open_root(index, Some(true), None, cx);
+            true
+        }
     }
 
     /// Registers a shortcut to open a section or invoke an enabled item by its value path.
@@ -789,7 +830,7 @@ impl<const MODE: u8> MenuView<MODE> {
         }))
     }
 
-    fn shortcut(&self, target: usize) -> Option<crate::platform::ShortcutInfo> {
+    fn shortcut(&self, target: usize) -> Option<crate::shortcuts::ShortcutInfo> {
         let (keys, platform) = self.shortcuts.get(&target)?;
         shortcut_of(Some(keys), *platform)
     }
@@ -822,6 +863,9 @@ impl<const MODE: u8> MenuView<MODE> {
                 });
             }
             self.open = false;
+            if let Some(bar) = self.menubar.upgrade() {
+                bar.changed(cx.entity_id(), false, cx);
+            }
             self.navigation_forward = None;
             self.hover_close = None;
             self.submenu_hover = None;
@@ -858,7 +902,23 @@ impl<const MODE: u8> MenuView<MODE> {
         position: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
     ) {
+        self.open_root_with_event(index, first, position, None, cx);
+    }
+
+    fn open_root_with_event(
+        &mut self,
+        index: usize,
+        first: Option<bool>,
+        position: Option<Point<Pixels>>,
+        event: Option<InputEvent>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.has_panel(index) {
+            return;
+        }
+        if let Some(bar) = self.menubar.upgrade()
+            && !bar.opening(cx.entity_id(), event, cx)
+        {
             return;
         }
         if self.controlled_value && (!self.open || self.root != index) {
@@ -892,6 +952,9 @@ impl<const MODE: u8> MenuView<MODE> {
         }
         self.root = index;
         self.open = true;
+        if let Some(bar) = self.menubar.upgrade() {
+            bar.changed(cx.entity_id(), true, cx);
+        }
         self.trail.clear();
         self.active = first.and_then(|first| {
             let mut rows = items(&self.panels[index]);
@@ -919,13 +982,21 @@ impl<const MODE: u8> MenuView<MODE> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sections[index].disabled {
+        if self.sections[index].disabled
+            || self
+                .menubar
+                .upgrade()
+                .is_some_and(|bar| bar.state().disabled)
+        {
             return;
         }
         self.navigation_hover_open = None;
         self.pending_navigation_entry = None;
         self.pending_navigation_hover = None;
-        self.focus.focus(window, cx);
+        let in_menubar = self.menubar.upgrade().is_some();
+        if !in_menubar || self.open && self.root == index {
+            self.focus.focus(window, cx);
+        }
         if self.open && self.root == index {
             if self.opened_by_hover && source == MenuSource::Pointer {
                 self.opened_by_hover = false;
@@ -940,6 +1011,9 @@ impl<const MODE: u8> MenuView<MODE> {
                 None,
                 cx,
             );
+            if in_menubar && self.open && self.root == index {
+                self.focus.focus(window, cx);
+            }
             if source != MenuSource::Pointer
                 && self.open
                 && self.root == index
@@ -1235,11 +1309,63 @@ impl<const MODE: u8> MenuView<MODE> {
         self.hover_close = None;
         self.submenu_hover = None;
         self.opened_by_hover = false;
-        let key = match (stroke.key.as_str(), self.options.rtl) {
+        let menubar = self.menubar.upgrade();
+        let rtl = menubar.as_ref().is_some_and(|bar| bar.rtl()) || self.options.rtl;
+        let key = match (stroke.key.as_str(), rtl) {
             ("left", true) => "right",
             ("right", true) => "left",
             (key, _) => key,
         };
+        if let Some(bar) = &menubar {
+            let id = cx.entity_id();
+            let vertical = bar.state().orientation == MenubarOrientation::Vertical;
+            let disabled = bar.state().disabled || self.sections[self.root].disabled;
+            if !self.open {
+                if MenubarApi::trigger_key(bar, id, key, event, window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                let first = if vertical {
+                    key == "right"
+                } else {
+                    key == "down"
+                };
+                let last = !vertical && key == "up";
+                if !disabled && (first || last) {
+                    self.enter_from_trigger(!last, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                if !matches!(key, "enter" | "space" | "tab" | "escape") {
+                    return;
+                }
+            } else if matches!(key, "left" | "right")
+                && self.trail.is_empty()
+                && !(key == "right"
+                    && self.active.is_some_and(|id| {
+                        matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_))
+                    }))
+            {
+                if vertical {
+                    if key == "left" {
+                        self.close(cx);
+                    }
+                } else {
+                    MenubarApi::menu_arrow(bar, id, key, event, window, cx);
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            } else if key == "tab"
+                && self.menubar_modal.unwrap_or(bar.state().modal) == MenubarModal::Full
+            {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+        }
         let root_arrow = match self.options.orientation {
             Orientation::Vertical => matches!(key, "up" | "down"),
             Orientation::Horizontal => matches!(key, "left" | "right"),
@@ -1324,9 +1450,6 @@ impl<const MODE: u8> MenuView<MODE> {
                     self.search.reset();
                 }
                 "escape" => self.close(cx),
-                "left" if MODE == 1 && self.options.orientation == Orientation::Vertical => {
-                    self.close(cx)
-                }
                 "right"
                     if self.active.is_some_and(|id| {
                         matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_))
@@ -1582,21 +1705,29 @@ impl<const MODE: u8> MenuView<MODE> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let first_trigger = self.rows.len();
-        let last_panel = first_trigger + self.sections.len() + self.trail.len();
-        let inside = {
-            let geometry = self.geometry.borrow();
-            (first_trigger..=last_panel)
-                .filter_map(|id| geometry.get(&id))
-                .any(|bounds| bounds.contains(&event.position))
-        };
-        if !inside {
+        if !self.contains_pointer(event.position) {
+            let modal = self
+                .menubar_modal
+                .or_else(|| self.menubar.upgrade().map(|bar| bar.state().modal));
             self.close(cx);
-            if MODE != 2 {
+            if MODE != 2 && modal != Some(MenubarModal::None) {
                 window.prevent_default();
                 cx.stop_propagation();
             }
         }
+    }
+
+    fn contains_pointer(&self, position: Point<Pixels>) -> bool {
+        let first_trigger = self.rows.len();
+        let last_panel = first_trigger + self.sections.len() + self.trail.len();
+        let geometry = self.geometry.borrow();
+        (first_trigger..=last_panel)
+            .filter_map(|id| geometry.get(&id))
+            .any(|bounds| bounds.contains(&position))
+            || self
+                .menubar
+                .upgrade()
+                .is_some_and(|bar| bar.on_trigger(position))
     }
 
     fn panel_anchor(&self, depth: usize) -> usize {
@@ -1791,11 +1922,21 @@ impl<const MODE: u8> MenuView<MODE> {
         let pointer = self.pointer_origin.filter(|_| depth == 0);
         let anchor = pointer.map_or(bounds, |p| gpui::Bounds::new(p, gpui::size(px(0.), px(0.))));
         let owner = dialog.map_or(PanelOwner::Anchor(anchor), |d| PanelOwner::Layer(d.owner));
+        let bar_panel = (depth == 0).then(|| self.menubar_panel.clone());
+        let full = depth == 0
+            && self
+                .menubar_modal
+                .or_else(|| self.menubar.upgrade().map(|bar| bar.state().modal))
+                == Some(MenubarModal::Full);
+        let menu = cx.weak_entity();
         let panel = div()
             .on_children_prepainted(move |children, window, cx| {
                 if let Some(&bounds) = children.first() {
                     crate::overlays::register_panel(owner, bounds, None, window, cx);
                     geometry.borrow_mut().insert(panel_id, bounds);
+                    if let Some(panel) = &bar_panel {
+                        panel.set(Some(bounds));
+                    }
                     if let Some((root, layout)) = &navigation_layout {
                         layout.set(Some((*root, bounds)));
                     }
@@ -1834,9 +1975,41 @@ impl<const MODE: u8> MenuView<MODE> {
                             this.navigation_hover(*hovered, window, cx)
                         }))
                     })
+                    .when(self.menubar.upgrade().is_some(), |panel| {
+                        panel.on_hover(cx.listener(|this, hovered: &bool, _, _| {
+                            if *hovered && let Some(bar) = this.menubar.upgrade() {
+                                bar.stop_aim();
+                            }
+                        }))
+                    })
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .when(depth == 0, |panel| {
                         panel.on_mouse_down_out(cx.listener(Self::outside_pointer))
+                    })
+                    .when(full, |panel| {
+                        panel.child(
+                            gpui::canvas(
+                                |_, _, _| (),
+                                move |_, (), window, _| {
+                                    window.on_mouse_event(
+                                        move |event: &gpui::ScrollEvent, phase, window, cx| {
+                                            if phase.capture()
+                                                && menu.upgrade().is_some_and(|menu| {
+                                                    let menu = menu.read(cx);
+                                                    menu.open
+                                                        && !menu.contains_pointer(event.position)
+                                                })
+                                            {
+                                                window.prevent_default();
+                                                cx.stop_propagation();
+                                            }
+                                        },
+                                    );
+                                },
+                            )
+                            .absolute()
+                            .size_0(),
+                        )
                     })
                     .children(
                         self.panel(depth)
@@ -1866,11 +2039,19 @@ impl<const MODE: u8> MenuView<MODE> {
         } else {
             panel.into_any_element()
         };
+        let bar = self.menubar.upgrade();
+        let vertical_bar = bar
+            .as_ref()
+            .is_some_and(|bar| bar.state().orientation == MenubarOrientation::Vertical);
+        let rtl = bar.as_ref().is_some_and(|bar| bar.rtl()) || self.options.rtl;
         let placement = if let Some(position) = pointer {
             anchored().position(position)
-        } else if depth == 0 && (MODE == 0 || self.options.orientation != Orientation::Vertical) {
+        } else if depth == 0
+            && !vertical_bar
+            && (MODE == 0 || self.options.orientation != Orientation::Vertical)
+        {
             crate::styled_select::below_trigger(bounds)
-        } else if self.options.rtl {
+        } else if rtl {
             anchored()
                 .anchor(Anchor::TopRight)
                 .attach(bounds, Anchor::TopLeft)
@@ -1887,10 +2068,85 @@ impl<const MODE: u8> MenuView<MODE> {
     }
 }
 
+#[derive(Debug)]
+struct MenuBarMember<const MODE: u8>(gpui::WeakEntity<MenuView<MODE>>, bool);
+
+impl<const MODE: u8> MenubarMember for MenuBarMember<MODE> {
+    fn is_open(&self, cx: &App) -> bool {
+        self.0.upgrade().is_some_and(|entity| entity.read(cx).open)
+    }
+
+    fn disabled(&self, _: &App) -> bool {
+        self.1 || self.0.upgrade().is_none()
+    }
+
+    fn open(&self, options: MenubarMemberOpen, window: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |menu, cx| {
+            let first = match options.focus {
+                MenubarMemberFocus::First => Some(true),
+                MenubarMemberFocus::Last => Some(false),
+                MenubarMemberFocus::Popup => None,
+            };
+            menu.open_root_with_event(0, first, None, options.event, cx);
+            if menu.open {
+                menu.opened_by_hover = options.reason == ChangeReason::TriggerHover;
+                menu.focus.focus(window, cx);
+            }
+        });
+    }
+
+    fn close(&self, options: MenubarMemberClose, cx: &mut App) -> bool {
+        self.0
+            .update(cx, |menu, cx| {
+                if !menu.open {
+                    return false;
+                }
+                menu.close(cx);
+                if options.focus && !menu.open {
+                    let focus = menu.focus.clone();
+                    let window = menu.window;
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, cx| focus.focus(window, cx));
+                    });
+                }
+                !menu.open
+            })
+            .unwrap_or(false)
+    }
+}
+
 impl<const MODE: u8> Render for MenuView<MODE> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = crate::theme::Palette::get(cx);
         let entity = cx.entity_id();
+        let bar = if MODE == 0 && !self.context_only {
+            Scope::current().find::<MenubarInstance>()
+        } else {
+            None
+        };
+        let previous = self.menubar.upgrade();
+        if let Some(previous) = previous
+            && bar.as_ref().is_none_or(|bar| !Rc::ptr_eq(&previous, bar))
+        {
+            previous.leave(entity, cx);
+        }
+        self.menubar = bar.as_ref().map_or_else(Weak::new, Rc::downgrade);
+        let bar_disabled = bar.as_ref().is_some_and(|bar| bar.state().disabled);
+        let focus = if let Some(bar) = &bar {
+            let disabled = self.sections.first().is_none_or(|section| section.disabled);
+            let tab = bar.join(BarMember {
+                id: entity,
+                api: Rc::new(MenuBarMember(cx.weak_entity(), disabled)),
+                focus: self.focus.clone(),
+                name: self.label.clone(),
+                disabled,
+                trigger: self.menubar_trigger.clone(),
+                panel: self.menubar_panel.clone(),
+            });
+            self.focus.clone().tab_stop(tab)
+        } else {
+            self.focus.clone()
+        };
         if self.context_only && self.context_hold.is_none() {
             let view = cx.weak_entity();
             self.context_hold = Some(bind_hold(
@@ -1960,14 +2216,13 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                     .children(std::mem::take(&mut panels)),
             );
         } else {
-            trigger = trigger.track_focus(&self.focus).on_key_down(
+            trigger = trigger.track_focus(&focus).on_key_down(
                 cx.listener(|this, event, window, cx| this.key_down(event, None, window, cx)),
             );
         }
         trigger
             .aria_label(self.label.clone())
             .role(match MODE {
-                1 => Role::MenuBar,
                 2 => Role::Navigation,
                 _ => Role::Group,
             })
@@ -1982,15 +2237,20 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                 let has_panel = MODE != 2 || !self.panels[index].is_empty();
                 let current_page =
                     MODE == 2 && !has_panel && self.current_page.as_ref() == Some(&section.value);
-                let disabled = section.disabled;
+                let disabled = section.disabled || bar_disabled;
+                let bar_trigger = bar.as_ref().map(|_| self.menubar_trigger.clone());
                 let view = cx.weak_entity();
                 let trigger = div()
                     .on_children_prepainted(move |children, _, cx| {
-                        if let Some(&bounds) = children.first()
-                            && geometry.borrow_mut().insert(trigger_id, bounds) != Some(bounds)
-                            && expanded
-                        {
-                            cx.defer(move |cx| cx.notify(entity));
+                        if let Some(&bounds) = children.first() {
+                            if let Some(trigger) = &bar_trigger {
+                                trigger.set(Some(bounds));
+                            }
+                            if geometry.borrow_mut().insert(trigger_id, bounds) != Some(bounds)
+                                && expanded
+                            {
+                                cx.defer(move |cx| cx.notify(entity));
+                            }
                         }
                     })
                     .child(
@@ -2001,23 +2261,28 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                                 Role::Group
                             } else if !has_panel {
                                 Role::Link
-                            } else if MODE == 1 {
+                            } else if bar.is_some() {
                                 Role::MenuItem
                             } else {
                                 Role::Button
                             })
                             .aria_label(section.label.clone())
-                            .when(MODE == 2 && (current_page || disabled), |d| {
-                                d.a11y_synthetic_children(move |tree| {
-                                    let node = tree.parent_node();
-                                    if current_page {
-                                        node.set_aria_current(gpui::accesskit::AriaCurrent::Page);
-                                    }
-                                    if disabled {
-                                        node.set_disabled();
-                                    }
-                                })
-                            })
+                            .when(
+                                (MODE == 2 || bar.is_some()) && (current_page || disabled),
+                                |d| {
+                                    d.a11y_synthetic_children(move |tree| {
+                                        let node = tree.parent_node();
+                                        if current_page {
+                                            node.set_aria_current(
+                                                gpui::accesskit::AriaCurrent::Page,
+                                            );
+                                        }
+                                        if disabled {
+                                            node.set_disabled();
+                                        }
+                                    })
+                                },
+                            )
                             .when(has_panel, |d| d.aria_expanded(expanded))
                             .when(
                                 self.root == index
@@ -2042,10 +2307,10 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                                 expanded || (self.root == index && self.focus.is_focused(window)),
                                 |d| d.bg(rgb(palette.highlight)),
                             )
-                            .when(section.disabled, |d| {
+                            .when(disabled, |d| {
                                 d.opacity(0.45).aria_description("Unavailable")
                             })
-                            .when(!section.disabled && MODE == 0, |d| {
+                            .when(!disabled && MODE == 0 && bar.is_none(), |d| {
                                 d.on_mouse_down(
                                     MouseButton::Right,
                                     cx.listener(
@@ -2057,7 +2322,7 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                                     ),
                                 )
                             })
-                            .when(!section.disabled && !self.context_only, |d| {
+                            .when(!disabled && !self.context_only, |d| {
                                 d.cursor_pointer()
                                     .on_click(cx.listener(move |this, event, window, cx| {
                                         if has_panel || !navigation_link_opens_elsewhere(event) {
@@ -2077,20 +2342,43 @@ impl<const MODE: u8> Render for MenuView<MODE> {
                                             });
                                         },
                                     )
-                                    .on_hover(cx.listener(
-                                        move |this, hovered: &bool, window, cx| {
-                                            if MODE == 2 {
+                                    .when(MODE == 2, |trigger| {
+                                        trigger.on_hover(cx.listener(
+                                            move |this, hovered: &bool, window, cx| {
                                                 this.hover_navigation_trigger(
                                                     index, *hovered, window, cx,
                                                 );
-                                            } else if MODE == 1
-                                                && *hovered
-                                                && this.open
-                                                && this.root != index
-                                                && this.has_panel(index)
+                                            },
+                                        ))
+                                    })
+                            })
+                            .when(bar.is_some(), |trigger| {
+                                trigger
+                                    .on_hover(cx.listener(
+                                        move |this, hovered: &bool, window, cx| {
+                                            if let Some(bar) = this.menubar.upgrade() {
+                                                if *hovered {
+                                                    MenubarApi::hover(
+                                                        &bar,
+                                                        cx.entity_id(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                } else {
+                                                    bar.leave_trigger(
+                                                        cx.entity_id(),
+                                                        window.mouse_position(),
+                                                    );
+                                                }
+                                            }
+                                        },
+                                    ))
+                                    .on_mouse_move(cx.listener(
+                                        |this, _: &gpui::MouseMoveEvent, window, cx| {
+                                            if let Some(bar) = this.menubar.upgrade()
+                                                && bar.aim_active()
                                             {
-                                                this.open_root(index, None, None, cx);
-                                                this.focus.focus(window, cx);
+                                                MenubarApi::hover(&bar, cx.entity_id(), window, cx);
                                             }
                                         },
                                     ))
@@ -2113,7 +2401,6 @@ impl<const MODE: u8> Control for MenuView<MODE> {
     fn name(&self) -> (&str, &str) {
         (
             match MODE {
-                1 => "menubar",
                 2 => "navigation-menu",
                 _ => "menu",
             },
@@ -2313,7 +2600,7 @@ mod tests {
 
     #[gpui::test]
     fn shortcut_deduplicates_closed_menu_actions_until_completion(cx: &mut TestAppContext) {
-        use crate::platform::ShortcutContext;
+        use crate::shortcuts::ShortcutContext;
 
         let clock = cx.executor();
         let calls = Rc::new(RefCell::new(Vec::new()));
@@ -2688,54 +2975,333 @@ mod tests {
         });
     }
 
+    struct BarView {
+        options: crate::menubar::MenubarOptions,
+        menus: Vec<Entity<Menu>>,
+        after: FocusHandle,
+        downs: usize,
+        wheels: usize,
+    }
+
+    impl Render for BarView {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(
+                    crate::menubar::Menubar::from_options(self.options.clone())
+                        .flex()
+                        .when(
+                            self.options.orientation == MenubarOrientation::Vertical,
+                            Styled::flex_col,
+                        )
+                        .children(self.menus.iter().cloned()),
+                )
+                .child(
+                    div()
+                        .id("after-menubar")
+                        .debug_selector(|| "after-menubar".into())
+                        .mt(px(160.))
+                        .h(px(24.))
+                        .track_focus(&self.after)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| this.downs += 1),
+                        )
+                        .on_scroll(cx.listener(|this, _, _, _| this.wheels += 1))
+                        .child("After"),
+                )
+        }
+    }
+
+    fn bar_fixture<'a>(
+        options: crate::menubar::MenubarOptions,
+        labels: &[(&str, &str)],
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<BarView>, &'a mut gpui::VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| BarView {
+            options,
+            menus: labels
+                .iter()
+                .map(|(name, item)| {
+                    cx.new(|cx| {
+                        Menu::new(
+                            *name,
+                            vec![MenuItem::action(*item, *item).into()],
+                            window,
+                            cx,
+                        )
+                    })
+                })
+                .collect(),
+            after: cx.focus_handle().tab_stop(true),
+            downs: 0,
+            wheels: 0,
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
     #[gpui::test]
     fn horizontal_menubar_switches_open_section(cx: &mut TestAppContext) {
-        let (menu, cx) = cx.add_window_view(|window, cx| {
-            Menubar::new(
-                "App",
-                vec![
-                    MenuSection::new("file", "File", vec![MenuItem::action("new", "New").into()]),
-                    MenuSection::new(
-                        "edit",
-                        "Edit",
-                        vec![MenuItem::action("copy", "Copy").into()],
-                    ),
-                ],
-                window,
-                cx,
-            )
-        });
-        cx.focus(&menu);
+        let controller = crate::menubar::create_menubar_controller();
+        let (view, cx) = bar_fixture(
+            crate::menubar::MenubarOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+            &[("File", "New"), ("Edit", "Copy")],
+            cx,
+        );
+        let menus = view.read_with(cx, |view, _| view.menus.clone());
+        cx.update(|window, cx| controller.focus(window, cx));
         cx.simulate_keystrokes("down right");
-        menu.read_with(cx, |menu, _| {
-            assert_eq!(menu.value().unwrap().as_ref(), "edit");
-            assert_eq!(menu.highlighted().unwrap().value.as_ref(), "copy");
+        cx.run_until_parked();
+        assert!(controller.is_open());
+        assert!(menus[0].read_with(cx, |menu, _| menu.value().is_none()));
+        menus[1].read_with(cx, |menu, _| {
+            assert_eq!(menu.value().unwrap().as_ref(), "Edit");
+            assert_eq!(menu.highlighted().unwrap().value.as_ref(), "Copy");
         });
         cx.simulate_keystrokes("enter");
-        menu.read_with(cx, |menu, _| assert!(menu.value().is_none()));
+        assert!(!controller.is_open());
     }
 
     #[gpui::test]
     fn menubar_ignores_stale_close_after_switch(cx: &mut TestAppContext) {
-        let (menu, cx) = cx.add_window_view(|window, cx| {
-            Menubar::new(
-                "App",
-                vec![
-                    MenuSection::new("file", "File", vec![]),
-                    MenuSection::new("edit", "Edit", vec![]),
-                ],
-                window,
+        let controller = crate::menubar::create_menubar_controller();
+        let (view, cx) = bar_fixture(
+            crate::menubar::MenubarOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+            &[("File", "New"), ("Edit", "Copy")],
+            cx,
+        );
+        let menus = view.read_with(cx, |view, _| view.menus.clone());
+        menus[0].update_in(cx, |menu, window, cx| {
+            assert!(menu.open("File", window, cx))
+        });
+        menus[1].update_in(cx, |menu, window, cx| {
+            assert!(menu.open("Edit", window, cx))
+        });
+        menus[0].update(cx, |menu, cx| assert!(!menu.close_section("File", cx)));
+        assert!(controller.is_open());
+        menus[1].update(cx, |menu, cx| assert!(menu.close_section("Edit", cx)));
+        assert!(!controller.is_open());
+    }
+
+    #[gpui::test]
+    fn disabled_menubar_keeps_only_the_first_trigger_in_tab_order(cx: &mut TestAppContext) {
+        let controller = crate::menubar::create_menubar_controller();
+        let (view, cx) = bar_fixture(
+            crate::menubar::MenubarOptions {
+                disabled: true,
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+            &[("File", "New"), ("Edit", "Copy")],
+            cx,
+        );
+        let (first, after) =
+            view.read_with(cx, |view, _| (view.menus[0].clone(), view.after.clone()));
+        cx.update(|window, cx| after.focus(window, cx));
+        cx.update(|window, cx| window.focus_prev(cx));
+        cx.update(|window, cx| assert!(first.read(cx).focus_handle(cx).is_focused(window)));
+        cx.simulate_keystrokes("down enter");
+        assert!(!controller.is_open());
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.update(|window, _| assert!(after.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn menubar_first_enabled_trigger_claims_the_initial_tab_stop(cx: &mut TestAppContext) {
+        let controller = crate::menubar::create_menubar_controller();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let file = cx.new(|cx| {
+                let mut menu = Menu::new(
+                    "File",
+                    vec![MenuItem::action("save", "Save").into()],
+                    window,
+                    cx,
+                );
+                menu.sections[0].disabled = true;
+                menu
+            });
+            let edit = cx.new(|cx| {
+                Menu::new(
+                    "Edit",
+                    vec![MenuItem::action("copy", "Copy").into()],
+                    window,
+                    cx,
+                )
+            });
+            BarView {
+                options: crate::menubar::MenubarOptions {
+                    controller: Some(controller.clone()),
+                    ..Default::default()
+                },
+                menus: vec![file, edit],
+                after: cx.focus_handle().tab_stop(true),
+                downs: 0,
+                wheels: 0,
+            }
+        });
+        cx.run_until_parked();
+        let (edit, after) =
+            view.read_with(cx, |view, _| (view.menus[1].clone(), view.after.clone()));
+        cx.update(|window, cx| {
+            after.focus(window, cx);
+            window.focus_prev(cx);
+            assert!(edit.read(cx).focus_handle(cx).is_focused(window));
+        });
+        cx.simulate_keystrokes("down");
+        assert!(controller.is_open());
+    }
+
+    #[gpui::test]
+    fn menubar_typeahead_and_controller_restore_the_remembered_stop(cx: &mut TestAppContext) {
+        let controller = crate::menubar::create_menubar_controller();
+        let (view, cx) = bar_fixture(
+            crate::menubar::MenubarOptions {
+                controller: Some(controller.clone()),
+                r#loop: false,
+                ..Default::default()
+            },
+            &[("File", "Save"), ("Edit", "Copy"), ("View", "Zoom")],
+            cx,
+        );
+        let (menus, after) = view.read_with(cx, |view, _| (view.menus.clone(), view.after.clone()));
+        cx.update(|window, cx| controller.focus(window, cx));
+        cx.simulate_keystrokes("v right");
+        cx.run_until_parked();
+        cx.update(|window, cx| assert!(menus[2].read(cx).focus_handle(cx).is_focused(window)));
+        cx.simulate_keystrokes("down");
+        assert!(controller.is_open());
+        let registration = cx.update(|_, cx| controller.binding("Application", cx).unwrap());
+        let agent = cx.new(|cx| {
+            let mut agent = crate::agent::Agent::new(3);
+            agent.track(&registration, crate::agent::Access::Interactive, cx);
+            agent
+        });
+        for _ in 0..2 {
+            agent.update(cx, |agent, cx| {
+                agent
+                    .act(
+                        &[crate::agent::Step {
+                            target: "Application".into(),
+                            action: "close".into(),
+                            args: Vec::new(),
+                        }],
+                        cx,
+                    )
+                    .unwrap()
+            });
+        }
+        assert!(!controller.is_open());
+        cx.update(|window, cx| {
+            after.focus(window, cx);
+            controller.focus(window, cx);
+            assert!(menus[2].read(cx).focus_handle(cx).is_focused(window));
+        });
+    }
+
+    #[gpui::test]
+    fn menubar_pointer_crosses_a_disabled_trigger_and_continues_switching(cx: &mut TestAppContext) {
+        let clock = cx.executor();
+        let controller = crate::menubar::create_menubar_controller();
+        let (view, cx) = bar_fixture(
+            crate::menubar::MenubarOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+            &[("File", "Save"), ("Edit", "Copy"), ("View", "Zoom")],
+            cx,
+        );
+        let menus = view.read_with(cx, |view, _| view.menus.clone());
+        menus[1].update(cx, |menu, cx| {
+            menu.sections[0].disabled = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let points = menus
+            .iter()
+            .map(|menu| menu.read_with(cx, |menu, _| menu.menubar_trigger.get().unwrap().center()))
+            .collect::<Vec<_>>();
+        cx.simulate_mouse_move(points[0], None, Modifiers::default());
+        cx.simulate_mouse_down(points[0], MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(points[0], MouseButton::Left, Modifiers::default());
+        assert!(controller.is_open());
+        cx.simulate_mouse_move(points[1], None, Modifiers::default());
+        cx.run_until_parked();
+        clock.advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!controller.is_open());
+        cx.update(|window, cx| assert!(menus[1].read(cx).focus_handle(cx).is_focused(window)));
+        cx.simulate_mouse_move(points[2], None, Modifiers::default());
+        cx.run_until_parked();
+        assert!(controller.is_open());
+        assert!(menus[2].read_with(cx, |menu, _| menu.value().is_some()));
+    }
+
+    #[gpui::test]
+    fn full_modal_menubar_keeps_focus_when_tabbing(cx: &mut TestAppContext) {
+        let controller = crate::menubar::create_menubar_controller();
+        let (view, cx) = bar_fixture(
+            crate::menubar::MenubarOptions {
+                controller: Some(controller.clone()),
+                modal: MenubarModal::Full,
+                ..Default::default()
+            },
+            &[("File", "Save")],
+            cx,
+        );
+        let menu = view.read_with(cx, |view, _| view.menus[0].clone());
+        cx.update(|window, cx| controller.focus(window, cx));
+        cx.simulate_keystrokes("down tab shift-tab");
+        assert!(controller.is_open());
+        cx.update(|window, cx| assert!(menu.read(cx).focus_handle(cx).is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        assert!(!controller.is_open());
+    }
+
+    #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn menubar_inherits_pointer_and_scroll_modality(cx: &mut TestAppContext) {
+        use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
+        for (modal, expected_downs, expected_wheels) in [
+            (MenubarModal::None, 1, 1),
+            (MenubarModal::Pointer, 0, 1),
+            (MenubarModal::Full, 0, 0),
+        ] {
+            let controller = crate::menubar::create_menubar_controller();
+            let (view, cx) = bar_fixture(
+                crate::menubar::MenubarOptions {
+                    controller: Some(controller.clone()),
+                    modal,
+                    ..Default::default()
+                },
+                &[("File", "Save")],
                 cx,
-            )
-        });
-        menu.update_in(cx, |menu, window, cx| {
-            assert!(menu.open("file", window, cx));
-            assert!(menu.open("edit", window, cx));
-            assert!(!menu.close_section("file", cx));
-            assert_eq!(menu.value().unwrap().as_ref(), "edit");
-            assert!(menu.close_section("edit", cx));
-            assert!(menu.value().is_none());
-        });
+            );
+            cx.update(|window, cx| controller.focus(window, cx));
+            cx.simulate_keystrokes("down");
+            assert!(controller.is_open());
+            let position = cx.debug_bounds("after-menubar").unwrap().center();
+            cx.simulate_mouse_move(position, None, Modifiers::default());
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0.0, 1.0)),
+                modifiers: Modifiers::default(),
+                touch_phase: TouchPhase::Moved,
+                source: ScrollSource::Pointer,
+            });
+            cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+            assert!(!controller.is_open());
+            assert_eq!(
+                view.read_with(cx, |view, _| (view.downs, view.wheels)),
+                (expected_downs, expected_wheels)
+            );
+        }
     }
 
     fn navigation_view(window: &mut Window, cx: &mut Context<NavigationMenu>) -> NavigationMenu {
@@ -3108,34 +3674,24 @@ mod tests {
     #[gpui::test]
     fn vertical_menubar_closes_toward_its_trigger(cx: &mut TestAppContext) {
         for (rtl, into, back) in [(false, "right", "left"), (true, "left", "right")] {
-            let (menu, cx) = cx.add_window_view(|window, cx| {
-                Menubar::new(
-                    "App",
-                    vec![MenuSection::new(
-                        "file",
-                        "File",
-                        vec![MenuItem::action("new", "New").into()],
-                    )],
-                    window,
-                    cx,
-                )
-                .with_options(MenuOptions {
-                    orientation: Orientation::Vertical,
+            let controller = crate::menubar::create_menubar_controller();
+            let (_, cx) = bar_fixture(
+                crate::menubar::MenubarOptions {
+                    orientation: MenubarOrientation::Vertical,
                     rtl,
-                    ..MenuOptions::default()
-                })
-            });
-            cx.focus(&menu);
+                    controller: Some(controller.clone()),
+                    ..Default::default()
+                },
+                &[("File", "New")],
+                cx,
+            );
+            cx.update(|window, cx| controller.focus(window, cx));
             cx.simulate_keystrokes(into);
-            menu.read_with(cx, |menu, _| {
-                assert_eq!(menu.value().unwrap().as_ref(), "file")
-            });
+            assert!(controller.is_open());
             cx.simulate_keystrokes(into);
-            menu.read_with(cx, |menu, _| {
-                assert_eq!(menu.value().unwrap().as_ref(), "file")
-            });
+            assert!(controller.is_open());
             cx.simulate_keystrokes(back);
-            menu.read_with(cx, |menu, _| assert!(menu.value().is_none()));
+            assert!(!controller.is_open());
         }
     }
 
@@ -3282,7 +3838,7 @@ mod tests {
 
     #[gpui::test]
     fn shortcut_and_agent_invoke_the_same_nested_action(cx: &mut TestAppContext) {
-        use crate::platform::{ShortcutContext, page::shortcuts::create_shortcuts};
+        use crate::shortcuts::{ShortcutContext, create_shortcuts};
         use gpui::Keystroke;
 
         let registry = cx.update(create_shortcuts);

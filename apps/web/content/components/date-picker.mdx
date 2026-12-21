@@ -1,0 +1,290 @@
+---
+title: Date Picker
+description: Type a date or date range, or select it from a calendar.
+---
+
+import { Fields, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/date-picker.mdx">UI SDK Date Picker page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/basic"
+  height={335}
+  caption="Type a date and press Enter, or open the calendar and choose a day. The field formats the date when you commit it."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+Bind a `DatePickerInput` and `DatePickerTrigger` to a `DatePicker`. Supply the popup with `DatePickerContent`. Its renderer receives the calendar to wrap a heading, navigation buttons, weekday headers and day cells.
+
+`DatePicker::bind` connects the assembled root to its field and form. Use `DatePickerHint` to display the input's format and `DatePickerClear` to clear a selection.
+
+## Usage
+
+Create a picker once in the view. On each render, call `configure` with the current options, then bind the parts. Use the app's own elements for layout and styling.
+
+<Snippet file="examples/demos/date_picker/mod.rs" item="fn calendar_view" />
+
+## Values
+
+A `DatePickerValue` is a single ISO date, a pair of ISO dates, or `None`. The picker submits those values as dates even when the fields display them in a local format.
+
+## Typing a Date
+
+Enter and blur commit typed dates. Input accepts the locale's numbers and month names. Invalid text stays visible for correction, and the form reports that a valid date is needed.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/invalid"
+  height={335}
+  caption="Type not a date and press Enter to mark the field invalid. Replace it with 10/18/2026 to clear the invalid state."
+/>
+
+## Range
+
+Set `mode` to `DatePickerMode::Range` and bind a second input with `DatePickerInputProps { end: true }`. The calendar stays open after choosing a start, and commits after both dates are available. A typed end before its start is invalid.
+
+Set `months` to show more than one month, bind a grid for each offset, and use `CalendarPageBy::Page` to step a page at a time.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/range"
+  height={335}
+  caption="Choose October 20, then October 23. The calendar stays open after the first date and closes after the second."
+/>
+
+## Presets
+
+Pass a date or range to `DatePickerPreset`. The app computes relative ranges. The part reports whether its value is selected and whether it is available.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/presets"
+  height={335}
+  caption="Open the calendar and choose Last 7 Days. Reopen it to see the selected preset."
+/>
+
+## Min, Max and Unavailable Dates
+
+Set `min`, `max` or `unavailable` to reject dates. Use `min_days`, `max_days` and `allow_unavailable` to constrain a range. The same restrictions apply to typing, presets and calendar picks.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/min-max"
+  height={335}
+  caption="Try typing 11/21/2026, past the last allowed date, then 10/17/2026, a Saturday. Both are invalid and can't be picked; 10/19/2026 is accepted."
+/>
+
+## Language
+
+Pass a locale to format the fields, hint, month names and weekday headings. The text parser follows the same locale, while values stay ISO dates.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/locale"
+  height={335}
+  caption="Enter 3.12.2026 and press Enter. The field, format hint, and calendar use German dates."
+/>
+
+## Clear
+
+Bind `DatePickerClear` to empty the value and return focus to the first field. The app can hide its button while `empty` is true.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/clear"
+  height={335}
+  caption="Press Clear to empty the value and focus the input. The Clear button disappears until there is a value again."
+/>
+
+## Disabled and Read Only
+
+A disabled picker leaves traversal and blocks interaction. A read-only picker still permits calendar navigation and prevents writers from changing its value.
+
+## Staying Open
+
+Set `close_on_select` to false to keep the popup open after choosing a complete date or range.
+
+## Keep It Open Until Both Dates Are Picked
+
+Set `dismissible` to false while a range is incomplete. Use `on_dismiss_attempt` to let the app explain how to complete it.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/dismissible"
+  height={335}
+  caption="Choose a check-in date, then press outside the calendar. The message asks for a check-out date before the popup can be dismissed."
+/>
+
+## Popup and Presentation
+
+Use `Presentation::Auto` to allow a sheet on narrow touch screens. Supply an anchor to override the measured start input or trigger. GPUI draws the content in a deferred window layer.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/popup"
+  height={335}
+  caption="Open the calendar. On a small touch screen it opens as a sheet, and the console logs each open, close and month change."
+/>
+
+## Forms
+
+A native `Form` receives ISO values under `name`. Use `start_name` and `end_name` to name range endpoints separately. An enclosing `Field` can supply the default name. Set `required` to prevent submitting an empty picker.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/form"
+  height={335}
+  caption="Press Submit with an empty field to see the inline error, then choose a date and submit. The console logs the ISO date."
+/>
+
+## Controlled
+
+Pass `value`, `month` or `open` in the options and apply accepted proposals back through `configure`. A callback can cancel a proposal with `details.cancel()`.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/controlled"
+  height={335}
+  caption="Type or choose a date. The console logs each value and the reason for the change."
+/>
+
+## Driving It from Anywhere
+
+Create an external handle with `create_date_picker_controller()` and pass it in the controller option. Use it to select a date, turn the calendar to a month, focus a date in the open calendar, or open and close the popup.
+
+<Demo
+  file="examples/demos/date_picker/mod.rs"
+  name="date-picker/controller"
+  height={335}
+  caption="Press Choose Christmas to set the date from outside, or Open to open the calendar."
+/>
+
+## Styling
+
+Style the supplied GPUI elements. The calendar parts expose the same render state when composed inside the picker.
+
+### DatePickerContent [#styling-datepickercontent]
+
+Set the popup's surface, padding and border on the content you render.
+
+### Viewport [#styling-viewport]
+
+Bind a sheet's scrolling element with `DatePickerViewport`.
+
+## Data Attributes
+
+The GPUI adapter exposes typed render state in place of data attributes.
+
+### DatePicker [#data-attributes-datepicker]
+
+Read the value, mode, open, disabled, read-only and invalid state from `DatePicker::state()`.
+
+### DatePickerInput [#data-attributes-datepickerinput]
+
+Style invalid, disabled and read-only input fields through `DatePickerInputState`.
+
+### DatePickerTrigger [#data-attributes-datepickertrigger]
+
+Read whether the popup is open and whether this trigger is disabled.
+
+### DatePickerContent [#data-attributes-datepickercontent]
+
+Read open state and the resolved presentation.
+
+### DatePickerClear [#data-attributes-datepickerclear]
+
+Read whether the value is empty and whether the button is disabled.
+
+### DatePickerPreset [#data-attributes-datepickerpreset]
+
+Read whether a preset is selected or disabled.
+
+## API Reference
+
+### DatePicker
+
+<Fields file="src/date_picker.rs" name="DatePickerOptions" />
+
+### DatePickerInput
+
+<Fields file="src/date_picker/slots.rs" name="DatePickerInputProps" />
+
+### DatePickerTrigger
+
+Binds an app button and its focus handle to opening and closing the popup.
+
+### DatePickerHint
+
+Provides localized placeholder and example text.
+
+### DatePickerClear
+
+Clears the selection and focuses the start field.
+
+### DatePickerContent
+
+<Fields file="src/date_picker/slots.rs" name="DatePickerContentProps" />
+
+### DatePickerPreset
+
+<Fields file="src/date_picker/slots.rs" name="DatePickerPresetProps" />
+
+### State
+
+<Fields file="src/date_picker.rs" name="DatePickerState" />
+
+<Fields file="src/date_picker/slots.rs" name="DatePickerInputState" />
+
+<Fields file="src/date_picker/slots.rs" name="DatePickerTriggerState" />
+
+<Fields file="src/date_picker/slots.rs" name="DatePickerContentState" />
+
+<Fields file="src/date_picker/slots.rs" name="DatePickerHintState" />
+
+<Fields file="src/date_picker/slots.rs" name="DatePickerPresetState" />
+
+<Fields file="src/date_picker/slots.rs" name="DatePickerClearState" />
+
+### Reasons
+
+<Variants file="src/date_picker.rs" name="DatePickerValueChangeReason" />
+
+<Variants file="src/date_picker.rs" name="DatePickerMonthChangeReason" />
+
+<Variants file="src/date_picker.rs" name="DatePickerOpenChangeReason" />
+
+Dismiss attempts report Escape, outside press, back or swipe.
+
+### Controller
+
+`get_value` and `get_month` read the committed date and visible month. Call `set_value` or `clear` to change the date. Use `set_month`, `previous`, `next` and `focus` to drive the calendar. The open-state methods share the native popup controller.
+
+### Events
+
+Value, month and open callbacks receive a typed change reason and the initiating event when one is available. The completion callback receives the resulting open state.
+
+## Accessibility
+
+Label each input. A trigger describes the selected date and exposes its expanded state to assistive technology.
+
+### Keyboard
+
+Alt+Down opens the calendar from the input. The calendar supports arrow keys, Home, End, Page Up, Page Down and Enter. Press Escape to close when dismissal is enabled. Focus returns to the opener if it was inside the popup.
+
+### Tested Behavior
+
+<Specs file="src/date_picker/tests.rs" />

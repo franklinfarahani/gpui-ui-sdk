@@ -318,13 +318,64 @@ fn combo_expectations_match_keys_instead_of_indices(cx: &mut TestAppContext) {
     });
 }
 
+struct NumberForm {
+    controller: gpui_ui_sdk::number_input::NumberInputController,
+    label: &'static str,
+    initial: f64,
+    controlled: bool,
+    generation: usize,
+}
+
+impl NumberForm {
+    fn new(label: &'static str, initial: f64, controlled: bool) -> Self {
+        Self {
+            controller: gpui_ui_sdk::number_input::create_number_input_controller(),
+            label,
+            initial,
+            controlled,
+            generation: 0,
+        }
+    }
+
+    fn binding(&self) -> gpui::Entity<gpui_ui_sdk::number_input::NumberInputBinding> {
+        self.controller.binding().expect("number input is mounted")
+    }
+
+    fn element(&self, cx: &gpui::App) -> gpui_ui_sdk::number_input::NumberInput {
+        use gpui::ParentElement as _;
+        use gpui_ui_sdk::number_input::{NumberInput, NumberInputControl};
+        let root = NumberInput::new()
+            .id(("number", self.generation))
+            .controller(self.controller.clone())
+            .child(NumberInputControl::new().aria_label(self.label));
+        if self.controlled {
+            let value = self
+                .controller
+                .binding()
+                .map_or(Some(self.initial), |binding| binding.read(cx).value());
+            root.value(value)
+        } else {
+            root.default_value(self.initial)
+        }
+    }
+}
+
+impl gpui::Render for NumberForm {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        self.element(cx)
+    }
+}
+
 #[gpui::test]
 fn number_history_preserves_alt_steps(cx: &mut TestAppContext) {
     use gpui::{KeyUpEvent, Keystroke, VisualContext};
-    use gpui_ui_sdk::numeric::NumberInput;
-    let (number, cx) = cx.add_window_view(|window, cx| {
-        NumberInput::new("Weight", Some(0.), Default::default(), window, cx)
-    });
+    let (view, cx) = cx.add_window_view(|_, _| NumberForm::new("Weight", 0., false));
+    cx.run_until_parked();
+    let number = view.read_with(cx, |form, _| form.binding());
     let registry = cx.new(|cx| {
         let mut agent = Agent::new(8);
         agent.track(&number, Access::Interactive, cx);
@@ -1818,12 +1869,12 @@ fn object_choices_are_resolved_before_item_confirmation(cx: &mut TestAppContext)
 
 #[gpui::test]
 async fn controlled_number_history_waits_for_owner_before_moving(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::numeric::{NumberInput, NumberInputChanged};
+    use gpui_ui_sdk::number_input::NumberInputChanged;
     use std::{cell::Cell, rc::Rc, time::Duration};
     let clock = cx.executor();
-    let (number, cx) = cx.add_window_view(|window, cx| {
-        NumberInput::new("Amount", Some(1.), Default::default(), window, cx).with_controlled_value()
-    });
+    let (view, cx) = cx.add_window_view(|_, _| NumberForm::new("Amount", 1., true));
+    cx.run_until_parked();
+    let number = view.read_with(cx, |form, _| form.binding());
     let agent = cx.new(|cx| {
         let mut a = Agent::new(5);
         a.track(&number, Access::Interactive, cx);

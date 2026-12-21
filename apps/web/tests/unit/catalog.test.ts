@@ -14,7 +14,7 @@ test("indexes every section of the public inventory", () => {
 });
 
 test("UI SDK and Rust names resolve to the same behavior", () => {
-  for (const query of ["create-typeahead", "createTypeahead", "navigation::Typeahead"]) {
+  for (const query of ["create-typeahead", "createTypeahead", "text::create_typeahead"]) {
     expect(
       inventory.filter((entry) => aliases(entry).includes(query)).map((entry) => entry.slug),
     ).toEqual(["create-typeahead"]);

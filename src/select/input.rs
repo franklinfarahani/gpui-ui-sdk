@@ -2,8 +2,8 @@
 
 use super::core::{InitialHighlight, SelectApi, SelectModal, TriggerPress, how};
 use crate::{
-    foundation::list::{Step, arrow_step, typed},
     kernel::{ChangeReason, InputEvent, Press, is_composing},
+    lists::{Step, arrow_step, typed},
     overlays::DialogPanels,
 };
 use gpui::{
@@ -96,8 +96,8 @@ impl SelectApi {
             return false;
         }
         let value = self.value();
-        let from = value.first().map(|value| value.key().as_ref());
-        let Some(found) = self.type_to(event, from, cx) else {
+        let from = value.first().map(|value| self.to_key(value));
+        let Some(found) = self.type_to(event, from.as_deref(), cx) else {
             return false;
         };
         let value = self.rows()[found].value.clone();

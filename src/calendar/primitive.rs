@@ -429,13 +429,24 @@ impl CalendarStore {
     }
 }
 
-/// Calendar behavior and state.
-#[derive(Debug)]
+type Picked = Rc<dyn Fn(Option<InputEvent>)>;
+
+/// Shared calendar operations and state for its parts.
 pub struct CalendarApi {
     context: PrimitiveContext<Self>,
     value: Change<CalendarStore, &'static str, CalendarValue>,
     month: Change<CalendarStore, &'static str, ISOMonth>,
     pending: RefCell<Option<PendingDayFocus>>,
+    picked: RefCell<Option<Picked>>,
+}
+
+impl std::fmt::Debug for CalendarApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CalendarApi")
+            .field("context", &self.context)
+            .field("pending", &self.pending)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -627,6 +638,7 @@ impl Primitive for CalendarApi {
             value,
             month,
             pending: RefCell::new(None),
+            picked: RefCell::default(),
         }
     }
     fn sync(&self, _: &CalendarOptions, c: &PrimitiveContext<Self>) {
@@ -800,10 +812,9 @@ impl CalendarApi {
 
     fn hover(&self, day: Option<ISODate>, cx: &mut App) {
         if self.context.store().get().root.anchor.is_some()
-            && self
-                .context
-                .store()
-                .update(vec!["hover"], false, |s| s.hover = day)
+            && self.context.store().update(vec!["hover"], false, |s| {
+                s.hover = day.or_else(|| s.root.focused.clone())
+            })
         {
             self.context.notify(cx);
         }
@@ -854,14 +865,24 @@ impl CalendarApi {
                 CalendarValue::Range(endpoints)
             }
         };
-        self.request_value(
-            value,
+        let accepted = self.request_value(
+            value.clone(),
             ChangeOptions {
                 reason: Some(CalendarValueChangeReason::ItemPress),
-                event,
+                event: event.clone(),
             },
             cx,
         );
+        let picked = self.picked.borrow().clone();
+        if matches!(
+            value,
+            CalendarValue::Single(Some(_)) | CalendarValue::Range(Some(_))
+        ) && (accepted || self.get_value() == value)
+            && let Some(picked) = picked
+        {
+            picked(event);
+            self.context.notify(cx);
+        }
     }
 
     fn reveal(
@@ -1081,6 +1102,20 @@ impl CalendarController {
             .for_action("next")
             .is_some_and(|i| i.next(options, cx))
     }
+    pub(crate) fn set_pick_hook(&self, picked: Picked) {
+        if let Some(instance) = self.0.instance() {
+            instance.picked.replace(Some(picked));
+        }
+    }
+
+    pub(crate) fn sync_anchor(&self, anchor: Option<ISODate>, cx: &mut App) {
+        if let Some(instance) = self.0.instance()
+            && instance.get().root.anchor != anchor
+        {
+            instance.set_anchor(anchor, None, CalendarAnchorChangeReason::ItemPress, cx);
+        }
+    }
+
     /// Focuses a date or the current tab stop.
     pub fn focus(&self, date: Option<&str>, window: &mut Window, cx: &mut App) {
         if let Some(i) = self.0.for_action("focus") {
@@ -1091,7 +1126,13 @@ impl CalendarController {
 
 /// Calendar root containing app-rendered slots.
 pub type Calendar = Root<CalendarApi>;
-impl RootPart for CalendarApi {}
+impl RootPart for CalendarApi {
+    fn prepare(options: &mut CalendarOptions, scope: &crate::kernel::Scope) {
+        options.disabled |= crate::field::Around::find(scope, None, None)
+            .props()
+            .disabled;
+    }
+}
 
 impl PartSpec for CalendarApi {
     type Primitive = Self;

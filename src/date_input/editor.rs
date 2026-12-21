@@ -1761,7 +1761,7 @@ impl<const DATE: bool> Render for SegmentedInput<DATE> {
                     .items_center()
                     .when(self.options.rtl, |row| row.flex_row_reverse())
                     .child(separator)
-                    .child(crate::calendar_view::CalendarPart::input(
+                    .child(segment_accessibility(
                         segment,
                         self.disabled(),
                         self.options.read_only,
@@ -1769,6 +1769,26 @@ impl<const DATE: bool> Render for SegmentedInput<DATE> {
                     .when(trailing_dot, |row| row.child("."))
             }))
     }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]
+fn segment_accessibility(
+    segment: gpui::Stateful<gpui::Div>,
+    disabled: bool,
+    read_only: bool,
+) -> gpui::Stateful<gpui::Div> {
+    segment.a11y_synthetic_children(move |tree| {
+        let node = tree.parent_node();
+        if disabled {
+            node.set_disabled();
+        }
+        if read_only {
+            node.set_read_only();
+        }
+        if disabled || read_only {
+            node.remove_action(gpui::accesskit::Action::Click);
+        }
+    })
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "date_input")))]

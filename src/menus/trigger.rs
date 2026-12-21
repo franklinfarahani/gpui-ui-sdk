@@ -5,7 +5,7 @@ use crate::text::{Token, TokenPatch};
 use crate::{
     editors::{TokenChanged, TokenEdit, TokenInput},
     fold,
-    search::AsyncOptionsStatus,
+    lists::AsyncOptionsStatus,
 };
 use gpui::{
     AccessibleAction, Animation, AnimationExt, App, Bounds, Context, Entity, EventEmitter,
@@ -303,6 +303,7 @@ pub struct TriggerMenu {
     exit: Option<TriggerExit>,
     exit_task: Option<Task<()>>,
     load_status: AsyncOptionsStatus,
+    load_error: Option<SharedString>,
     external_status: AsyncOptionsStatus,
     token_editor: Option<WeakEntity<TokenInput>>,
     editor_subscription: Option<Subscription>,
@@ -401,6 +402,7 @@ impl TriggerMenu {
             exit: None,
             exit_task: None,
             load_status: AsyncOptionsStatus::Idle,
+            load_error: None,
             external_status: AsyncOptionsStatus::Idle,
             token_editor: None,
             editor_subscription: None,
@@ -677,7 +679,10 @@ impl TriggerMenu {
                         this.rules[id].items = items;
                         AsyncOptionsStatus::Idle
                     }
-                    Err(error) => AsyncOptionsStatus::Error(error),
+                    Err(error) => {
+                        this.load_error = Some(error);
+                        AsyncOptionsStatus::Error
+                    }
                 };
                 this.refresh(cx);
                 if previous.is_some() && !this.is_open() {
@@ -691,6 +696,7 @@ impl TriggerMenu {
     fn cancel_load(&mut self) {
         self.load_task.take();
         self.load_status = AsyncOptionsStatus::Idle;
+        self.load_error = None;
     }
 
     /// Sets whether arrow movement wraps and the first enabled match starts highlighted.
@@ -1499,7 +1505,10 @@ impl Render for TriggerMenu {
                                     AsyncOptionsStatus::Loading => {
                                         Some("Loading suggestions…".into())
                                     }
-                                    AsyncOptionsStatus::Error(error) => Some(error.clone()),
+                                    AsyncOptionsStatus::Error => self
+                                        .load_error
+                                        .clone()
+                                        .or_else(|| Some("Could not load suggestions".into())),
                                 },
                                 |view, status| {
                                     view.child(

@@ -25,7 +25,7 @@ test("Scheduler Select and Slider accept keys, cancel, reset and return focus", 
           await (await fetch("data:image/png;base64," + png)).blob(),
         );
         const context = document.createElement("canvas").getContext("2d")!;
-        context.drawImage(bitmap, (bitmap.width - 720) / 2 + 7, 529, 1, 1, 0, 0, 1, 1);
+        context.drawImage(bitmap, (bitmap.width - 720) / 2 + 7, 492, 1, 1, 0, 0, 1, 1);
         return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
       },
       (await canvas.screenshot()).toString("base64"),
@@ -54,11 +54,11 @@ test("manual duration survives undo of the Rust scheduler preset", async ({ page
   // GPUI draws a centered 720px-wide scheduler inside the canvas.
   const left = ((await canvas.evaluate((node) => node.clientWidth)) - 720) / 2;
   const click = (x: number, y: number) => canvas.click({ position: { x: left + x, y } });
-  await click(90, 535);
+  await click(90, 500);
   await expect.poll(title).toMatch(/60 min · Hybrid · Ada Lovelace/);
-  await click(235, 306);
+  await click(235, 278);
   await expect.poll(title).toMatch(/90 min · Hybrid · Ada Lovelace/);
-  await click(245, 535);
+  await click(245, 500);
   await expect.poll(title).toMatch(/90 min · Remote · Grace Hopper/);
 });
 

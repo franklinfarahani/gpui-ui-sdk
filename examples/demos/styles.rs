@@ -23,13 +23,13 @@ pub(crate) struct Colors {
     pub ink: Rgba,
     pub paper: Rgba,
     surface_1: Rgba,
-    surface_2: Rgba,
-    line: Rgba,
+    pub surface_2: Rgba,
+    pub line: Rgba,
     line_faint: Rgba,
     line_disabled: Rgba,
-    danger: Rgba,
+    pub danger: Rgba,
     tint: Rgba,
-    muted: Rgba,
+    pub muted: Rgba,
 }
 
 thread_local!(static DARK: Cell<bool> = const { Cell::new(false) });

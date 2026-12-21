@@ -1,0 +1,268 @@
+---
+title: Number Input
+description: Enter a number or adjust it with steps, a scrub area, or the mouse wheel.
+---
+
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/number-input.mdx">UI SDK Number Input page</Upstream> at <Revision of="upstream" />.
+
+A number input keeps the numeric value separate from the text being edited. Type a number, press a step button, or use the arrow keys. A scrub area lets you drag to adjust it.
+
+<Demo
+  name="number-input/basic"
+  caption="Drag the Quantity label sideways to scrub the value, or click it to focus the input. Type a number, press ArrowUp or ArrowDown, or hold a step button. The console logs the value once each change is committed."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+NumberInput
+├── NumberInputScrubArea
+│   └── NumberInputScrubAreaCursor
+└── NumberInputGroup
+    ├── NumberInputDecrement
+    ├── NumberInputControl
+    └── NumberInputIncrement
+```
+
+`NumberInputControl` is the native text editor. The group, step buttons, scrub area, and cursor are optional. Style each part through the ordinary GPUI element methods.
+
+## Usage
+
+```rust
+use gpui::{IntoElement, ParentElement, Styled};
+use gpui_ui_sdk::number_input::{
+    NumberInput, NumberInputControl, NumberInputDecrement,
+    NumberInputGroup, NumberInputIncrement,
+};
+
+fn quantity() -> impl IntoElement {
+    NumberInput::new().default_value(1.).min(1.).child(
+        NumberInputGroup::new()
+            .flex()
+            .child(NumberInputDecrement::new().aria_label("Decrease").child("−"))
+            .child(NumberInputControl::new().aria_label("Quantity"))
+            .child(NumberInputIncrement::new().aria_label("Increase").child("+")),
+    )
+}
+```
+
+## Field
+
+Place the input in a `Field` with a `FieldLabel` and optional `FieldDescription`. The input joins that field for naming, form participation and disabled state. A standalone control can take an accessible name directly.
+
+<Demo
+  name="number-input/field"
+  caption="Click Tickets to focus the input, then type or step its value. Screen readers read the description with the field."
+/>
+
+## Min and Max
+
+Set `min` and `max` to limit accepted edits. Typed text may temporarily be outside the range. Committing clamps it and snaps it to the step grid. End and the increment button reach the highest value on that grid within the range.
+
+<Demo
+  name="number-input/min-max"
+  caption="Change Guests between 1 and 8. Type 20 and press Enter to clamp it to 8. At either bound, that direction's step button is disabled."
+/>
+
+## Step and Large Step
+
+`step` controls ordinary increments. Shift and Page keys use `large_step`, which defaults to ten normal steps. Alt with Up or Down uses `small_step`, which defaults to one tenth of the normal step.
+
+<Demo
+  name="number-input/step"
+  caption="Step Hours by 0.25. Hold Shift to move by 1, or hold Alt (Option) with an arrow key to move by 0.05. Home and End go to 0 and 24."
+/>
+
+## Format
+
+`NumberFormatOptions` supports currency, percentages and units. A percentage's value is a fraction, so 0.15 displays as 15%.
+
+<Demo
+  name="number-input/format"
+  caption="Edit Price, Discount, or Weight and leave the field to format it. Try entering 5 in Price or 25% in Discount, then use the step buttons."
+/>
+
+## Locale
+
+Set `locale` to control grouping, digits, and decimal separators.
+
+<Demo
+  name="number-input/locale"
+  caption="Edit Preis using a comma for decimals, or step Budget to see Indian digit grouping. The displayed and accepted formats follow each field's locale."
+/>
+
+## Mouse Wheel
+
+Set `wheel(true)` to step when the control has focus and the pointer is over it. A short pause finishes the wheel interaction. Sideways scrolling and Ctrl-wheel stay available to the application.
+
+<Demo
+  name="number-input/wheel"
+  caption="Focus Font size and scroll over it to change the value. Move focus away and scroll again; the value stays unchanged."
+/>
+
+## Scrub Area
+
+Place a `NumberInputScrubArea` around a label or use a controller to connect a surface outside the root. `pixels_per_step` sets the required movement. A vertical surface steps up as you drag upward. A click focuses the input and selects its text.
+
+GPUI uses native window pointer events for scrubbing. Browser pointer lock and its wrapped cursor have no native equivalent. The optional cursor part can render app-supplied content while scrubbing.
+
+<Demo
+  name="number-input/scrub"
+  caption="Drag the X, Y, W or H letter sideways to change that value. Hold Shift for larger steps or Alt (Option) for smaller ones. The console logs each value when the drag ends."
+/>
+
+## Disabled
+
+Call `.disabled(true)` to block interaction and remove the input from the tab order. Apply `.disabled(true)` to one step button to disable it independently.
+
+## Read-Only
+
+Call `.read_only(true)` to keep the input focusable while preventing edits.
+
+## Validation
+
+Call `.required(true)` to validate emptiness on form submission. The form reads numeric values independently of their displayed text.
+
+## Controlled
+
+Supply `.value(Some(number))` or `.value(None)` on every render. The change callback can veto a request with `details.cancel()`. A native owner can subscribe to `NumberInputChanged` on the controller's binding and render the accepted value. `on_value_commit` reports the completed interaction and its reason.
+
+<Demo
+  name="number-input/controlled"
+  caption="Hold a Servings step button. The console logs each value as it changes, then one Committed line when you let go. Clear sets the value to null, and Reset to 4 restores it."
+/>
+
+## Controller
+
+Create `create_number_input_controller()` once, then pass it to the root. The controller can read the value, write a snapped value, step in either direction, and focus the editor. Programmatic writes and steps leave a user interaction's commit separate.
+
+<Demo
+  name="number-input/controller"
+  caption="Press Zoom In and Zoom Out to move by 100%, then Actual Size to restore 100%. Read logs the current value, and Focus moves into the field."
+/>
+
+## Form
+
+A named input submits the raw number, even when it displays a currency, percentage, or localized decimal. A form's reset restores the default value. Set `form` to the form's ID for a control outside it.
+
+GPUI's native form registry receives the value directly. The HTML hidden-input slot has no native part.
+
+<Demo
+  name="number-input/form"
+  caption="Change Quantity or Tip and press Save: the console logs the plain numeric values. Gift cards belongs to the same form through its form ID. Reset restores the defaults."
+/>
+
+## Custom Rendering
+
+Read the part state with `with_state`. An increment or decrement can show a special label when its next step would reach beyond the permitted grid.
+
+<Demo
+  name="number-input/render"
+  caption="Press End in Temperature to jump to 40°C. The increment button reads Max."
+/>
+
+## Styling
+
+Compose the parts with GPUI styles. Use `with_state` to draw disabled, read-only and scrubbing indicators.
+
+## Data Attributes
+
+### NumberInput [#data-attributes-numberinput]
+
+The root projects `NumberInputState` into its state renderer.
+
+### NumberInputScrubArea [#data-attributes-numberinputscrubarea]
+
+The scrub area reports the shared state and takes a typed orientation prop.
+
+### NumberInputScrubAreaCursor [#data-attributes-numberinputscrubareacursor]
+
+The optional cursor is present during scrubbing.
+
+### NumberInputGroup [#data-attributes-numberinputgroup]
+
+The group gives its children a native group role and projects the input state.
+
+### NumberInputDecrement [#data-attributes-numberinputdecrement]
+
+The decrement part adds `at_bound` for its direction.
+
+### NumberInputControl [#data-attributes-numberinputcontrol]
+
+The text editor binds a native accessibility role and available numeric bounds.
+
+### NumberInputIncrement [#data-attributes-numberinputincrement]
+
+The increment part adds `at_bound` for its direction.
+
+## API Reference
+
+### NumberInput
+
+<Fields file="src/number_input.rs" name="NumberInputOptions" />
+
+### NumberInputScrubArea
+
+<Fields file="src/number_input/parts.rs" name="NumberInputScrubAreaProps" />
+
+### NumberInputIncrement and NumberInputDecrement
+
+<Fields file="src/number_input/parts.rs" name="NumberInputButtonProps" />
+
+### State
+
+<Fields file="src/number_input.rs" name="NumberInputState" />
+
+<Fields file="src/number_input/parts.rs" name="NumberInputButtonState" />
+
+### Reasons
+
+<Variants file="src/number_input.rs" name="NumberInputValueChangeReason" />
+
+### Controller
+
+<Methods file="src/number_input.rs" of="NumberInputController" />
+
+### Events
+
+<Methods file="src/number_input/parts.rs" of="NumberInput" prefix="on_value_" />
+
+## Accessibility
+
+Give the control a field label or explicit accessible name. GPUI exposes a spin button with its current numeric value and applicable limits. The two step buttons can be activated by assistive technology while ordinary Tab navigation uses one stop on the editor. GPUI does not expose the browser's mobile keyboard input-mode hint.
+
+### Keyboard
+
+| Key                                      | Behavior                                                       |
+| ---------------------------------------- | -------------------------------------------------------------- |
+| Up, Down                                 | Step the value                                                 |
+| Shift+Up, Shift+Down, Page Up, Page Down | Take a large step                                              |
+| Alt+Up, Alt+Down                         | Take a small step                                              |
+| Home, End                                | Move to the minimum or last grid value if bounded on that side |
+| Enter                                    | Commit the edited text                                         |
+| Left, Right                              | Move the text caret                                            |
+
+### Tested Behavior
+
+<Specs
+  file="src/number_input/binding.rs"
+  only={[
+    "step_grid_handles_end_fine_steps_and_empty_values",
+    "controlled_enter_commits_clamped_proposal_before_owner_update",
+    "focused_wheel_respects_capture_cancellation_and_commits_after_idle",
+    "mounted_number_rejects_non_numeric_input_and_has_one_tab_stop",
+  ]}
+/>

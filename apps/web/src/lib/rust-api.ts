@@ -105,6 +105,18 @@ export function fields(source: string, name: string): Entry[] {
 /** The variants of `enum name`. A variant's `type` is its payload, such as `(Value)`. */
 export function variants(source: string, name: string): Entry[] {
   const masked = mask(source);
+  // The kernel declares its vocabulary once, in the reasons! invocation.
+  const vocabulary = name === "ChangeReason" && /^reasons!\s*\{/m.exec(masked.text);
+  if (vocabulary) {
+    const start = vocabulary.index + vocabulary[0].length;
+    const body = masked.text.slice(start, close(masked.text, start - 1));
+    return Array.from(body.matchAll(/^\s*\w+\s*=>\s*(\w+)\s*,/gm), (match) => ({
+      name: match[1],
+      type: "",
+      doc: "",
+      line: lineOf(source, start + match.index + match[0].indexOf(match[1])),
+    }));
+  }
   const { open, end } = declaration(source, masked, "enum", name);
   const body = masked.text.slice(open + 1, end);
   return chunks(body, open + 1).flatMap(({ text, start }) => {

@@ -1,27 +1,19 @@
 use super::*;
 use gpui::{Context, Entity, IntoElement, Render, VisualTestContext, Window, div, prelude::*};
-use gpui_ui_sdk::{
-    agent::Change,
-    checks::AgentSwitch,
-    numeric::{NumberInput, NumberInputChanged},
-};
+use gpui_ui_sdk::{agent::Change, checks::AgentSwitch, number_input::NumberInputChanged};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 struct Form {
-    amount: Entity<NumberInput>,
+    amount: NumberForm,
     secondary_switch: Entity<AgentSwitch>,
 }
 
 impl Render for Form {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .child(self.amount.clone())
+            .child(self.amount.element(cx))
             .child(self.secondary_switch.clone())
     }
-}
-
-fn amount(window: &mut Window, cx: &mut Context<NumberInput>) -> NumberInput {
-    NumberInput::new("Amount", Some(1.), Default::default(), window, cx).with_controlled_value()
 }
 
 struct Position {
@@ -43,14 +35,14 @@ struct Fixture {
 impl Fixture {
     fn mount(app: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
         let clock = app.executor();
-        let (form, cx) = app.add_window_view(|window, cx| Form {
-            amount: cx.new(|cx| amount(window, cx)),
+        let (form, cx) = app.add_window_view(|_, cx| Form {
+            amount: NumberForm::new("Amount", 1., true),
             secondary_switch: cx.new(|cx| AgentSwitch::new("Secondary", Default::default(), cx)),
         });
         cx.simulate_accessibility_activation();
         let agent = cx.new(|_| Agent::new(8));
         let (amount_ref, switch_ref) = agent.update(cx, |agent, cx| {
-            let amount = form.read(cx).amount.clone();
+            let amount = form.read(cx).amount.binding();
             let switch = form.read(cx).secondary_switch.clone();
             (
                 agent.track(&amount, Access::Interactive, cx),
@@ -64,7 +56,7 @@ impl Fixture {
         let listeners = cx.update(|_, app| {
             [
                 app.subscribe(
-                    &form.read(app).amount.clone(),
+                    &form.read(app).amount.binding(),
                     move |_, e: &NumberInputChanged, _| {
                         proposals.borrow_mut().push(e.0);
                     },
@@ -96,7 +88,7 @@ impl Fixture {
 
     fn accept(&self, value: f64, cx: &mut VisualTestContext) {
         assert_eq!(self.requests.take(), [Some(value)]);
-        let field = self.form.read_with(cx, |form, _| form.amount.clone());
+        let field = self.form.read_with(cx, |form, _| form.amount.binding());
         field.update(cx, |field, cx| field.set_controlled_value(Some(value), cx));
         cx.run_until_parked();
     }
@@ -134,7 +126,7 @@ impl Fixture {
         position: Position,
     ) {
         self.form.read_with(cx, |form, app| {
-            assert_eq!(form.amount.read(app).value(), Some(amount));
+            assert_eq!(form.amount.binding().read(app).value(), Some(amount));
             assert_eq!(form.secondary_switch.read(app).checked(), secondary_switch);
             let (entries, at) = self.agent.read(app).history();
             assert_eq!(at, position.cursor);
@@ -214,14 +206,14 @@ async fn pending_restore_cannot_follow_a_reused_reference(app: &mut TestAppConte
     assert_eq!(fixture.requests.take(), [Some(1.)]);
 
     // Match the original name and current value so the public ref looks unchanged.
-    let replacement = cx.update(|window, app| {
-        app.new(|cx| NumberInput::new("Amount", Some(2.), Default::default(), window, cx))
-    });
     fixture.form.update(cx, |form, cx| {
-        form.amount = replacement.clone();
+        let generation = form.amount.generation + 1;
+        form.amount = NumberForm::new("Amount", 2., false);
+        form.amount.generation = generation;
         cx.notify();
     });
     cx.run_until_parked();
+    let replacement = fixture.form.read_with(cx, |form, _| form.amount.binding());
     fixture.agent.update(cx, |a, cx| {
         assert_eq!(
             a.track(&replacement, Access::Interactive, cx),

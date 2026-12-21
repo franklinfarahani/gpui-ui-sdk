@@ -22,7 +22,11 @@ In single mode, `choose` replaces the previous choice. Calling `toggle` on the c
 
 Call `set_anchor` when focus moves without changing the selection. In multiple mode, `extend` selects the enabled items from the anchor to the target. By default the range keeps the selection that existed when the anchor was set. Pass `Some(false)` for `additive` to replace it.
 
-<Source file="src/selection/tests.rs" item="fn controlled_selection_recognizes_reordered_requests">The controlled example</Source> returns the same keys in a different order. The anchor survives that update. A new selection from outside resets it.
+<Source file="src/selection/tests.rs" item="fn controlled_selection_recognizes_reordered_requests">
+  The controlled example
+</Source>
+returns the same keys in a different order. The anchor survives that update. A new selection from
+outside resets it.
 
 ## Select all
 

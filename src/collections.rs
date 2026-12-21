@@ -1,6 +1,7 @@
 //! Framework-independent collection models for tree views and command palettes.
 
 use crate::controls::CheckState;
+use crate::lists::TreeCheckStrategy;
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
@@ -37,6 +38,7 @@ pub struct Tree<K, T> {
     nodes: Vec<TreeNode<K, T>>,
     indices: HashMap<K, usize>,
     parents: Vec<Option<usize>>,
+    positions: Vec<usize>,
     children: Vec<Vec<usize>>,
     roots: Vec<usize>,
     expanded: HashSet<usize>,
@@ -64,20 +66,6 @@ pub enum TreeNavigation<K> {
     Unchanged,
 }
 
-/// How checked identities are reported and whether checking cascades.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum CheckStrategy {
-    /// Report checked nodes with no known children.
-    #[default]
-    Leaf,
-    /// Report every fully checked node.
-    Branch,
-    /// Report outermost fully checked nodes.
-    Trunk,
-    /// Each node has its own check state.
-    Independent,
-}
-
 impl<K: Clone + Eq + Hash, T> Tree<K, T> {
     /// Builds a collapsed forest. The first node with each key wins and
     /// missing parents are treated as roots. Cycles are rejected.
@@ -97,6 +85,7 @@ impl<K: Clone + Eq + Hash, T> Tree<K, T> {
             }
         }
         let mut parents = Vec::with_capacity(unique.len());
+        let mut positions = Vec::with_capacity(unique.len());
         let mut children = vec![Vec::new(); unique.len()];
         let mut roots = Vec::new();
         for (index, node) in unique.iter_mut().enumerate() {
@@ -105,18 +94,21 @@ impl<K: Clone + Eq + Hash, T> Tree<K, T> {
                 .as_ref()
                 .and_then(|key| indices.get(key))
                 .copied();
-            if let Some(parent) = parent {
-                children[parent].push(index);
+            let siblings = if let Some(parent) = parent {
+                &mut children[parent]
             } else {
                 node.parent = None;
-                roots.push(index);
-            }
+                &mut roots
+            };
+            siblings.push(index);
+            positions.push(siblings.len());
             parents.push(parent);
         }
         let tree = Self {
             nodes: unique,
             indices,
             parents,
+            positions,
             children,
             roots,
             expanded: HashSet::new(),
@@ -165,8 +157,7 @@ impl<K: Clone + Eq + Hash, T> Tree<K, T> {
     pub fn position(&self, key: &K) -> Option<(usize, usize)> {
         let &index = self.indices.get(key)?;
         let siblings = self.parents[index].map_or(&self.roots, |parent| &self.children[parent]);
-        let position = siblings.iter().position(|&sibling| sibling == index)?;
-        Some((position + 1, siblings.len()))
+        Some((self.positions[index], siblings.len()))
     }
 
     /// Reports whether the node has children or was explicitly marked a branch.
@@ -254,10 +245,14 @@ impl<K: Clone + Eq + Hash, T> Tree<K, T> {
 
     /// Resolves the checkbox state of all nodes from a checked value.
     /// Under cascading strategies a supplied branch represents its entire subtree.
-    pub fn checked_states(&self, value: &[K], strategy: CheckStrategy) -> HashMap<K, CheckState> {
+    pub(crate) fn checked_states(
+        &self,
+        value: &[K],
+        strategy: TreeCheckStrategy,
+    ) -> HashMap<K, CheckState> {
         let order = self.walk(&self.roots, |_| true);
         let mut checked = self.selections(value);
-        let states = if strategy == CheckStrategy::Independent {
+        let states = if strategy == TreeCheckStrategy::Independent {
             checked.into_iter().map(Self::binary_state).collect()
         } else {
             self.cascade(&order, &mut checked);
@@ -273,14 +268,28 @@ impl<K: Clone + Eq + Hash, T> Tree<K, T> {
     /// Toggles a node and returns the checked value for the selected strategy.
     /// Disabled nodes shield their descendants from an ancestor's toggle.
     /// Cascading output follows tree order. Independent output keeps value order.
-    pub fn toggle_checked(&self, value: &[K], key: &K, strategy: CheckStrategy) -> Vec<K> {
-        let Some(&index) = self.indices.get(key) else {
-            return value.to_vec();
-        };
-        if self.nodes[index].disabled {
+    pub(crate) fn toggle_checked(
+        &self,
+        value: &[K],
+        key: &K,
+        strategy: TreeCheckStrategy,
+    ) -> Vec<K> {
+        self.toggle_checked_where(value, key, strategy, |key| {
+            self.node(key).is_some_and(|node| !node.disabled)
+        })
+    }
+
+    pub(crate) fn toggle_checked_where(
+        &self,
+        value: &[K],
+        key: &K,
+        strategy: TreeCheckStrategy,
+        checkable: impl Fn(&K) -> bool,
+    ) -> Vec<K> {
+        if !checkable(key) {
             return value.to_vec();
         }
-        if strategy == CheckStrategy::Independent {
+        if strategy == TreeCheckStrategy::Independent {
             return if value.contains(key) {
                 value
                     .iter()
@@ -299,14 +308,20 @@ impl<K: Clone + Eq + Hash, T> Tree<K, T> {
         let mut checked = self.selections(value);
         self.cascade(&order, &mut checked);
 
-        let affected = if self.children[index].is_empty() {
-            vec![index]
-        } else {
-            self.walk(&self.children[index], |child| !self.nodes[child].disabled)
+        let affected = self.indices.get(key).map_or_else(Vec::new, |&index| {
+            if self.children[index].is_empty() {
+                vec![index]
+            } else {
+                self.walk(&self.children[index], |child| {
+                    checkable(&self.nodes[child].key)
+                })
                 .into_iter()
-                .filter(|&child| self.children[child].is_empty() && !self.nodes[child].disabled)
+                .filter(|&child| {
+                    self.children[child].is_empty() && checkable(&self.nodes[child].key)
+                })
                 .collect()
-        };
+            }
+        });
         let check = affected.iter().any(|&leaf| !checked[leaf]);
         for leaf in affected {
             checked[leaf] = check;
@@ -318,14 +333,35 @@ impl<K: Clone + Eq + Hash, T> Tree<K, T> {
             .filter(|&index| {
                 states[index] == CheckState::Checked
                     && match strategy {
-                        CheckStrategy::Leaf => self.children[index].is_empty(),
-                        CheckStrategy::Trunk => self.parents[index]
+                        TreeCheckStrategy::Leaf => self.children[index].is_empty(),
+                        TreeCheckStrategy::Trunk => self.parents[index]
                             .is_none_or(|parent| states[parent] != CheckState::Checked),
                         _ => true,
                     }
             })
             .map(|index| self.nodes[index].key.clone())
             .collect()
+    }
+
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub(crate) fn ordered_nodes(
+        &self,
+        root: Option<&K>,
+        enter: impl Fn(&K) -> bool,
+    ) -> impl Iterator<Item = &TreeNode<K, T>> {
+        let indices = match root {
+            None => self.roots.as_slice(),
+            Some(key) => self
+                .indices
+                .get(key)
+                .map_or(&[][..], |&index| &self.children[index]),
+        };
+        self.walk(indices, |index| enter(&self.nodes[index].key))
+            .into_iter()
+            .map(|index| &self.nodes[index])
     }
 
     fn walk(&self, roots: &[usize], enter: impl Fn(usize) -> bool) -> Vec<usize> {
@@ -562,7 +598,7 @@ mod tests {
     #[test]
     fn tree_checks_cascade_and_disabled_branches_shield_children() {
         use CheckState::*;
-        use CheckStrategy::*;
+        use TreeCheckStrategy::*;
         let tree = tree();
         let checked = tree.toggle_checked(&[], &1, Leaf);
         assert_eq!(checked, [4]);

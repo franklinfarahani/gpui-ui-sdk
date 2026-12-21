@@ -19,8 +19,9 @@ use gpui::{App, Role, SharedString, Window};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::{Duration, Instant},
+    time::Duration,
 };
+use web_time::Instant;
 
 mod looping;
 mod parts;

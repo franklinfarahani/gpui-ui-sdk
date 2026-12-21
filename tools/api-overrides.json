@@ -74,24 +74,6 @@
   "waivers": [
     {
       "match": {
-        "member": "itemToValue"
-      },
-      "reason": "design.md forced adaptations: `ItemValue` on the value's type replaces it, since Rust can't read a field of an unknown type"
-    },
-    {
-      "match": {
-        "member": "itemToLabel"
-      },
-      "reason": "design.md forced adaptations: `ItemValue` on the value's type replaces it, since Rust can't read a field of an unknown type"
-    },
-    {
-      "match": {
-        "member": "isItemEqualToValue"
-      },
-      "reason": "design.md forced adaptations: `ItemValue` on the value's type replaces it, since Rust can't compare an unknown type"
-    },
-    {
-      "match": {
         "id": "platform::isRTL"
       },
       "reason": "design.md forced adaptations: GPUI has no inherited or computed direction to read (`style.rs` has only `flex_direction`); `PositionOptions::rtl` takes it instead"
@@ -683,6 +665,60 @@
         "id": "slider::SliderThumbInputProps.index"
       },
       "reason": "design.md forced adaptations: GPUI has no hidden HTML inputs. The slider registers a native form control and exposes each numeric range and its actions directly on the indexed thumb."
+    },
+    {
+      "match": {
+        "id": "color-picker::colorPicker.hidden-input"
+      },
+      "reason": "GPUI has no hidden DOM inputs. Native form controls provide their values, including both ends of a date range."
+    },
+    {
+      "match": {
+        "id": "number-input::numberInput.hidden-input"
+      },
+      "reason": "GPUI has no hidden DOM inputs. Native form controls provide their values, including both ends of a date range."
+    },
+    {
+      "match": {
+        "id": "date-picker::datePicker.hidden-input"
+      },
+      "reason": "GPUI has no hidden DOM inputs. Native form controls provide their values, including both ends of a date range."
+    },
+    {
+      "match": {
+        "id": "date-picker::DatePickerHiddenInputProps"
+      },
+      "reason": "GPUI has no hidden DOM inputs. Native form controls provide their values, including both ends of a date range."
+    },
+    {
+      "match": {
+        "id": "date-picker::DatePickerHiddenInputProps.end"
+      },
+      "reason": "GPUI has no hidden DOM inputs. Native form controls provide their values, including both ends of a date range."
+    },
+    {
+      "match": {
+        "id": "date-picker::DatePickerContentProps.container"
+      },
+      "reason": "GPUI draws popup content in the window deferred layer and has no DOM portal target."
+    },
+    {
+      "match": {
+        "id": "date-picker::DatePickerOptions.container"
+      },
+      "reason": "GPUI draws popup content in the window deferred layer and has no DOM portal target."
+    },
+    {
+      "match": {
+        "id": "hover-card::HoverCardContentProps.container"
+      },
+      "reason": "GPUI draws popup content in the window deferred layer and has no DOM portal target."
+    },
+    {
+      "match": {
+        "id": "hover-card::HoverCardOptions.container"
+      },
+      "reason": "GPUI draws popup content in the window deferred layer and has no DOM portal target."
     }
   ],
   "additions": [
@@ -697,10 +733,6 @@
     {
       "path": "*::*Part",
       "reason": "The adapter's `PartSpec` marker for each slot: a part is `PartElement<Spec>`. design.md section 2"
-    },
-    {
-      "path": "select::ItemValue",
-      "reason": "design.md forced adaptations: itemToValue, itemToLabel and isItemEqualToValue become one trait on the value's type"
     },
     {
       "path": "select::Multiple",
@@ -2397,6 +2429,590 @@
     {
       "path": "slider::ThumbAlignment",
       "reason": "Rust uses enums for the number or number array overload and the thumb alignment literal union."
+    },
+    {
+      "path": "image_cropper::ImageCropper::new",
+      "reason": "Native GPUI entity construction supplies its App context and accessible label"
+    },
+    {
+      "path": "image_cropper::ImageCropper::set_image",
+      "reason": "Accepts decoded pixels from the app in place of an HTML image source"
+    },
+    {
+      "path": "image_cropper::ImageCropper::set_source",
+      "reason": "Native loading of path, bytes or decoded pixels in place of a browser URL"
+    },
+    {
+      "path": "image_cropper::ImageCropper::set_options",
+      "reason": "Synchronizes root options and controlled crop on a retained native entity"
+    },
+    {
+      "path": "image_cropper::ImageCropper::state",
+      "reason": "Reads the native root render state before composing parts"
+    },
+    {
+      "path": "image_cropper::ImageCropper::api",
+      "reason": "Binds the imperative API to a native entity"
+    },
+    {
+      "path": "image_cropper::ImageCropper::with_render",
+      "reason": "The entity accepts a GPUI callback that composes and styles its parts"
+    },
+    {
+      "path": "image_cropper::ImageCropperChange",
+      "reason": "Type of the cancellable native crop callback"
+    },
+    {
+      "path": "image_cropper::ImageCropperCommit",
+      "reason": "Type of the native crop commit callback"
+    },
+    {
+      "path": "image_cropper::ImageCropperParts",
+      "reason": "Carries retained native bounds, focus handles and current state to the app-owned render callback"
+    },
+    {
+      "path": "image_cropper::ImageCropperViewport::bind",
+      "reason": "Binds viewport measurement and native pointer input to the app element"
+    },
+    {
+      "path": "image_cropper::ImageCropperImage::render",
+      "reason": "Paints only source pixels at the measured transformed bounds"
+    },
+    {
+      "path": "image_cropper::ImageCropperSelection::bind",
+      "reason": "Places the app element and binds native selection input"
+    },
+    {
+      "path": "image_cropper::ImageCropperGrid::bind",
+      "reason": "Places the app-supplied visual guide within the selection"
+    },
+    {
+      "path": "image_cropper::ImageCropperHandle::bind",
+      "reason": "Places the app element and binds native resize input"
+    },
+    {
+      "path": "image_cropper::ImageCropperRotate::bind",
+      "reason": "Attaches native focus and button input to the app element"
+    },
+    {
+      "path": "image_cropper::ImageCropperFlip::bind",
+      "reason": "Attaches native focus and button input to the app element"
+    },
+    {
+      "path": "image_cropper::ImageCropperZoom::bind",
+      "reason": "Creates a range control binding for GPUI, which has no HTML range input"
+    },
+    {
+      "path": "image_cropper::ImageCropperZoom::input",
+      "reason": "The GPUI range adapter reports draft zoom changes explicitly"
+    },
+    {
+      "path": "image_cropper::ImageCropperZoom::commit",
+      "reason": "The GPUI range adapter reports the end of the adjustment explicitly"
+    },
+    {
+      "path": "hover_card::HoverCard",
+      "reason": "GPUI supplies native window, focus and element arguments to bind popup root and slot lifetimes"
+    },
+    {
+      "path": "hover_card::HoverCardTrigger::bind",
+      "reason": "GPUI supplies native window, focus and element arguments to bind popup root and slot lifetimes"
+    },
+    {
+      "path": "hover_card::HoverCardContent::bind",
+      "reason": "GPUI supplies native window, focus and element arguments to bind popup root and slot lifetimes"
+    },
+    {
+      "path": "hover_card::HoverCardArrow::bind",
+      "reason": "GPUI supplies native window, focus and element arguments to bind popup root and slot lifetimes"
+    },
+    {
+      "path": "shortcuts::AllowInInput",
+      "reason": "Rust enum for the upstream boolean-or-modifier string union"
+    },
+    {
+      "path": "shortcuts::ShortcutLayer",
+      "reason": "GPUI has no DOM element or ancestry query, so a callback resolves the page, live popup order or persistent layer"
+    },
+    {
+      "path": "shortcuts::ShortcutContext",
+      "reason": "GPUI has no DOM event path or input tag to inspect, so the root supplies text focus, IME state and layer order"
+    },
+    {
+      "path": "shortcuts::ShortcutId",
+      "reason": "Native registrations in a mutable registry use an ID so removal can borrow the registry again"
+    },
+    {
+      "path": "shortcuts::Shortcuts::unregister",
+      "reason": "Removes the ID of a native registration when a mutable registry is available"
+    },
+    {
+      "path": "shortcuts::Shortcuts::dispatch",
+      "reason": "Native GPUI key dispatch accepts the original event and the app and window contexts"
+    },
+    {
+      "path": "shortcuts::bind_shortcuts",
+      "reason": "GPUI has no document keydown listener after descendant handlers with the original event, so the root binds it"
+    },
+    {
+      "path": "lists::AsyncOptionsOptions::load",
+      "reason": "The native loader returns a boxed future. TypeScript puts the loader on an intersection argument whose field is absent from the generated map"
+    },
+    {
+      "path": "lists::AsyncOptionsSignal",
+      "reason": "Native abort signal shared between the task and the loader"
+    },
+    {
+      "path": "lists::AsyncOptionsLoader",
+      "reason": "Native loader callback type carrying the cancellation signal"
+    },
+    {
+      "path": "lists::Load",
+      "reason": "The Rust type of a cancellable page-loading future"
+    },
+    {
+      "path": "lists::OptionsPage",
+      "reason": "Rust represents the upstream loader result union with a page struct and conversion from a vector"
+    },
+    {
+      "path": "lists::InlineEditField",
+      "reason": "A typed state key and setter replace indexed reads and writes by property name"
+    },
+    {
+      "path": "lists::InlineDraft",
+      "reason": "GPUI inputs need the retained draft and initial selection when they mount"
+    },
+    {
+      "path": "lists::InlineEdit::draft",
+      "reason": "Exposes the native draft for mounting a GPUI text input"
+    },
+    {
+      "path": "lists::InlineEdit::set_text",
+      "reason": "GPUI input elements report text changes explicitly to the controller"
+    },
+    {
+      "path": "lists::InlineEditKey",
+      "reason": "Native key dispatch reports whether to retain, remove or move past a mounted editor"
+    },
+    {
+      "path": "lists::EditorMode",
+      "reason": "GPUI drop-in input parts report their own composition and multiline state"
+    },
+    {
+      "path": "lists::ScrollPickerSelect",
+      "reason": "Typed GPUI wheel selection callback"
+    },
+    {
+      "path": "lists::ScrollPicker",
+      "reason": "Native GPUI entity owning geometry, focus and events for the wheel binding"
+    },
+    {
+      "path": "lists::ScrollPickerOption",
+      "reason": "GPUI wheel rows have explicit label and disabled state instead of DOM queries"
+    },
+    {
+      "path": "lists::ScrollPickerSelection",
+      "reason": "Native entity event for an option selected by wheel, pointer or keyboard"
+    },
+    {
+      "path": "lists::picker_position",
+      "reason": "Shared coordinate interpolation exported upstream from scroll-picker.ts"
+    },
+    {
+      "path": "lists::nearest_enabled",
+      "reason": "Shared disabled-row search exported upstream from scroll-picker.ts"
+    },
+    {
+      "path": "lists::StickToBottom::resize",
+      "reason": "GPUI reports the viewport and row anchor measurements directly in place of resize observers"
+    },
+    {
+      "path": "lists::StickToBottom::scrolled",
+      "reason": "GPUI reports native scroll offset in place of DOM scroll events"
+    },
+    {
+      "path": "lists::VirtualFindable",
+      "reason": "Typed callback supplying native find text fragments"
+    },
+    {
+      "path": "lists::VirtualRow",
+      "reason": "Owned row geometry and key used for GPUI layout"
+    },
+    {
+      "path": "lists::MeasuredVirtualizer",
+      "reason": "Native keyed geometry used to measure rows, scroll offsets and anchoring"
+    },
+    {
+      "path": "lists::VirtualListChanged",
+      "reason": "GPUI entity event for changed mounted row geometry"
+    },
+    {
+      "path": "lists::VirtualListSnapshot",
+      "reason": "Stable native layout snapshot and active find result"
+    },
+    {
+      "path": "lists::Virtualizer::new",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::with_find",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::found_row",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::snapshot",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::with_default_scroll_duration",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::scroll_to_row_default",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::model",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::update_model",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::scroll_to_row",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::follow_bottom",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::bottom_state",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::scroll_to_bottom",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::release_bottom",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::Virtualizer::prepend",
+      "reason": "Native viewport entry point for row measurement, mounted find, scroll motion or bottom following in GPUI"
+    },
+    {
+      "path": "lists::TreePosition",
+      "reason": "Rust names the index and size record returned for an entry in the tree."
+    },
+    {
+      "path": "lists::TreeCheckedState::Checked",
+      "reason": "A Rust enum represents the boolean or indeterminate union."
+    },
+    {
+      "path": "lists::TreeCheckedState::Unchecked",
+      "reason": "A Rust enum represents the boolean or indeterminate union."
+    },
+    {
+      "path": "lists::TreeCheckedState::Indeterminate",
+      "reason": "A Rust enum represents the boolean or indeterminate union."
+    },
+    {
+      "path": "lists::Value",
+      "reason": "Rust names heterogeneous option payloads, the data union and its discriminants, and the flattened record returned by flattenData."
+    },
+    {
+      "path": "lists::ListEntry",
+      "reason": "Rust names heterogeneous option payloads, the data union and its discriminants, and the flattened record returned by flattenData."
+    },
+    {
+      "path": "lists::Row",
+      "reason": "Rust names heterogeneous option payloads, the data union and its discriminants, and the flattened record returned by flattenData."
+    },
+    {
+      "path": "lists::GroupType",
+      "reason": "Rust names heterogeneous option payloads, the data union and its discriminants, and the flattened record returned by flattenData."
+    },
+    {
+      "path": "lists::SeparatorType",
+      "reason": "Rust names heterogeneous option payloads, the data union and its discriminants, and the flattened record returned by flattenData."
+    },
+    {
+      "path": "lists::ListItem::new",
+      "reason": "Construct an enabled option from any value convertible to the erased payload and GPUI text."
+    },
+    {
+      "path": "lists::SearchFilter::List",
+      "reason": "The mixed TypeScript filter union requires typed Rust cases, with separate return types for a predicate and a score."
+    },
+    {
+      "path": "lists::SearchFilter::Fuzzy",
+      "reason": "The mixed TypeScript filter union requires typed Rust cases, with separate return types for a predicate and a score."
+    },
+    {
+      "path": "lists::ListFilter::Contains",
+      "reason": "The mixed TypeScript filter union requires typed Rust cases, with separate return types for a predicate and a score."
+    },
+    {
+      "path": "lists::ListFilter::StartsWith",
+      "reason": "The mixed TypeScript filter union requires typed Rust cases, with separate return types for a predicate and a score."
+    },
+    {
+      "path": "lists::ListFilter::Rank",
+      "reason": "The mixed TypeScript filter union requires typed Rust cases, with separate return types for a predicate and a score."
+    },
+    {
+      "path": "lists::ListFilter::Custom",
+      "reason": "The mixed TypeScript filter union requires typed Rust cases, with separate return types for a predicate and a score."
+    },
+    {
+      "path": "lists::ListFilter::Off",
+      "reason": "The mixed TypeScript filter union requires typed Rust cases, with separate return types for a predicate and a score."
+    },
+    {
+      "path": "lists::ListAnnouncement::Results",
+      "reason": "Typed cases of the announcement union and the core text formatter used by native status parts."
+    },
+    {
+      "path": "lists::ListAnnouncement::Removed",
+      "reason": "Typed cases of the announcement union and the core text formatter used by native status parts."
+    },
+    {
+      "path": "lists::describe_list",
+      "reason": "Typed cases of the announcement union and the core text formatter used by native status parts."
+    },
+    {
+      "path": "lists::ListFocus",
+      "reason": "Rust enums for the inline focus mode and numeric or first/last movement union."
+    },
+    {
+      "path": "lists::ListMove",
+      "reason": "Rust enums for the inline focus mode and numeric or first/last movement union."
+    },
+    {
+      "path": "lists::ListboxBehavior::connect",
+      "reason": "GPUI has no closest listbox lookup or DOM removal observer. Owners supply scroll and focus handles and signal removal or changes."
+    },
+    {
+      "path": "lists::ListboxBehavior::unbind",
+      "reason": "GPUI has no closest listbox lookup or DOM removal observer. Owners supply scroll and focus handles and signal removal or changes."
+    },
+    {
+      "path": "lists::ListboxBehavior::refresh",
+      "reason": "GPUI has no closest listbox lookup or DOM removal observer. Owners supply scroll and focus handles and signal removal or changes."
+    },
+    {
+      "path": "shortcuts::ShortcutKeys::Dynamic",
+      "reason": "Typed cases for the upstream static shortcut and getter union."
+    },
+    {
+      "path": "shortcuts::ShortcutKeys::Fixed",
+      "reason": "Typed cases for the upstream static shortcut and getter union."
+    },
+    {
+      "path": "number_input::NumberInputApi::binding",
+      "reason": "GPUI agent controls and the native text editor require a stable entity across part redraws."
+    },
+    {
+      "path": "number_input::NumberInputController::binding",
+      "reason": "GPUI agent controls and the native text editor require a stable entity across part redraws."
+    },
+    {
+      "path": "number_input::NumberInputBinding",
+      "reason": "GPUI agent controls and the native text editor require a stable entity across part redraws."
+    },
+    {
+      "path": "number_input::NumberInputChanged",
+      "reason": "Typed GPUI event payloads bridge the editing entity to primitive proposals and commits."
+    },
+    {
+      "path": "number_input::NumberInputCommitted",
+      "reason": "Typed GPUI event payloads bridge the editing entity to primitive proposals and commits."
+    },
+    {
+      "path": "number_input::NumberInputUpdate",
+      "reason": "Typed GPUI event payloads bridge the editing entity to primitive proposals and commits."
+    },
+    {
+      "path": "number_input::NumberInputEvent",
+      "reason": "Typed GPUI event payloads bridge the editing entity to primitive proposals and commits."
+    },
+    {
+      "path": "number_input::NumberInputScrubAreaProps::controller",
+      "reason": "A scrub part outside the scope requires an explicit controller to reach the native editor."
+    },
+    {
+      "path": "color_picker::ColorPicker*::bind",
+      "reason": "Native parts take the root entity, render state and window or application context to bind GPUI events and accessibility."
+    },
+    {
+      "path": "color_picker::ColorPicker*::state",
+      "reason": "Native parts take the root entity, render state and window or application context to bind GPUI events and accessibility."
+    },
+    {
+      "path": "color_picker::ColorPicker::from_options",
+      "reason": "Native parts take the root entity, render state and window or application context to bind GPUI events and accessibility."
+    },
+    {
+      "path": "color_picker::ColorPicker::state",
+      "reason": "Native parts take the root entity, render state and window or application context to bind GPUI events and accessibility."
+    },
+    {
+      "path": "color_picker::ColorPickerValueChangeDetails::cancel",
+      "reason": "Rust expands the TypeScript change and commit intersections with their extra color property."
+    },
+    {
+      "path": "color_picker::ColorPickerValueChangeDetails::canceled",
+      "reason": "Rust expands the TypeScript change and commit intersections with their extra color property."
+    },
+    {
+      "path": "color_picker::ColorPickerValueCommitDetails::color",
+      "reason": "Rust expands the TypeScript change and commit intersections with their extra color property."
+    },
+    {
+      "path": "color_picker::ColorPickerValueCommitDetails::event",
+      "reason": "Rust expands the TypeScript change and commit intersections with their extra color property."
+    },
+    {
+      "path": "color_picker::ColorPickerValueCommitDetails::reason",
+      "reason": "Rust expands the TypeScript change and commit intersections with their extra color property."
+    },
+    {
+      "path": "color_picker::ColorPickerValueCommitDetails::source",
+      "reason": "Rust expands the TypeScript change and commit intersections with their extra color property."
+    },
+    {
+      "path": "color_picker::ColorPicker::with_eyedropper",
+      "reason": "The GPUI host supplies screen sampling or opts into the Linux portal. There is no browser EyeDropper."
+    },
+    {
+      "path": "color_picker::ColorPicker::with_portal_eyedropper",
+      "reason": "The GPUI host supplies screen sampling or opts into the Linux portal. There is no browser EyeDropper."
+    },
+    {
+      "path": "color_picker::ColorPicker::set_rtl",
+      "reason": "GPUI lacks inherited direction on arbitrary elements."
+    },
+    {
+      "path": "date_picker::DatePicker::bind",
+      "reason": "GPUI-native adapter binds an app element, focus handle and window or form lifetime"
+    },
+    {
+      "path": "date_picker::DatePickerInput::bind",
+      "reason": "GPUI-native adapter binds an app element, focus handle and window or form lifetime"
+    },
+    {
+      "path": "date_picker::DatePickerTrigger::bind",
+      "reason": "GPUI-native adapter binds an app element, focus handle and window or form lifetime"
+    },
+    {
+      "path": "date_picker::DatePickerContent::bind",
+      "reason": "GPUI-native adapter binds an app element, focus handle and window or form lifetime"
+    },
+    {
+      "path": "date_picker::DatePickerViewport::bind",
+      "reason": "GPUI-native adapter binds an app element, focus handle and window or form lifetime"
+    },
+    {
+      "path": "date_picker::DatePickerHint::bind",
+      "reason": "GPUI-native adapter binds an app element, focus handle and window or form lifetime"
+    },
+    {
+      "path": "date_picker::DatePickerClear::bind",
+      "reason": "GPUI-native adapter binds an app element, focus handle and window or form lifetime"
+    },
+    {
+      "path": "date_picker::DatePickerPreset::bind",
+      "reason": "GPUI-native adapter binds an app element, focus handle and window or form lifetime"
+    },
+    {
+      "path": "date_picker::DatePicker::new",
+      "reason": "Rust adapter constructor owns the popup and calendar controller lifetimes"
+    },
+    {
+      "path": "date_picker::DatePicker::configure",
+      "reason": "Native root synchronizes owner-controlled values when a GPUI view renders again"
+    },
+    {
+      "path": "date_picker::DatePicker::state",
+      "reason": "GPUI app renderers receive the root state without a framework adapter"
+    },
+    {
+      "path": "date_picker::DatePicker::api",
+      "reason": "GPUI adapter exposes the shared controller to apps composing parts"
+    },
+    {
+      "path": "kernel::ChangeReason::PresetPress",
+      "reason": "Preserves the upstream date-picker reason through the shared native popup result"
+    },
+    {
+      "path": "menubar::MenubarModal",
+      "reason": "Typed native representation of the upstream boolean or pointer modality."
+    },
+    {
+      "path": "menubar::MenubarMemberFocus",
+      "reason": "Typed native representation of the inline trigger focus destination."
+    },
+    {
+      "path": "menubar::MenubarMemberOpen",
+      "reason": "Rust names the inline menu opening options, using native input events."
+    },
+    {
+      "path": "menubar::MenubarMemberClose",
+      "reason": "Rust names the inline menu closing options, using native input events."
+    },
+    {
+      "path": "menubar::MenubarOptions::rtl",
+      "reason": "GPUI does not propagate a CSS writing direction to the menubar and its triggers."
+    },
+    {
+      "path": "menubar::MenubarController::binding",
+      "reason": "The native agent tracks GPUI entities, so the root supplies a registration backed by its attached controller."
+    },
+    {
+      "path": "menubar::MenubarBinding",
+      "reason": "The native agent tracks GPUI entities. This forwards the close action to the mounted menubar."
+    },
+    {
+      "path": "color_picker::ColorPicker::configure",
+      "reason": "An owner updates controlled options on a stable GPUI entity so focused text inputs and native gesture handles survive redraws."
+    },
+    {
+      "path": "color_picker::ColorChanged",
+      "reason": "GPUI uses typed event payloads to deliver color changes and interaction commits to entity subscribers."
+    },
+    {
+      "path": "color_picker::ColorCommitted",
+      "reason": "GPUI uses typed event payloads to deliver color changes and interaction commits to entity subscribers."
+    },
+    {
+      "path": "color_picker::ColorPicker::bind",
+      "reason": "The GPUI root joins its surrounding Field and Form and renders the native parts in that scope."
+    },
+    {
+      "path": "date_picker::DatePickerValue::None",
+      "reason": "Typed alternatives for the nullable date or date range union."
+    },
+    {
+      "path": "date_picker::DatePickerValue::Single",
+      "reason": "Typed alternatives for the nullable date or date range union."
+    },
+    {
+      "path": "date_picker::DatePickerValue::Range",
+      "reason": "Typed alternatives for the nullable date or date range union."
+    },
+    {
+      "path": "hover_card::HoverCardTriggerProps::controller",
+      "reason": "GPUI maintains separate element trees in detached views. A controller reaches the owning card outside its scope."
+    },
+    {
+      "path": "kernel::ReasonVocabulary::preset_press",
+      "reason": "The typed kernel vocabulary carries the date picker preset-press reason across native controls."
     }
   ]
 }

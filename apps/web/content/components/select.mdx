@@ -57,7 +57,7 @@ Select::new().items([ListItem::new("Free", "Free"), ListItem::new("Pro", "Pro")]
 Select::new().items([ListItem::new("pro", "Pro plan")])
 ```
 
-These are option examples; add the label and trigger shown above. `items` can also include groups and separators, as `ListEntry` values:
+These are option examples; add the label and trigger shown above. `items` can also include groups and separators, as `gpui_ui_sdk::lists::ListEntry` values:
 
 <Snippet file="examples/demos/select/data.rs" item="fn plans" />
 
@@ -186,14 +186,13 @@ This example replaces the previous request whenever the query changes and loads 
 
 ## Object Values
 
-A value can be any type. Tell Select how to identify and display it by implementing `ItemValue`. Two values are the same item when their keys match, so a copy of an item's value selects it.
+Use the root's callbacks to identify and display object values. A copy of an item can select it even when it is a different object.
 
-| Method  | What It Does                                              |
-| ------- | --------------------------------------------------------- |
-| `key`   | Returns the string used to identify and submit the value. |
-| `label` | Returns the text shown in the trigger. It is optional.    |
-
-<Snippet file="examples/demos/select/object_values.rs" item="impl ItemValue for Member" />
+| Option                   | What it does                                                                                                               |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `item_to_value`          | Returns the key used for lookup and form submission. Defaults to `kernel::ItemKey`, which supplies an object's ID in Rust. |
+| `item_to_label`          | Returns the trigger text. By default Select uses the rendered label, then the string value or the key.                     |
+| `is_item_equal_to_value` | Compares an item with a selected value. By default Select compares their keys.                                             |
 
 <Demo
   name="select/object-values"
@@ -314,7 +313,7 @@ Use `highlighted` for the active item, `selected` for chosen items, and `placeho
 
 ### SelectContent [#styling-selectcontent]
 
-<Fields file="src/foundation/popup.rs" name="PopupGeometry" />
+<Fields file="src/platform/position.rs" name="PopupGeometry" />
 
 ## Data Attributes
 
@@ -378,9 +377,9 @@ GPUI elements have no data attributes. A part's state fields, listed under [Stat
 
 Each item in `items`. Groups are `ListEntry::Group { label, items }` and separators `ListEntry::Separator`.
 
-<Fields file="src/foundation/list.rs" name="ListItem" />
+<Fields file="src/lists.rs" name="ListItem" />
 
-<Variants file="src/foundation/list.rs" name="ListEntry" />
+<Variants file="src/lists.rs" name="ListEntry" />
 
 ### State
 
@@ -428,7 +427,7 @@ What `with_state` receives, per part.
 
 `SelectSelectAll`:
 
-<Fields file="src/select/slots.rs" name="SelectSelectAllState" />
+<Fields file="src/lists.rs" name="ListSelectAllState" />
 
 `SelectEmpty`:
 

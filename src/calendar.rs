@@ -261,24 +261,6 @@ pub enum Selection {
 }
 
 impl Selection {
-    pub(crate) fn anchor(&self) -> Option<Date> {
-        match self {
-            Self::Range { anchor, .. } => *anchor,
-            _ => None,
-        }
-    }
-
-    pub(crate) fn with_anchor(self, anchor: Option<Date>) -> Self {
-        match self {
-            Self::Range { value, .. } => Self::Range { value, anchor },
-            selection => selection,
-        }
-    }
-
-    pub(crate) fn without_anchor(self) -> Self {
-        self.with_anchor(None)
-    }
-
     /// Applies a day press. Returns whether the selection state changed.
     /// Unavailable dates and dates outside the bounds cannot be endpoints.
     pub fn press(

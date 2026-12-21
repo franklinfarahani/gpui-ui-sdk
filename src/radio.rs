@@ -835,6 +835,7 @@ impl RadioIndicator {
 
     /// Keeps the indicator in the composition while unchecked.
     #[must_use]
+    #[doc(alias = "keepMounted")]
     pub fn keep_mounted(self, keep_mounted: bool) -> Self {
         self.map_props(|props| props.keep_mounted = keep_mounted)
     }

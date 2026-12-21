@@ -808,30 +808,6 @@ impl Select {
         self.reconcile_highlight(cx);
     }
 
-    pub(crate) fn sync_single_options(
-        &mut self,
-        items: Vec<Item>,
-        selected: usize,
-        cx: &mut Context<Self>,
-    ) {
-        self.sync_open(false, cx);
-        let mut metadata = OptionMetadata::default();
-        metadata.update_labels_version(&items, &self.metadata, &self.items);
-        self.option_focus.remap(
-            &self.metadata.remap(&self.items, &metadata, &items),
-            &items,
-            self.skip_disabled,
-        );
-        self.items = items;
-        self.metadata = metadata;
-        self.groups.clear();
-        self.refresh_listing();
-        self.restored = RestoredKeys::default();
-        self.selection.clear();
-        self.selection.choose(&self.items, selected);
-        cx.notify();
-    }
-
     /// Sets headings using non-overlapping, in-bounds ranges of original indices.
     pub fn set_groups(&mut self, groups: Vec<OptionGroup>, cx: &mut Context<Self>) {
         self.groups = valid_groups(groups, self.items.len());

@@ -1,0 +1,1034 @@
+//! Upstream `components/menubar/menubar.ts`.
+//! Compose `Menubar::new().child(menu)` with a menu trigger supplied by each child.
+//! GPUI provides focus handles and measured trigger bounds for membership,
+//! roving focus and pointer dismissal. Set the writing direction explicitly.
+
+use crate::{
+    kernel::{
+        Attrs, ChangeOptions, ChangeReason, ChangeSource, Controller, InputEvent, Primitive,
+        PrimitiveContext, PrimitiveInstance, PropKind, PropSchema, Scope, SlotDefinition,
+        SlotFactory, create_controller,
+    },
+    parts::{PartSpec, Root, RootPart},
+    text::Typeahead,
+};
+use gpui::{
+    App, AppContext, Bounds, Context, Entity, EntityId, FocusHandle, KeyDownEvent, Pixels, Point,
+    SharedString, Task, Window, point, px,
+};
+use std::{
+    cell::{Cell, RefCell},
+    rc::{Rc, Weak},
+    time::Duration,
+};
+use web_time::Instant;
+
+/// Axis of the menubar's triggers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MenubarOrientation {
+    /// Left and right move between menu triggers.
+    #[default]
+    #[doc(alias = "horizontal")]
+    Horizontal,
+    /// Up and down move between menu triggers.
+    #[doc(alias = "vertical")]
+    Vertical,
+}
+
+/// Modality inherited by a menu in the bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MenubarModal {
+    /// An outside press both dismisses and reaches its target.
+    None,
+    /// An outside press only dismisses the menu.
+    #[default]
+    Pointer,
+    /// Blocks outside pointer interaction and traps focus while open.
+    Full,
+}
+
+/// Menubar root options.
+#[derive(Clone, Debug)]
+pub struct MenubarOptions {
+    /// Which arrows move between triggers.
+    pub orientation: MenubarOrientation,
+    /// Whether trigger and open-menu movement wraps.
+    pub r#loop: bool,
+    /// Disables opening while keeping a trigger available to Tab.
+    pub disabled: bool,
+    /// Default modality of child menus.
+    pub modal: MenubarModal,
+    /// Controller attached to this root.
+    pub controller: Option<MenubarController>,
+    /// Enables primitive diagnostics.
+    pub debug: bool,
+    /// Mirrors horizontal interaction for a right-to-left application.
+    pub rtl: bool,
+}
+
+impl Default for MenubarOptions {
+    fn default() -> Self {
+        Self {
+            orientation: MenubarOrientation::Horizontal,
+            r#loop: true,
+            disabled: false,
+            modal: MenubarModal::Pointer,
+            controller: None,
+            debug: false,
+            rtl: false,
+        }
+    }
+}
+
+/// State projected onto the menubar root.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MenubarState {
+    /// Trigger axis.
+    pub orientation: MenubarOrientation,
+    /// Whether opening is prevented.
+    pub disabled: bool,
+    /// Whether a member menu is open.
+    pub open: bool,
+    /// The modality inherited by its menus.
+    pub modal: MenubarModal,
+}
+
+/// Focus destination when opening a menu from its menubar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenubarMemberFocus {
+    /// Highlight the first item.
+    First,
+    /// Highlight the last item.
+    Last,
+    /// Focus the menu without highlighting an item.
+    Popup,
+}
+
+/// How the bar asks one member to open.
+#[derive(Clone, Debug)]
+pub struct MenubarMemberOpen {
+    /// Focus destination for the newly opened menu.
+    pub focus: MenubarMemberFocus,
+    /// Why the bar opened the menu.
+    pub reason: ChangeReason,
+    /// Native input event.
+    pub event: Option<InputEvent>,
+    /// Explicit opening source when it cannot be read from the event.
+    pub by: Option<ChangeSource>,
+}
+
+/// How the bar asks one member to close.
+#[derive(Clone, Debug)]
+pub struct MenubarMemberClose {
+    /// Why the bar closed the menu.
+    pub reason: ChangeReason,
+    /// Native input event.
+    pub event: Option<InputEvent>,
+    /// Returns keyboard focus to the trigger when true.
+    pub focus: bool,
+}
+
+/// The menu operations used by a menubar.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot join a menubar",
+    note = "implement the menu's open, close, disabled and is_open operations on `MenubarMember`"
+)]
+pub trait MenubarMember: std::fmt::Debug {
+    /// Whether its menu is open.
+    #[doc(alias = "isOpen")]
+    fn is_open(&self, cx: &App) -> bool;
+    /// Whether its menu is unavailable.
+    fn disabled(&self, cx: &App) -> bool;
+    /// Opens the menu and moves focus as requested.
+    fn open(&self, options: MenubarMemberOpen, window: &mut Window, cx: &mut App);
+    /// Closes the menu. Returns false if the menu refused to close.
+    fn close(&self, options: MenubarMemberClose, cx: &mut App) -> bool;
+}
+
+#[derive(Debug)]
+pub(crate) struct Member {
+    pub id: EntityId,
+    pub api: Rc<dyn MenubarMember>,
+    pub focus: FocusHandle,
+    pub name: SharedString,
+    pub disabled: bool,
+    pub trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub panel: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+#[derive(Debug)]
+struct Aim {
+    apex: Point<Pixels>,
+    last: Point<Pixels>,
+    bounds: Bounds<Pixels>,
+}
+
+impl Aim {
+    fn contains(&mut self, p: Point<Pixels>, axis: MenubarOrientation) -> bool {
+        let a = self.apex;
+        let bounds = self.bounds;
+        let (b, c, progressing) = match axis {
+            MenubarOrientation::Vertical => {
+                let x = if bounds.left() >= a.x {
+                    bounds.left()
+                } else {
+                    bounds.right()
+                };
+                (
+                    point(x, bounds.top() - px(8.)),
+                    point(x, bounds.bottom() + px(8.)),
+                    (x - p.x).abs() <= (x - self.last.x).abs() + px(1.),
+                )
+            }
+            MenubarOrientation::Horizontal => {
+                let y = if bounds.top() >= a.y {
+                    bounds.top()
+                } else {
+                    bounds.bottom()
+                };
+                (
+                    point(bounds.left() - px(8.), y),
+                    point(bounds.right() + px(8.), y),
+                    (y - p.y).abs() <= (y - self.last.y).abs() + px(1.),
+                )
+            }
+        };
+        self.last = p;
+        let cross = |q: Point<Pixels>, r: Point<Pixels>| {
+            f32::from(p.x - r.x) * f32::from(q.y - r.y)
+                - f32::from(q.x - r.x) * f32::from(p.y - r.y)
+        };
+        let signs = [cross(a, b), cross(b, c), cross(c, a)];
+        progressing && !(signs.iter().any(|&sign| sign < 0.) && signs.iter().any(|&sign| sign > 0.))
+    }
+}
+
+/// Menubar primitive and imperative operations.
+#[derive(Debug)]
+pub struct MenubarApi {
+    context: PrimitiveContext<Self>,
+    members: RefCell<Vec<(u64, usize, Member)>>,
+    next_order: Cell<usize>,
+    stop: Cell<Option<EntityId>>,
+    open: Cell<Option<EntityId>>,
+    held: Cell<Option<EntityId>>,
+    search: RefCell<Typeahead>,
+    epoch: Instant,
+    generation: Cell<u64>,
+    aim: RefCell<Option<Aim>>,
+    hover_timer: RefCell<Option<Task<()>>>,
+    bindings: RefCell<Vec<gpui::WeakEntity<MenubarBinding>>>,
+}
+
+pub(crate) type MenubarInstance = PrimitiveInstance<MenubarApi>;
+
+/// Menubar primitive definition.
+pub type MenubarPrimitive = MenubarApi;
+
+impl Primitive for MenubarApi {
+    const NAME: &'static str = "menubar";
+    type Options = MenubarOptions;
+    type State = MenubarState;
+    type Key = ();
+
+    fn state(options: &Self::Options) -> Self::State {
+        MenubarState {
+            orientation: options.orientation,
+            disabled: options.disabled,
+            modal: options.modal,
+            open: false,
+        }
+    }
+    fn setup(context: &PrimitiveContext<Self>) -> Self {
+        Self {
+            context: context.clone(),
+            members: RefCell::default(),
+            next_order: Cell::default(),
+            stop: Cell::default(),
+            open: Cell::default(),
+            held: Cell::default(),
+            search: RefCell::default(),
+            epoch: Instant::now(),
+            generation: Cell::default(),
+            aim: RefCell::default(),
+            hover_timer: RefCell::default(),
+            bindings: RefCell::default(),
+        }
+    }
+    fn sync(&self, options: &Self::Options, context: &PrimitiveContext<Self>) {
+        let mut state = <Self as Primitive>::state(options);
+        state.open = self.is_open();
+        context
+            .store()
+            .update(vec![()], false, |current| *current = state);
+    }
+    fn options() -> PropSchema {
+        Self::options()
+    }
+    fn slots() -> SlotFactory<Self> {
+        Self::slots()
+    }
+    fn controller(options: &MenubarOptions) -> Option<Controller<Self>> {
+        options
+            .controller
+            .as_ref()
+            .map(|controller| controller.0.clone())
+    }
+}
+
+impl MenubarApi {
+    /// Schema for the primitive's options.
+    #[must_use]
+    pub fn options() -> PropSchema {
+        PropSchema::default()
+            .with("orientation", PropKind::String)
+            .with("loop", PropKind::Boolean)
+            .with("disabled", PropKind::Boolean)
+            .with("modal", PropKind::Value)
+            .with("controller", PropKind::Value)
+            .with("debug", PropKind::Boolean)
+    }
+
+    /// Slot definitions of the primitive.
+    #[must_use]
+    pub fn slots() -> SlotFactory<Self> {
+        SlotFactory::default().slot(MenubarRootPart::slot())
+    }
+
+    /// Focuses the last used trigger, or the first eligible one.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = {
+            let members = self.members.borrow();
+            members
+                .iter()
+                .find(|(_, _, member)| Some(member.id) == self.stop.get())
+                .or_else(|| {
+                    members
+                        .iter()
+                        .find(|(_, _, member)| self.context.options().disabled || !member.disabled)
+                })
+                .map(|(_, _, member)| member.focus.clone())
+        };
+        if let Some(focus) = focus {
+            focus.focus(window, cx);
+        }
+    }
+
+    /// Whether the bar has an open member.
+    #[must_use]
+    #[doc(alias = "isOpen")]
+    pub fn is_open(&self) -> bool {
+        self.open.get().is_some()
+    }
+
+    /// Closes the current member and returns focus to its trigger.
+    pub fn close(&self, options: ChangeOptions, cx: &mut App) -> bool {
+        self.current_member().is_some_and(|member| {
+            member.close(
+                MenubarMemberClose {
+                    reason: options.reason.unwrap_or(ChangeReason::Imperative),
+                    event: options.event,
+                    focus: true,
+                },
+                cx,
+            )
+        })
+    }
+
+    pub(crate) fn aim_active(&self) -> bool {
+        self.aim.borrow().is_some()
+    }
+
+    pub(crate) fn rtl(&self) -> bool {
+        self.context.options().rtl
+    }
+
+    pub(crate) fn state(&self) -> MenubarState {
+        self.context.store().get()
+    }
+
+    fn current_member(&self) -> Option<Rc<dyn MenubarMember>> {
+        let id = self.open.get()?;
+        self.members
+            .borrow()
+            .iter()
+            .find(|(_, _, member)| member.id == id)
+            .map(|(_, _, member)| member.api.clone())
+    }
+
+    pub(crate) fn join(&self, member: Member) -> bool {
+        let id = member.id;
+        let mut members = self.members.borrow_mut();
+        if self.stop.get().is_none() && (!member.disabled || self.context.options().disabled) {
+            self.stop.set(Some(id));
+        }
+        let generation = self.generation.get();
+        let order = self.next_order.get();
+        self.next_order.set(order + 1);
+        if let Some(current) = members.iter_mut().find(|(_, _, current)| current.id == id) {
+            *current = (generation, order, member);
+        } else {
+            members.push((generation, order, member));
+        }
+        self.stop.get() == Some(id)
+    }
+
+    pub(crate) fn leave(&self, id: EntityId, cx: &mut App) {
+        self.members
+            .borrow_mut()
+            .retain(|(_, _, current)| current.id != id);
+        if self.stop.get() == Some(id) {
+            self.stop.set(None);
+        }
+        self.changed(id, false, cx);
+    }
+
+    fn finish_frame(&self, generation: u64, cx: &mut App) {
+        let (had_stop, had_open, next_stop) = {
+            let mut members = self.members.borrow_mut();
+            members.retain(|(seen, _, _)| *seen == generation);
+            members.sort_by_key(|(_, order, _)| *order);
+            (
+                members
+                    .iter()
+                    .any(|(_, _, member)| Some(member.id) == self.stop.get()),
+                members
+                    .iter()
+                    .any(|(_, _, member)| Some(member.id) == self.open.get()),
+                members
+                    .iter()
+                    .find(|(_, _, member)| self.state().disabled || !member.disabled)
+                    .map(|(_, _, member)| member.id),
+            )
+        };
+        if !had_open && let Some(open) = self.open.get() {
+            self.changed(open, false, cx);
+        }
+        if !had_stop && self.stop.replace(next_stop) != next_stop {
+            self.context.notify(cx);
+        }
+    }
+
+    pub(crate) fn remember(&self, id: EntityId, cx: &mut App) {
+        if self.stop.replace(Some(id)) != Some(id) {
+            self.context.notify(cx);
+        }
+    }
+
+    pub(crate) fn release(&self, id: EntityId) {
+        if self.held.get() == Some(id) {
+            self.held.set(None);
+        }
+    }
+
+    pub(crate) fn on_trigger(&self, position: Point<Pixels>) -> bool {
+        self.members.borrow().iter().any(|(_, _, member)| {
+            member
+                .trigger
+                .get()
+                .is_some_and(|bounds| bounds.contains(&position))
+        })
+    }
+
+    pub(crate) fn opening(&self, id: EntityId, event: Option<InputEvent>, cx: &mut App) -> bool {
+        if self.context.options().disabled {
+            return false;
+        }
+        if self.open.get().is_some_and(|open| open != id)
+            && let Some(member) = self.current_member()
+        {
+            return member.close(
+                MenubarMemberClose {
+                    reason: ChangeReason::SubmenuSwitch,
+                    event,
+                    focus: false,
+                },
+                cx,
+            );
+        }
+        true
+    }
+
+    pub(crate) fn changed(&self, id: EntityId, open: bool, cx: &mut App) {
+        self.stop_aim();
+        if open {
+            self.held.set(None);
+            self.open.set(Some(id));
+            self.remember(id, cx);
+        } else if self.open.get() == Some(id) {
+            self.open.set(None);
+        }
+        let open = self.open.get().is_some();
+        if self
+            .context
+            .store()
+            .update(vec![()], false, |state| state.open = open)
+        {
+            self.context.notify(cx);
+            self.bindings.borrow_mut().retain(|binding| {
+                if let Some(binding) = binding.upgrade() {
+                    cx.notify(binding.entity_id());
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+    }
+
+    fn next(&self, id: EntityId, key: &str) -> Option<EntityId> {
+        let members = self.members.borrow();
+        let index = members.iter().position(|(_, _, member)| member.id == id)?;
+        let next = match key {
+            "home" => Some(0),
+            "end" => members.len().checked_sub(1),
+            "left" | "up" if index > 0 => Some(index - 1),
+            "right" | "down" if index + 1 < members.len() => Some(index + 1),
+            "left" | "up" if self.context.options().r#loop => members.len().checked_sub(1),
+            "right" | "down" if self.context.options().r#loop => Some(0),
+            _ => None,
+        }?;
+        members
+            .get(next)
+            .map(|(_, _, member)| member.id)
+            .filter(|next| *next != id)
+    }
+
+    /// Returns whether the trigger handled the keystroke.
+    pub(crate) fn trigger_key(
+        instance: &Rc<MenubarInstance>,
+        id: EntityId,
+        key: &str,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        if key == "escape" {
+            instance.release(id);
+        }
+        let vertical = instance.state().orientation == MenubarOrientation::Vertical;
+        let arrow = if vertical {
+            matches!(key, "up" | "down")
+        } else {
+            matches!(key, "left" | "right")
+        };
+        let movement = !event.keystroke.modifiers.shift && (arrow || matches!(key, "home" | "end"));
+        if movement {
+            if let Some(next) = instance.next(id, key) {
+                Self::defer_move(instance, next, event.clone(), false, window, cx);
+            }
+            return true;
+        }
+        let mut chars = key.chars();
+        if let (Some(key), None) = (chars.next(), chars.next())
+            && key != ' '
+        {
+            let members = instance.members.borrow();
+            let labels = members
+                .iter()
+                .map(|(_, _, member)| &member.name)
+                .collect::<Vec<_>>();
+            let index = members.iter().position(|(_, _, member)| member.id == id);
+            let found =
+                instance
+                    .search
+                    .borrow_mut()
+                    .search(&labels, index, key, instance.epoch.elapsed());
+            if let Some(index) = found
+                && let Some((_, _, member)) = members.get(index)
+            {
+                Self::defer_move(instance, member.id, event.clone(), false, window, cx);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn menu_arrow(
+        instance: &Rc<MenubarInstance>,
+        id: EntityId,
+        key: &str,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(next) = instance.next(id, key) {
+            Self::defer_move(instance, next, event.clone(), true, window, cx);
+        }
+    }
+
+    fn defer_move(
+        instance: &Rc<MenubarInstance>,
+        id: EntityId,
+        event: KeyDownEvent,
+        open: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let instance = Rc::downgrade(instance);
+        window.defer(cx, move |window, cx| {
+            if let Some(instance) = instance.upgrade() {
+                let event = Some(InputEvent::Key(event));
+                instance.move_to(id, open, event, window, cx);
+            }
+        });
+    }
+
+    fn move_to(
+        &self,
+        id: EntityId,
+        open: bool,
+        event: Option<InputEvent>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some((member, focus, disabled)) = self
+            .members
+            .borrow()
+            .iter()
+            .find(|(_, _, member)| member.id == id)
+            .map(|(_, _, member)| (member.api.clone(), member.focus.clone(), member.disabled))
+        else {
+            return;
+        };
+        let disabled = disabled || member.disabled(cx) || self.state().disabled;
+        if open && !disabled {
+            member.open(
+                MenubarMemberOpen {
+                    focus: MenubarMemberFocus::First,
+                    reason: ChangeReason::TriggerPress,
+                    event,
+                    by: None,
+                },
+                window,
+                cx,
+            );
+        } else if self.current_member().is_none_or(|current| {
+            current.close(
+                MenubarMemberClose {
+                    reason: ChangeReason::SubmenuSwitch,
+                    event,
+                    focus: false,
+                },
+                cx,
+            )
+        }) {
+            focus.focus(window, cx);
+        }
+        if self.open.get().is_none_or(|open| open == id) {
+            self.remember(id, cx);
+        }
+    }
+
+    pub(crate) fn hover(
+        instance: &Rc<MenubarInstance>,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if window.last_input_was_touch()
+            || instance.state().disabled
+            || (!instance.is_open() && instance.held.get().is_none())
+            || instance.open.get() == Some(id)
+        {
+            return;
+        }
+        let position = window.mouse_position();
+        let axis = instance.state().orientation;
+        if instance
+            .aim
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|aim| aim.contains(position, axis))
+        {
+            let weak = Rc::downgrade(instance);
+            let delay = cx.background_executor().timer(Duration::from_millis(100));
+            let window_handle = window.window_handle();
+            instance.hover_timer.replace(Some(cx.spawn(async move |cx| {
+                delay.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    if let Some(instance) = weak.upgrade() {
+                        instance.stop_aim();
+                        let hovered = instance.members.borrow().iter().any(|(_, _, member)| {
+                            member.id == id
+                                && member
+                                    .trigger
+                                    .get()
+                                    .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
+                        });
+                        if hovered {
+                            instance.hover_rest(id, window, cx);
+                        }
+                    }
+                });
+            })));
+            return;
+        }
+        instance.stop_aim();
+        let instance = Rc::downgrade(instance);
+        window.defer(cx, move |window, cx| {
+            if let Some(instance) = instance.upgrade() {
+                instance.hover_rest(id, window, cx);
+            }
+        });
+    }
+
+    fn hover_rest(&self, id: EntityId, window: &mut Window, cx: &mut App) {
+        let member = self
+            .members
+            .borrow()
+            .iter()
+            .find(|(_, _, member)| member.id == id)
+            .map(|(_, _, member)| member.api.clone());
+        if let Some(member) = member {
+            if member.disabled(cx) {
+                self.move_to(id, false, None, window, cx);
+                if !self.is_open() {
+                    self.held.set(Some(id));
+                }
+            } else {
+                member.open(
+                    MenubarMemberOpen {
+                        focus: MenubarMemberFocus::Popup,
+                        reason: ChangeReason::TriggerHover,
+                        event: None,
+                        by: Some(ChangeSource::Mouse),
+                    },
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn leave_trigger(&self, id: EntityId, position: Point<Pixels>) {
+        if self.open.get() == Some(id)
+            && let Some(bounds) = self
+                .members
+                .borrow()
+                .iter()
+                .find(|(_, _, member)| member.id == id)
+                .and_then(|(_, _, member)| member.panel.get())
+        {
+            self.aim.replace(Some(Aim {
+                apex: position,
+                last: position,
+                bounds,
+            }));
+        }
+    }
+
+    pub(crate) fn stop_aim(&self) {
+        self.aim.replace(None);
+        self.hover_timer.replace(None);
+    }
+}
+
+/// Imperative handle for a menubar.
+#[derive(Clone, Debug)]
+pub struct MenubarController(Controller<MenubarApi>);
+
+/// Creates a menubar controller.
+#[must_use]
+#[doc(alias = "createMenubarController")]
+pub fn create_menubar_controller() -> MenubarController {
+    MenubarController(create_controller())
+}
+
+impl MenubarController {
+    /// Focuses the active or first eligible trigger.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(instance) = self.0.for_action("focus") {
+            instance.focus(window, cx);
+        }
+    }
+
+    /// Whether the menubar has an open menu.
+    #[must_use]
+    #[doc(alias = "isOpen")]
+    pub fn is_open(&self) -> bool {
+        self.0.instance().is_some_and(|instance| instance.is_open())
+    }
+
+    /// Dismisses the open menu.
+    pub fn close(&self, options: ChangeOptions, cx: &mut App) -> bool {
+        self.0
+            .for_action("close")
+            .is_some_and(|instance| instance.close(options, cx))
+    }
+}
+
+/// Native agent registration for an attached menubar.
+#[derive(Debug)]
+pub struct MenubarBinding {
+    root: Weak<MenubarInstance>,
+    label: SharedString,
+}
+
+impl crate::agent::Control for MenubarBinding {
+    fn name(&self) -> (&str, &str) {
+        ("menubar", &self.label)
+    }
+
+    fn inspect(&self) -> crate::agent::State {
+        let open = self.root.upgrade().is_some_and(|root| root.is_open());
+        crate::agent::State {
+            value: serde_json::json!(open),
+            properties: [("open".into(), serde_json::json!(open))].into(),
+            actions: if self.root.upgrade().is_some() {
+                vec!["close"]
+            } else {
+                Vec::new()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn apply(
+        &mut self,
+        action: &str,
+        args: &[serde_json::Value],
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if action != "close" || !args.is_empty() {
+            return Err("Expected close with no arguments".into());
+        }
+        if self
+            .root
+            .upgrade()
+            .is_some_and(|root| !root.is_open() || root.close(ChangeOptions::default(), cx))
+        {
+            Ok(())
+        } else {
+            Err("The menubar did not close".into())
+        }
+    }
+}
+
+impl MenubarController {
+    /// Creates a stable registration to expose this mounted menubar to an agent.
+    #[must_use]
+    pub fn binding(
+        &self,
+        label: impl Into<SharedString>,
+        cx: &mut App,
+    ) -> Option<Entity<MenubarBinding>> {
+        let root = self.0.instance()?;
+        let binding = cx.new(|_| MenubarBinding {
+            root: Rc::downgrade(&root),
+            label: label.into(),
+        });
+        root.bindings.borrow_mut().push(binding.downgrade());
+        Some(binding)
+    }
+}
+
+/// Menubar root slot specification.
+#[derive(Debug)]
+pub struct MenubarRootPart;
+
+impl PartSpec for MenubarRootPart {
+    type Primitive = MenubarApi;
+    type Props = ();
+    type State = MenubarState;
+    fn slot() -> SlotDefinition<MenubarApi, (), MenubarState> {
+        SlotDefinition::new("root", |state: &MenubarState, _| *state).attrs(
+            |state: &MenubarState, _| Attrs {
+                role: Some(gpui::Role::MenuBar),
+                orientation: Some(if state.orientation == MenubarOrientation::Vertical {
+                    gpui::Orientation::Vertical
+                } else {
+                    gpui::Orientation::Horizontal
+                }),
+                disabled: state.disabled,
+                ..Default::default()
+            },
+        )
+    }
+}
+
+impl RootPart for MenubarRootPart {
+    fn rendered(instance: &Rc<MenubarInstance>, _: &Scope, window: &mut Window, cx: &mut App) {
+        // Each child registers again as GPUI draws it. Drop entries from the
+        // previous draw after this draw's menus have had a chance to join.
+        let generation = instance.generation.get().wrapping_add(1);
+        instance.generation.set(generation);
+        instance.next_order.set(0);
+        let weak = Rc::downgrade(instance);
+        window.defer(cx, move |_, cx| {
+            if let Some(instance) = weak.upgrade()
+                && instance.generation.get() == generation
+            {
+                instance.finish_frame(generation, cx);
+                if instance.state().disabled {
+                    instance.close(ChangeOptions::default(), cx);
+                }
+            }
+        });
+    }
+}
+
+/// An unstyled root for a set of menus.
+pub type Menubar = Root<MenubarRootPart>;
+
+impl Menubar {
+    /// Creates a horizontal menubar.
+    #[expect(clippy::new_without_default, reason = "the caller identifies the root")]
+    #[track_caller]
+    #[must_use]
+    pub fn new() -> Self {
+        Self::from_options(MenubarOptions::default())
+    }
+
+    /// Creates a menubar with explicit options.
+    #[track_caller]
+    #[must_use]
+    pub fn from_options(options: MenubarOptions) -> Self {
+        Self::make(options)
+    }
+
+    /// Chooses the direction of trigger navigation.
+    #[must_use]
+    pub fn orientation(self, value: MenubarOrientation) -> Self {
+        self.set(|options| options.orientation = value)
+    }
+
+    /// Chooses whether navigation wraps.
+    #[must_use]
+    pub fn r#loop(self, value: bool) -> Self {
+        self.set(|options| options.r#loop = value)
+    }
+
+    /// Keeps a focusable trigger and disables opening.
+    #[must_use]
+    pub fn disabled(self, value: bool) -> Self {
+        self.set(|options| options.disabled = value)
+    }
+
+    /// Sets the modality inherited by its menus.
+    #[must_use]
+    pub fn modal(self, value: MenubarModal) -> Self {
+        self.set(|options| options.modal = value)
+    }
+
+    /// Connects a controller.
+    #[must_use]
+    pub fn controller(self, value: MenubarController) -> Self {
+        self.set(|options| options.controller = Some(value))
+    }
+
+    /// Enables primitive diagnostics.
+    #[must_use]
+    pub fn debug(self, value: bool) -> Self {
+        self.set(|options| options.debug = value)
+    }
+
+    /// Mirrors horizontal navigation.
+    #[must_use]
+    pub fn rtl(self, value: bool) -> Self {
+        self.set(|options| options.rtl = value)
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "menubar")))]
+mod tests {
+    use super::*;
+    use gpui::{Render, TestAppContext};
+
+    struct View(MenubarOptions);
+
+    impl Render for View {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            Menubar::from_options(self.0.clone()).aria_label("Application")
+        }
+    }
+
+    #[gpui::test]
+    fn menubar_root_reports_default_and_explicit_accessible_orientation(cx: &mut TestAppContext) {
+        for (orientation, disabled) in [
+            (MenubarOrientation::Horizontal, false),
+            (MenubarOrientation::Vertical, true),
+        ] {
+            let controller = create_menubar_controller();
+            let mut view = crate::testing::mount(cx, |_, _| {
+                View(MenubarOptions {
+                    orientation,
+                    disabled,
+                    controller: Some(controller.clone()),
+                    ..Default::default()
+                })
+            });
+            let tree = view.accessibility_tree().unwrap();
+            let menu = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|node| &node["aria"])
+                .find(|aria| aria["role"] == "MenuBar")
+                .expect("menubar accessibility node");
+            assert_eq!(menu["orientation"], format!("{orientation:?}"));
+            let state = controller.0.instance().unwrap().state();
+            assert_eq!(state.disabled, disabled);
+            assert!(!state.open);
+        }
+    }
+
+    #[derive(Debug)]
+    struct TestMenu {
+        refused: bool,
+        close_count: Cell<usize>,
+    }
+
+    impl MenubarMember for TestMenu {
+        fn is_open(&self, _: &App) -> bool {
+            true
+        }
+        fn disabled(&self, _: &App) -> bool {
+            false
+        }
+        fn open(&self, _: MenubarMemberOpen, _: &mut Window, _: &mut App) {}
+        fn close(&self, _: MenubarMemberClose, _: &mut App) -> bool {
+            self.close_count.set(self.close_count.get() + 1);
+            !self.refused
+        }
+    }
+
+    #[gpui::test]
+    fn menubar_keeps_a_refusing_member_open_and_ignores_stale_close(cx: &mut TestAppContext) {
+        let controller = create_menubar_controller();
+        let mut view = crate::testing::mount(cx, |_, _| {
+            View(MenubarOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            })
+        });
+        view.settle();
+        view.context().update(|_, cx| {
+            let instance = controller.0.instance().unwrap();
+            let menu = Rc::new(TestMenu {
+                refused: true,
+                close_count: Cell::new(0),
+            });
+            let first = cx.new(|_| ()).entity_id();
+            let second = cx.new(|_| ()).entity_id();
+            assert!(instance.join(Member {
+                id: first,
+                api: menu.clone(),
+                focus: cx.focus_handle(),
+                name: "File".into(),
+                disabled: false,
+                trigger: Rc::default(),
+                panel: Rc::default(),
+            }));
+            instance.changed(first, true, cx);
+            assert!(!instance.opening(second, None, cx));
+            assert_eq!(menu.close_count.get(), 1);
+            assert!(instance.is_open());
+            instance.changed(second, true, cx);
+            instance.changed(first, false, cx);
+            assert!(instance.is_open());
+            instance.changed(second, false, cx);
+            assert!(!instance.is_open());
+        });
+    }
+}

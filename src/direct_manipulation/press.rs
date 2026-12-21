@@ -726,6 +726,17 @@ impl PressBinding {
         content: impl IntoElement,
         cx: &App,
     ) -> AnyElement {
+        Self::element_tab_stop(binding, id, content, true, None, cx)
+    }
+
+    pub(crate) fn element_tab_stop(
+        binding: &Entity<Self>,
+        id: impl Into<ElementId>,
+        content: impl IntoElement,
+        tab_stop: bool,
+        label: Option<gpui::SharedString>,
+        cx: &App,
+    ) -> AnyElement {
         let this = binding.read(cx);
         let disabled = this.disabled(cx);
         let down = binding.downgrade();
@@ -733,10 +744,14 @@ impl PressBinding {
         let key_up = down.clone();
         let activate = down.clone();
         let id = id.into();
-        let target = div()
+        let mut target = div()
             .id(id.clone())
-            .track_focus(&this.focus.clone().tab_stop(!disabled))
-            .role(accesskit::Role::Button)
+            .track_focus(&this.focus.clone().tab_stop(tab_stop && !disabled))
+            .role(accesskit::Role::Button);
+        if let Some(label) = label {
+            target = target.aria_label(label);
+        }
+        let target = target
             .child(content)
             .on_a11y_action(accesskit::Action::Click, move |_, window, cx| {
                 let _ = activate.update(cx, |this, cx| this.activate(window, cx));

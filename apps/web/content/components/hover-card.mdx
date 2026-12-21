@@ -1,0 +1,148 @@
+---
+title: Hover Card
+description: Preview content when the pointer or keyboard focus rests on a link.
+---
+
+import { Fields, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/hover-card.mdx">UI SDK Hover Card page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  file="examples/demos/hover_card/mod.rs"
+  name="hover-card/basic"
+  height={240}
+  caption="Hover @hollis, or Tab to it and wait, to open Hollis Grant's profile preview. Move the pointer away or press Escape to close it."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+Bind an app link with `HoverCardTrigger::bind`. Render the preview with `HoverCardContent::bind` and optionally add `HoverCardArrow`. The app supplies the link activation, preview content and styling.
+
+## Usage
+
+Store a `HoverCard` in the view and bind both parts using its focus handles. The example attaches the native trigger and content to a card in the shared view.
+
+<Snippet file="examples/demos/hover_card/mod.rs" item="fn render_example" />
+
+## Positioning
+
+The default position is centered below the trigger with a four-pixel gap. Choose the side, alignment and offsets in `HoverCardContentProps`, and optionally supply a native anchor.
+
+<Demo
+  file="examples/demos/hover_card/mod.rs"
+  name="hover-card/side"
+  height={240}
+  caption="Choose a side and an alignment, then hover @ines. The card opens there and its arrow points at the link."
+/>
+
+## Delays
+
+Hover or keyboard focus opens the card after 600 milliseconds by default. The close delay is 300 milliseconds after leaving the trigger and content. Set either duration with `delay` and `close_delay`.
+
+## Controlled
+
+Pass `open` through `configure` to control the card. The change callback gives the requested value and reason. Cancel it with `details.cancel()`.
+
+## One Card for Many Links
+
+Pass a clone of one controller to the card and its external triggers. Give each link its own payload. The content renderer receives the payload and can change what it shows without closing and reopening.
+
+## Container
+
+GPUI draws the content in the same window through its deferred layer. Use a native anchor to position it relative to another part of the window.
+
+## Animation
+
+The application can animate the rendered content while using the card's open state. GPUI cannot observe arbitrary browser transitions or keep a removed native part mounted until a CSS animation ends. Use `keep_mounted` when the hidden content needs to retain its view state.
+
+## Custom Rendering
+
+The trigger renderer supplies the native app element, such as a link. The content and arrow renderers receive state and supply their own elements.
+
+## Styling
+
+Style the app's trigger, content and arrow using native GPUI layout and text styling.
+
+### HoverCardContent [#styling-hovercardcontent]
+
+Set the card's padding, surface and border in the content renderer.
+
+## Data Attributes
+
+The GPUI adapter exposes typed render state in place of browser data attributes.
+
+### HoverCardTrigger [#data-attributes-hovercardtrigger]
+
+Read whether the card is open from this trigger.
+
+### HoverCardContent [#data-attributes-hovercardcontent]
+
+Read the open state and the current payload.
+
+### HoverCardArrow [#data-attributes-hovercardarrow]
+
+Read the open state to update the arrow with the rest of the card.
+
+## API Reference
+
+### HoverCard
+
+<Fields file="src/hover_card.rs" name="HoverCardOptions" />
+
+### HoverCardTrigger
+
+<Fields file="src/hover_card.rs" name="HoverCardTriggerProps" />
+
+### HoverCardContent
+
+<Fields file="src/hover_card.rs" name="HoverCardContentProps" />
+
+### HoverCardArrow
+
+Renders an optional arrow with the shared open state.
+
+### State
+
+<Fields file="src/hover_card.rs" name="HoverCardTriggerState" />
+
+<Fields file="src/hover_card.rs" name="HoverCardContentState" />
+
+<Fields file="src/hover_card.rs" name="HoverCardArrowState" />
+
+### Reasons
+
+<Variants file="src/hover_card.rs" name="HoverCardOpenChangeReason" />
+
+<Variants file="src/hover_card.rs" name="HoverCardPayloadChangeReason" />
+
+### Controller
+
+Create a handle with `create_hover_card_controller()`. The controller can open the card, close it, toggle, focus the active trigger and read the latest payload.
+
+### Events
+
+Open and payload proposals receive typed reasons and can be canceled. The completion callback reports when the native open state has been applied.
+
+## Accessibility
+
+The link remains a link. Keep the information someone needs to use the link accessible without opening its preview.
+
+### Keyboard
+
+Keyboard focus on the link starts the open delay. Tab can move into the open card. Escape closes the card and returns focus to the trigger when focus was inside it.
+
+### Tested Behavior
+
+<Specs file="src/hover_card/tests.rs" />

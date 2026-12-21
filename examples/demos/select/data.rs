@@ -2,6 +2,7 @@ use crate::shared::styles::{self, check_icon, trigger_icon};
 use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
+    lists::ListEntry,
     select::*,
 };
 

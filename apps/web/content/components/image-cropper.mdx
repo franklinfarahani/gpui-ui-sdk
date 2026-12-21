@@ -1,0 +1,257 @@
+---
+title: Image Cropper
+description: Choose the part of an image to keep by moving a selection or by panning and zooming the image underneath it.
+---
+
+import { Fields, Reasons, Specs } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/image-cropper.mdx">UI SDK Image Cropper page</Upstream> at <Revision of="upstream" />.
+
+Choose part of a photo to keep, such as an avatar or cover image. The crop uses the image's own pixel coordinates and includes rotation and flips. Pass it to `crop_image` to export the selected region.
+
+<Demo
+  name="image-cropper/basic"
+  caption="Pick a ratio, drag the selection or one of its handles, then press Crop. Tab to the selection and use the arrow keys, with Shift to move further."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+ImageCropper
+├── ImageCropperViewport
+│   ├── ImageCropperImage
+│   └── ImageCropperSelection
+│       ├── ImageCropperGrid
+│       └── ImageCropperHandle
+├── ImageCropperZoom
+├── ImageCropperRotate
+└── ImageCropperFlip
+```
+
+- `ImageCropper` owns the source and crop, and exposes its current state.
+- `ImageCropperViewport` measures and clips the area that displays the image.
+- `ImageCropperImage` paints the image after rotation and mirroring.
+- `ImageCropperSelection` positions a focusable selection over the image.
+- `ImageCropperGrid` places a visual guide inside the selection. Supply the guide as an element.
+- `ImageCropperHandle` goes inside the native selection so its position follows the relevant edge or corner.
+- `ImageCropperZoom` binds a slider's value changes and commits to the cropper.
+- `ImageCropperRotate` turns the image one quarter clockwise.
+- `ImageCropperFlip` mirrors the image horizontally or vertically.
+
+The viewport, image and selection are needed. The remaining parts are optional.
+
+## Usage
+
+Import the parts and supply a composition to the native cropper entity.
+
+```rust
+use gpui::{App, Entity, IntoElement, ParentElement, Styled, div, px};
+use gpui::AppContext;
+use gpui_ui_sdk::image_cropper::{
+    ImageCropper, ImageCropperImage, ImageCropperOptions, ImageCropperSelection,
+    ImageCropperViewport,
+};
+
+fn cover_photo(cx: &mut App) -> Entity<ImageCropper> {
+    cx.new(|cx| {
+        ImageCropper::new(
+            "Cover photo",
+            ImageCropperOptions {
+                src: Some("your-cover.png".into()),
+                aspect_ratio: Some(3.0),
+                ..Default::default()
+            },
+            cx,
+        )
+        .with_render(|parts, _, _| {
+            ImageCropperViewport::bind(
+                parts,
+                div().w_full().h(px(160.))
+                    .child(ImageCropperImage::render(parts))
+                    .child(ImageCropperSelection::bind(parts, div().border_1())),
+            )
+            .into_any_element()
+        })
+    })
+}
+```
+
+The crop initializes after the image loads. It starts centered and at four fifths of the largest selection at the aspect ratio in box mode. In frame mode it starts with the largest selection. Supply `default_crop` to start with an explicit rectangle.
+
+## Aspect Ratio
+
+Set `aspect_ratio` to keep the crop's width over its height. Changing it fits the crop around its middle. A free crop keeps its current ratio while Shift is held during a handle drag. `min_width` and `min_height` set the lower bounds in image pixels.
+
+<Demo
+  name="image-cropper/aspect-ratio"
+  caption="Choose Square or Wide, then drag an edge. Flip mirrors the image and the crop with it."
+/>
+
+## Frame Mode
+
+With `ImageCropperMode::Frame`, the selection stays still. Drag to pan the image and use the wheel, pinch or zoom control to magnify it. Resize handles are unavailable in frame mode.
+
+For a round avatar, style the selection as a circle and pass `CropImageShape::Circle` to both the cropper and `crop_image`. This example exports a 128-pixel round PNG.
+
+<Demo
+  name="image-cropper/avatar"
+  caption="Drag the image or move the zoom, then press Save Avatar. The new avatar shows beside the button."
+/>
+
+## Rotate and Flip
+
+`ImageCropperRotate` rotates the image clockwise. R also rotates clockwise and Shift+R rotates back. `ImageCropperFlip` mirrors the image horizontally by default. Pass `ImageCropperFlipDirection::Vertical` for a vertical mirror. The coordinates remain relative to the top left of the transformed image.
+
+## Disabled
+
+Set `ImageCropperOptions::disabled` to stop crop changes. The selection leaves the tab order and the handle bindings are hidden. Respect the disabled state when rendering an app-supplied zoom slider.
+
+## Controlled
+
+Set `crop` in the options and apply accepted proposals back with `set_options`. A proposal supplies the new crop and a [reason](#reasons). Call `details.cancel()` to keep the current crop. Use `on_crop_commit` to save after a gesture or key press completes.
+
+Create a controller with `create_image_cropper_controller()` and pass a clone as the `controller` option. Use `set_zoom` on the controller with a value, `ImageCropperChangeOptions`, and the app context.
+
+## Custom Rendering
+
+Supply the part elements and their styles in `with_render`. Use `parts.state()` to show a loading or error message, display the zoom percentage or vary styles while dragging. The native image part paints the transformed source pixels.
+
+## Styling
+
+Size the viewport and style the selection, guide and handles. The cropper positions the image, selection and each resize handle. Center a handle on its anchor by offsetting it by half its rendered size.
+
+### ImageCropperViewport
+
+Size the viewport using GPUI layout. For a box cropper, choose the image's displayed proportions. For an avatar, choose a square.
+
+## Data Attributes
+
+GPUI exposes typed render state in place of browser data attributes.
+
+### ImageCropper
+
+Read the current crop, mode, shape, and loading, error or disabled state.
+
+### ImageCropperViewport
+
+Read the mode and dragging state to style the surface.
+
+### ImageCropperImage
+
+Read loading or error state around the painted image.
+
+### ImageCropperSelection
+
+Read crop coordinates, shape and dragging state when styling the selection.
+
+### ImageCropperGrid
+
+Use dragging state to show a visual guide during a drag.
+
+### ImageCropperHandle
+
+Pass a typed position such as `ImageCropperHandlePosition::Se` to bind the bottom-right handle.
+
+### ImageCropperZoom
+
+Use the current zoom as the slider value and bind input and commit separately.
+
+### ImageCropperRotate
+
+Read the disabled state when styling your rotation control.
+
+### ImageCropperFlip
+
+Pass the direction as a typed prop and read disabled state when styling the control.
+
+## API Reference
+
+### ImageCropper
+
+<Fields file="src/image_cropper.rs" name="ImageCropperOptions" />
+
+### ImageCropperHandle
+
+<Fields file="src/image_cropper/parts.rs" name="ImageCropperHandleProps" />
+
+### ImageCropperFlip
+
+<Fields file="src/image_cropper/parts.rs" name="ImageCropperFlipProps" />
+
+### State
+
+<Fields file="src/image_cropper/parts.rs" name="ImageCropperState" />
+
+<Fields file="src/image_cropper/parts.rs" name="ImageCropperHandleState" />
+
+### Reasons
+
+<Reasons
+  file="src/image_cropper.rs"
+  of="ImageCropperCropChangeReason"
+  label="Crop change reasons"
+  names={[
+    "image-load",
+    "drag",
+    "pinch",
+    "wheel",
+    "step-key",
+    "zoom-key",
+    "zoom-input",
+    "rotate-key",
+    "rotate-press",
+    "flip-press",
+    "aspect-ratio-change",
+    "imperative",
+  ]}
+/>
+
+### Controller
+
+| Method     | Effect                                                        |
+| ---------- | ------------------------------------------------------------- |
+| `get_crop` | Reads the current crop if the image has loaded.               |
+| `set_crop` | Proposes a crop within the current limits.                    |
+| `get_zoom` | Reads the current magnification.                              |
+| `set_zoom` | Zooms about the crop's middle.                                |
+| `rotate`   | Turns the image by one quarter clockwise or counterclockwise. |
+| `flip`     | Mirrors the image on the requested axis.                      |
+| `focus`    | Moves native focus to the crop selection.                     |
+
+### Events
+
+| Option           | Callback                                         |
+| ---------------- | ------------------------------------------------ |
+| `on_crop_change` | The proposed crop and cancelable change details. |
+| `on_crop_commit` | The completed crop and commit details.           |
+
+## Accessibility
+
+The cropper is a native accessible group. The selection and resize handles use slider roles. The selection announces its dimensions and image coordinates, such as “300 by 300 pixels, at 50, 0”. Give the cropper a name and label the app-supplied zoom slider.
+
+### Keyboard
+
+| Key                 | Action                                                |
+| ------------------- | ----------------------------------------------------- |
+| Arrow keys          | Move the selection or resize from the focused handle. |
+| Shift with an arrow | Move ten times as far.                                |
+| Plus or Minus       | Zoom about the crop's middle.                         |
+| R or Shift+R        | Turn clockwise or counterclockwise.                   |
+| Escape              | Restore the crop that was active when the drag began. |
+
+Each accepted key edit commits immediately.
+
+### Tested Behavior
+
+<Specs file="src/image_cropper.rs" />

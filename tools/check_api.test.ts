@@ -6,6 +6,7 @@ import { expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import { memberPool, type RustItem } from "./api-map/rust"
 import type { Row } from "./api-map/map"
 
 const fixture = resolve(import.meta.dir, "api-map/fixtures/raw-ident/rustdoc.json")
@@ -57,4 +58,24 @@ test("the radio item and group keep their own slot state", () => {
   expect(rows.find((row) => row.id === "radio::RadioState.checked")?.rust.owners).toEqual(["RadioState"])
   expect(rows.find((row) => row.id === "radio::RadioGroupState.value")?.rust.owners).toEqual(["RadioGroupState"])
   expect(rows.some((row) => row.id === "radio::RadioGroupState.checked")).toBe(false)
+})
+
+test("array aliases expose the list type without JavaScript Array methods", () => {
+  for (const id of ["lists::ListData", "command::CommandData", "menu::MenuData", "trigger-menu::TriggerMenuData", "token-input::TokenInputValue", "waterfall::WaterfallData"]) {
+    expect(rows.find((row) => row.id === id)?.kind).toBe("type")
+    expect(rows.filter((row) => row.parent === id)).toEqual([])
+  }
+})
+
+test("chained aliases retain the outer specialization and stop at a cycle", () => {
+  const item = (id: number, name: string): RustItem => ({ id, name, kind: "type", path: name, aliases: [] })
+  const outer = { ...item(1, "PickerDay"), target: { id: 2, spec: 9 } }
+  const inner = { ...item(2, "Day"), target: { id: 3 } }
+  const base = { ...item(3, "Part"), target: { id: 1 } }
+  const shared = item(4, "shared")
+  const day = { ...item(5, "day"), spec: 9 }
+  const grid = { ...item(6, "grid"), spec: 10 }
+  const types = new Map([outer, inner, base].map((entry) => [entry.id, entry]))
+  const members = new Map([[2, [shared]], [3, [day, grid]]])
+  expect(memberPool(outer, types, members)).toEqual([shared, day])
 })

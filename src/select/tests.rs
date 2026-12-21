@@ -683,12 +683,9 @@ fn values_can_be_any_type(cx: &mut TestAppContext) {
         id: u32,
         name: &'static str,
     }
-    impl ItemValue for Person {
-        fn key(&self) -> SharedString {
-            self.id.to_string().into()
-        }
-        fn label(&self) -> Option<SharedString> {
-            Some(self.name.into())
+    impl crate::kernel::ItemKey for Person {
+        fn item_key(&self) -> SharedString {
+            panic!("the callback replaces the default key")
         }
     }
     let people = [
@@ -703,7 +700,14 @@ fn values_can_be_any_type(cx: &mut TestAppContext) {
     let listed = people.clone();
     let (cx, ..) = mount_any(cx, move |_| {
         Select::of::<Person>()
-            .default_value(listed[0].clone())
+            .name("assignee")
+            .item_to_value(|member| format!("{}-{}", member.id, member.name).into())
+            .item_to_label(|member| format!("Member {}", member.name).into())
+            .is_item_equal_to_value(|item, value| item.id == value.id)
+            .default_value(Person {
+                id: 1,
+                name: "Ada Lovelace",
+            })
             .controller(&controller)
             .child(trigger())
             .child(
@@ -714,12 +718,20 @@ fn values_can_be_any_type(cx: &mut TestAppContext) {
                 ),
             )
     });
-    assert_eq!(select.value().as_ref(), Some(&people[0]));
+    let instance = select.0.instance().unwrap();
+    assert_eq!(instance.labels(), ["Member Ada Lovelace"]);
+    assert!(instance.selected(&instance.value(), &people[0].clone().into()));
+    assert_eq!(instance.to_key(&instance.value()[0]), "1-Ada Lovelace");
     cx.update(|window, cx| select.focus(window, cx));
     cx.simulate_keystrokes("down");
     cx.run_until_parked();
+    assert_eq!(instance.state().highlighted.as_deref(), Some("1-Ada"));
     cx.simulate_keystrokes("down enter");
     assert_eq!(select.value().as_ref(), Some(&people[1]));
+    assert_eq!(instance.labels(), ["Member Grace"]);
+    let mut data = crate::form::FormData::default();
+    crate::foundation::forms::Control::entries(instance.as_ref(), &mut data);
+    assert_eq!(data.get("assignee").unwrap().as_str(), "2-Grace");
 }
 
 // ---- Composition ----
@@ -1204,7 +1216,7 @@ fn a_controlled_search_follows_its_owner(cx: &mut TestAppContext) {
 fn empty_items_show_until_someone_searches(cx: &mut TestAppContext) {
     let mut page = mount(cx, |select| {
         select
-            .items(["Chile", "China", "Japan"].map(|name| ListItem::new(name, name)))
+            .items(["Chile", "China"].map(|name| ListItem::new(name, name)))
             .empty_items([ListEntry::Group {
                 label: "Popular".into(),
                 items: vec![ListItem::new("Japan", "Japan")],
@@ -1217,6 +1229,9 @@ fn empty_items_show_until_someone_searches(cx: &mut TestAppContext) {
                     .child(SelectList::new()),
             )
     });
+    let instance = page.select.0.instance().unwrap();
+    assert_eq!(instance.label_of(&"Chile".into()).as_deref(), Some("Chile"));
+    assert_eq!(instance.label_of(&"Japan".into()).as_deref(), Some("Japan"));
     page.focus_trigger();
     page.press("down");
     assert!(page.shows("select-item-Japan") && page.shows("select-group-label"));

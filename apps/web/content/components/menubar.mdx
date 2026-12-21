@@ -1,0 +1,168 @@
+---
+title: Menubar
+description: Move between an application's menus with one tab stop.
+---
+
+import { Fields, Methods, Reasons, Specs } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/menubar.mdx">UI SDK Menubar page</Upstream> at <Revision of="upstream" />.
+
+Wrap several menus in a menubar to connect their triggers. Tab enters the bar once. Arrow keys move between triggers, and resting the pointer over a neighboring trigger switches the open menu.
+
+<Demo
+  name="menubar/demo"
+  caption="Tab into the bar and use Left and Right to choose a menu, or point at another trigger once one is open. File has submenus, Edit has shortcuts, and View has checkboxes and an appearance choice. The console logs each one."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Menubar
+├── Menu (File)
+└── Menu (Edit)
+```
+
+Each menu joins its surrounding menubar automatically. Give the bar an accessible name when a window has several bars. The existing GPUI Menu view takes entries as data and supplies its own trigger and popup. Composable Menu parts, including item icons, are tracked in layer 8.
+
+## Usage
+
+```rust
+use gpui::{App, IntoElement, ParentElement, Styled, Window};
+use gpui_ui_sdk::{
+    menubar::Menubar,
+    menus::{Menu, MenuItem},
+};
+
+fn application_menus(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let file = window.use_keyed_state("file-menu", cx, |window, cx| {
+        Menu::new(
+            "File",
+            vec![MenuItem::action("new", "New file").into()],
+            window,
+            cx,
+        )
+    });
+    let edit = window.use_keyed_state("edit-menu", cx, |window, cx| {
+        Menu::new("Edit", vec![MenuItem::action("undo", "Undo").into()], window, cx)
+    });
+
+    Menubar::new()
+        .aria_label("Application")
+        .flex()
+        .child(file)
+        .child(edit)
+}
+```
+
+## Submenu
+
+Use `MenuItem::submenu` for a nested menu. The arrow toward a submenu opens it. On an ordinary row in a horizontal menubar, Left and Right can switch to an adjacent menu.
+
+<Demo
+  name="menubar/submenu"
+  caption="Open File and enter Share with the arrow key. Go back to File, then move to Edit without leaving the menubar."
+/>
+
+## Vertical
+
+Set `MenubarOrientation::Vertical` and lay out the root in a column. Up and Down move among triggers. In left-to-right text, Right opens the menu and Left returns to the trigger.
+
+<Demo
+  name="menubar/vertical"
+  caption="Use Up and Down to choose Inbox, Drafts, or Archive. Right opens its menu in left-to-right text; Left returns to its trigger."
+/>
+
+## Menus as Data
+
+Supply a `Vec<MenuEntry>` when constructing each menu. Group, separator, submenu, checkbox and radio entries keep their Menu behavior inside a menubar. Register shortcuts on the native menu to make actions available while it is closed.
+
+## Disabled
+
+Set `disabled(true)` on the menubar to prevent menus from opening while keeping the first trigger in the tab order. A disabled menu trigger can still be reached with arrow navigation and is marked unavailable to assistive technology.
+
+## Modal
+
+The menubar passes its modality to menus that have no override. `MenubarModal::Pointer` is the default. An outside press closes the menu and is consumed. With `MenubarModal::None`, the press reaches its target. `MenubarModal::Full` also holds keyboard focus and blocks wheel scrolling outside the menu and bar.
+
+GPUI does not yet hide arbitrary background views from accessibility while a menubar menu is open. Platform scrolling that bypasses window wheel events is also outside this binding.
+
+## Loop
+
+Arrow navigation wraps by default. Call `.r#loop(false)` to stop at either end.
+
+## Controller
+
+Create a `create_menubar_controller()` and supply it with `.controller(controller.clone())`. Call `focus(window, cx)` from a native keyboard command to move to the remembered trigger. Use `is_open()` to check whether a member is open and `close(Default::default(), cx)` to dismiss it. The controller can also create the native entity that an Agent tracks for its `close` action.
+
+## Shared Menu Features
+
+Use Menu's checkbox and radio entries for settings and appearance choices. The main example also registers shortcuts for File and Edit. Custom item icons, links and rendering follow the layer 8 Menu port.
+
+## Styling
+
+The root supplies its role and orientation for assistive technology. Use `with_state` to style the bar based on orientation, disabled state, or whether any of its menus is open. GPUI has no inherited document direction, so set `rtl(true)` and arrange the children in right-to-left order when needed.
+
+## Data Attributes
+
+### Menubar [#data-attributes-menubar]
+
+GPUI exposes the menubar role and orientation through AccessKit. Use the root's `with_state` to draw from `orientation`, `open`, `disabled` and `modal`.
+
+## API Reference
+
+### Menubar
+
+<Fields file="src/menubar.rs" name="MenubarOptions" />
+
+### State
+
+<Fields file="src/menubar.rs" name="MenubarState" />
+
+### Reasons
+
+<Reasons names={["imperative", "submenu-switch"]} label="Menu dismissal reasons" />
+
+### Controller
+
+<Methods file="src/menubar.rs" of="MenubarController" />
+
+## Accessibility
+
+Tab enters at the first eligible trigger and returns to the last one used. Disabled triggers stay discoverable during arrow navigation. Use an accessible name for each menu.
+
+### Keyboard
+
+| Key                       | Behavior                                                  |
+| ------------------------- | --------------------------------------------------------- |
+| Tab, Shift+Tab            | Enter or leave the menubar                                |
+| Left, Right               | Move along a horizontal bar                               |
+| Up, Down                  | Move along a vertical bar                                 |
+| Home, End                 | Move to the first or last trigger                         |
+| Printable characters      | Find a trigger by its label                               |
+| Enter, Space              | Open or activate the focused trigger or item              |
+| Down, Up                  | Open a horizontal trigger's menu at its first or last row |
+| Right in LTR, Left in RTL | Open a vertical trigger's menu                            |
+| Escape                    | Close the innermost open menu                             |
+
+### Tested Behavior
+
+<Specs
+  file="src/menus.rs"
+  only={[
+    "horizontal_menubar_switches_open_section",
+    "vertical_menubar_closes_toward_its_trigger",
+    "disabled_menubar_keeps_only_the_first_trigger_in_tab_order",
+    "full_modal_menubar_keeps_focus_when_tabbing",
+  ]}
+/>

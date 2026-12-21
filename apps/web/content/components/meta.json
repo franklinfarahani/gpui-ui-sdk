@@ -1,5 +1,16 @@
 {
   "title": "Components",
   "defaultOpen": true,
-  "pages": ["index", "accordion", "select", "slider"]
+  "pages": [
+    "index",
+    "accordion",
+    "color-picker",
+    "date-picker",
+    "hover-card",
+    "image-cropper",
+    "menubar",
+    "number-input",
+    "select",
+    "slider"
+  ]
 }
