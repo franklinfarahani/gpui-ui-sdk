@@ -201,6 +201,266 @@ fn history_restore_is_programmatic_and_does_not_feed_other_histories(cx: &mut Te
     });
 }
 
+#[gpui::test]
+fn history_restores_exact_decimals_and_preserves_the_cursor_on_rejection(cx: &mut TestAppContext) {
+    let refuse = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (history, count) = cx.update(|cx| {
+        let agent = create_agent(cx);
+        let count = cx.new(|_| json!(0.121));
+        agent.0.update(cx, |registry, cx| {
+            let refuse = refuse.clone();
+            registry.bind(
+                &count,
+                ("number-input", "Precision"),
+                Access::Interactive,
+                |value| State::writable(value.clone()),
+                move |value, _, args, cx| {
+                    if refuse.get() {
+                        return Err("Change refused".into());
+                    }
+                    *value = args[0].clone();
+                    cx.notify();
+                    Ok(())
+                },
+                cx,
+            );
+        });
+        let history = create_history(&agent, Default::default(), cx);
+        agent
+            .act(
+                &[AgentStep {
+                    r#ref: "Precision".into(),
+                    action: "setValue".into(),
+                    args: vec![json!(0.124)],
+                }],
+                cx,
+            )
+            .unwrap();
+        (history, count)
+    });
+    history.update(cx, |history, cx| {
+        assert_eq!(count.read(cx), &json!(0.124));
+        refuse.set(true);
+        assert_eq!(history.seek(0, cx).len(), 1);
+        assert_eq!(history.position(), 1);
+        assert_eq!(history.undo_source(ChangeSource::Agent, cx).len(), 1);
+        assert!(!history.entries()[0].reverted);
+        assert_eq!(count.read(cx), &json!(0.124));
+        refuse.set(false);
+        assert!(history.seek(0, cx).is_empty());
+        assert_eq!(history.position(), 0);
+        assert_eq!(count.read(cx), &json!(0.121));
+        assert!(history.seek(1, cx).is_empty());
+        assert!(history.undo_source(ChangeSource::Agent, cx).is_empty());
+        assert!(history.entries()[0].reverted);
+        assert_eq!(count.read(cx), &json!(0.121));
+    });
+}
+
+#[gpui::test]
+fn history_restore_setter_receives_the_callers_source(cx: &mut TestAppContext) {
+    use crate::kernel::{Cause, ChangeReason, with_source};
+    use std::{cell::RefCell, rc::Rc};
+
+    let sources = Rc::new(RefCell::new(Vec::new()));
+    let (history, count) = cx.update(|cx| {
+        let agent = create_agent(cx);
+        let count = cx.new(|_| json!(1));
+        agent.0.update(cx, |registry, cx| {
+            let sources = sources.clone();
+            registry.bind(
+                &count,
+                ("number-input", "Count"),
+                Access::Interactive,
+                |value| State::writable(value.clone()),
+                move |value, _, args, cx| {
+                    sources
+                        .borrow_mut()
+                        .push(ChangeReason::Imperative.source(None, Cause::current()));
+                    *value = args[0].clone();
+                    cx.notify();
+                    Ok(())
+                },
+                cx,
+            );
+        });
+        let history = create_history(&agent, Default::default(), cx);
+        agent
+            .act(
+                &[AgentStep {
+                    r#ref: "Count".into(),
+                    action: "setValue".into(),
+                    args: vec![json!(5)],
+                }],
+                cx,
+            )
+            .unwrap();
+        (history, count)
+    });
+    history.update(cx, |history, cx| {
+        sources.borrow_mut().clear();
+        assert!(with_source(ChangeSource::Mouse, || history.seek(0, cx)).is_empty());
+        assert_eq!(*sources.borrow(), [ChangeSource::Mouse]);
+        assert_eq!(count.read(cx), &json!(1));
+        assert_eq!(history.entries().len(), 1);
+    });
+}
+
+#[gpui::test]
+fn history_seek_replaces_an_uncommitted_edit_and_keeps_forward_entries(cx: &mut TestAppContext) {
+    let (history, count) = cx.update(|cx| {
+        let agent = create_agent(cx);
+        let count = cx.new(|_| (1, false));
+        agent.0.update(cx, |registry, cx| {
+            registry.bind(
+                &count,
+                ("number-input", "Seats"),
+                Access::Interactive,
+                |&(count, editing)| State {
+                    editing,
+                    ..State::writable(count)
+                },
+                |count, _, args, cx| {
+                    *count = (args[0].as_i64().ok_or("Expected a whole number")?, false);
+                    cx.notify();
+                    Ok(())
+                },
+                cx,
+            )
+        });
+        let history = create_history(&agent, Default::default(), cx);
+        for value in [5, 7] {
+            agent
+                .act(
+                    &[AgentStep {
+                        r#ref: "Seats".into(),
+                        action: "setValue".into(),
+                        args: vec![json!(value)],
+                    }],
+                    cx,
+                )
+                .unwrap();
+        }
+        (history, count)
+    });
+    count.update(cx, |count, cx| {
+        *count = (9, true);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    history.update(cx, |history, cx| {
+        assert_eq!(count.read(cx), &(9, true));
+        assert_eq!(history.position(), 2);
+        assert!(history.seek(1, cx).is_empty());
+        assert_eq!(count.read(cx), &(5, false));
+        assert_eq!(history.position(), 1);
+        assert_eq!(history.entries().len(), 2);
+        assert_eq!(history.entries()[1].value, json!(7));
+    });
+}
+
+struct HistoryTabs(crate::tabs::TabsController);
+
+impl gpui::Render for HistoryTabs {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use crate::tabs::{Tabs, TabsList, TabsOptions, TabsTab, TabsTabProps};
+        use gpui::ParentElement as _;
+
+        Tabs::with_options(TabsOptions {
+            controller: Some(self.0.clone()),
+            default_value: Some(Some("general".into())),
+            ..Default::default()
+        })
+        .child(
+            TabsList::with_props(()).children(["general", "notifications"].map(|key| {
+                TabsTab::with_props(TabsTabProps {
+                    value: key.into(),
+                    ..Default::default()
+                })
+                .child(key)
+            })),
+        )
+    }
+}
+
+#[gpui::test]
+fn history_seeks_and_undoes_a_tab_child_before_closing_the_tab(cx: &mut TestAppContext) {
+    use crate::tabs::{TabsBinding, create_tabs_controller};
+
+    let tabs = create_tabs_controller();
+    let (_, cx) = cx.add_window_view(|_, _| HistoryTabs(tabs.clone()));
+    crate::testing::settle(cx);
+    let (agent, history, _settings, digest) = cx.update(|window, cx| {
+        let agent = create_agent(cx);
+        let settings = cx.new(|cx| TabsBinding::new("Settings", &tabs, window, cx));
+        let digest = cx.new(|_| true);
+        agent.0.update(cx, |registry, cx| {
+            let parent = registry.track(&settings, Access::Interactive, cx);
+            let active_tab = tabs.clone();
+            let child = registry.bind(
+                &digest,
+                ("checkbox", "Weekly digest"),
+                Access::Interactive,
+                |checked| State {
+                    value: json!(*checked),
+                    actions: vec!["setChecked"],
+                    properties: [("checked".into(), json!(*checked))].into(),
+                    ..Default::default()
+                },
+                move |checked, _, args, cx| {
+                    if active_tab.get_value().as_deref() != Some("notifications") {
+                        return Err("The checkbox's panel is closed".into());
+                    }
+                    *checked = args[0].as_bool().ok_or("Expected a boolean")?;
+                    cx.notify();
+                    Ok(())
+                },
+                cx,
+            );
+            registry
+                .place_behind(&child, &parent, json!("notifications"), "Notifications", cx)
+                .unwrap();
+        });
+        let history = create_history(&agent, Default::default(), cx);
+        (agent, history, settings, digest)
+    });
+    agent.0.update(cx, |registry, cx| {
+        registry
+            .act(
+                &[Step {
+                    target: "Weekly digest".into(),
+                    action: "setChecked".into(),
+                    args: vec![json!(false)],
+                }],
+                cx,
+            )
+            .unwrap();
+        assert!(!*digest.read(cx));
+        assert_eq!(tabs.get_value().as_deref(), Some("notifications"));
+    });
+    history.update(cx, |history, cx| {
+        assert!(
+            history
+                .entries()
+                .iter()
+                .any(|entry| entry.label == "Weekly digest")
+        );
+        assert!(history.seek(0, cx).is_empty());
+        assert!(*digest.read(cx));
+        assert_eq!(tabs.get_value().as_deref(), Some("general"));
+        assert!(history.seek(history.entries().len(), cx).is_empty());
+        assert!(!*digest.read(cx));
+        assert_eq!(tabs.get_value().as_deref(), Some("notifications"));
+        assert!(history.undo_source(ChangeSource::Agent, cx).is_empty());
+        assert!(*digest.read(cx));
+        assert_eq!(tabs.get_value().as_deref(), Some("general"));
+    });
+}
+
 #[test]
 fn tool_descriptions_explain_actions_approval_and_a_guarded_save() {
     let tools = AGENT_TOOLS.as_array().unwrap();

@@ -30,6 +30,23 @@ pub fn agent_tools() -> Value {
     ])
 }
 
+impl Failure {
+    pub(super) fn action(step: usize, count: usize, mut message: String) -> Self {
+        if step > 0 {
+            message.push_str(" The steps before this one stay done.");
+        }
+        match count - step - 1 {
+            0 => {}
+            1 => message.push_str(" Send it again with the step after it, 2 steps in one call."),
+            rest => message.push_str(&format!(
+                " Send it again with the {rest} steps after it, {} steps in one call.",
+                rest + 1
+            )),
+        }
+        Self { step, message }
+    }
+}
+
 fn parse_steps(input: &Value) -> Result<Vec<Step>, Failure> {
     let invalid = |step, message: &str| Failure {
         step,
@@ -191,13 +208,7 @@ impl Agent {
             .filter_map(|&key| self.current(key, cx))
             .filter(|info| !info.off_page || query.is_some_and(|q| q.closed))
             .chain(self.retired.fields.iter().map(|(_, info)| info.clone()))
-            .filter(|info| {
-                info.component != "separator"
-                    && (!info.label.is_empty()
-                        || !info.state.value.is_null()
-                        || !info.state.actions.is_empty()
-                        || !info.state.properties.is_empty())
-            })
+            .filter(Component::listed)
             .filter(|info| {
                 kind.is_none_or(|kind| {
                     info.component == kind || info.component.ends_with(&format!("-{kind}"))
@@ -332,7 +343,7 @@ impl Agent {
                             &mut batch.warning,
                             cx,
                         )
-                        .map_err(|message| Failure { step, message })?;
+                        .map_err(|message| Failure::action(step, steps.len(), message))?;
                     batch
                         .order
                         .extend(outcome.changes.into_iter().map(|change| change.id));
@@ -485,7 +496,7 @@ impl Agent {
                     let (outcome, goal) = match outcome {
                         Ok(outcome) => outcome,
                         Err(message) => {
-                            result = Err(Failure { step, message });
+                            result = Err(Failure::action(step, steps.len(), message));
                             break 'steps;
                         }
                     };

@@ -3,6 +3,9 @@
 //! Compose `FileInput::new()` with a trigger, drop zone and list. GPUI uses
 //! the platform path chooser instead of a browser file input.
 
+mod agent;
+pub use agent::FileInputBinding;
+
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -605,10 +608,16 @@ impl FileInputApi {
     ) -> bool {
         let old = self.get_value();
         let reason = how.reason.unwrap_or(FileInputValueChangeReason::Imperative);
-        let source = how
-            .event
-            .as_ref()
-            .map_or(ChangeSource::Programmatic, InputEvent::source);
+        let cause = crate::kernel::Cause::current();
+        let source = how.event.as_ref().map_or_else(
+            || {
+                cause
+                    .acting_for
+                    .or(cause.source)
+                    .unwrap_or(ChangeSource::Programmatic)
+            },
+            InputEvent::source,
+        );
         let interaction = EventDetails {
             reason,
             event: how.event,

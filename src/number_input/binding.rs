@@ -1381,21 +1381,18 @@ impl NumberInputBinding {
             return Ok(());
         }
         let previous = self.value;
-        let pending = self.pending;
+        let pending = self.pending.take();
         let baseline = self.baseline;
-        let details = self.pending_details.clone();
+        let details = self.pending_details.take();
         let accepted = (action == "setValue" || target.is_some())
             && self.change(target, NumberInputValueChangeReason::Imperative, cx);
+        if accepted && (self.value != previous || self.controlled && action == "setValue") {
+            self.finish_pending(true, cx);
+        }
         self.pending = pending;
         self.baseline = baseline;
         self.pending_details = details;
         if accepted && self.controlled && action == "setValue" {
-            cx.emit(NumberInputCommitted(target));
-            cx.emit(NumberInputUpdate {
-                value: target,
-                reason: NumberInputValueChangeReason::Imperative,
-                committed: true,
-            });
             return Ok(());
         }
         if !accepted || self.value == previous {
@@ -1408,12 +1405,6 @@ impl NumberInputBinding {
             ));
         }
         self.refresh_display(cx);
-        cx.emit(NumberInputCommitted(self.value));
-        cx.emit(NumberInputUpdate {
-            value: self.value,
-            reason: NumberInputValueChangeReason::Imperative,
-            committed: true,
-        });
         Ok(())
     }
 }

@@ -41,9 +41,13 @@ impl Autocomplete {
             }
             let accepted = match (action, args) {
                 ("setValue", [Value::String(value)]) => {
-                    combo.set_query(value.clone(), Default::default(), window, cx)
+                    combo.get_query().as_str() == value
+                        || combo.set_query(value.clone(), Default::default(), window, cx)
                 }
-                ("clear", []) => combo.set_query("", Default::default(), window, cx),
+                ("clear", []) => {
+                    combo.get_query().is_empty()
+                        || combo.set_query("", Default::default(), window, cx)
+                }
                 ("open" | "close", []) => {
                     combo.is_open() == (action == "open")
                         || combo.set_open(action == "open", Default::default(), window, cx)

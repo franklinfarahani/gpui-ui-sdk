@@ -1,4 +1,4 @@
-use super::{Agent, Component, Entry, State, Step, tools::words};
+use super::{Access, Agent, Component, Entry, State, Step, tools::words};
 use gpui::{App, Context};
 use serde_json::{Value, json};
 use std::borrow::Cow;
@@ -52,12 +52,46 @@ impl Agent {
                 break;
             };
             key = *parent;
+            if let Some(owner) = self.entries.get(&key) {
+                sections.extend([owner.info.label.as_str(), owner.info.component.as_str()]);
+            }
         }
         let path = words(&sections.join(" "));
         !place.is_empty()
             && place
                 .split_whitespace()
                 .all(|part| path.split_whitespace().any(|word| word == part))
+    }
+
+    // Only disclose labels from registered public sections. In particular, an
+    // unsuccessful lookup must never activate a panel or expose its values.
+    fn append_closed_hint(&self, message: &mut String, cx: &App) {
+        let mut sections = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for (&key, entry) in &self.entries {
+            if entry.parent.is_none() || entry.access == Access::Secret || self.covered(key, cx) {
+                continue;
+            }
+            let Some(info) = self.current(key, cx) else {
+                continue;
+            };
+            if !info.off_page
+                || info.confirm.is_some()
+                || info.section.is_empty()
+                || info.label.is_empty()
+            {
+                continue;
+            }
+            let labels = sections.entry(info.section).or_default();
+            if labels.len() < 3 && !labels.contains(&info.label) {
+                labels.push(info.label);
+            }
+        }
+        if !sections.is_empty() {
+            message.push_str(" Behind what is closed:");
+            for (name, labels) in sections.into_iter().take(10) {
+                message.push_str(&format!(" {name}: {}.", labels.join(", ")));
+            }
+        }
     }
 
     pub(super) fn resolve_step(&self, step: &Step, cx: &App) -> Result<u64, String> {
@@ -145,7 +179,11 @@ impl Agent {
                     };
                 matched.push(Candidate {
                     key,
-                    description: format!("{} {}", info.id, info.label),
+                    description: if info.section.is_empty() {
+                        format!("{} {}", info.id, info.label)
+                    } else {
+                        format!("{} {} > {}", info.id, info.section, info.label)
+                    },
                     open_popup,
                     exact: crate::fold(&info.label) == text,
                     preference,
@@ -153,7 +191,9 @@ impl Agent {
             }
         }
         let Some(first) = matched.first() else {
-            return Err(format!("No component {target:?}"));
+            let mut message = format!("No component {target:?}.");
+            self.append_closed_hint(&mut message, cx);
+            return Err(message);
         };
         if matched.iter().all(|item| item.exact == first.exact) {
             let mut open = matched.iter().filter(|item| item.open_popup);
@@ -265,8 +305,14 @@ impl State {
         let Some(key) = matches.next() else {
             return Ok(arg.clone());
         };
-        if matches.next().is_some() {
-            return Err("Ambiguous item label, use its value".into());
+        if let Some(other) = matches.next() {
+            let keys = std::iter::once(key)
+                .chain(std::iter::once(other))
+                .chain(matches)
+                .map(|key| key.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!("Ambiguous item label, use its value ({keys})"));
         }
         Ok(key)
     }
@@ -274,6 +320,9 @@ impl State {
 
 impl Component {
     pub(super) fn unavailable(&self, action: &str) -> String {
+        if self.component == "file-input" && matches!(action, "setValue" | "addFiles") {
+            return "This control takes files. Use the native chooser to add files.".into();
+        }
         let actions = &self.state.actions;
         let available = if actions.is_empty() {
             "nothing".to_owned()
@@ -441,6 +490,24 @@ impl Component {
                 }
             } else {
                 *arg = canonical(arg)?;
+            }
+        }
+        if self.component == "file-input"
+            && goal.action == "removeFile"
+            && let Some(name) = arg.as_str()
+        {
+            let mut matches = self
+                .state
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.as_str() == name);
+            let first = matches.next();
+            if matches.next().is_some() {
+                return Err("Ambiguous filename. Use the item's key.".into());
+            }
+            if let Some((index, _)) = first {
+                *arg = self.state.choice_key(index);
             }
         }
         if goal.action == "setPage"

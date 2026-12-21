@@ -199,6 +199,12 @@ Choose interactive, read-only, secret or approval-required access per view.
 active modal. Call `confirm_item` to require approval before an agent selects
 or removes a particular option.
 
+For file inputs, register a `file_input::FileInputBinding` with the same
+controller as the mounted root. The agent sees filenames and opaque keys.
+Use the key from `query` to remove one of two files with the same name.
+The agent can call `removeFile` or `clear`. Adding a file still requires the
+native chooser or a file supplied by the app.
+
 `Agent::place_behind` links a control to the tab or section that reveals it.
 For example, `Email > Deploy failures` names the section and control separately.
 A query leaves the section closed. A write can open it through the parent's

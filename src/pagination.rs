@@ -751,7 +751,7 @@ impl crate::agent::Control for Rc<PrimitiveInstance<PaginationApi>> {
                     .and_then(|v| usize::try_from(v).ok())
                     .filter(|n| (1..=self.get_page_count()).contains(n))
                     .ok_or("Expected a page number in range")?;
-                self.set_page(page, opts, cx)
+                self.get_page() == page || self.set_page(page, opts, cx)
             }
             ("first", []) => self.first(opts, cx),
             ("last", []) => self.last(opts, cx),

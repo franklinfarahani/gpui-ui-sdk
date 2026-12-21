@@ -78,6 +78,9 @@ impl State {
                 .and_then(Value::as_array)
                 .is_some_and(|items| items.contains(key))
         };
+        if let ("removeFile", [key]) = (action, request.args.as_slice()) {
+            return Some(!self.value.as_array()?.contains(key));
+        }
         if action == "selectAll" && request.args.is_empty() {
             let current = self.value.as_array()?;
             return Some(self.items.iter().enumerate().all(|(i, _)| {
@@ -394,6 +397,14 @@ impl Entry {
 }
 
 impl Component {
+    fn listed(&self) -> bool {
+        self.component != "separator"
+            && (!self.label.is_empty()
+                || !self.state.value.is_null()
+                || !self.state.actions.is_empty()
+                || !self.state.properties.is_empty())
+    }
+
     fn matches(&self, target: &str) -> bool {
         let target = crate::fold(target);
         [
@@ -414,7 +425,7 @@ pub struct Agent {
     next: u64,
     history: Vec<Change>,
     history_revision: u64,
-    restoring_page: bool,
+    page_restore_source: Option<crate::kernel::ChangeSource>,
     cursor: usize,
     capacity: usize,
     calls: tools::CallQueue,
@@ -735,7 +746,7 @@ impl Agent {
                     return None;
                 }
                 let mut info = self.current(key, cx)?;
-                if info.off_page && !q.closed && within.is_none() {
+                if !info.listed() || (info.off_page && !q.closed && within.is_none()) {
                     return None;
                 }
                 let all = needle.is_empty()
@@ -831,7 +842,7 @@ impl Agent {
             registration: key,
             component: entry.info.component.clone(),
             key: state.field(),
-            input: None,
+            input: self.page_restore_source,
             thumb: None,
             id: entry.info.id.clone(),
             label: entry.info.label.clone(),
@@ -934,7 +945,7 @@ impl Agent {
                     &mut None,
                     cx,
                 )
-                .map_err(|message| Failure { step, message })?;
+                .map_err(|message| Failure::action(step, steps.len(), message))?;
             changes.extend(result.changes);
         }
         Ok(changes)
@@ -1152,15 +1163,16 @@ impl Agent {
             Some(window) => Write::InWindow(request, window, &mut pending),
             None => Write::Action(&request.action, &request.args),
         };
+        let caller = crate::kernel::Cause::current();
         crate::kernel::Cause {
             source: Some(crate::kernel::ChangeSource::Agent),
-            acting_for: crate::kernel::Cause::current().acting_for,
+            acting_for: self.page_restore_source.or(caller.acting_for),
         }
         .run(|| (self.entries[&key].apply)(write, cx))?;
         Ok((
             self.record(
                 key,
-                if self.restoring_page {
+                if self.page_restore_source.is_some() {
                     Source::History
                 } else {
                     Source::Agent
@@ -1533,9 +1545,15 @@ impl Agent {
         ))
     }
     pub(crate) fn restore_page(&mut self, step: Step, cx: &mut Context<Self>) -> bool {
-        self.restoring_page = true;
+        let caller = crate::kernel::Cause::current();
+        self.page_restore_source = Some(
+            caller
+                .acting_for
+                .or(caller.source)
+                .unwrap_or(crate::kernel::ChangeSource::Programmatic),
+        );
         let done = self.act(&[step], cx).is_ok();
-        self.restoring_page = false;
+        self.page_restore_source = None;
         done
     }
 }

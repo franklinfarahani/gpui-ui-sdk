@@ -2538,3 +2538,6 @@ mod approval;
 
 #[path = "agent/history.rs"]
 mod history;
+
+#[path = "agent/page.rs"]
+mod page;

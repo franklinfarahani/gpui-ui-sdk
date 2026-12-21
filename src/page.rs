@@ -334,7 +334,22 @@ fn observe_changes(
                 key: c.key.into(),
                 value: c.value.clone(),
                 previous: c.previous.clone(),
-                reason: c.reason.clone(),
+                // Native agents report method names. Page history treats each
+                // imperative setter as a distinct edit, even on the same field.
+                reason: if c.source == agent::Source::Agent
+                    && matches!(
+                        c.reason.as_str(),
+                        "setValue"
+                            | "setPressed"
+                            | "setChecked"
+                            | "setPage"
+                            | "setOpen"
+                            | "setExpanded"
+                    ) {
+                    "imperative".into()
+                } else {
+                    c.reason.clone()
+                },
                 source: if c.source == agent::Source::Agent {
                     ChangeSource::Agent
                 } else {

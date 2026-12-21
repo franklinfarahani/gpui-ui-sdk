@@ -2231,6 +2231,10 @@
       "reason": "design.md forced adaptations: GPUI provides paths or native clipboard images, focus handles and host capture callbacks in place of browser File, DOM targets and camera capture."
     },
     {
+      "path": "file_input::FileInputBinding",
+      "reason": "A GPUI agent registers an entity for the mounted file input. The binding assigns opaque selection keys because the native file key contains the absolute path."
+    },
+    {
       "path": "file_input::FileInputPasteTarget::Document",
       "reason": "design.md forced adaptations: GPUI provides paths or native clipboard images, focus handles and host capture callbacks in place of browser File, DOM targets and camera capture."
     },

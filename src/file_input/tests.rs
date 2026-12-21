@@ -732,3 +732,83 @@ fn controlled_removal_restores_a_tab_stop_to_the_remaining_file(cx: &mut TestApp
     cx.update(|window, cx| window.focus_next(cx));
     assert!(cx.update(|window, _| second.focus().is_focused(window)));
 }
+
+#[gpui::test]
+fn page_file_actions_use_public_keys_and_respect_labels_marks_and_vetoes(cx: &mut TestAppContext) {
+    use crate::agent::{Access, Agent, Step};
+    use gpui::AppContext as _;
+    use serde_json::json;
+    let controller = create_file_input_controller();
+    let (_, cx) = cx.add_window_view(|_, _| {
+        Fixture(FileInputOptions {
+            controller: Some(controller.clone()),
+            default_value: Some(vec![text("/private/a.txt"), text("/private/b.txt")]),
+            multiple: true,
+            on_value_change: Some(Rc::new(|files, details| {
+                if files.is_empty()
+                    && details.change.removed.len() > 1
+                    && details.source == ChangeSource::Agent
+                {
+                    details.cancel();
+                }
+            })),
+            ..Default::default()
+        })
+    });
+    let binding = cx.new(|_| FileInputBinding::new("Attachments", &controller));
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::default();
+        agent.track(&binding, Access::Interactive, cx);
+        agent
+    });
+    agent.update(cx, |agent, cx| {
+        let snapshot = agent.call("snapshot", &json!({}), cx);
+        assert!(!snapshot.to_string().contains("private"));
+        let items = &snapshot[0]["items"];
+        assert_eq!(items[0]["label"], "a.txt");
+        let run = |action: &str, args| Step {
+            target: "Attachments".into(),
+            action: action.into(),
+            args,
+        };
+        for action in ["setValue", "addFiles"] {
+            assert!(
+                agent
+                    .act(&[run(action, vec![json!("outside.txt")])], cx)
+                    .unwrap_err()
+                    .message
+                    .contains("takes files")
+            );
+        }
+        let remove = |value| run("removeFile", vec![value]);
+        assert!(
+            agent
+                .act(&[remove(json!("missing.txt"))], cx)
+                .unwrap_err()
+                .message
+                .contains("a.txt, b.txt")
+        );
+        assert!(agent.act(&[run("clear", vec![])], cx).is_err());
+        agent
+            .confirm_item(
+                "Attachments",
+                items[0]["value"].clone(),
+                Some("Approve".into()),
+                cx,
+            )
+            .unwrap();
+        assert!(agent.act(&[remove(json!("a.txt"))], cx).is_err());
+        assert_eq!(controller.get_value().unwrap().len(), 2);
+        agent
+            .act_with(
+                &[remove(json!("a.txt"))],
+                |info, _| info.confirm.as_deref() == Some("Approve"),
+                cx,
+            )
+            .unwrap();
+        assert_eq!(controller.get_value(), Some(vec![text("/private/b.txt")]));
+        agent.act(&[remove(items[1]["value"].clone())], cx).unwrap();
+        assert_eq!(controller.get_value(), Some(vec![]));
+        agent.act(&[run("clear", vec![])], cx).unwrap();
+    });
+}

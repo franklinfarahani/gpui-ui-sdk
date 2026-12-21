@@ -99,17 +99,34 @@ impl Control for ComboboxApi {
             } else {
                 return Err("Expected an option key or label".to_string());
             };
-            let row = rows.iter().find(|row| row.key == key).or_else(|| {
-                let key = crate::fold(key);
+            if let Some(held) = self
+                .selected
+                .values()
+                .iter()
+                .find(|v| self.options.control.to_key(v) == key)
+            {
+                return Ok(held.clone());
+            }
+            let row = if let Some(row) = rows.iter().find(|row| row.key == key) {
+                Some(row)
+            } else {
+                let label = crate::fold(key);
                 let mut matches = rows
                     .iter()
-                    .filter(|row| crate::fold(&value_label(&self.options, &row.value)) == key);
-                let first = matches.next()?;
-                matches.next().is_none().then_some(first)
-            });
-            row.filter(|row| !row.disabled)
-                .map(|row| row.value.clone())
-                .ok_or_else(|| "Unknown, ambiguous or disabled option".to_string())
+                    .filter(|row| crate::fold(&value_label(&self.options, &row.value)) == label);
+                let first = matches.next();
+                if matches.next().is_some() {
+                    return Err("Ambiguous option label".into());
+                }
+                first
+            };
+            match row {
+                Some(row) if !row.disabled => Ok(row.value.clone()),
+                None if self.options.allow_custom_value && !key.trim().is_empty() => {
+                    Ok(SharedString::new(key).into())
+                }
+                _ => Err("Unknown or disabled option".into()),
+            }
         };
         let next = match (action, args, self.options.multiple) {
             ("clear", [], true) => ComboboxSelection::Multiple(Vec::new()),
