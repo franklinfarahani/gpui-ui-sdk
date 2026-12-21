@@ -484,3 +484,81 @@ fn trigger_virtual_list_reveals_last_of_ten_thousand_without_mounting_all_rows(
     assert!(cx.debug_bounds("trigger-suggestion-0").is_none());
     assert!(renders.get() < 100, "only viewport rows should render");
 }
+
+#[gpui::test]
+fn trigger_menu_agent_edits_without_focus_and_chooses_only_an_open_item(cx: &mut TestAppContext) {
+    use crate::agent::{Access, Agent, Step};
+    use serde_json::json;
+    let (editor, cx) =
+        cx.add_window_view(|window, cx| TokenInput::new("Message", vec![], window, cx));
+    let menu = cx.new(|cx| TriggerMenu::new("Message", vec![people("@")], cx.focus_handle()));
+    menu.update(cx, |menu, cx| menu.follow_token_editor(Some(&editor), cx));
+    let agent = cx.new(|_| Agent::new(20));
+    agent.update(cx, |agent, cx| {
+        let target = agent.track(&menu, Access::Interactive, cx);
+        let step = |action: &str, args| Step {
+            target: target.clone(),
+            action: action.into(),
+            args,
+        };
+        let choose = step("choose", vec![json!("alan")]);
+        assert!(agent.act(std::slice::from_ref(&choose), cx).is_err());
+        agent
+            .act(&[step("insert", vec![json!("Hello ")])], cx)
+            .unwrap();
+        assert_eq!(editor.read(cx).label_text(), "Hello ");
+        agent.act(&[step("open", vec![]), choose], cx).unwrap();
+        assert!(editor.read(cx).label_text().contains("Alan"));
+        assert!(!menu.read(cx).is_open());
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_agent_checks_each_named_argument_before_choosing(cx: &mut TestAppContext) {
+    use crate::agent::{Access, Agent, Step};
+    use serde_json::json;
+    let mut rule = people("/");
+    let mut name = TriggerArgument::new("name");
+    name.required = true;
+    name.items = Some(vec![
+        TriggerSuggestion::new("wipe", "Wipe"),
+        TriggerSuggestion::new("fast", "Fast"),
+    ]);
+    rule.items[0].arguments = vec![name];
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    let log = chosen.clone();
+    let menu = cx.new(|cx| {
+        TriggerMenu::new("Prompt", vec![rule], cx.focus_handle())
+            .on_select(move |details| log.borrow_mut().push(details.arguments["name"].clone()))
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "/", cx);
+        menu.set_controlled_open(false, cx);
+        assert!(!menu.choose_value("alice", cx));
+        menu.set_controlled_open(true, cx);
+        assert!(menu.choose_value("alice", cx));
+        type_at_end(menu, "/Alice ", cx);
+        assert_eq!(menu.active, Some(0));
+    });
+    let agent = cx.new(|_| Agent::new(20));
+    agent.update(cx, |agent, cx| {
+        let target = agent.track(&menu, Access::Interactive, cx);
+        let choose = |value: &str| Step {
+            target: target.clone(),
+            action: "choose".into(),
+            args: vec![json!(value)],
+        };
+        agent
+            .confirm_item(
+                &target,
+                json!("wipe"),
+                Some("Erases the workspace.".into()),
+                cx,
+            )
+            .unwrap();
+        assert!(agent.act(&[choose("wipe")], cx).is_err());
+        assert!(chosen.borrow().is_empty());
+        agent.act(&[choose("fast")], cx).unwrap();
+        assert_eq!(*chosen.borrow(), ["fast"]);
+    });
+}

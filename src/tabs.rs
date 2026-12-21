@@ -783,6 +783,15 @@ pub const TABS_ITEM_ICONS: fn() -> SlotDefinition<TabsApi, TabsTabIconProps, Tab
     TabsTabIconPart::slot;
 
 /// External reference to the mounted tabs.
+///
+/// The controller exposes choice and focus operations while the primitive
+/// instance remains private.
+///
+/// ```compile_fail
+/// use gpui_ui_sdk::tabs::create_tabs_controller;
+/// let controller = create_tabs_controller();
+/// let primitive = controller.0;
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct TabsController(
     Controller<TabsApi>,

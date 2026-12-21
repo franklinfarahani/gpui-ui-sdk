@@ -384,3 +384,159 @@ fn agent_panel_is_present_during_the_change_and_veto_keeps_nothing(cx: &mut Test
     assert!(present(&panel));
     drop(subscription);
 }
+
+struct IndicatorExample {
+    options: TabsOptions,
+    keys: Vec<usize>,
+    hidden: bool,
+    widths: [f32; 3],
+    samples: Rc<RefCell<Vec<TabsIndicatorState>>>,
+}
+
+impl Render for IndicatorExample {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        use gpui::{Styled as _, prelude::FluentBuilder as _, px};
+        let widths = self.widths;
+        let samples = self.samples.clone();
+        div().when(self.hidden, |element| element.hidden()).child(
+            Tabs::with_options(self.options.clone())
+                .id("indicator-tabs")
+                .child(
+                    TabsList::with_props(())
+                        .flex()
+                        .children(self.keys.iter().map(|&i| {
+                            TabsTab::with_props(TabsTabProps {
+                                value: KEYS[i].into(),
+                                disabled: false,
+                            })
+                            .w(px(widths[i]))
+                            .h(px(32.))
+                            .child(KEYS[i])
+                        }))
+                        .child(TabsIndicator::with_props(Default::default()).with_state(
+                            move |part, state| {
+                                samples.borrow_mut().push(state.clone());
+                                part
+                            },
+                        )),
+                ),
+        )
+    }
+}
+
+#[gpui::test]
+fn tabs_indicator_publishes_direction_with_the_new_measured_box(cx: &mut TestAppContext) {
+    let controller = create_tabs_controller();
+    let samples = Rc::new(RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view(|_, _| IndicatorExample {
+        options: TabsOptions {
+            controller: Some(controller.clone()),
+            default_value: Some(Some(KEYS[0].into())),
+            ..Default::default()
+        },
+        keys: vec![0, 1, 2],
+        hidden: false,
+        widths: [40., 64., 80.],
+        samples: samples.clone(),
+    });
+    crate::testing::settle(cx);
+    let initial = samples.borrow().last().unwrap().clone();
+    assert_eq!(initial.direction, TabsDirection::None);
+    let old = initial.bounds.unwrap();
+    samples.borrow_mut().clear();
+    assert!(select(&controller, 1, false, cx));
+    crate::testing::settle(cx);
+    let samples = samples.borrow();
+    assert!(!samples.is_empty());
+    for state in samples
+        .iter()
+        .filter(|state| state.bounds.is_some_and(|bounds| bounds != old))
+    {
+        assert_eq!(state.direction, TabsDirection::Right);
+    }
+    assert_eq!(
+        samples.last().unwrap().bounds.unwrap().size.width,
+        gpui::px(64.)
+    );
+    assert_eq!(samples.last().unwrap().direction, TabsDirection::Right);
+}
+
+#[gpui::test]
+fn tabs_indicator_tracks_only_mounted_tab_geometry(cx: &mut TestAppContext) {
+    let controller = create_tabs_controller();
+    let samples = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| IndicatorExample {
+        options: TabsOptions {
+            controller: Some(controller.clone()),
+            value: Some(Some(KEYS[2].into())),
+            ..Default::default()
+        },
+        keys: vec![0, 1, 2],
+        hidden: false,
+        widths: [40., 64., 80.],
+        samples: samples.clone(),
+    });
+    crate::testing::settle(cx);
+    let initial = samples.borrow().last().unwrap().bounds.unwrap();
+    view.update(cx, |view, cx| {
+        view.keys.pop();
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert!(samples.borrow().last().unwrap().bounds.is_none());
+    view.update(cx, |view, cx| {
+        view.keys.push(2);
+        view.widths[2] = 96.;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    let restored = samples.borrow().last().unwrap().bounds.unwrap();
+    assert_ne!(initial, restored);
+    assert_eq!(restored.size.width, gpui::px(96.));
+}
+
+#[gpui::test]
+fn tabs_indicator_keeps_the_last_box_while_its_ancestor_is_hidden(cx: &mut TestAppContext) {
+    let controller = create_tabs_controller();
+    let samples = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| IndicatorExample {
+        options: TabsOptions {
+            controller: Some(controller),
+            ..Default::default()
+        },
+        keys: vec![0, 1, 2],
+        hidden: false,
+        widths: [40., 64., 80.],
+        samples: samples.clone(),
+    });
+    crate::testing::settle(cx);
+    let initial = samples.borrow().last().unwrap().bounds.unwrap();
+    view.update(cx, |view, cx| {
+        view.hidden = true;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_eq!(samples.borrow().last().unwrap().bounds, Some(initial));
+    view.update(cx, |view, cx| {
+        view.hidden = false;
+        view.widths[0] = 66.;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_eq!(
+        samples.borrow().last().unwrap().bounds.unwrap().size.width,
+        gpui::px(66.)
+    );
+}
+
+#[gpui::test]
+fn tabs_with_an_absent_default_select_the_first_mounted_tab(cx: &mut TestAppContext) {
+    let (controller, _, _) = mount(
+        cx,
+        TabsOptions {
+            default_value: Some(Some("not-mounted".into())),
+            ..Default::default()
+        },
+    );
+    assert_eq!(controller.get_value().as_deref(), Some(KEYS[0]));
+}

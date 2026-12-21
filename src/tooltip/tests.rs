@@ -101,6 +101,7 @@ fn a_closed_tooltip_exposes_its_text_without_owning_expansion(cx: &mut TestAppCo
                 .unwrap();
             let aria = &button["aria"];
             assert!(aria["expanded"].is_null());
+            assert_eq!(aria["keyboard_shortcut"], "Control+H");
             if mode == Some(TooltipType::Label) {
                 assert_eq!(aria["label"], "Help");
                 assert!(aria["description"].is_null());

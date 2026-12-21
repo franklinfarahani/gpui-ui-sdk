@@ -446,6 +446,34 @@ impl ToggleGroupApi {
     }
 }
 
+impl Control for PrimitiveInstance<ToggleGroupApi> {
+    fn part(&self) -> Option<Rc<crate::kernel::PartHandle>> {
+        self.context().parts().get("group", "")
+    }
+
+    fn is_field_fallback(&self) -> bool {
+        true
+    }
+
+    fn disabled(&self) -> bool {
+        self.api().disabled()
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.api().focus(None, window, cx);
+    }
+
+    fn is_focused(&self, window: &Window, _: &App) -> bool {
+        self.members()
+            .iter()
+            .any(|(_, part)| part.focus().is_focused(window))
+    }
+
+    fn bounds(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.part()?.bounds()
+    }
+}
+
 /// Implements the group slot.
 #[derive(Debug)]
 pub struct ToggleGroupPart;
@@ -469,6 +497,14 @@ impl PartSpec for ToggleGroupPart {
             },
         )
         .role(Role::Group)
+        .attrs(|_, part| {
+            let names = Around::find(&part.around, None, None).names(part.instance.clone());
+            Attrs {
+                label: names.label,
+                description: names.description,
+                ..Attrs::default()
+            }
+        })
     }
 }
 
@@ -479,9 +515,9 @@ impl RootPart for ToggleGroupPart {
         window: &mut Window,
         cx: &mut App,
     ) {
-        group
-            .inherited_disabled
-            .set(Around::find(scope, None, None).props().disabled);
+        let around = Around::find(scope, None, None);
+        group.inherited_disabled.set(around.props().disabled);
+        around.join_field_only(group.clone());
         group.bindings.window.set(Some(window.window_handle()));
         let group = Rc::downgrade(group);
         window.defer(cx, move |_, cx| {
@@ -535,7 +571,7 @@ impl ToggleGroupController {
     /// Focuses a member or the group's current tab stop.
     pub fn focus(&self, key: Option<&SharedString>, window: &mut Window, cx: &mut App) {
         if let Some(api) = self.0.instance() {
-            api.focus(key, window, cx);
+            api.api().focus(key, window, cx);
         }
     }
 

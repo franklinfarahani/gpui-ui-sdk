@@ -238,6 +238,9 @@ fn keyboard_previews_keep_the_link_role_and_close_when_focus_leaves(cx: &mut Tes
 #[test]
 fn accesskit_exposes_disabled_triggers_and_only_full_modality() {
     use gpui::accesskit::{HasPopup, Node};
+    let mut hint = Node::new(Role::Label);
+    slots::shortcut_accessibility(&mut hint);
+    assert!(hint.is_hidden());
     let mut trigger = Node::new(Role::Button);
     slots::trigger_accessibility(&mut trigger, DIALOG_PRESET, true);
     assert!(trigger.is_disabled());

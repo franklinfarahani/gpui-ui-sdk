@@ -1129,3 +1129,69 @@ fn controlled_touch_open_focuses_the_panel_instead_of_the_first_field(cx: &mut T
 }
 
 mod triggers;
+
+#[gpui::test]
+fn nested_tooltips_restore_only_live_owners_and_preserve_keyboard_focus(cx: &mut TestAppContext) {
+    use crate::platform::VirtualAnchor;
+    use ChangeReason::{EscapeKey, TriggerFocus, TriggerHover};
+    use gpui::{Bounds, point, px, size};
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    cx.update(|window, cx| {
+        let make = |extent| {
+            let popup: PopupController = create_popup(TOOLTIP_PRESET, None, None);
+            popup.0.borrow_mut().anchor = Some(
+                VirtualAnchor::Rect(Rc::new(move || {
+                    Bounds::new(point(px(100.), px(100.)), size(px(extent), px(extent)))
+                }))
+                .into(),
+            );
+            popup
+        };
+        let outer = make(200.);
+        let inner = make(50.);
+        let outer_mount = outer.mount();
+        let inner_mount = inner.mount();
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        outer.0.borrow_mut().trigger_focus = Some(focus);
+        let change =
+            |popup: &PopupController, open, reason, window: &mut Window, cx: &mut gpui::App| {
+                popup.set_open(
+                    open,
+                    PopupChangeOptions {
+                        reason: Some(reason),
+                        event: None,
+                    },
+                    window,
+                    cx,
+                );
+            };
+        change(&outer, true, TriggerFocus, window, cx);
+        change(&inner, true, TriggerHover, window, cx);
+        assert!(!outer.is_open() && inner.is_open());
+        change(&inner, false, TriggerHover, window, cx);
+        assert!(outer.is_open());
+        assert_eq!(outer.0.borrow().opening_reason, TriggerFocus);
+
+        change(&inner, true, TriggerHover, window, cx);
+        change(&inner, false, EscapeKey, window, cx);
+        change(&inner, true, TriggerHover, window, cx);
+        change(&inner, false, TriggerHover, window, cx);
+        assert!(!outer.is_open());
+
+        change(&outer, true, TriggerFocus, window, cx);
+        change(&inner, true, TriggerHover, window, cx);
+        drop(inner_mount);
+        assert!(!outer.is_open() && !inner.is_open());
+        change(&outer, true, TriggerHover, window, cx);
+        assert!(outer.is_open());
+
+        let _inner_mount = inner.mount();
+        change(&outer, false, EscapeKey, window, cx);
+        change(&outer, true, TriggerFocus, window, cx);
+        change(&inner, true, TriggerHover, window, cx);
+        drop(outer_mount);
+        change(&inner, false, TriggerHover, window, cx);
+        assert!(!outer.is_open() && !inner.is_open());
+    });
+}

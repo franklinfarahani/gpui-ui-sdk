@@ -3,6 +3,7 @@
 
 use crate::{
     field::Around,
+    foundation::forms::Control,
     kernel::{
         Attrs, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
         Focusable, InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
@@ -284,6 +285,48 @@ impl ToggleApi {
     }
 }
 
+impl Control for PrimitiveInstance<ToggleApi> {
+    fn part(&self) -> Option<Rc<crate::kernel::PartHandle>> {
+        self.context().parts().get("root", "")
+    }
+
+    fn is_field_fallback(&self) -> bool {
+        true
+    }
+
+    fn disabled(&self) -> bool {
+        self.state().disabled
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.api().focus(window, cx);
+    }
+
+    fn is_focused(&self, window: &Window, _: &App) -> bool {
+        self.part()
+            .is_some_and(|part| part.focus().is_focused(window))
+    }
+
+    fn bounds(&self) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.part()?.bounds()
+    }
+
+    fn activate(&self, window: &mut Window, cx: &mut App) {
+        if !self.disabled() {
+            self.api().focus(window, cx);
+            self.toggle(
+                EventDetails {
+                    reason: TogglePressedChangeReason::Press,
+                    event: None,
+                    source: crate::kernel::ChangeSource::Mouse,
+                },
+                window,
+                cx,
+            );
+        }
+    }
+}
+
 /// Implementation of the toggle's root part.
 #[derive(Debug)]
 pub struct TogglePart;
@@ -324,7 +367,10 @@ impl PartSpec for TogglePart {
         })
         .attrs(|_, part| {
             let state = part.instance.state();
+            let names = Around::find(&part.around, None, None).names(part.instance.clone());
             Attrs {
+                label: names.label,
+                description: names.description,
                 disabled: state.disabled,
                 toggled: Some(if state.mixed {
                     Toggled::Mixed
@@ -364,9 +410,11 @@ impl RootPart for TogglePart {
         toggle
             .group
             .replace(group.as_ref().map_or_else(Weak::new, Rc::downgrade));
-        toggle
-            .inherited_disabled
-            .set(Around::find(scope, None, None).props().disabled);
+        let around = Around::find(scope, None, None);
+        toggle.inherited_disabled.set(around.props().disabled);
+        if group.is_none() {
+            around.join_field_only(toggle.clone());
+        }
         toggle.bindings.window.set(Some(window.window_handle()));
         let toggle = Rc::downgrade(toggle);
         window.defer(cx, move |_, cx| {
@@ -515,6 +563,190 @@ mod tests {
                 .aria_label("Bold")
                 .child("Bold")
         }
+    }
+
+    struct CustomToggle(ToggleOptions);
+
+    impl gpui::Render for CustomToggle {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            Toggle::with_options(self.0.clone())
+                .aria_label("Custom bold")
+                .render(|props, _, _, _| props.apply(gpui::div().child("Bold")))
+        }
+    }
+
+    #[gpui::test]
+    fn a_custom_toggle_element_mounts_as_a_focusable_button(cx: &mut TestAppContext) {
+        let controller = create_toggle_controller();
+        let (view, cx) = cx.add_window_view(|_, _| {
+            CustomToggle(ToggleOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            })
+        });
+        cx.simulate_accessibility_activation();
+        crate::testing::settle(cx);
+        cx.update(|window, app| window.focus_next(app));
+        key(cx, "enter");
+        crate::testing::settle(cx);
+        assert!(controller.is_pressed());
+        cx.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let id = tree["gpui_focus"].as_str().unwrap();
+            assert_eq!(tree["nodes"][id]["aria"]["role"], "Button");
+            assert_eq!(tree["nodes"][id]["aria"]["label"], "Custom bold");
+        });
+        view.update(cx, |view, cx| {
+            view.0.disabled = true;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        key(cx, "enter");
+        assert!(controller.is_pressed());
+    }
+
+    struct FieldToggles {
+        standalone: ToggleController,
+        custom: ToggleController,
+        first: ToggleController,
+        second: ToggleController,
+        adjacent: ToggleController,
+        input: crate::input::InputController,
+    }
+
+    impl gpui::Render for FieldToggles {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use crate::{
+                field::{Field, FieldDescription, FieldLabel},
+                input::Input,
+            };
+            use gpui::{Styled as _, div, px};
+
+            let toggle = |controller: &ToggleController| {
+                Toggle::with_options(ToggleOptions {
+                    controller: Some(controller.clone()),
+                    ..Default::default()
+                })
+            };
+            gpui::div()
+                .flex()
+                .flex_col()
+                .child(
+                    Field::new()
+                        .id("native-toggle-field")
+                        .h(px(80.))
+                        .flex()
+                        .flex_col()
+                        .child(FieldLabel::new().h(px(20.)).child("Format"))
+                        .child(FieldDescription::new().child("Changes its pressed state"))
+                        .child(toggle(&self.standalone).id("format-toggle").child("Bold")),
+                )
+                .child(
+                    Field::new()
+                        .id("custom-toggle-field")
+                        .h(px(80.))
+                        .flex()
+                        .flex_col()
+                        .child(FieldLabel::new().h(px(20.)).child("Emphasis"))
+                        .child(
+                            toggle(&self.custom)
+                                .id("emphasis-toggle")
+                                .render(|props, _, _, _| props.apply(div().child("Italic"))),
+                        ),
+                )
+                .child(
+                    Field::new()
+                        .id("group-toggle-field")
+                        .h(px(80.))
+                        .flex()
+                        .flex_col()
+                        .child(FieldLabel::new().h(px(20.)).child("Contact method"))
+                        .child(ToggleGroup::new().id("contact-toggles").children([
+                            toggle(&self.first).id("email-toggle").child("Email"),
+                            toggle(&self.second).id("sms-toggle").child("SMS"),
+                        ])),
+                )
+                .child(
+                    Field::new()
+                        .id("input-toggle-field")
+                        .h(px(80.))
+                        .flex()
+                        .flex_col()
+                        .child(FieldLabel::new().h(px(20.)).child("Search"))
+                        .child(
+                            toggle(&self.adjacent)
+                                .id("search-toggle")
+                                .aria_label("Match case")
+                                .child("Match case"),
+                        )
+                        .child(Input::new().controller(&self.input).id("search-input")),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn field_labels_name_and_activate_toggles_and_prefer_inputs(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, point, px};
+
+        let standalone = create_toggle_controller();
+        let custom = create_toggle_controller();
+        let first = create_toggle_controller();
+        let second = create_toggle_controller();
+        let adjacent = create_toggle_controller();
+        let input = crate::input::create_input_controller();
+        let (_, cx) = cx.add_window_view(|_, _| FieldToggles {
+            standalone: standalone.clone(),
+            custom: custom.clone(),
+            first: first.clone(),
+            second: second.clone(),
+            adjacent: adjacent.clone(),
+            input: input.clone(),
+        });
+        cx.simulate_accessibility_activation();
+        crate::testing::settle(cx);
+        for y in [10., 90., 170.] {
+            cx.simulate_click(point(px(5.), px(y)), Modifiers::default());
+        }
+        assert!(standalone.is_pressed());
+        assert!(custom.is_pressed());
+        assert!(!first.is_pressed());
+        cx.update(|window, cx| {
+            assert!(first.0.instance().unwrap().is_focused(window, cx));
+            assert!(!second.0.instance().unwrap().is_focused(window, cx));
+        });
+        cx.simulate_click(point(px(5.), px(250.)), Modifiers::default());
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            assert!(input.is_focused(window, cx));
+            assert!(!adjacent.is_pressed());
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let has_name = |role: &str, label: &str| {
+                nodes
+                    .values()
+                    .any(|node| node["aria"]["role"] == role && node["aria"]["label"] == label)
+            };
+            assert!(has_name("Button", "Format"));
+            assert!(has_name("Button", "Emphasis"));
+            assert!(has_name("Group", "Contact method"));
+            assert!(has_name("Button", "Match case"));
+            assert!(!has_name("Button", "Search"));
+            assert!(!has_name("Button", "Contact method"));
+            assert!(nodes.values().any(|node| {
+                node["aria"]["label"] == "Format"
+                    && node["aria"]["description"] == "Changes its pressed state"
+            }));
+        });
     }
 
     #[gpui::test]

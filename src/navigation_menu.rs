@@ -1074,6 +1074,9 @@ impl PartSpec for NavigationMenuLinkPart {
                 window.defer(cx, move |window, cx| {
                     let mut current = api.upgrade();
                     while let Some(api) = current {
+                        if api.is_destroyed() {
+                            break;
+                        }
                         api.close(how.clone(), window, cx);
                         current = api.internal.borrow().parent.as_ref().and_then(|(parent, _)| parent.upgrade());
                     }
@@ -1900,6 +1903,14 @@ mod tests {
                     .child(
                         NavigationMenuContent::with_props(Default::default())
                             .child(NavigationMenuLink::with_props(Default::default()).child("Docs"))
+                            .children([Role::CheckBox, Role::Button].map(|role| {
+                                NavigationMenuLink::with_props(Default::default()).render(
+                                    move |mut props, _, _, _| {
+                                        props.attrs_mut().role = Some(role);
+                                        props.apply(div().child("Pick"))
+                                    },
+                                )
+                            }))
                             .child(
                                 div()
                                     .id("search")
@@ -1943,6 +1954,33 @@ mod tests {
         cx.simulate_keystrokes("right down");
         crate::testing::settle(cx);
         assert_eq!(controller.get_value().as_deref(), Some("About"));
+        let links = cx.update(|window, _| {
+            controller
+                .0
+                .instance()
+                .unwrap()
+                .panel_links("About", window)
+        });
+        assert_eq!(links.len(), 4);
+        for index in [1, 2] {
+            for (stroke, destination) in [
+                ("down", index + 1),
+                ("right", index + 1),
+                ("up", index - 1),
+                ("left", index - 1),
+                ("home", 0),
+                ("end", 3),
+            ] {
+                cx.update(|window, cx| links[index].focus().focus(window, cx));
+                cx.simulate_keystrokes(stroke);
+                cx.update(|window, _| {
+                    assert!(
+                        links[destination].focus().is_focused(window),
+                        "{stroke} from {index}"
+                    )
+                });
+            }
+        }
         view.update_in(cx, |bar, window, cx| bar.1.focus(window, cx));
         cx.simulate_keystrokes("home right left end up down");
         view.update_in(cx, |bar, window, _| assert!(bar.1.is_focused(window)));
@@ -2204,6 +2242,97 @@ mod tests {
             [(None, NavigationMenuValueChangeReason::LinkPress, true)]
         );
         assert!(!controller.is_open());
+    }
+
+    #[gpui::test]
+    fn navigation_link_does_not_close_after_its_callback_destroys_the_menu(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = create_navigation_menu_controller();
+        let destroyed = Rc::new(Cell::new(false));
+        let (_, cx) = cx.add_window_view(|_, _| {
+            let destroyed = destroyed.clone();
+            let target = controller.clone();
+            Example(
+                NavigationMenuOptions {
+                    default_value: Some("docs".into()),
+                    open_on_hover: false,
+                    controller: Some(controller.clone()),
+                    on_value_change: Some(Rc::new(|_, _, _, _| panic!("closed a destroyed menu"))),
+                    ..Default::default()
+                },
+                Some(Rc::new(move || {
+                    target.0.instance().unwrap().destroy();
+                    destroyed.set(true);
+                })),
+            )
+        });
+        crate::testing::settle(cx);
+        let link = cx.debug_bounds("navigation-menu-link").unwrap().center();
+        cx.simulate_click(link, gpui::Modifiers::default());
+        assert!(destroyed.get());
+    }
+
+    #[gpui::test]
+    fn navigation_viewport_leaves_tab_with_a_composing_editor(cx: &mut TestAppContext) {
+        use gpui::{EntityInputHandler as _, Focusable as _};
+        struct Bar(
+            NavigationMenuController,
+            gpui::Entity<crate::text::TextInput>,
+        );
+        impl gpui::Render for Bar {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                NavigationMenu::with_options(NavigationMenuOptions {
+                    controller: Some(self.0.clone()),
+                    default_value: Some("docs".into()),
+                    open_on_hover: false,
+                    ..Default::default()
+                })
+                .child(NavigationMenuViewport::with_props(Default::default()))
+                .child(
+                    NavigationMenuList::with_props(()).child(
+                        NavigationMenuItem::with_props(NavigationMenuItemProps {
+                            value: Some("docs".into()),
+                        })
+                        .child(NavigationMenuTrigger::with_props(Default::default()).child("Docs"))
+                        .child(
+                            NavigationMenuContent::with_props(Default::default())
+                                .w(px(160.))
+                                .h(px(90.))
+                                .child(
+                                    NavigationMenuLink::with_props(Default::default())
+                                        .child("Read more"),
+                                )
+                                .child(self.1.clone()),
+                        ),
+                    ),
+                )
+            }
+        }
+        let controller = create_navigation_menu_controller();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Bar(
+                controller.clone(),
+                cx.new(|cx| crate::text::TextInput::new("Search", window, cx)),
+            )
+        });
+        crate::testing::settle(cx);
+        let field = view.read_with(cx, |view, _| view.1.clone());
+        field.update_in(cx, |editor, window, cx| {
+            editor.focus_handle(cx).focus(window, cx);
+            editor.replace_and_mark_text_in_range(None, "未", None, window, cx);
+        });
+        // The input method sends a candidate key, without committing a tab character.
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("tab").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        field.update_in(cx, |editor, window, cx| {
+            assert!(editor.is_composing());
+            assert!(editor.focus_handle(cx).is_focused(window));
+        });
+        assert!(controller.is_open());
     }
 
     #[cfg(debug_assertions)]

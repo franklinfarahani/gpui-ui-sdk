@@ -15,6 +15,20 @@ use std::{
     rc::Rc,
 };
 
+// The trigger already announces the keys. Suppress the visual hint and its children.
+pub(super) fn shortcut_accessibility(node: &mut gpui::accesskit::Node) {
+    node.set_hidden();
+}
+
+pub(crate) fn shortcut_hint(hint: AnyElement) -> AnyElement {
+    div()
+        .id("popup-shortcut")
+        .role(Role::Label)
+        .a11y_synthetic_children(|tree| shortcut_accessibility(tree.parent_node()))
+        .child(hint)
+        .into_any_element()
+}
+
 /// Which target receives focus at opening or closing.
 #[derive(Clone, Debug, Default)]
 pub enum PopupFocusTarget {

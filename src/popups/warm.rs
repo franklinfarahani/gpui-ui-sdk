@@ -7,7 +7,7 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use web_time::Instant;
 
 type Close = Box<dyn Fn(ChangeReason, &mut Window, &mut App)>;
-type Reopen = Box<dyn Fn(&mut Window, &mut App)>;
+type Reopen = Box<dyn Fn(ChangeReason, &mut Window, &mut App)>;
 
 #[derive(Default)]
 struct WarmGroup {
@@ -19,6 +19,7 @@ struct WarmGroup {
 struct WarmPopup {
     id: usize,
     anchor: Option<Anchor>,
+    focus: Option<gpui::FocusHandle>,
     is_open: Box<dyn Fn() -> bool>,
     is_mounted: Box<dyn Fn() -> bool>,
     close: Close,
@@ -85,6 +86,9 @@ pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     let tooltip = popup.preset.group;
     let hover_card = popup.preset.behavior == PopupBehavior::HoverCard;
     let anchor = popup.anchor.clone();
+    let focus = (tooltip && popup.opening_reason == ChangeReason::TriggerFocus)
+        .then(|| popup.trigger_focus.clone())
+        .flatten();
     drop(popup);
     if !tooltip && !hover_card {
         return;
@@ -106,8 +110,19 @@ pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             return;
         }
         while let Some(previous) = group.covered.pop() {
-            if (previous.is_mounted)() && previous.contains(window.mouse_position()) {
-                (previous.reopen)(window, cx);
+            if !(previous.is_mounted)() {
+                continue;
+            }
+            if previous
+                .focus
+                .as_ref()
+                .is_some_and(|focus| focus.is_focused(window))
+            {
+                (previous.reopen)(ChangeReason::TriggerFocus, window, cx);
+                return;
+            }
+            if previous.contains(window.mouse_position()) {
+                (previous.reopen)(ChangeReason::TriggerHover, window, cx);
                 return;
             }
         }
@@ -127,6 +142,7 @@ pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     let active = WarmPopup {
         id,
         anchor,
+        focus,
         is_open: Box::new(move || {
             popup
                 .upgrade()
@@ -150,12 +166,12 @@ pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 );
             }
         }),
-        reopen: Box::new(move |window, cx| {
+        reopen: Box::new(move |reason, window, cx| {
             if let Some(popup) = resume.upgrade() {
                 PopupController(popup).change(
                     true,
                     PopupChangeOptions {
-                        reason: Some(ChangeReason::TriggerHover),
+                        reason: Some(reason),
                         event: None,
                     },
                     None,

@@ -88,9 +88,9 @@ use crate::{
         create_change, create_controller,
     },
     number::{NumberFormat, NumberFormatOptions, NumberStyle, format_number},
-    parts::{PartElement, PartSpec, Root, RootPart},
+    parts::{Mount, PartElement, PartSpec, Root, RootPart},
 };
-use gpui::{App, Window, accesskit::Role};
+use gpui::{AnyElement, App, Window, accesskit::Role};
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
@@ -706,6 +706,25 @@ impl WaterfallApi {
             .collect()
     }
 
+    fn sibling_position(&self, key: &SharedString) -> Option<(usize, usize)> {
+        fn find(items: &[WaterfallDataItem], key: &SharedString) -> Option<(usize, usize)> {
+            for (index, item) in items.iter().enumerate() {
+                if &item.value == key {
+                    return Some((index + 1, items.len()));
+                }
+                if let Some(position) = item
+                    .children
+                    .as_deref()
+                    .and_then(|children| find(children, key))
+                {
+                    return Some(position);
+                }
+            }
+            None
+        }
+        find(&self.context.options().items, key)
+    }
+
     fn row_state(&self, key: &SharedString) -> WaterfallRowState {
         let options = self.context.options();
         let span = span_at(&options.items, key, 1);
@@ -1118,6 +1137,14 @@ impl PartSpec for WaterfallRowPart {
     fn provide(part: &Part<WaterfallRowProps>) -> Scope {
         part.around.clone().with(part.props.clone())
     }
+    fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
+        use gpui::StatefulInteractiveElement as _;
+
+        let part = mount.context();
+        let level = part.instance.row_state(&part.props.value).level;
+        mount.style(|row| row.aria_level(level)).build(window, cx)
+    }
+
     fn slot() -> SlotDefinition<WaterfallApi, WaterfallRowProps, WaterfallRowState> {
         SlotDefinition::new("row", |_, part: &Part<WaterfallRowProps>| {
             part.instance.row_state(&part.props.value)
@@ -1133,9 +1160,12 @@ impl PartSpec for WaterfallRowPart {
         })
         .attrs(|_, part| {
             let state = part.instance.row_state(&part.props.value);
+            let position = part.instance.sibling_position(&part.props.value);
             Attrs {
-                selected: Some(state.selected),
+                selected: part.instance.get_value().map(|_| state.selected),
                 expanded: state.branch.then_some(state.expanded),
+                position_in_set: position.map(|(index, _)| index),
+                size_of_set: position.map(|(_, count)| count),
                 ..Attrs::default()
             }
         })
@@ -1674,7 +1704,6 @@ impl WaterfallAgentBinding {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<(), String> {
-        use serde_json::Value;
         let branch = |value| {
             let key = Self::key(api, value)?;
             if api.is_branch(&key) {
@@ -1730,7 +1759,10 @@ impl WaterfallAgentBinding {
                 }
                 api.collapse_all(change, window, cx)
             }
-            ("setExpanded", [Value::Array(values)]) => {
+            ("setExpanded", [value]) => {
+                let values = value
+                    .as_array()
+                    .map_or(std::slice::from_ref(value), Vec::as_slice);
                 let value = values.iter().map(branch).collect::<Result<Vec<_>, _>>()?;
                 if value == api.get_expanded() {
                     return Ok(());
@@ -1997,6 +2029,118 @@ mod tests {
     }
 
     #[gpui::test]
+    fn waterfall_native_rows_expose_hierarchy_placement_and_focus_changes(
+        app: &mut gpui::TestAppContext,
+    ) {
+        use serde_json::Value;
+
+        fn aria(view: &mut gpui::VisualTestContext, key: &str) -> Option<Value> {
+            view.update(|window, _| {
+                let tree: Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let id = format!("waterfall-row-{key}");
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find_map(|node| {
+                        (node["element_id"]
+                            .as_str()
+                            .is_some_and(|name| name.contains(&id)))
+                        .then(|| node["aria"].clone())
+                    })
+            })
+        }
+
+        let controller = create_waterfall_controller();
+        let (_, cx) = app.add_window_view(|_, _| Rows {
+            controller: controller.clone(),
+            items: vec![
+                span(
+                    "page",
+                    Some(vec![
+                        span("css", None),
+                        span("js", Some(vec![span("api", None)])),
+                    ]),
+                ),
+                span("font", None),
+            ],
+        });
+        cx.simulate_accessibility_activation();
+        crate::testing::settle(cx);
+        let root = aria(cx, "page").unwrap();
+        assert_eq!(root["level"], 1);
+        assert_eq!(root["position_in_set"], 1);
+        assert_eq!(root["size_of_set"], 2);
+        assert_eq!(root["expanded"], false);
+        assert!(root.get("selected").is_none());
+        assert!(aria(cx, "css").is_none());
+        cx.update(|window, app| {
+            controller.focus(None, window, app);
+            controller.expand(
+                "page".into(),
+                WaterfallChangeOptions::default(),
+                window,
+                app,
+            );
+        });
+        crate::testing::settle(cx);
+        let js = aria(cx, "js").unwrap();
+        assert_eq!(js["level"], 2);
+        assert_eq!(js["position_in_set"], 2);
+        assert_eq!(js["size_of_set"], 2);
+        assert_eq!(js["expanded"], false);
+        assert!(aria(cx, "api").is_none());
+        let instance = controller.0.instance().unwrap();
+        let css = instance.row_state(&"css".into());
+        let js = instance.row_state(&"js".into());
+        assert_eq!(css.start, js.start);
+        assert_eq!(css.size, js.size);
+        cx.simulate_keystrokes("down enter down enter");
+        crate::testing::settle(cx);
+        assert_eq!(aria(cx, "css").unwrap()["selected"], false);
+        assert_eq!(aria(cx, "js").unwrap()["selected"], true);
+        cx.update(|window, _| {
+            assert!(
+                instance
+                    .context
+                    .element("row", Some("js"))
+                    .unwrap()
+                    .focus()
+                    .is_focused(window)
+            );
+        });
+        cx.update(|window, app| {
+            controller.expand("js".into(), WaterfallChangeOptions::default(), window, app);
+        });
+        crate::testing::settle(cx);
+        assert_eq!(aria(cx, "api").unwrap()["level"], 3);
+        cx.update(|window, app| {
+            controller.collapse(
+                "page".into(),
+                WaterfallChangeOptions::default(),
+                window,
+                app,
+            );
+            controller.set_value(None, WaterfallChangeOptions::default(), window, app);
+        });
+        crate::testing::settle(cx);
+        assert!(aria(cx, "api").is_none());
+        assert!(aria(cx, "js").is_none());
+        assert!(aria(cx, "page").unwrap().get("selected").is_none());
+        cx.update(|window, _| {
+            assert!(
+                instance
+                    .context
+                    .element("row", Some("page"))
+                    .unwrap()
+                    .focus()
+                    .is_focused(window)
+            );
+        });
+    }
+
+    #[gpui::test]
     fn waterfall_focus_tracks_cells_and_selection(app: &mut gpui::TestAppContext) {
         let controller = create_waterfall_controller();
         let (_, cx) = app.add_window_view(|_, _| Rows {
@@ -2197,6 +2341,19 @@ mod tests {
                     .apply_in("setExpanded", &[json!(["JavaScript"])], window, cx)
                     .unwrap();
                 assert_eq!(binding.inspect().properties["expanded"], json!(["js"]));
+                binding.apply_in("collapseAll", &[], window, cx).unwrap();
+                binding
+                    .apply_in("setExpanded", &[json!("JavaScript")], window, cx)
+                    .unwrap();
+                assert_eq!(binding.inspect().properties["expanded"], json!(["js"]));
+                for invalid in [json!(["nope"]), json!(["page", "api"])] {
+                    assert!(
+                        binding
+                            .apply_in("setExpanded", &[invalid], window, cx)
+                            .is_err()
+                    );
+                    assert_eq!(binding.inspect().properties["expanded"], json!(["js"]));
+                }
                 binding.apply_in("collapseAll", &[], window, cx).unwrap();
             })
         });

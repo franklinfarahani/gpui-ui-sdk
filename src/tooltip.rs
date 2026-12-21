@@ -553,9 +553,9 @@ impl TooltipShortcut {
         } else {
             crate::platform::ShortcutPlatform::Other
         };
-        Some(render(TooltipShortcutState {
+        Some(crate::popups::shortcut_hint(render(TooltipShortcutState {
             text: crate::platform::format_shortcut(&keys, platform),
-        }))
+        })))
     }
 }
 

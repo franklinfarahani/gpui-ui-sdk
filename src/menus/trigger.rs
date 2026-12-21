@@ -372,6 +372,7 @@ pub struct TriggerHighlightChanged {
     pub keystroke: Option<Keystroke>,
 }
 
+mod agent;
 mod matching;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "menus")))]
 mod parity_tests;
@@ -1653,6 +1654,14 @@ impl TriggerMenu {
             self.dismiss(cx);
             return true;
         }
+        self.insert_in_token_editor(content, cx)
+    }
+
+    fn insert_in_token_editor(
+        &mut self,
+        content: crate::text::EditorContent,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(editor) = self.token_editor.as_ref().and_then(WeakEntity::upgrade) else {
             return false;
         };

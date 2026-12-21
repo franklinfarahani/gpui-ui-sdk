@@ -3,7 +3,7 @@
  "summary": {
   "present": 7029,
   "total": 7552,
-  "extra": 1002
+  "extra": 1007
  },
  "present": [
   "accordion",
@@ -7567,6 +7567,7 @@
   "menu::MenuCheckedChangeDetails::value",
   "menu::MenuContent::arrow",
   "menu::MenuContent::new",
+  "menu::MenuContentProps::label",
   "menu::MenuContentState::depth",
   "menu::MenuContextTrigger::new",
   "menu::MenuController::submenu",
@@ -7579,6 +7580,7 @@
   "menu::MenuItem::checkbox",
   "menu::MenuItem::from_props",
   "menu::MenuItem::kind",
+  "menu::MenuItem::on_submenu_open_change",
   "menu::MenuItem::radio",
   "menu::MenuItem::sub_trigger",
   "menu::MenuItem::submenu",
@@ -7618,6 +7620,7 @@
   "menus::MenuItem::checkbox",
   "menus::MenuItem::from_props",
   "menus::MenuItem::kind",
+  "menus::MenuItem::on_submenu_open_change",
   "menus::MenuItem::radio",
   "menus::MenuItem::sub_trigger",
   "menus::MenuItem::submenu",
@@ -7644,6 +7647,7 @@
   "menus::MenuView::parts",
   "menus::MenuView::register_shortcut",
   "menus::MenuView::set_controlled_open",
+  "menus::MenuView::set_controlled_submenu_open",
   "menus::MenuView::trigger",
   "menus::MenuView::value",
   "menus::MenuView::viewport",
@@ -7792,6 +7796,7 @@
   "popover::PopoverTitle::bind",
   "popover::PopoverTrigger::bind",
   "popover::PopoverTriggerProps::controller",
+  "popover::PopoverTriggerProps::label",
   "popover::PopoverViewport::bind",
   "radio::RadioGroupBinding",
   "radio::RadioIndicator",

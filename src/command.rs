@@ -112,18 +112,45 @@ pub fn page_items<'a>(
     items
 }
 fn flatten(data: &CommandData, os: OperatingSystem) -> Vec<SearchItem<String>> {
+    flatten_page(data, os, &mut |key| {
+        crate::kernel::warn(
+            format_args!("Two items have the value {key:?}"),
+            Some(("command", None)),
+        );
+    })
+}
+
+fn flatten_page(
+    data: &CommandData,
+    os: OperatingSystem,
+    warn_duplicate: &mut dyn FnMut(&str),
+) -> Vec<SearchItem<String>> {
+    #[cfg(debug_assertions)]
+    let mut keys = std::collections::HashSet::new();
     commands(data)
-        .map(|(item, group)| SearchItem {
-            key: item.value.clone(),
-            label: item.label.clone(),
-            keywords: item.keywords.clone(),
-            group: group.cloned(),
-            disabled: item.disabled,
-            shortcut: item.shortcut.as_ref().and_then(|key| {
-                Keystroke::parse_with_os(&key.replace("mod+", "secondary-").replace('+', "-"), os)
+        .map(|(item, group)| {
+            #[cfg(debug_assertions)]
+            if !keys.insert(item.value.as_str()) {
+                warn_duplicate(&item.value);
+            }
+            SearchItem {
+                key: item.value.clone(),
+                label: item.label.clone(),
+                keywords: item.keywords.clone(),
+                group: group.cloned(),
+                disabled: item.disabled,
+                shortcut: item.shortcut.as_ref().and_then(|key| {
+                    Keystroke::parse_with_os(
+                        &key.replace("mod+", "secondary-").replace('+', "-"),
+                        os,
+                    )
                     .ok()
-            }),
-            page: item.items.as_ref().map(|page| flatten(page, os)),
+                }),
+                page: item
+                    .items
+                    .as_ref()
+                    .map(|page| flatten_page(page, os, warn_duplicate)),
+            }
         })
         .collect()
 }
@@ -573,6 +600,7 @@ pub struct Command {
     // and read choices from the app's existing data on inspection.
     agent_query: String,
     agent_pages: Vec<String>,
+    agent_highlight: Option<String>,
     engine: Entity<Engine>,
     options: CommandOptions,
     input: CommandInput,
@@ -747,6 +775,7 @@ impl Command {
             label,
             agent_query: engine.read(cx).query().to_owned(),
             agent_pages: engine.read(cx).pages().to_vec(),
+            agent_highlight: engine.read(cx).highlighted().cloned(),
             engine,
             options,
             input: CommandInput::default(),
@@ -931,6 +960,7 @@ impl Command {
     fn sync_agent(&mut self, engine: &Engine) {
         engine.query().clone_into(&mut self.agent_query);
         engine.pages().clone_into(&mut self.agent_pages);
+        self.agent_highlight = engine.highlighted().cloned();
     }
 
     fn agent_items(&self) -> impl Iterator<Item = &CommandDataItem> {
@@ -1426,6 +1456,9 @@ impl crate::agent::Control for Command {
         state
             .properties
             .insert("disabledItems".into(), json!(disabled));
+        state
+            .properties
+            .insert("highlighted".into(), json!(self.agent_highlight));
         if !self.agent_pages.is_empty() {
             state.actions.push("back");
         }
@@ -1520,6 +1553,32 @@ mod tests {
                 window,
                 cx,
             )
+        });
+        use crate::agent::{Access, Agent, Step};
+        use serde_json::json;
+        let agent = cx.new(|_| Agent::new(10));
+        agent.update(cx, |agent, cx| {
+            let target = agent.track(&view, Access::Interactive, cx);
+            for key in ["save", "open"] {
+                agent
+                    .confirm_item(&target, json!(key), Some("Check this command".into()), cx)
+                    .unwrap();
+            }
+            for args in [
+                vec![],
+                vec![json!("Save project")],
+                vec![json!(["save"])],
+                vec![json!([["open"]])],
+                vec![json!({"value":"open"})],
+            ] {
+                let step = Step {
+                    target: target.clone(),
+                    action: "run".into(),
+                    args,
+                };
+                assert!(agent.act(&[step], cx).is_err());
+            }
+            assert!(actions.borrow().is_empty());
         });
         view.update(cx, |command, cx| {
             assert!(
@@ -1649,6 +1708,65 @@ mod tests {
             assert!(!controller.set_pages(&["missing".into()], cx));
             assert_eq!(CommandApi::new(&command).get_query(cx), "acc");
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn command_detects_duplicate_keys_from_distinct_items_on_one_page() {
+        let key = "https://example.com/docs";
+        let mut parent = CommandDataItem::new(key);
+        parent.items = Some(vec![CommandDataItem::new(key).into()]);
+        let mut warnings = Vec::new();
+        let rows = flatten_page(
+            &vec![parent.into(), CommandDataItem::new(key).into()],
+            OperatingSystem::Linux,
+            &mut |key| warnings.push(key.to_owned()),
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(warnings, [key]);
+    }
+
+    #[gpui::test]
+    fn command_new_query_requests_more_even_at_the_same_page_length(cx: &mut TestAppContext) {
+        fn page(query: &str, count: usize) -> CommandData {
+            (0..count)
+                .map(|index| CommandDataItem::new(format!("{query} {index}")).into())
+                .collect()
+        }
+
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let controller = create_command_controller();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Command::new(
+                "Search",
+                CommandOptions {
+                    items: page("the", 12),
+                    controller: Some(controller.clone()),
+                    on_load_more: Some(Rc::new({
+                        let calls = calls.clone();
+                        move || calls.set(calls.get() + 1)
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.update(|window, cx| controller.focus(window, cx));
+        cx.update(|_, cx| assert!(controller.set_query("the", cx)));
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 1);
+        view.update(cx, |command, cx| {
+            command.set_items(page("the", 22), AsyncOptionsStatus::Idle, cx);
+        });
+        cx.update(|_, cx| assert!(controller.set_query("for", cx)));
+        view.update(cx, |command, cx| {
+            command.set_items(page("for", 12), AsyncOptionsStatus::Idle, cx);
+        });
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 2);
     }
 
     #[gpui::test]

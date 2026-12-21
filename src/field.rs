@@ -232,10 +232,16 @@ impl FieldApi {
             .all("control")
             .into_iter()
             .next()
-            .or_else(|| self.own_controls().first().and_then(|c| c.part()))
+            .or_else(|| self.primary_control().and_then(|control| control.part()))
     }
     fn own_controls(&self) -> Vec<Rc<dyn Control>> {
         self.controls.live()
+    }
+
+    fn primary_control(&self) -> Option<Rc<dyn Control>> {
+        self.own_controls()
+            .into_iter()
+            .min_by_key(|control| control.is_field_fallback())
     }
 
     fn validity(&self) -> Validity {
@@ -349,7 +355,7 @@ impl FieldApi {
 
     /// What a press on the label does: activates the control.
     pub fn activate(&self, window: &mut Window, cx: &mut App) {
-        if let Some(control) = self.own_controls().first()
+        if let Some(control) = self.primary_control()
             && !self.disabled()
         {
             control.activate(window, cx);
@@ -923,6 +929,24 @@ impl Around {
     pub(crate) fn join(&self, control: Rc<dyn Control>) {
         join(self.field.as_ref(), &control, self.form.as_ref());
         crate::label::join(&self.labels, &control, self.id.as_ref());
+    }
+
+    /// Associates a non-submitting control with its field and enclosing labels.
+    pub(crate) fn join_field_only(&self, control: Rc<dyn Control>) {
+        join(self.field.as_ref(), &control, None);
+        crate::label::join(&self.labels, &control, self.id.as_ref());
+    }
+
+    pub(crate) fn names(&self, control: Rc<dyn Control>) -> FieldProps {
+        if self.field.as_ref().is_some_and(|field| {
+            field
+                .primary_control()
+                .is_some_and(|primary| Rc::ptr_eq(&primary, &control))
+        }) {
+            self.props()
+        } else {
+            FieldProps::default()
+        }
     }
 
     /// The form the control submits with, for Enter.

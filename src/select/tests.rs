@@ -1925,3 +1925,33 @@ async fn pending_select_open_reports_unmount_without_a_close_request(cx: &mut Te
         &[(true, ChangeReason::Imperative)]
     );
 }
+
+#[gpui::test]
+fn virtual_select_switches_from_pointer_to_keyboard_and_keeps_the_trigger_name(
+    cx: &mut TestAppContext,
+) {
+    let mut page = mount(cx, |select| {
+        roles(select.virtual_focus(true).default_value("viewer"))
+    });
+    page.focus_trigger();
+    assert!(page.focused()["aria"]["label"].is_null());
+    page.click("select-trigger");
+    assert!(page.select.is_open());
+    assert!(
+        !page
+            .cx
+            .update(|window, _| crate::kernel::is_focus_from_keyboard(window))
+    );
+    page.press("down");
+    assert!(
+        page.cx
+            .update(|window, _| crate::kernel::is_focus_from_keyboard(window))
+    );
+    assert!(page.trigger_is_focused());
+    assert_eq!(page.highlighted().as_deref(), Some("editor"));
+    let tree = page.tree();
+    assert!(nodes(&tree, "ListBox").next().unwrap()["aria"]["label"].is_null());
+    page.press("escape");
+    assert!(nodes(&page.tree(), "ListBox").next().is_none());
+    assert_eq!(page.focused()["aria"]["value"], "Viewer");
+}

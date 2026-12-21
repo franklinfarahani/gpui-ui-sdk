@@ -166,6 +166,11 @@ pub(crate) trait Control {
         ControlKind::Value
     }
 
+    /// Whether a field should prefer another control before attaching its label.
+    fn is_field_fallback(&self) -> bool {
+        false
+    }
+
     /// Disabled controls neither validate nor submit.
     fn disabled(&self) -> bool;
 

@@ -100,6 +100,7 @@ pub(crate) struct MenuItemHandlers {
     pub(crate) select: Option<Rc<crate::menu::OnMenuItemSelect>>,
     pub(crate) checked: Option<Rc<OnMenuCheckedChange>>,
     pub(crate) radio: Option<Rc<OnMenuValueChange>>,
+    submenu_open: Option<Rc<OnMenuOpenChange>>,
 }
 
 impl std::fmt::Debug for MenuItemHandlers {
@@ -123,6 +124,7 @@ impl PartialEq for MenuItemHandlers {
             && same(&self.select, &other.select)
             && same(&self.checked, &other.checked)
             && same(&self.radio, &other.radio)
+            && same(&self.submenu_open, &other.submenu_open)
     }
 }
 
@@ -236,6 +238,18 @@ impl MenuItem {
             ..Self::action(value, label)
         }
     }
+
+    /// Receives cancelable open and close proposals for this row's submenu.
+    #[must_use]
+    #[doc(alias = "onOpenChange")]
+    pub fn on_submenu_open_change(
+        mut self,
+        callback: impl Fn(bool, &mut crate::kernel::ChangeDetails<MenuOpenChangeReason, InputEvent>)
+        + 'static,
+    ) -> Self {
+        self.handlers.submenu_open = Some(Rc::new(callback));
+        self
+    }
 }
 
 impl From<MenuItem> for MenuEntry {
@@ -336,6 +350,7 @@ impl Default for MenuOptions {
 
 #[derive(Debug, Clone)]
 struct Row {
+    controlled_open: Option<bool>,
     item: MenuItem,
     children: Vec<PanelRow>,
 }
@@ -380,9 +395,29 @@ fn build_panel(entries: Vec<MenuEntry>, rows: &mut Vec<Row>) -> Vec<PanelRow> {
                     _ => Vec::new(),
                 };
                 result.push(PanelRow::Item(rows.len()));
-                rows.push(Row { item, children });
+                rows.push(Row {
+                    item,
+                    children,
+                    controlled_open: None,
+                });
             }
-            MenuEntry::Group(label, items) => {
+            MenuEntry::Group(label, mut items) => {
+                // Anonymous groups keep their identity on the retained data node,
+                // independent of which panels have been painted this frame.
+                let mut anonymous = None;
+                for entry in &mut items {
+                    if let MenuEntry::Item(MenuItem {
+                        kind: MenuItemKind::Radio { group, .. },
+                        ..
+                    }) = entry
+                        && group.is_empty()
+                    {
+                        let key = anonymous.get_or_insert_with(|| {
+                            SharedString::from(format!("\0radio-{}", rows.len()))
+                        });
+                        group.clone_from(key);
+                    }
+                }
                 result.extend(label.map(PanelRow::Heading));
                 result.extend(build_panel(items, rows));
             }
@@ -441,6 +476,7 @@ pub struct MenuView {
     root: usize,
     open: bool,
     trail: Vec<usize>,
+    escape_requested: Option<usize>,
     active: Option<usize>,
     pointer_origin: Option<Point<Pixels>>,
     geometry: Geometry,
@@ -648,6 +684,7 @@ impl Menu {
     ) {
         if let Some(row) = self.action_row(path)
             && let Some(depth) = self.trail.iter().position(|candidate| *candidate == row)
+            && !self.refuses_submenu_close(depth, ChangeReason::Imperative, None)
         {
             self.trail.truncate(depth);
             self.active = Some(row);
@@ -978,6 +1015,9 @@ impl Menu {
         {
             return false;
         }
+        if item.handlers.controlled {
+            return true;
+        }
         let group = group.clone();
         if let Some(value) = proposed {
             self.radio_memory.insert(group, value);
@@ -1032,6 +1072,56 @@ impl Menu {
             self.show_root(0, None, None, cx);
         } else {
             self.close_root(cx);
+        }
+    }
+
+    /// Applies a submenu owner's open state. The path starts with the root
+    /// value, followed by each submenu trigger value. Returns false for an
+    /// unknown, disabled or non-submenu row.
+    pub fn set_controlled_submenu_open(
+        &mut self,
+        path: &[&str],
+        open: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(id) = self.action_row(path) else {
+            return false;
+        };
+        let row = &mut self.rows[id];
+        if row.item.disabled || !matches!(row.item.kind, MenuItemKind::Submenu(_)) {
+            return false;
+        }
+        if row.controlled_open == Some(open) {
+            return true;
+        }
+        row.controlled_open = Some(open);
+        if self.open {
+            let depth = path.len() - 2;
+            if depth <= self.trail.len()
+                && items(self.panel(depth)).any(|row| row == id)
+                && (open || self.trail.get(depth) == Some(&id))
+            {
+                self.escape_requested = None;
+                self.trail.truncate(depth);
+                self.active = Some(id);
+                if open {
+                    self.trail.push(id);
+                    self.show_controlled_children();
+                }
+                cx.notify();
+            }
+        }
+        true
+    }
+
+    fn show_controlled_children(&mut self) {
+        loop {
+            let Some(id) = items(self.panel(self.trail.len()))
+                .find(|&id| self.rows[id].controlled_open == Some(true))
+            else {
+                break;
+            };
+            self.trail.push(id);
         }
     }
 
@@ -1172,6 +1262,7 @@ impl MenuView {
             root,
             open: false,
             trail: Vec::new(),
+            escape_requested: None,
             active: None,
             pointer_origin: None,
             geometry: Rc::default(),
@@ -1437,7 +1528,10 @@ impl MenuView {
                 }
                 return;
             }
-            if self.refuses_open_change(false, reason, event) || self.controlled_open {
+            if self.refuses_submenu_close(0, ChangeReason::ParentClose, event.clone())
+                || self.refuses_open_change(false, reason, event)
+                || self.controlled_open
+            {
                 return;
             }
         }
@@ -1450,7 +1544,16 @@ impl MenuView {
         reason: ChangeReason,
         event: Option<InputEvent>,
     ) -> bool {
-        self.on_open_change.as_ref().is_some_and(|callback| {
+        Self::open_change_veto(self.on_open_change.as_deref(), open, reason, event)
+    }
+
+    fn open_change_veto(
+        callback: Option<&OnMenuOpenChange>,
+        open: bool,
+        reason: ChangeReason,
+        event: Option<InputEvent>,
+    ) -> bool {
+        callback.is_some_and(|callback| {
             let source = reason.source(event.as_ref().map(InputEvent::source), Default::default());
             dispatch(
                 &open,
@@ -1462,6 +1565,59 @@ impl MenuView {
                 |open, details| callback(*open, details),
             )
         })
+    }
+
+    fn refuses_submenu_close(
+        &self,
+        depth: usize,
+        reason: ChangeReason,
+        event: Option<InputEvent>,
+    ) -> bool {
+        self.trail
+            .iter()
+            .enumerate()
+            .skip(depth)
+            .rev()
+            .any(|(level, &id)| {
+                let reason = if level == depth {
+                    reason
+                } else {
+                    ChangeReason::ParentClose
+                };
+                Self::open_change_veto(
+                    self.rows[id].item.handlers.submenu_open.as_deref(),
+                    false,
+                    reason,
+                    event.clone(),
+                )
+            })
+    }
+
+    fn close_submenu(
+        &mut self,
+        reason: ChangeReason,
+        event: Option<InputEvent>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(depth) = self.trail.len().checked_sub(1) {
+            let id = self.trail[depth];
+            if reason == ChangeReason::EscapeKey && self.escape_requested == Some(id) {
+                self.close_with_reason(reason, event, cx);
+                return;
+            }
+            if self.refuses_submenu_close(depth, reason, event) {
+                return;
+            }
+            if self.rows[id].controlled_open == Some(true) {
+                if reason == ChangeReason::EscapeKey {
+                    self.escape_requested = Some(id);
+                }
+                return;
+            }
+            self.active = self.trail.pop();
+            self.search.reset();
+            cx.notify();
+        }
     }
 
     fn close_root(&mut self, cx: &mut Context<Self>) {
@@ -1592,6 +1748,9 @@ impl MenuView {
         if !self.has_panel(index) {
             return;
         }
+        if self.open && self.refuses_submenu_close(0, ChangeReason::SubmenuSwitch, event.clone()) {
+            return;
+        }
         if !self.open
             && (self.refuses_open_change(true, reason, event.clone()) || self.controlled_open)
         {
@@ -1640,6 +1799,8 @@ impl MenuView {
             bar.changed(cx.entity_id(), true, cx);
         }
         self.trail.clear();
+        self.escape_requested = None;
+        self.show_controlled_children();
         self.active = first.and_then(|first| {
             let mut rows = items(&self.panels[index]);
             if first { rows.next() } else { rows.next_back() }
@@ -1761,6 +1922,9 @@ impl MenuView {
         if self.trail.get(depth) == Some(&id) {
             return;
         }
+        if self.refuses_submenu_close(depth, ChangeReason::SubmenuSwitch, None) {
+            return;
+        }
         self.submenu_hover = None;
         self.trail.truncate(depth);
         self.active = Some(id);
@@ -1772,8 +1936,21 @@ impl MenuView {
                 cx.spawn_in(window, async move |view, cx| {
                     delay.await;
                     _ = view.update_in(cx, |this, _, cx| {
-                        if this.open && this.trail.len() == depth && this.active == Some(id) {
+                        if this.open
+                            && this.trail.len() == depth
+                            && this.active == Some(id)
+                            && !Self::open_change_veto(
+                                this.rows[id].item.handlers.submenu_open.as_deref(),
+                                true,
+                                ChangeReason::TriggerHover,
+                                None,
+                            )
+                        {
+                            if this.rows[id].controlled_open == Some(false) {
+                                return;
+                            }
                             this.trail.push(id);
+                            this.show_controlled_children();
                             this.active = None;
                             cx.notify();
                         }
@@ -1801,12 +1978,31 @@ impl MenuView {
         {
             return;
         }
+        let submenu = matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_));
+        let already_open = self.trail.get(depth) == Some(&id);
+        let closing_depth = if already_open { depth + 1 } else { depth };
+        if self.refuses_submenu_close(closing_depth, ChangeReason::SubmenuSwitch, event.clone())
+            || submenu
+                && !already_open
+                && Self::open_change_veto(
+                    self.rows[id].item.handlers.submenu_open.as_deref(),
+                    true,
+                    ChangeReason::TriggerPress,
+                    event.clone(),
+                )
+        {
+            return;
+        }
+        if submenu && self.rows[id].controlled_open == Some(false) {
+            return;
+        }
         self.submenu_hover = None;
         self.trail.truncate(depth);
         self.active = Some(id);
-        if matches!(self.rows[id].item.kind, MenuItemKind::Submenu(_)) {
+        if submenu {
             self.trail.push(id);
-            let first = items(self.panel(depth + 1)).next();
+            self.show_controlled_children();
+            let first = items(self.panel(self.trail.len())).next();
             self.active = first;
             self.search.reset();
             cx.notify();
@@ -2149,8 +2345,14 @@ impl MenuView {
                     window,
                     cx,
                 ),
-                "f10" if modifiers.shift => self.open_root(0, Some(true), None, cx),
-                "menu" => self.open_root(0, Some(true), None, cx),
+                "menu" | "f10" if key == "menu" || modifiers.shift => self.open_root_with_event(
+                    0,
+                    Some(true),
+                    None,
+                    ChangeReason::TriggerPress,
+                    Some(InputEvent::Key(event.clone())),
+                    cx,
+                ),
                 "down" | "up" => {
                     if self.context_only || !self.has_panel(self.root) {
                         return;
@@ -2163,8 +2365,12 @@ impl MenuView {
             let depth = self.trail.len();
             match key {
                 "escape" | "left" if depth > 0 => {
-                    self.active = self.trail.pop();
-                    self.search.reset();
+                    let reason = if key == "escape" {
+                        ChangeReason::EscapeKey
+                    } else {
+                        ChangeReason::ClosePress
+                    };
+                    self.close_submenu(reason, Some(InputEvent::Key(event.clone())), cx);
                 }
                 "escape" => self.close_with_reason(
                     ChangeReason::EscapeKey,
@@ -2500,7 +2706,10 @@ impl MenuView {
             .id(("menu-panel", depth))
             .role(Role::Menu)
             .aria_label(if depth == 0 {
-                self.sections[self.root].label.clone()
+                self.content_props
+                    .as_ref()
+                    .and_then(|props| props.label.clone())
+                    .unwrap_or_else(|| self.sections[self.root].label.clone())
             } else {
                 self.rows[self.trail[depth - 1]].item.label.clone()
             })
@@ -2623,9 +2832,7 @@ impl MenuView {
                         if let Some(InputEvent::MouseDown(event)) = &event {
                             menu.outside_pointer(event, window, cx);
                         } else if reason == ChangeReason::EscapeKey && !menu.trail.is_empty() {
-                            menu.active = menu.trail.pop();
-                            menu.search.reset();
-                            cx.notify();
+                            menu.close_submenu(reason, event, cx);
                         } else {
                             menu.close_with_reason(reason, event, cx);
                         }
@@ -2768,17 +2975,17 @@ impl Render for MenuView {
                 BindHoldOptions {
                     keys: Vec::new(),
                     on_press: Some(Rc::new(|input, _, _| {
-                        matches!(input.event, PressEvent::Mouse(_) | PressEvent::Touch(_))
+                        matches!(input.event, PressEvent::Touch(_))
                     })),
                     on_hold: Some(Rc::new(move |input, _, window, cx| {
-                        let position = match input.event {
-                            PressEvent::Mouse(event) => event.position,
-                            PressEvent::Touch(event) => event.position,
-                            _ => return false,
+                        let PressEvent::Touch(event) = input.event else {
+                            return false;
                         };
                         _ = view.update(cx, |menu, cx| {
                             menu.focus.focus(window, cx);
-                            menu.open_root(0, None, Some(position), cx);
+                            crate::kernel::with_source(crate::kernel::ChangeSource::Touch, || {
+                                menu.open_root(0, None, Some(event.position), cx);
+                            });
                         });
                         false
                     })),
@@ -2918,7 +3125,7 @@ impl Render for MenuView {
                                 Role::Button
                             })
                             .aria_label(section.label.clone())
-                            .when(bar.is_some() && disabled, |trigger| {
+                            .when(disabled, |trigger| {
                                 trigger.a11y_synthetic_children(|tree| {
                                     tree.parent_node().set_disabled()
                                 })
@@ -3144,6 +3351,568 @@ impl MenuView {
 mod tests {
     use super::*;
     use gpui::{Modifiers, TestAppContext, VisualContext};
+
+    #[gpui::test]
+    fn menu_controller_opens_toggles_and_directs_actions_without_input(cx: &mut TestAppContext) {
+        let controller = crate::menu::create_menu_controller();
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let actions = actions.clone();
+            Menu::from_options(
+                "File",
+                crate::menu::MenuOptions {
+                    controller: Some(controller.clone()),
+                    on_action: Some(Rc::new(move |value, details| {
+                        assert!(details.event.is_none());
+                        assert_eq!(details.source, crate::kernel::ChangeSource::Programmatic);
+                        actions.borrow_mut().push(value.clone());
+                        None
+                    })),
+                    items: vec![MenuItem::action("copy", "Copy").into()],
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.update(|window, cx| {
+            assert!(controller.open(Default::default(), window, cx));
+            assert!(controller.is_open(cx));
+            controller.close(cx);
+            assert!(!controller.is_open(cx));
+            controller.toggle(window, cx);
+            assert!(controller.is_open(cx));
+            controller.toggle(window, cx);
+            assert!(!controller.is_open(cx));
+            controller.open(Default::default(), window, cx);
+            controller.action(Some("copy".into()), None, cx);
+            assert!(!controller.is_open(cx));
+            controller.action(Some("closed".into()), None, cx);
+        });
+        assert_eq!(
+            actions.borrow().as_slice(),
+            [SharedString::from("copy"), SharedString::from("closed")]
+        );
+    }
+
+    #[gpui::test]
+    fn menu_data_rows_preserve_groups_and_behavior_in_native_parts(cx: &mut TestAppContext) {
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let destructive = MenuItem::from_props(crate::menu::MenuItemProps {
+                value: "delete".into(),
+                label: "Delete".into(),
+                disabled: false,
+                close_on_select: true,
+                destructive: true,
+                shortcut: None,
+                on_select: None,
+            });
+            Menu::new(
+                "Files",
+                vec![
+                    MenuEntry::Group(Some("Actions".into()), vec![destructive.into()]),
+                    MenuEntry::Separator,
+                    MenuItem::checkbox("hidden", "Show hidden", true).into(),
+                    MenuItem::radio("sort", "name", "By name", true).into(),
+                    MenuItem::submenu(
+                        "move",
+                        "Move to",
+                        vec![MenuItem::action("home", "Home").into()],
+                    )
+                    .into(),
+                ],
+                window,
+                cx,
+            )
+            .parts(MenuParts {
+                item: Rc::new(|state| {
+                    assert_eq!(
+                        state.item.destructive,
+                        state.item.value.as_ref() == "delete"
+                    );
+                    div().child(state.item.label)
+                }),
+                ..Default::default()
+            })
+        });
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down");
+        menu.read_with(cx, |menu, _| {
+            assert!(
+                matches!(&menu.panel(0)[0], PanelRow::Heading(label) if label.as_ref() == "Actions")
+            );
+            assert!(matches!(&menu.panel(0)[2], PanelRow::Separator));
+            assert_eq!(menu.highlighted().unwrap().value.as_ref(), "delete");
+        });
+        cx.simulate_keystrokes("down");
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(
+                menu.highlighted().unwrap().kind,
+                MenuItemKind::Checkbox(true)
+            );
+        });
+        cx.simulate_keystrokes("down");
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(
+                menu.highlighted().unwrap().kind,
+                MenuItemKind::Radio {
+                    group: "sort".into(),
+                    checked: true
+                }
+            );
+        });
+        cx.simulate_keystrokes("down right");
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(menu.highlighted().unwrap().value.as_ref(), "home");
+        });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn context_menu_reports_the_native_opening_input(cx: &mut TestAppContext) {
+        let sources = Rc::new(RefCell::new(Vec::new()));
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let sources = sources.clone();
+            Menu::new(
+                "Context",
+                vec![MenuItem::action("copy", "Copy").into()],
+                window,
+                cx,
+            )
+            .context_only()
+            .on_open_change(move |open, details| {
+                if open {
+                    sources.borrow_mut().push(details.source);
+                }
+            })
+        });
+        cx.focus(&menu);
+        cx.simulate_keystrokes("shift-f10");
+        menu.update(cx, |menu, cx| {
+            assert!(menu.open);
+            menu.close(cx);
+        });
+        let trigger = cx.debug_bounds("menu-trigger-0").unwrap().center();
+        cx.simulate_mouse_down(trigger, MouseButton::Right, Modifiers::default());
+        assert_eq!(
+            *sources.borrow(),
+            [
+                crate::kernel::ChangeSource::Keyboard,
+                crate::kernel::ChangeSource::Mouse
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn anonymous_radio_choices_stay_with_their_group_across_panel_mounts(cx: &mut TestAppContext) {
+        use crate::menu::{MenuRadioGroup, MenuRadioGroupProps, MenuRadioItemProps};
+        let group = |first: &'static str, second: &'static str, controlled: bool| {
+            MenuRadioGroup::entry(
+                "",
+                None,
+                MenuRadioGroupProps {
+                    value: controlled.then(|| Some(first.into())),
+                    default_value: Some(first.into()),
+                    on_value_change: None,
+                },
+                [first, second].map(|value| MenuRadioItemProps {
+                    value: value.into(),
+                    label: value.into(),
+                    disabled: false,
+                    close_on_select: false,
+                }),
+            )
+        };
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            Menu::new(
+                "View",
+                vec![
+                    group("name", "date", false),
+                    group("compact", "large", true),
+                    group("light", "dark", false),
+                ],
+                window,
+                cx,
+            )
+        });
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down");
+        menu.update(cx, |menu, cx| {
+            for key in ["date", "large", "dark"] {
+                assert!(menu.set_radio(&["View", key], true, cx));
+            }
+        });
+        cx.simulate_keystrokes("escape down");
+        menu.read_with(cx, |menu, _| {
+            for (key, expected) in [("name", "date"), ("large", "compact"), ("light", "dark")] {
+                assert_eq!(menu.radio_value(&["View", key]).as_deref(), Some(expected));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn menu_builds_rows_on_press_and_dismisses_as_a_popup_opens(cx: &mut TestAppContext) {
+        use crate::popups::{DIALOG_PRESET, PopupController, create_popup};
+        let popup: PopupController = create_popup(DIALOG_PRESET, None, None);
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            Menu::new(
+                "File",
+                vec![MenuItem::action("rename", "Rename").into()],
+                window,
+                cx,
+            )
+        });
+        let _subscription = menu.update_in(cx, |_, window, cx| {
+            let dialog = popup.clone();
+            cx.subscribe_in(
+                &menu,
+                window,
+                move |_, _, selection: &MenuSelection, window, cx| {
+                    assert_eq!(selection.path.last().unwrap().as_ref(), "rename");
+                    drop(dialog.open(Default::default(), window, cx));
+                },
+            )
+        });
+        assert!(cx.debug_bounds("menu-item-0").is_none());
+        let trigger = cx.debug_bounds("menu-trigger-0").unwrap().center();
+        cx.simulate_click(trigger, Modifiers::default());
+        crate::testing::settle(cx);
+        let item = cx.debug_bounds("menu-item-0").unwrap().center();
+        cx.simulate_click(item, Modifiers::default());
+        menu.read_with(cx, |menu, _| {
+            assert!(!menu.open);
+            assert!(!menu.action_pending(&["File", "rename"]));
+        });
+        assert!(popup.is_open());
+    }
+
+    #[gpui::test]
+    fn menu_key_activation_runs_one_selection_before_the_action_or_stops_at_a_veto(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::menu::MenuOptions;
+        for key in ["enter", "space"] {
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let veto = Rc::new(Cell::new(true));
+            let (menu, cx) = cx.add_window_view(|window, cx| {
+                let selected = log.clone();
+                let actions = log.clone();
+                let cancel = veto.clone();
+                let mut item = MenuItem::action("copy", "Copy");
+                item.handlers.select = Some(Rc::new(move |_, prevented, details| {
+                    assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                    selected.borrow_mut().push("select");
+                    *prevented = cancel.get();
+                    None
+                }));
+                Menu::from_options(
+                    "Edit",
+                    MenuOptions {
+                        items: vec![item.into()],
+                        on_action: Some(Rc::new(move |_, _| {
+                            actions.borrow_mut().push("action");
+                            None
+                        })),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            });
+            cx.focus(&menu);
+            cx.simulate_keystrokes("down");
+            cx.simulate_keystrokes(key);
+            menu.read_with(cx, |menu, _| assert!(menu.open));
+            assert_eq!(*log.borrow(), ["select"]);
+            veto.set(false);
+            cx.simulate_keystrokes(key);
+            assert_eq!(*log.borrow(), ["select", "select", "action"]);
+            menu.read_with(cx, |menu, _| assert!(!menu.open));
+        }
+    }
+
+    #[gpui::test]
+    fn a_disabled_native_trigger_rejects_mouse_and_keyboard_activation(cx: &mut TestAppContext) {
+        use crate::menu::{MenuTrigger, MenuTriggerProps};
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            Menu::new(
+                "Edit",
+                vec![MenuItem::action("copy", "Copy").into()],
+                window,
+                cx,
+            )
+            .trigger(
+                MenuTrigger::new(
+                    MenuTriggerProps {
+                        disabled: true,
+                        focusable_when_disabled: true,
+                        ..Default::default()
+                    },
+                    |state| {
+                        assert!(state.disabled);
+                        div().size(px(50.)).child(state.label)
+                    },
+                ),
+                window,
+                cx,
+            )
+        });
+        cx.focus(&menu);
+        cx.simulate_keystrokes("enter down space");
+        let trigger = cx.debug_bounds("menu-trigger-0").unwrap().center();
+        cx.simulate_click(trigger, Modifiers::default());
+        menu.read_with(cx, |menu, _| assert!(!menu.open));
+    }
+
+    #[gpui::test]
+    fn radio_groups_keep_independent_choices_when_the_panel_reopens(cx: &mut TestAppContext) {
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            Menu::new(
+                "View",
+                vec![
+                    MenuItem::radio("sort", "name", "Name", true).into(),
+                    MenuItem::radio("sort", "date", "Date", false).into(),
+                    MenuItem::radio("density", "compact", "Compact", true).into(),
+                    MenuItem::radio("density", "comfortable", "Comfortable", false).into(),
+                ],
+                window,
+                cx,
+            )
+        });
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down down enter escape down");
+        menu.read_with(cx, |menu, _| {
+            assert!(menu.open);
+            assert_eq!(menu.radio_value(&["View", "name"]).as_deref(), Some("date"));
+            assert_eq!(
+                menu.radio_value(&["View", "comfortable"]).as_deref(),
+                Some("compact")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn disabled_submenu_trigger_cannot_open_its_panel(cx: &mut TestAppContext) {
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            Menu::new(
+                "File",
+                vec![
+                    MenuItem::sub_trigger(
+                        "disabled",
+                        "Disabled",
+                        vec![MenuItem::action("copy", "Copy").into()],
+                        crate::menu::MenuSubTriggerProps { disabled: true },
+                    )
+                    .into(),
+                    MenuItem::submenu(
+                        "enabled",
+                        "Enabled",
+                        vec![MenuItem::action("move", "Move").into()],
+                    )
+                    .into(),
+                ],
+                window,
+                cx,
+            )
+        });
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down right enter");
+        menu.read_with(cx, |menu, _| {
+            assert!(menu.open && menu.trail.is_empty());
+            assert!(menu.highlighted().unwrap().disabled);
+        });
+        cx.simulate_keystrokes("down right");
+        menu.read_with(cx, |menu, _| {
+            assert_eq!(menu.trail.len(), 1);
+            assert_eq!(menu.highlighted().unwrap().value.as_ref(), "move");
+        });
+    }
+
+    #[gpui::test]
+    fn submenu_veto_keeps_the_panel_open_during_switch_and_parent_close(cx: &mut TestAppContext) {
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let changes = changes.clone();
+            let share = MenuItem::submenu(
+                "share",
+                "Share",
+                vec![MenuItem::action("email", "Email").into()],
+            )
+            .on_submenu_open_change(move |open, details| {
+                changes.borrow_mut().push((open, details.reason));
+                if matches!(
+                    details.reason,
+                    MenuOpenChangeReason::SubmenuSwitch | MenuOpenChangeReason::ParentClose
+                ) {
+                    details.cancel();
+                }
+            });
+            Menu::new(
+                "File",
+                vec![
+                    share.into(),
+                    MenuItem::submenu(
+                        "export",
+                        "Export",
+                        vec![MenuItem::action("pdf", "PDF").into()],
+                    )
+                    .into(),
+                    MenuItem::action("copy", "Copy").into(),
+                ],
+                window,
+                cx,
+            )
+        });
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down right");
+        menu.update_in(cx, |menu, window, cx| {
+            let share = menu.action_row(&["File", "share"]).unwrap();
+            let export = menu.action_row(&["File", "export"]).unwrap();
+            let copy = menu.action_row(&["File", "copy"]).unwrap();
+            let active = menu.active;
+            menu.hover_row(0, copy, window, cx);
+            assert_eq!(menu.active, active);
+            menu.activate(0, export, MenuSource::Pointer, None, cx);
+            assert_eq!(menu.trail, [share]);
+            assert_eq!(menu.active, active);
+            menu.close(cx);
+            assert!(menu.open);
+            assert_eq!(menu.trail, [share]);
+        });
+        assert_eq!(
+            *changes.borrow(),
+            [
+                (true, MenuOpenChangeReason::TriggerPress),
+                (false, MenuOpenChangeReason::SubmenuSwitch),
+                (false, MenuOpenChangeReason::SubmenuSwitch),
+                (false, MenuOpenChangeReason::ParentClose),
+            ]
+        );
+        cx.simulate_keystrokes("escape");
+        menu.read_with(cx, |menu, _| {
+            assert!(menu.open && menu.trail.is_empty());
+            assert_eq!(menu.highlighted().unwrap().value.as_ref(), "share");
+        });
+    }
+
+    #[gpui::test]
+    fn controlled_submenu_gets_one_escape_per_opening_before_its_parent(cx: &mut TestAppContext) {
+        let requests = Rc::new(Cell::new(0));
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let count = requests.clone();
+            Menu::new(
+                "More",
+                vec![
+                    MenuItem::submenu("open", "Open in", vec![MenuItem::action("a", "A").into()])
+                        .on_submenu_open_change(move |open, details| {
+                            if !open && details.reason == MenuOpenChangeReason::EscapeKey {
+                                count.set(count.get() + 1);
+                            }
+                        })
+                        .into(),
+                ],
+                window,
+                cx,
+            )
+        });
+        menu.update(cx, |menu, cx| {
+            assert!(menu.set_controlled_submenu_open(&["More", "open"], true, cx))
+        });
+        cx.focus(&menu);
+        for attempt in 1..=3 {
+            cx.simulate_keystrokes("down");
+            if attempt == 2 {
+                cx.simulate_keystrokes("down");
+            }
+            cx.simulate_keystrokes("escape");
+            assert_eq!(requests.get(), attempt);
+            menu.read_with(cx, |menu, _| assert!(menu.open && menu.trail.len() == 1));
+            if attempt == 3 {
+                cx.simulate_keystrokes("down");
+            }
+            cx.simulate_keystrokes("escape");
+            menu.read_with(cx, |menu, _| assert!(!menu.open));
+        }
+    }
+
+    #[gpui::test]
+    fn escape_retries_a_vetoed_submenu_before_dismissing_the_root(cx: &mut TestAppContext) {
+        let veto = Rc::new(Cell::new(true));
+        let attempts = Rc::new(Cell::new(0));
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            let veto = veto.clone();
+            let attempts = attempts.clone();
+            Menu::new(
+                "More",
+                vec![
+                    MenuItem::submenu(
+                        "open-in",
+                        "Open in",
+                        vec![MenuItem::action("editor", "Editor").into()],
+                    )
+                    .on_submenu_open_change(move |open, details| {
+                        if !open && details.reason == MenuOpenChangeReason::EscapeKey {
+                            attempts.set(attempts.get() + 1);
+                            if veto.get() {
+                                details.cancel();
+                            }
+                        }
+                    })
+                    .into(),
+                ],
+                window,
+                cx,
+            )
+        });
+        cx.focus(&menu);
+        cx.simulate_keystrokes("down right escape escape");
+        menu.read_with(cx, |menu, _| assert!(menu.open && menu.trail.len() == 1));
+        assert_eq!(attempts.get(), 2);
+        veto.set(false);
+        cx.simulate_keystrokes("escape");
+        menu.read_with(cx, |menu, _| assert!(menu.open && menu.trail.is_empty()));
+        cx.simulate_keystrokes("escape");
+        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        assert_eq!(attempts.get(), 3);
+    }
+
+    #[gpui::test]
+    fn closing_a_nested_panel_keeps_focus_on_the_native_trigger(cx: &mut TestAppContext) {
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            Menu::new(
+                "File",
+                vec![
+                    MenuItem::submenu(
+                        "share",
+                        "Share",
+                        vec![MenuItem::action("copy", "Copy").into()],
+                    )
+                    .into(),
+                ],
+                window,
+                cx,
+            )
+        });
+        cx.focus(&menu);
+        for activate in [false, true] {
+            cx.simulate_keystrokes("down right");
+            menu.read_with(cx, |menu, _| {
+                assert_eq!(menu.trail.len(), 1);
+                assert_eq!(menu.highlighted().unwrap().value.as_ref(), "copy");
+            });
+            if activate {
+                cx.simulate_keystrokes("enter");
+            } else {
+                menu.update(cx, Menu::close);
+            }
+            cx.update(|window, cx| {
+                let menu = menu.read(cx);
+                assert!(menu.value().is_none());
+                assert!(menu.trail.is_empty());
+                assert!(menu.focus_handle(cx).is_focused(window));
+            });
+        }
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
@@ -3761,6 +4530,7 @@ mod tests {
             .content(
                 MenuContent::new(
                     MenuContentProps {
+                        label: Some("Row actions".into()),
                         side: Some(crate::platform::Side::Right),
                         side_offset: Some(px(16.)),
                         ..Default::default()
@@ -3783,6 +4553,25 @@ mod tests {
         let arrow = cx.debug_bounds("menu-arrow").unwrap();
         assert_eq!(row.left() - trigger.right(), px(16.));
         assert_eq!(arrow.center().x, row.left());
+        cx.simulate_accessibility_activation();
+        crate::testing::settle(cx);
+        let tree = cx.update(|window, _| {
+            serde_json::from_str::<serde_json::Value>(&window.debug_a11y_tree_json().unwrap())
+                .unwrap()
+        });
+        let items: Vec<_> = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|node| node["aria"]["role"] == "MenuItem")
+            .collect();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["aria"]["label"], "Copy link");
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(
+                |node| node["aria"]["role"] == "Menu" && node["aria"]["label"] == "Row actions"
+            )
+        );
     }
 
     #[gpui::test]
@@ -4245,31 +5034,53 @@ mod tests {
         while clock.tick() {}
         cx.simulate_mouse_up(origin, MouseButton::Left, mods);
         menu.read_with(cx, |menu, _| {
-            assert!(menu.open);
-            assert_eq!(menu.pointer_origin, Some(origin));
+            assert!(!menu.open);
         });
 
-        menu.update(cx, Menu::close);
-        let touch = |phase, window: &mut Window, cx: &mut App| {
+        let touch = |phase, position, window: &mut Window, cx: &mut App| {
             window.dispatch_event(
                 gpui::TouchEvent {
                     id: gpui::TouchId(1),
                     phase,
-                    position: origin,
+                    position,
                     ..Default::default()
                 }
                 .to_platform_input(),
                 cx,
             );
         };
-        cx.update(|window, cx| touch(gpui::TouchPhase::Started, window, cx));
+        cx.update(|window, cx| touch(gpui::TouchPhase::Started, origin, window, cx));
         while clock.tick() {}
-        clock.advance_clock(Duration::from_millis(500));
+        clock.advance_clock(Duration::from_millis(501));
         while clock.tick() {}
-        cx.update(|window, cx| touch(gpui::TouchPhase::Ended, window, cx));
+        menu.read_with(cx, |menu, _| assert!(menu.open));
+        cx.update(|window, cx| touch(gpui::TouchPhase::Ended, origin, window, cx));
         menu.read_with(cx, |menu, _| {
             assert!(menu.open);
             assert_eq!(menu.pointer_origin, Some(origin));
+        });
+        cx.simulate_keystrokes("escape");
+        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        cx.update(|window, cx| {
+            touch(gpui::TouchPhase::Started, origin, window, cx);
+            touch(
+                gpui::TouchPhase::Moved,
+                origin + point(px(40.), px(0.)),
+                window,
+                cx,
+            );
+        });
+        while clock.tick() {}
+        clock.advance_clock(Duration::from_millis(501));
+        while clock.tick() {}
+        menu.read_with(cx, |menu, _| assert!(!menu.open));
+        cx.update(|window, cx| {
+            touch(
+                gpui::TouchPhase::Ended,
+                origin + point(px(40.), px(0.)),
+                window,
+                cx,
+            );
         });
     }
 

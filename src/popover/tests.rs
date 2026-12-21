@@ -23,6 +23,7 @@ impl Render for Fixture {
                 None,
                 PopoverTriggerProps {
                     shortcut: self.shortcut.clone(),
+                    label: Some("Share".into()),
                     ..Default::default()
                 },
                 window,
@@ -72,7 +73,24 @@ fn shortcut_rebinds_and_releases_with_the_trigger(cx: &mut TestAppContext) {
     });
     let focus = view.read_with(cx, |view, _| view.focus.clone());
     cx.update(|window, cx| focus.focus(window, cx));
+    cx.simulate_accessibility_activation();
     cx.simulate_keystrokes("ctrl-i");
+    crate::testing::settle(cx);
+    cx.update(|window, _| {
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let aria = |role| {
+            &tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["role"] == role)
+                .unwrap()["aria"]
+        };
+        assert_eq!(aria("Button")["keyboard_shortcut"], "Control+I");
+        assert_eq!(aria("Dialog")["label"], "Share");
+        assert!(aria("Dialog")["description"].is_null());
+    });
     view.read_with(cx, |view, _| {
         assert!(view.root.api().is_open());
         assert_eq!(
@@ -250,6 +268,12 @@ fn active_popover_trigger_replaces_the_controllers_virtual_anchor(cx: &mut TestA
 #[gpui::test]
 fn shortcut_slot_uses_explicit_keys_before_trigger_keys(cx: &mut TestAppContext) {
     cx.update(|cx| {
+        assert!(
+            PopoverShortcut::bind::<(), String>(None, Default::default(), cx, |_| panic!(
+                "absent shortcut rendered"
+            ),)
+            .is_none()
+        );
         let props = PopoverTriggerProps::<(), String> {
             shortcut: Some("ctrl+i".into()),
             ..Default::default()

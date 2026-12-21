@@ -701,6 +701,8 @@ impl MenuSeparator {
 /// Placement and lifetime options for the menu content.
 #[derive(Clone, Debug, Default)]
 pub struct MenuContentProps {
+    /// Name for the panel when it differs from its trigger.
+    pub label: Option<SharedString>,
     /// Which edge of the trigger the menu opens against.
     pub side: Option<crate::platform::Side>,
     /// Alignment along that edge.

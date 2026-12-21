@@ -1203,8 +1203,12 @@ impl ComboboxApi {
                     .first()
                     .map(|value| value_label(&self.options, value))
                     .unwrap_or_default();
-                self.query.replace(label);
-                self.dirty.set(false);
+                if label != self.get_query()
+                    && !self.notify_query(&label, None, false, ComboboxChangeOptions::default())
+                {
+                    self.query.replace(label);
+                    self.dirty.set(false);
+                }
             }
         }
         if let Some(query) = &query {
@@ -1469,28 +1473,39 @@ impl ComboboxApi {
         self.change_query(value.into(), None, how, window, cx)
     }
 
-    fn change_query(
-        &mut self,
-        value: SharedString,
-        item: Option<crate::autocomplete::AutocompleteSuggestion>,
-        how: ComboboxChangeOptions,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if how.reason != Some(ChangeReason::Reset) && (self.is_disabled() || self.options.read_only)
-        {
-            return false;
-        }
-        if value == self.get_query() {
-            return true;
-        }
-        let reason = how.reason;
-        let composing = self
+    fn defer_marked_text(&self, value: &str, window: &mut Window, cx: &mut App) -> bool {
+        use gpui::EntityInputHandler as _;
+
+        let Some(editor) = self
             .editor
             .as_ref()
-            .is_some_and(|editor| editor.read(cx).is_composing());
-        if dispatch(
-            &value,
+            .filter(|editor| editor.read(cx).is_composing())
+        else {
+            return false;
+        };
+        if cx.platform_info().os == gpui::OperatingSystem::Android {
+            return false;
+        }
+        let Some(marked) = editor.update(cx, |editor, cx| editor.marked_text_range(window, cx))
+        else {
+            return false;
+        };
+        !value
+            .encode_utf16()
+            .skip(marked.start)
+            .take(marked.len())
+            .any(|unit| matches!(unit, 0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af))
+    }
+
+    fn notify_query(
+        &self,
+        value: &SharedString,
+        item: Option<crate::autocomplete::AutocompleteSuggestion>,
+        composing: bool,
+        how: ComboboxChangeOptions,
+    ) -> bool {
+        dispatch(
+            value,
             how.resolve(ChangeReason::Imperative),
             |value, details| {
                 if let Some(callback) = &self.options.on_text_change {
@@ -1508,7 +1523,27 @@ impl ComboboxApi {
                     callback(value, details);
                 }
             },
-        ) {
+        )
+    }
+
+    fn change_query(
+        &mut self,
+        value: SharedString,
+        item: Option<crate::autocomplete::AutocompleteSuggestion>,
+        how: ComboboxChangeOptions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if how.reason != Some(ChangeReason::Reset) && (self.is_disabled() || self.options.read_only)
+        {
+            return false;
+        }
+        if value == self.get_query() {
+            return true;
+        }
+        let reason = how.reason;
+        let composing = self.defer_marked_text(&value, window, cx);
+        if self.notify_query(&value, item, composing, how) {
             return false;
         }
         if composing && self.composition.borrow().is_none() {
@@ -1699,6 +1734,15 @@ impl ComboboxApi {
                 if !text.read(cx).is_composing() {
                     _ = owner.update(cx, |combo, cx| {
                         if combo.composition.take().is_some() {
+                            combo.notify_query(
+                                &combo.get_query(),
+                                None,
+                                false,
+                                ComboboxChangeOptions {
+                                    reason: Some(ChangeReason::InputChange),
+                                    event: None,
+                                },
+                            );
                             if let Some((source, _)) = &combo.source {
                                 let query = combo.get_query().to_string();
                                 source.update(cx, |source, cx| source.set_query(query, false, cx));
@@ -1733,13 +1777,45 @@ impl ComboboxApi {
             .or_else(|| self.field.label.clone());
         let placeholder = self.options.placeholder.clone();
         let embed = !self.options.text_value || self.bound_to_form;
+        let open_on_input_press = !self.options.text_value;
+
         let name = self.options.name.clone();
         let form = self.options.form.clone();
         move || {
             let observed = owner.clone();
+            let press = owner.clone();
             render(
                 ComboboxInput::bind(Input::new(), state)
                     .native_editor(text.clone())
+                    .when(open_on_input_press, |input| {
+                        input.render(move |props, _, _, _| {
+                            props
+                                .apply(div())
+                                .debug_selector(|| "combobox-editor-part".to_string())
+                                .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                                    _ = press.update(cx, |combo, cx| {
+                                        if !combo.options.read_only
+                                            && !combo
+                                                .editor
+                                                .as_ref()
+                                                .is_some_and(|e| e.read(cx).is_composing())
+                                        {
+                                            combo.set_open(
+                                                true,
+                                                ComboboxChangeOptions {
+                                                    reason: Some(ChangeReason::TriggerPress),
+                                                    event: Some(InputEvent::MouseDown(
+                                                        event.clone(),
+                                                    )),
+                                                },
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                })
+                        })
+                    })
                     .controller(&controller)
                     .value(query.clone())
                     .when_some(label.clone(), |input, label| input.aria_label(label))
@@ -2576,6 +2652,15 @@ impl ComboboxApi {
                 let value = self.get_query();
                 self.choose(Value::from(value), input, window, cx);
             }
+            "enter"
+                if !self.is_open()
+                    && self.options.multiple
+                    && self.get_query().is_empty()
+                    && !event.is_held =>
+            {
+                self.submit_form(window, cx);
+                return;
+            }
             "backspace" if self.options.multiple && self.query.borrow().is_empty() => {
                 let Some(value) = self.selected.values().last().cloned() else {
                     return;
@@ -2588,7 +2673,8 @@ impl ComboboxApi {
                 };
                 self.choose(value, input, window, cx);
             }
-            "down" | "up" if !self.is_open() => {
+            _ if !self.is_open() && closed_list_step(event, cx).is_some() => {
+                let step = closed_list_step(event, cx).expect("closed navigation step");
                 if !self.set_open(
                     true,
                     ComboboxChangeOptions {
@@ -2614,10 +2700,11 @@ impl ComboboxApi {
                     {
                         list.highlight(Some(key), input, window, cx);
                     } else {
-                        let direction = if key == "down" {
-                            ListMove::First
-                        } else {
-                            ListMove::Last
+                        let direction = match step {
+                            crate::lists::Step::Previous | crate::lists::Step::Last => {
+                                ListMove::Last
+                            }
+                            _ => ListMove::First,
                         };
                         list.r#move(direction, input, window, cx);
                     }
@@ -2817,6 +2904,14 @@ struct Decorations {
     group_label: Option<SharedString>,
     group_start: Option<(SharedString, SharedString, usize)>,
     separator: bool,
+}
+
+fn closed_list_step(event: &KeyDownEvent, cx: &App) -> Option<crate::lists::Step> {
+    crate::lists::arrow_step(
+        &event.keystroke.key,
+        event.keystroke.modifiers,
+        crate::platform::is_apple(cx),
+    )
 }
 
 fn result_decorations(data: &[crate::lists::ListEntry]) -> Vec<Decorations> {

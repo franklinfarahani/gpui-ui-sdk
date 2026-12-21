@@ -839,6 +839,7 @@ impl ListboxApi {
                 handle.focus().focus(window, cx);
             }
         } else {
+            self.clear_highlight(cx);
             self.refresh_tab_stop();
         }
         self.reveal(&row.key);
@@ -1252,6 +1253,23 @@ impl PartSpec for ListboxRootPart {
                 });
             });
             crate::kernel::Subscription::new(move || drop((enter, watcher)))
+        })
+        .on_mouse_down_out(|part, _, window, cx| {
+            if part.instance.context.options().virtual_focus
+                || !part.handle.focus().is_focused(window)
+            {
+                return;
+            }
+            let waiting_for_row = part
+                .instance
+                .highlighted
+                .borrow()
+                .as_ref()
+                .is_some_and(|key| part.instance.context.parts().get("item", key).is_none());
+            if waiting_for_row {
+                part.instance.clear_highlight(cx);
+                window.blur(cx);
+            }
         })
         .on_key_down(|part, event, window, cx| part.instance.keydown(event, window, cx))
     }
@@ -3092,6 +3110,50 @@ mod tests {
     }
 
     #[gpui::test]
+    fn listbox_programmatic_highlight_preserves_external_focus_and_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = create_listbox_controller();
+        let (view, cx) = cx.add_window_view(|_, cx| stops(&controller, cx));
+        crate::testing::settle(cx);
+        cx.update(|window, _| window.activate_window());
+        crate::testing::settle(cx);
+        let focus_callback = Rc::new(std::cell::Cell::new(false));
+        let _watch = view.update_in(cx, |page, window, cx| {
+            controller.focus(window, cx);
+            assert!(controller.item_focus("cherry").unwrap().is_focused(window));
+            assert!(controller.highlight(Some(&"apple".into()), window, cx));
+            assert_eq!(controller.get_highlighted(), Some("apple".into()));
+            assert!(controller.item_focus("apple").unwrap().is_focused(window));
+            assert!(!controller.highlight(Some(&"banana".into()), window, cx));
+            assert!(!controller.highlight(Some(&"missing".into()), window, cx));
+            let controller = controller.clone();
+            let focus_callback = focus_callback.clone();
+            cx.on_focus(&page.after, window, move |page, window, cx| {
+                assert!(controller.highlight(Some(&"apple".into()), window, cx));
+                assert!(controller.get_highlighted().is_none());
+                assert!(page.after.is_focused(window));
+                focus_callback.set(true);
+            })
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.update_in(cx, |page, window, cx| page.after.focus(window, cx));
+        crate::testing::settle(cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert!(focus_callback.get());
+        view.update_in(cx, |page, window, cx| {
+            assert!(controller.get_highlighted().is_none());
+            assert!(page.after.is_focused(window));
+            controller.focus(window, cx);
+            assert!(controller.item_focus("apple").unwrap().is_focused(window));
+        });
+        assert_eq!(
+            controller.get_value(),
+            Some(ListboxValue::Single(Some("cherry".into())))
+        );
+    }
+
+    #[gpui::test]
     fn listbox_has_one_tab_stop_and_clears_virtual_highlight_on_exit(cx: &mut TestAppContext) {
         for (selected, disabled, virtual_focus, target) in [
             (true, false, false, "cherry"),
@@ -3187,6 +3249,56 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn outside_pointer_releases_focus_after_a_listbox_option_scrolls_out(cx: &mut TestAppContext) {
+        struct Page(Stops);
+
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::div()
+                    .child(
+                        gpui::div()
+                            .h(gpui::px(36.))
+                            .debug_selector(|| "outside-list".to_owned()),
+                    )
+                    .child(
+                        Listbox::with_options(self.0.options.clone())
+                            .id("pointer-recovery-list")
+                            .child(ListboxItem::new("apple").child("Apple"))
+                            .when(self.0.show_last, |list| {
+                                list.child(ListboxItem::new("cherry").child("Cherry"))
+                            }),
+                    )
+            }
+        }
+
+        let controller = create_listbox_controller();
+        let (view, cx) = cx.add_window_view(|_, cx| Page(stops(&controller, cx)));
+        crate::testing::settle(cx);
+        cx.update(|window, cx| controller.focus(window, cx));
+        crate::testing::settle(cx);
+        assert_eq!(controller.get_highlighted(), Some("cherry".into()));
+        view.update(cx, |page, cx| {
+            page.0.show_last = false;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        assert_eq!(controller.get_highlighted(), Some("cherry".into()));
+        let outside = cx.debug_bounds("outside-list").unwrap().center();
+        cx.simulate_click(outside, gpui::Modifiers::default());
+        crate::testing::settle(cx);
+        assert!(controller.get_highlighted().is_none());
+        view.update(cx, |page, cx| {
+            page.0.show_last = true;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, _| {
+            assert!(!controller.item_focus("cherry").unwrap().is_focused(window))
+        });
     }
 
     #[gpui::test]

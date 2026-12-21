@@ -376,6 +376,24 @@ impl Component {
             }
             goal.args.push(self.state.choice_key(index));
         }
+        if self.component == "command" && matches!(goal.action.as_str(), "run" | "press") {
+            if goal.action == "run" && goal.args.is_empty() {
+                let highlighted = self
+                    .state
+                    .properties
+                    .get("highlighted")
+                    .and_then(Value::as_str)
+                    .ok_or("No highlighted command")?;
+                goal.args.push(json!(highlighted));
+            }
+            let [arg] = goal.args.as_mut_slice() else {
+                return Err("Expected one command".into());
+            };
+            if !arg.is_string() {
+                return Err("Expected a command name".into());
+            }
+            *arg = self.state.choice(arg)?;
+        }
         let [arg] = goal.args.as_mut_slice() else {
             return Ok(goal);
         };

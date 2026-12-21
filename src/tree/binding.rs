@@ -151,7 +151,7 @@ impl TreeApi {
         }
     }
 
-    fn resolve_keys(&self, value: &Json) -> Result<TreeValue, String> {
+    fn resolve_keys(&self, value: &Json, held: &[SharedString]) -> Result<TreeValue, String> {
         if value.is_null() {
             return Ok(Vec::new());
         }
@@ -160,7 +160,13 @@ impl TreeApi {
             .map_or(std::slice::from_ref(value), Vec::as_slice);
         let mut keys = Vec::new();
         for value in values {
-            let key = self.resolve_key(value)?;
+            let key = match value.as_str().and_then(|text| {
+                held.iter()
+                    .find(|key| key.as_ref() == text && !self.collection().has(key))
+            }) {
+                Some(key) => key.clone(),
+                None => self.resolve_key(value)?,
+            };
             if !keys.contains(&key) {
                 keys.push(key);
             }
@@ -194,13 +200,15 @@ impl TreeAgentBinding {
         cx: &mut App,
     ) -> Result<(), String> {
         let options = api.context.options();
-        if options.disabled || (options.read_only && !matches!(action, "expand" | "collapse")) {
+        if options.disabled
+            || (options.read_only && !matches!(action, "expand" | "collapse" | "setExpanded"))
+        {
             return Err("Tree is unavailable for this action".into());
         }
         let source = ChangeSource::Agent;
         let accepted = match (action, args) {
             ("setValue", [value]) if options.mode != TreeMode::None => {
-                let keys = api.resolve_keys(value)?;
+                let keys = api.resolve_keys(value, &api.get_value())?;
                 if options.mode == TreeMode::Single && keys.len() > 1 {
                     return Err("Only one tree node can be selected".into());
                 }
@@ -216,13 +224,31 @@ impl TreeAgentBinding {
                 )
             }
             ("setChecked", [value]) if options.checkable => {
-                let keys = api.resolve_keys(value)?;
+                let keys = api.resolve_keys(value, &api.get_checked())?;
                 if api.get_checked() == keys {
                     return Ok(());
                 }
                 api.set_checked(
                     keys,
                     change(TreeCheckedChangeReason::Imperative, source),
+                    window,
+                    cx,
+                )
+            }
+            ("setExpanded", [value]) => {
+                let keys = api.resolve_keys(value, &api.get_expanded())?;
+                if keys
+                    .iter()
+                    .any(|key| api.collection().has(key) && !api.collection().is_branch(key))
+                {
+                    return Err("Expected tree branches".into());
+                }
+                if api.get_expanded() == keys {
+                    return Ok(());
+                }
+                api.set_expanded(
+                    keys,
+                    change(TreeExpandedChangeReason::Imperative, source),
                     window,
                     cx,
                 )
@@ -327,7 +353,7 @@ impl AgentControl for TreeAgentBinding {
                 .insert("checked".into(), json!(api.get_checked()));
         }
         if !options.disabled {
-            state.actions.extend(["expand", "collapse"]);
+            state.actions.extend(["expand", "collapse", "setExpanded"]);
             if !options.read_only {
                 state.actions.push("press");
                 if options.mode != TreeMode::None {

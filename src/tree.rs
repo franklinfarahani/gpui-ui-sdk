@@ -420,6 +420,19 @@ pub struct TreeApi {
 /// The native tree primitive.
 pub type TreePrimitive = TreeApi;
 
+fn check_selection_mode(
+    previous: Option<&TreeOptions>,
+    options: &TreeOptions,
+    warn: impl FnOnce(&str),
+) {
+    let conflicting = |options: &TreeOptions| options.checkable && options.mode != TreeMode::None;
+    if conflicting(options) && !previous.is_some_and(conflicting) {
+        warn(
+            "Tree items can be checked and selected at the same time. Set TreeMode::None if the checkboxes should be the only selection.",
+        );
+    }
+}
+
 impl Primitive for TreeApi {
     const NAME: &'static str = "tree";
     type Options = TreeOptions;
@@ -466,6 +479,9 @@ impl Primitive for TreeApi {
     }
 
     fn setup(context: &PrimitiveContext<Self>) -> Self {
+        check_selection_mode(None, &context.options(), |message| {
+            crate::kernel::warn(message, Some(("Tree", Some(context.id()))));
+        });
         let api = Self {
             context: context.clone(),
             value: create_change(
@@ -505,8 +521,11 @@ impl Primitive for TreeApi {
         api
     }
 
-    fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
+    fn sync(&self, previous: &Self::Options, context: &PrimitiveContext<Self>) {
         let options = context.options();
+        check_selection_mode(Some(previous), &options, |message| {
+            crate::kernel::warn(message, Some(("Tree", Some(context.id()))));
+        });
         self.value.sync(options.value.clone());
         self.expanded.sync(options.expanded.clone());
         self.checked.sync(options.checked.clone());
@@ -2280,6 +2299,38 @@ mod tests {
         include!("tree/parity.rs");
     }
 
+    #[test]
+    fn tree_warns_when_checking_and_selection_are_both_enabled() {
+        let mut warnings = Vec::new();
+        let standard = TreeOptions::default();
+        let both = TreeOptions {
+            checkable: true,
+            ..standard.clone()
+        };
+        let checks_only = TreeOptions {
+            mode: TreeMode::None,
+            ..both.clone()
+        };
+
+        check_selection_mode(None, &standard, |message| warnings.push(message.to_owned()));
+        check_selection_mode(None, &both, |message| warnings.push(message.to_owned()));
+        check_selection_mode(Some(&both), &both, |message| {
+            warnings.push(message.to_owned())
+        });
+        check_selection_mode(Some(&both), &checks_only, |message| {
+            warnings.push(message.to_owned())
+        });
+        check_selection_mode(Some(&checks_only), &both, |message| {
+            warnings.push(message.to_owned())
+        });
+        assert_eq!(warnings.len(), 2);
+        assert!(
+            warnings
+                .iter()
+                .all(|message| message.contains("checked and selected"))
+        );
+    }
+
     #[gpui::test]
     fn keyboard_opens_branch_then_moves_to_child(cx: &mut TestAppContext) {
         let controller = create_tree_controller();
@@ -2531,6 +2582,90 @@ mod tests {
         );
         assert!(controller.get_expanded().is_empty());
         assert!(controller.get_checked().is_empty());
+    }
+
+    #[gpui::test]
+    fn tree_agent_resolves_set_names_and_rejects_invalid_keys_atomically(cx: &mut TestAppContext) {
+        use crate::agent::Control as _;
+        use gpui::AppContext as _;
+        use serde_json::json;
+
+        let controller = create_tree_controller();
+        let (_, cx) = cx.add_window_view(|_, _| FormTree {
+            form: crate::form::FormController::new(),
+            tree: TreeOptions {
+                controller: Some(controller.clone()),
+                checkable: true,
+                default_checked: vec!["gone".into()],
+                items: vec![TreeItemData {
+                    value: "src".into(),
+                    label: "Source".into(),
+                    children: Some(vec![TreeItemData {
+                        value: "readme".into(),
+                        label: "Readme".into(),
+                        ..Default::default()
+                    }]),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            submissions: Rc::new(RefCell::new(Vec::new())),
+        });
+        crate::testing::settle(cx);
+        let binding =
+            cx.update(|_, app| app.new(|_| TreeAgentBinding::new("Files", controller.clone())));
+        let agent = cx.new(|_| crate::agent::Agent::new(10));
+        agent.update(cx, |agent, cx| {
+            let target = agent.track(&binding, crate::agent::Access::Secret, cx);
+            for action in ["setChecked", "setValue"] {
+                let errors = ["gone", "never"].map(|value| {
+                    let arg = if action == "setChecked" {
+                        json!([value])
+                    } else {
+                        json!(value)
+                    };
+                    let step = crate::agent::Step {
+                        target: target.clone(),
+                        action: action.into(),
+                        args: vec![arg],
+                    };
+                    agent.act(&[step], cx).unwrap_err().message
+                });
+                assert_eq!(errors[0], errors[1]);
+                assert!(!errors[0].contains("gone"));
+            }
+            assert_eq!(controller.get_checked(), [SharedString::from("gone")]);
+        });
+        binding.update(cx, |binding, cx| {
+            for source in [json!("Source"), json!(["Source"])] {
+                binding
+                    .apply("setExpanded", std::slice::from_ref(&source), cx)
+                    .unwrap();
+                assert_eq!(controller.get_expanded(), [SharedString::from("src")]);
+                binding.apply("setChecked", &[source], cx).unwrap();
+                assert_eq!(controller.get_checked(), [SharedString::from("src")]);
+            }
+            binding.apply("setExpanded", &[json!([])], cx).unwrap();
+            for value in [json!(["nope"]), json!(["Source", "Readme"])] {
+                assert!(binding.apply("setExpanded", &[value], cx).is_err());
+                assert!(controller.get_expanded().is_empty());
+            }
+            assert!(binding.apply("expand", &[json!("Readme")], cx).is_err());
+            assert!(binding.apply("setChecked", &[json!(["nope"])], cx).is_err());
+            assert_eq!(controller.get_checked(), [SharedString::from("src")]);
+        });
+        cx.update(|window, cx| {
+            controller.set_checked(vec!["gone".into()], Default::default(), window, cx);
+        });
+        binding.update(cx, |binding, cx| {
+            binding
+                .apply("setChecked", &[json!(["gone", "Readme"])], cx)
+                .unwrap();
+            assert_eq!(
+                controller.get_checked(),
+                [SharedString::from("gone"), SharedString::from("readme")]
+            );
+        });
     }
 
     #[gpui::test]

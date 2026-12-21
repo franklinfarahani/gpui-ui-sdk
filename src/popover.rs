@@ -366,6 +366,8 @@ pub struct PopoverTriggerProps<P = (), R = String> {
     pub focusable_when_disabled: bool,
     /// Data this trigger passes to the popover.
     pub payload: Option<P>,
+    /// Accessible name copied to untitled content. GPUI cannot read text from an arbitrary element.
+    pub label: Option<SharedString>,
     /// The keys that press this trigger.
     pub shortcut: Option<SharedString>,
     /// Connects an external trigger to its root.
@@ -376,6 +378,7 @@ impl<P, R> Default for PopoverTriggerProps<P, R> {
     fn default() -> Self {
         Self {
             payload: None,
+            label: None,
             disabled: false,
             focusable_when_disabled: false,
             shortcut: None,
@@ -431,7 +434,7 @@ impl PopoverTrigger {
                 payload: props.payload,
                 disabled: props.disabled,
                 focusable_when_disabled: props.focusable_when_disabled,
-                label: None,
+                label: props.label,
             },
             TriggerInteraction {
                 shortcut: props.shortcut,
@@ -658,9 +661,9 @@ impl PopoverShortcut {
         } else {
             crate::platform::ShortcutPlatform::Other
         };
-        Some(render(PopoverShortcutState {
+        Some(crate::popups::shortcut_hint(render(PopoverShortcutState {
             text: crate::platform::format_shortcut(&keys, platform),
-        }))
+        })))
     }
 }
 
