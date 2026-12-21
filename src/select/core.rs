@@ -1460,7 +1460,11 @@ impl SelectApi {
         let trigger: Bounds<Pixels> = parts.first("trigger")?.bounds()?;
         if self.item_offset.get().is_none() {
             let value = self.value();
-            let item = parts.get("item", &self.to_key(value.first()?))?.layout()?;
+            let item = self
+                .rows()
+                .iter()
+                .filter(|row| !row.pinned && self.selected(&value, &row.value))
+                .find_map(|row| parts.get("item", &row.key)?.layout())?;
             let content = parts.first("content")?.layout()?;
             let offset =
                 window.layout_bounds(item).center().y - window.layout_bounds(content).top();

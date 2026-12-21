@@ -52,35 +52,47 @@ impl From<ListFilter> for SearchFilter {
 }
 
 impl ListFilter {
-    fn score(&self, item: &ListItem, query: &str) -> f64 {
-        if query.trim().is_empty() {
-            return 1.;
+    fn same_filter(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Rank(a), Self::Rank(b)) => Rc::ptr_eq(a, b),
+            (Self::Custom(a), Self::Custom(b)) => Rc::ptr_eq(a, b),
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
-        match self {
-            Self::Off => 1.,
-            Self::Rank(score) => score(item, query),
-            Self::Custom(test) => f64::from(test(item, query)),
-            Self::Contains | Self::StartsWith => {
-                let needle = crate::text::fold_text(query.trim());
-                f64::from(
-                    std::iter::once(&item.label)
-                        .chain(&item.keywords)
-                        .any(|text| {
-                            let text = crate::text::fold_text(text);
-                            if matches!(self, Self::StartsWith) {
-                                text.starts_with(&needle)
-                            } else {
-                                text.contains(&needle)
-                            }
-                        }),
-                )
+    }
+
+    fn scorer<'a>(&'a self, query: &'a str) -> impl Fn(&ListItem) -> f64 + 'a {
+        let empty = query.trim().is_empty();
+        let search = (!empty && matches!(self, Self::Contains | Self::StartsWith)).then(|| {
+            let folder = crate::text::Folder::user();
+            let needle = folder.fold(query.trim());
+            (folder, needle)
+        });
+        move |item| {
+            if let Some((folder, needle)) = &search {
+                return f64::from(std::iter::once(&item.label).chain(&item.keywords).any(
+                    |label| {
+                        let text = folder.fold(label);
+                        if matches!(self, Self::StartsWith) {
+                            text.starts_with(needle)
+                        } else {
+                            text.contains(needle)
+                        }
+                    },
+                ));
+            }
+            match self {
+                Self::Rank(score) if !empty => score(item, query),
+                Self::Custom(test) if !empty => f64::from(test(item, query)),
+                _ => 1.,
             }
         }
     }
+
     fn filter(&self, data: &ListData, query: &str) -> ListData {
         if query.trim().is_empty() || matches!(self, Self::Off) {
             return data.clone();
         }
+        let score = self.scorer(query);
         let mut entries = Vec::new();
         let mut separator = false;
         for entry in data.iter() {
@@ -89,11 +101,11 @@ impl ListFilter {
                     separator = true;
                     continue;
                 }
-                ListEntry::Item(item) => (self.score(item, query), entry.clone()),
+                ListEntry::Item(item) => (score(item), entry.clone()),
                 ListEntry::Group { label, items } => {
                     let mut kept: Vec<_> = items
                         .iter()
-                        .map(|item| (self.score(item, query), item))
+                        .map(|item| (score(item), item))
                         .filter(|(score, _)| *score > 0.)
                         .collect();
                     kept.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -193,11 +205,23 @@ struct Bound {
     focus: FocusHandle,
     _watch: Option<Subscription>,
 }
+
+// Like upstream visibleData, retain just the last immutable data set and
+// its filtered view. A new source, query or filter invalidates both views.
+struct VisibleData {
+    source: ListData,
+    query: SharedString,
+    filter: ListFilter,
+    items: ListData,
+    rows: Rc<[Row]>,
+}
+
 /// Navigation, filtering and focus shared by list controls.
 pub struct ListboxBehavior {
     id: SharedString,
     options: ListboxBehaviorOptions,
     bound: Vec<Bound>,
+    visible: RefCell<Option<VisibleData>>,
     placed: Option<ListMove>,
     typeahead: Typeahead,
     started: web_time::Instant,
@@ -222,6 +246,7 @@ pub fn create_listbox(
         id: id.into(),
         options,
         bound: Vec::new(),
+        visible: RefCell::default(),
         placed: None,
         typeahead: Typeahead::default(),
         started: cx.background_executor().now(),
@@ -254,12 +279,32 @@ impl ListboxBehavior {
             focus,
             _watch: watch,
         };
-        if let Some(old) = self
+        let index = self
             .bound
-            .iter_mut()
-            .find(|b| b.option.key == bound.option.key)
+            .iter()
+            .position(|b| b.option.key == bound.option.key);
+        if self.options.focus == ListFocus::Real
+            && self.options.key.borrow().as_ref() == Some(&bound.option.key)
+            && index.is_none_or(|i| self.bound[i].focus != bound.focus)
         {
-            *old = bound;
+            // Navigation can reach a data row before the virtualizer mounts it.
+            // Do not focus a stale binding if the highlight moves again first.
+            let key = bound.option.key.clone();
+            let focus = bound.focus.clone();
+            cx.defer_in(window, move |list, window, cx| {
+                if list.options.key.borrow().as_ref() == Some(&key)
+                    && list
+                        .bound
+                        .iter()
+                        .any(|b| b.option.key == key && b.focus == focus)
+                    && !focus.is_focused(window)
+                {
+                    focus.focus(window, cx);
+                }
+            });
+        }
+        if let Some(i) = index {
+            self.bound[i] = bound;
         } else {
             self.bound.push(bound);
         }
@@ -301,14 +346,34 @@ impl ListboxBehavior {
             self.options.query.as_ref().map(|q| q()).unwrap_or_default(),
         )
     }
+    fn visible_data(&self) -> Option<(ListData, Rc<[Row]>)> {
+        let source = self.options.items.as_ref()?();
+        let (filter, query) = self.filter();
+        if let Some(view) = self.visible.borrow().as_ref()
+            && Rc::ptr_eq(&view.source, &source)
+            && view.query == query
+            && view.filter.same_filter(&filter)
+        {
+            return Some((view.items.clone(), view.rows.clone()));
+        }
+        let items = filter.filter(&source, &query);
+        let rows: Rc<[Row]> = flatten_data(&items, Value::default_key).into();
+        self.visible.replace(Some(VisibleData {
+            source,
+            query,
+            filter,
+            items: items.clone(),
+            rows: rows.clone(),
+        }));
+        Some((items, rows))
+    }
+
     /// Current filtered data, empty for bound-only lists.
     #[must_use]
     pub fn items(&self) -> ListData {
-        let Some(items) = &self.options.items else {
-            return Rc::default();
-        };
-        let (filter, query) = self.filter();
-        filter.filter(&items(), &query)
+        self.visible_data()
+            .map(|(items, _)| items)
+            .unwrap_or_default()
     }
     /// Whether a mounted option belongs in the current results.
     #[must_use]
@@ -317,16 +382,18 @@ impl ListboxBehavior {
             return true;
         }
         let (filter, query) = self.filter();
-        filter.score(&option.props, &query) > 0.
+        filter.scorer(&query)(&option.props) > 0.
     }
-    fn rows(&self) -> Vec<Row> {
-        if self.options.items.is_some() {
-            return flatten_data(&self.items(), Value::default_key);
+    fn rows(&self) -> Rc<[Row]> {
+        if let Some((_, rows)) = self.visible_data() {
+            return rows;
         }
+        let (filter, query) = self.filter();
+        let score = filter.scorer(&query);
         self.bound
             .iter()
             .map(|b| &b.option)
-            .filter(|o| self.shows(o))
+            .filter(|o| score(&o.props) > 0.)
             .enumerate()
             .map(|(index, o)| Row {
                 key: o.key.clone(),
@@ -383,11 +450,22 @@ impl ListboxBehavior {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.placed = None;
         let rows = self.rows();
         let index = key
             .as_ref()
             .and_then(|key| rows.iter().position(|row| &row.key == key && !row.disabled));
+        self.highlight_row(&rows, index, event, window, cx);
+    }
+
+    fn highlight_row(
+        &mut self,
+        rows: &[Row],
+        index: Option<usize>,
+        event: Option<InputEvent>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.placed = None;
         let key = index.map(|i| rows[i].key.clone());
         if *self.options.key.borrow() == key {
             return;
@@ -415,8 +493,8 @@ impl ListboxBehavior {
         if let Some(listener) = &self.options.on_highlight {
             listener(key.as_deref(), ListHighlightDetails { index, event });
         }
-        if index.is_some_and(|index| index + 1 == rows.len())
-            && let Some(end) = &self.options.on_end
+        if let (Some(index), Some(end)) = (index, &self.options.on_end)
+            && rows[index + 1..].iter().all(|row| row.disabled)
         {
             end();
         }
@@ -431,7 +509,7 @@ impl ListboxBehavior {
         cx: &mut Context<Self>,
     ) {
         let rows = self.rows();
-        let mut key = self.options.key.borrow().clone();
+        let key = self.options.key.borrow().clone();
         let wrap = self.options.r#loop.as_ref().is_none_or(|f| f());
         let (movement, n) = match direction {
             ListMove::First => (Step::First, 1),
@@ -441,11 +519,26 @@ impl ListboxBehavior {
                 n.unsigned_abs(),
             ),
         };
-        for _ in 0..n.min(rows.len().max(1)) {
-            key =
-                step(&rows, key.as_deref(), movement, wrap && n == 1).map(|i| rows[i].key.clone());
+        // A page step without a current row enters at the nearest enabled edge.
+        let index = if n != 1
+            && let Some(i) = key
+                .as_deref()
+                .and_then(|key| rows.iter().position(|row| row.key == key))
+        {
+            let enabled = |&j: &usize| !rows[j].disabled;
+            if movement == Step::Previous {
+                (0..i).rev().filter(enabled).take(n).last()
+            } else {
+                (i + 1..rows.len()).filter(enabled).take(n).last()
+            }
+            .or(Some(i))
+        } else if n == 0 {
+            None
+        } else {
+            step(&rows, key.as_deref(), movement, wrap && n == 1)
         }
-        self.highlight(key, event, window, cx);
+        .filter(|&i| !rows[i].disabled);
+        self.highlight_row(&rows, index, event, window, cx);
         self.placed = (!matches!(direction, ListMove::By(_))).then_some(direction);
     }
     /// Handle list navigation keys, leaving editing keys to a virtually focused input.
@@ -480,8 +573,9 @@ impl ListboxBehavior {
                     now,
                 )?;
                 window.prevent_default();
-                self.highlight(
-                    Some(rows[found].key.clone()),
+                self.highlight_row(
+                    &rows,
+                    Some(found),
                     Some(InputEvent::Key(event.clone())),
                     window,
                     cx,
@@ -525,6 +619,209 @@ mod tests {
             is_held: false,
             prefer_character_input: false,
         }
+    }
+
+    #[gpui::test]
+    fn list_end_fires_on_last_enabled_data_row(cx: &mut TestAppContext) {
+        let (_, visual) = cx.add_window_view(|_, _| Host);
+        visual.update(|window, cx| {
+            let ends = Rc::new(Cell::new(0));
+            let end = ends.clone();
+            let data: ListData = vec![
+                ListItem::new("a", "A").into(),
+                ListItem::new("b", "B").into(),
+                ListItem::new("c", "C").disabled(true).into(),
+            ]
+            .into();
+            let list = create_listbox(
+                "p",
+                ListboxBehaviorOptions {
+                    items: Some(Rc::new(move || data.clone())),
+                    on_end: Some(Rc::new(move || end.set(end.get() + 1))),
+                    ..Default::default()
+                },
+                cx,
+            );
+            list.update(cx, |list, cx| {
+                assert_eq!(list.keydown(&key("down"), window, cx).as_deref(), Some("a"));
+                assert_eq!(ends.get(), 0);
+                list.r#move(ListMove::Last, None, window, cx);
+                assert_eq!(list.active_id().as_deref(), Some("p-option-b"));
+                assert_eq!(ends.get(), 1);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn list_page_keys_start_at_an_enabled_edge_then_step_by_ten(cx: &mut TestAppContext) {
+        let (_, visual) = cx.add_window_view(|_, _| Host);
+        visual.update(|window, cx| {
+            let data: ListData = (0..16)
+                .map(|i| {
+                    ListItem::new(i.to_string(), i.to_string())
+                        .disabled(matches!(i, 0 | 5 | 15))
+                        .into()
+                })
+                .collect();
+            let list = create_listbox(
+                "p",
+                ListboxBehaviorOptions {
+                    items: Some(Rc::new(move || data.clone())),
+                    ..Default::default()
+                },
+                cx,
+            );
+            list.update(cx, |list, cx| {
+                for (press, first, next) in [("pagedown", "1", "12"), ("pageup", "14", "3")] {
+                    list.highlight(None, None, window, cx);
+                    assert_eq!(
+                        list.keydown(&key(press), window, cx).as_deref(),
+                        Some(first)
+                    );
+                    assert_eq!(list.keydown(&key(press), window, cx).as_deref(), Some(next));
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn list_late_binding_focuses_only_the_current_real_highlight(cx: &mut TestAppContext) {
+        for mode in [ListFocus::Real, ListFocus::Virtual] {
+            let (_, visual) = cx.add_window_view(|_, _| Host);
+            let (list, root, apple, pear) = visual.update(|window, cx| {
+                let data: ListData = vec!["apple".into(), "pear".into()].into();
+                let list = create_listbox(
+                    "p",
+                    ListboxBehaviorOptions {
+                        items: Some(Rc::new(move || data.clone())),
+                        focus: mode,
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                let root = cx.focus_handle();
+                let apple = cx.focus_handle();
+                let pear = cx.focus_handle();
+                root.focus(window, cx);
+                list.update(cx, |list, cx| {
+                    list.connect(root.clone(), ScrollHandle::new());
+                    list.keydown(&key("down"), window, cx);
+                    list.bind(
+                        ListboxOption {
+                            key: "apple".into(),
+                            props: ListItem::new("apple", "Apple"),
+                        },
+                        apple.clone(),
+                        window,
+                        cx,
+                    );
+                    list.keydown(&key("down"), window, cx);
+                });
+                (list, root, apple, pear)
+            });
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                assert!(root.is_focused(window));
+                assert!(!apple.is_focused(window));
+                list.update(cx, |list, cx| {
+                    list.bind(
+                        ListboxOption {
+                            key: "pear".into(),
+                            props: ListItem::new("pear", "Pear"),
+                        },
+                        pear.clone(),
+                        window,
+                        cx,
+                    );
+                });
+            });
+            visual.run_until_parked();
+            visual.update(|window, _| {
+                assert_eq!(pear.is_focused(window), mode == ListFocus::Real);
+                assert_eq!(root.is_focused(window), mode == ListFocus::Virtual);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn list_navigation_reuses_ranked_data_until_inputs_change(cx: &mut TestAppContext) {
+        let (_, visual) = cx.add_window_view(|_, _| Host);
+        visual.update(|window, cx| {
+            let calls = Rc::new(Cell::new(0));
+            let counted = calls.clone();
+            let filter = Rc::new(RefCell::new(ListFilter::Rank(Rc::new(move |_, _| {
+                counted.set(counted.get() + 1);
+                1.
+            }))));
+            let data = Rc::new(RefCell::new(ListData::from(vec![
+                "apple".into(),
+                "pear".into(),
+            ])));
+            let query = Rc::new(RefCell::new(SharedString::from("a")));
+            let (source, search, rank) = (data.clone(), query.clone(), filter.clone());
+            let list = create_listbox(
+                "p",
+                ListboxBehaviorOptions {
+                    items: Some(Rc::new(move || source.borrow().clone())),
+                    query: Some(Rc::new(move || search.borrow().clone())),
+                    filter: Some(Rc::new(move || rank.borrow().clone())),
+                    ..Default::default()
+                },
+                cx,
+            );
+            list.update(cx, |list, cx| {
+                list.keydown(&key("down"), window, cx);
+                assert_eq!(calls.get(), 2);
+                list.keydown(&key("down"), window, cx);
+                assert_eq!(list.items().len(), 2);
+                assert_eq!(calls.get(), 2);
+                query.replace("p".into());
+                assert_eq!(list.count(), 2);
+                assert_eq!(calls.get(), 4);
+                data.replace(vec!["pine".into()].into());
+                assert_eq!(list.count(), 1);
+                assert_eq!(calls.get(), 5);
+                filter.replace(ListFilter::Rank(Rc::new(|_, _| 0.)));
+                assert_eq!(list.count(), 0);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn list_behavior_moves_and_filters_ten_thousand_items(cx: &mut TestAppContext) {
+        let (_, visual) = cx.add_window_view(|_, _| Host);
+        visual.update(|window, cx| {
+            let data: ListData = (0..10_000)
+                .map(|i| ListItem::new(format!("item-{i}"), format!("Item {i}")).into())
+                .collect();
+            let query = Rc::new(RefCell::new(SharedString::default()));
+            let search = query.clone();
+            let list = create_listbox(
+                "p",
+                ListboxBehaviorOptions {
+                    items: Some(Rc::new(move || data.clone())),
+                    query: Some(Rc::new(move || search.borrow().clone())),
+                    focus: ListFocus::Virtual,
+                    ..Default::default()
+                },
+                cx,
+            );
+            list.update(cx, |list, cx| {
+                assert_eq!(list.count(), 10_000);
+                let start = web_time::Instant::now();
+                for _ in 0..100 {
+                    list.r#move(ListMove::By(1), None, window, cx);
+                }
+                let motion = start.elapsed() / 100;
+                assert_eq!(list.active_id().as_deref(), Some("p-option-item-99"));
+                query.replace("99".into());
+                let start = web_time::Instant::now();
+                assert_eq!(list.count(), 280);
+                let filter = start.elapsed();
+                assert!(motion < Duration::from_millis(4), "{motion:?}");
+                assert!(filter < Duration::from_millis(50), "{filter:?}");
+            });
+        });
     }
 
     #[gpui::test]
@@ -668,7 +965,7 @@ mod tests {
         assert_eq!(rows[0].group.as_deref(), Some("group-0"));
         let mut item = ListItem::new("pro", "Pro");
         item.keywords.push("Équipe".into());
-        assert_eq!(ListFilter::StartsWith.score(&item, "equ"), 1.);
+        assert_eq!(ListFilter::StartsWith.scorer("equ")(&item), 1.);
     }
 
     #[test]

@@ -725,6 +725,7 @@ date-picker.test.ts	258	picker_bounds_revalidate_held_values_during_range_drafts
 date-picker.test.ts	274	picker_typed_validation_external_value_and_clear
 date-picker.test.ts	300	picker_observer_can_replace_revert_or_echo_a_value
 date-picker.test.ts	307	controlled_picker_follows_owner_value
+date-picker.test.ts	307	controlled_date_reveal_waits_and_honors_the_month_callback
 date-picker.test.ts	314	controlled_picker_follows_owner_value
 date-picker.test.ts	325	picker_observer_can_replace_revert_or_echo_a_value
 date-picker.test.ts	341	picker_observer_can_replace_revert_or_echo_a_value
@@ -1230,6 +1231,7 @@ list-reveal.test.ts	76	list_reveal_respects_padding_and_both_scroll_limits
 listbox-keyboard.test.ts	45	arrows_wrap_enabled_rows_unless_looping_is_off_or_extending
 listbox-keyboard.test.ts	50	command_arrows_step_to_list_edges
 listbox-keyboard.test.ts	55	pages_count_enabled_rows_and_stop_at_the_edge
+listbox-keyboard.test.ts	55	list_page_keys_start_at_an_enabled_edge_then_step_by_ten
 listbox-keyboard.test.ts	60	emacs_arrows_map_only_on_macos_with_control_alone
 listbox-keyboard.test.ts	68	emacs_arrows_map_only_on_macos_with_control_alone
 listbox-keyboard.test.ts	68	apple_control_arrows_only_navigate_with_control_alone
@@ -1289,6 +1291,7 @@ listbox.test.ts	208	steps_from_disabled_rows_count_from_their_visible_position
 listbox.test.ts	218	steps_from_disabled_rows_count_from_their_visible_position
 listbox.test.ts	252	navigation_has_no_destination_when_every_row_is_disabled
 listbox.test.ts	276	end_requests_each_page_once_and_retries_failed_loads
+listbox.test.ts	276	list_end_fires_on_last_enabled_data_row
 listbox.test.ts	302	page_up_in_a_short_list_keeps_an_enabled_highlight
 listbox.test.ts	309	typeahead_enabled_search_skips_disabled_matches
 listbox.test.ts	309	single_selection_follows_keyboard_navigation_and_typeahead
@@ -1299,6 +1302,7 @@ listbox.test.ts	353	listbox_keeps_new_values_and_revises_searchable_labels_only
 listbox.test.ts	353	replacing_keyed_option_updates_its_value_and_active_filter
 listbox.test.ts	360	listbox_keeps_new_values_and_revises_searchable_labels_only
 listbox.test.ts	373	ten_thousand_rows_move_and_filter_within_the_list_budget
+listbox.test.ts	373	list_behavior_moves_and_filters_ten_thousand_items
 listbox.test.ts	409	open_and_value_callbacks_run_in_interaction_order
 listbox.test.ts	433	multiple_keyboard_selection_keeps_the_popup_open
 listbox.test.ts	444	form_reset_restores_default_after_reorder_and_disable

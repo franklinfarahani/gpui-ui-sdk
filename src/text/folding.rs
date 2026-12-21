@@ -10,7 +10,7 @@ struct FoldData {
     locales: HashMap<String, usize>,
 }
 
-pub(super) struct Folder {
+pub(crate) struct Folder {
     base: &'static HashMap<char, char>,
     differences: Option<&'static HashMap<char, char>>,
 }
@@ -39,11 +39,11 @@ impl Folder {
         }
     }
 
-    pub(super) fn user() -> Self {
+    pub(crate) fn user() -> Self {
         Self::new(user_locale().as_deref())
     }
 
-    pub(super) fn fold(&self, text: &str) -> String {
+    pub(crate) fn fold(&self, text: &str) -> String {
         let uses_default_ascii = self
             .differences
             .is_none_or(|table| !table.contains_key(&'I'));

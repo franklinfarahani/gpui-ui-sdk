@@ -403,12 +403,15 @@ impl ImageCropper {
             self.finish_pinch(false, cx);
             self.finish_wheel(cx);
         }
+        if let Some(controlled) = options.crop.filter(|crop| valid(*crop))
+            && let Some(source) = &self.source
+        {
+            let natural = (source.width(), source.height());
+            self.apply(geometry::limit(controlled, natural, &options), cx);
+            cx.notify();
+            return;
+        }
         if let Some((mut crop, natural)) = self.current() {
-            if let Some(controlled) = options.crop.filter(|crop| valid(*crop)) {
-                self.apply(geometry::limit(controlled, natural, &options), cx);
-                cx.notify();
-                return;
-            }
             if previous.aspect() == options.aspect()
                 && previous.min_width == options.min_width
                 && previous.min_height == options.min_height
@@ -1365,6 +1368,37 @@ mod parity_tests {
                 (true, Reason::ImageLoad, expected),
             ]
         );
+    }
+
+    #[gpui::test]
+    fn owner_crop_recovers_after_vetoing_the_image_load_crop(cx: &mut TestAppContext) {
+        let cropper = cx.new(|cx| {
+            mounted_cropper(
+                "Photo",
+                ImageCropperOptions {
+                    on_crop_change: Some(Rc::new(|_, details| details.cancel())),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+
+        cropper.update(cx, |view, cx| {
+            view.set_image(DynamicImage::new_rgb8(400, 300), cx)
+                .unwrap();
+            assert_eq!(view.crop(), None);
+
+            let given = rect(17.0, 23.0, 100.0, 80.0);
+            view.set_options(
+                ImageCropperOptions {
+                    crop: Some(given),
+                    ..view.options()
+                },
+                cx,
+            );
+            assert_eq!(view.crop(), Some(given));
+            assert!(view.display.is_some());
+        });
     }
 
     #[gpui::test]

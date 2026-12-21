@@ -4,7 +4,7 @@ use gpui::{
 };
 
 struct Page {
-    picker: DatePicker,
+    picker: Rc<DatePicker>,
     options: DatePickerOptions,
     trigger: FocusHandle,
     content: FocusHandle,
@@ -13,7 +13,7 @@ struct Page {
 impl Page {
     fn new(options: DatePickerOptions, w: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
-            picker: DatePicker::new(options.clone(), w, cx),
+            picker: Rc::new(DatePicker::new(options.clone(), w, cx)),
             options,
             trigger: cx.focus_handle().tab_stop(true),
             content: cx.focus_handle(),
@@ -57,46 +57,63 @@ impl Render for Page {
                     .child("Calendar")
             },
         );
-        let content = DatePickerContent::bind(
-            &self.picker,
-            self.content.clone(),
-            Default::default(),
-            w,
-            cx,
-            |_, calendar| {
-                div().child(
-                    calendar
+        let picker = self.picker.clone();
+        let content =
+            DatePickerContent::bind(
+                &self.picker,
+                self.content.clone(),
+                Default::default(),
+                w,
+                cx,
+                move |_, calendar| {
+                    let preset = DatePickerPreset::bind(
+                        &picker,
+                        DatePickerPresetProps {
+                            value: single("2026-10-24"),
+                        },
+                        |_| {
+                            div()
+                                .id("preset-date")
+                                .w(px(80.))
+                                .h(px(24.))
+                                .debug_selector(|| "preset-date".into())
+                        },
+                    );
+                    div()
                         .child(
-                            DatePickerHeading::new()
-                                .with_state(|heading, state| heading.child(state.label.clone())),
-                        )
-                        .child(DatePickerGrid::new(0).with_state(|grid, state| {
-                            grid.children(state.weeks.iter().map(|row| {
-                                DatePickerWeek::new().flex().children(
-                                    row.iter().filter(|cell| !cell.hidden).map(|cell| {
-                                        let date = cell.date.clone();
-                                        let id = date.clone();
-                                        DatePickerDay::new(date, 0).w(px(30.)).h(px(25.)).render(
-                                            move |props, state, _, _| {
-                                                props
-                                                    .apply(
-                                                        div()
-                                                            .w(px(30.))
-                                                            .h(px(25.))
-                                                            .child(state.label.clone()),
-                                                    )
-                                                    .debug_selector(move || {
-                                                        format!("picker-day-{id}")
+                            calendar
+                                .child(DatePickerHeading::new().with_state(|heading, state| {
+                                    heading.child(state.label.clone())
+                                }))
+                                .child(DatePickerGrid::new(0).with_state(|grid, state| {
+                                    grid.children(state.weeks.iter().map(|row| {
+                                        DatePickerWeek::new().flex().children(
+                                            row.iter().filter(|cell| !cell.hidden).map(|cell| {
+                                                let date = cell.date.clone();
+                                                let id = date.clone();
+                                                DatePickerDay::new(date, 0)
+                                                    .w(px(30.))
+                                                    .h(px(25.))
+                                                    .render(move |props, state, _, _| {
+                                                        props
+                                                            .apply(
+                                                                div()
+                                                                    .w(px(30.))
+                                                                    .h(px(25.))
+                                                                    .child(state.label.clone()),
+                                                            )
+                                                            .debug_selector(move || {
+                                                                format!("picker-day-{id}")
+                                                            })
                                                     })
-                                            },
+                                            }),
                                         )
-                                    }),
-                                )
-                            }))
-                        })),
-                )
-            },
-        );
+                                    }))
+                                })),
+                        )
+                        .child(preset)
+                },
+            );
         let clear = DatePickerClear::bind(&self.picker, |_| {
             div()
                 .id("clear-date")
@@ -107,22 +124,6 @@ impl Render for Page {
                 .h(px(24.))
                 .debug_selector(|| "clear-date".into())
         });
-        let preset = DatePickerPreset::bind(
-            &self.picker,
-            DatePickerPresetProps {
-                value: single("2026-10-24"),
-            },
-            |_| {
-                div()
-                    .id("preset-date")
-                    .absolute()
-                    .left(px(300.))
-                    .top(px(40.))
-                    .w(px(80.))
-                    .h(px(24.))
-                    .debug_selector(|| "preset-date".into())
-            },
-        );
         self.picker.bind(
             "date-picker-root",
             div()
@@ -131,7 +132,6 @@ impl Render for Page {
                 .children(end)
                 .child(trigger)
                 .child(clear)
-                .child(preset)
                 .children(content),
         )
     }
@@ -860,7 +860,9 @@ fn picker_preset_selects_clears_and_enforces_availability(cx: &mut TestAppContex
         page.options.max = Some("2026-10-20".into());
         cx.notify();
     });
+    cx.update(|w, cx| assert!(api.set_open(true, Default::default(), w, cx)));
     redraw(cx);
+    let preset = cx.debug_bounds("preset-date").unwrap();
     cx.simulate_click(preset.center(), Modifiers::default());
     redraw(cx);
     assert_eq!(api.get_value(), DatePickerValue::None);
@@ -1005,4 +1007,125 @@ fn date_picker_native_div_trigger_opens_on_enter(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     redraw(cx);
     assert!(api.is_open());
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn replacing_an_open_date_range_discards_the_calendar_anchor(cx: &mut TestAppContext) {
+    let replacement = range("2026-10-20", "2026-10-21");
+    let (api, _, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            default_month: Some("2026-10".into()),
+            default_open: true,
+            mode: DatePickerMode::Range,
+            close_on_select: false,
+            ..Default::default()
+        },
+    );
+    let start = cx.debug_bounds("picker-day-2026-10-14").unwrap().center();
+    cx.simulate_click(start, Modifiers::default());
+    redraw(cx);
+    cx.update(|window, cx| {
+        assert!(api.set_value(replacement.clone(), Default::default(), window, cx));
+    });
+    redraw(cx);
+    let next = cx.debug_bounds("picker-day-2026-10-16").unwrap().center();
+    cx.simulate_click(next, Modifiers::default());
+    redraw(cx);
+    assert_eq!(api.get_value(), replacement);
+    assert_eq!(
+        api.model.borrow().as_ref().unwrap().pending[0].as_deref(),
+        Some("2026-10-16")
+    );
+}
+
+#[gpui::test]
+fn controlled_date_reveal_waits_and_honors_the_month_callback(cx: &mut TestAppContext) {
+    for controlled_month in [false, true] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let calls = seen.clone();
+        let (api, page, cx) = mount_picker(
+            cx,
+            DatePickerOptions {
+                default_month: Some("2026-11".into()),
+                month: controlled_month.then(|| "2026-11".into()),
+                value: Some(single("2026-10-16")),
+                on_month_change: Some(Rc::new(move |month, details| {
+                    if month == "2026-12" {
+                        details.cancel();
+                    }
+                    calls.borrow_mut().push(month);
+                })),
+                ..Default::default()
+            },
+        );
+        let replacement = single("2026-12-16");
+        if !controlled_month {
+            cx.update(|window, cx| {
+                assert!(api.set_month("2026-11".into(), Default::default(), window, cx));
+            });
+            seen.borrow_mut().clear();
+        }
+        cx.update(|window, cx| {
+            assert!(api.set_value(replacement.clone(), Default::default(), window, cx));
+        });
+        assert!(seen.borrow().is_empty());
+        assert_eq!(api.get_month().as_deref(), Some("2026-11"));
+        page.update(cx, |page, cx| {
+            page.options.value = Some(replacement.clone());
+            cx.notify();
+        });
+        redraw(cx);
+        assert_eq!(api.get_value(), replacement);
+        assert_eq!(seen.borrow()[0].as_str(), "2026-12");
+        assert_eq!(seen.borrow().len(), 1);
+        assert_eq!(api.get_month().as_deref(), Some("2026-11"));
+    }
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn selected_preset_reveals_its_date_without_a_value_change(cx: &mut TestAppContext) {
+    let changes = Rc::new(Cell::new(0));
+    let calls = changes.clone();
+    let value = single("2026-10-24");
+    let (api, _, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            default_value: value.clone(),
+            default_open: true,
+            close_on_select: false,
+            on_value_change: Some(Rc::new(move |_, _| calls.set(calls.get() + 1))),
+            ..Default::default()
+        },
+    );
+    cx.update(|window, cx| {
+        assert!(api.set_month("2026-11".into(), Default::default(), window, cx));
+    });
+    redraw(cx);
+    let preset = cx.debug_bounds("preset-date").unwrap().center();
+    cx.simulate_click(preset, Modifiers::default());
+    redraw(cx);
+    assert_eq!(api.get_month().as_deref(), Some("2026-10"));
+    assert_eq!(api.get_value(), value);
+    assert_eq!(changes.get(), 0);
+    assert!(api.is_open());
+}
+
+#[gpui::test]
+fn revealing_a_date_already_on_the_second_month_keeps_the_first_month(cx: &mut TestAppContext) {
+    let (api, _, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            default_month: Some("2026-10".into()),
+            months: Some(2),
+            ..Default::default()
+        },
+    );
+    cx.update(|window, cx| {
+        assert!(api.set_value(single("2026-11-16"), Default::default(), window, cx));
+    });
+    assert_eq!(api.get_month().as_deref(), Some("2026-10"));
+    assert_eq!(api.get_value(), single("2026-11-16"));
 }

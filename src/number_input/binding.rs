@@ -496,7 +496,12 @@ impl NumberInputBinding {
             return false;
         }
         let next = value.map(|value| self.snap(value));
-        self.code_change(next, options, cx)
+        let previous = self.value;
+        let changed = self.code_change(next, options, cx);
+        if self.value != previous {
+            self.refresh_display(cx);
+        }
+        changed
     }
 
     pub(super) fn step_from_code(
@@ -511,8 +516,12 @@ impl NumberInputBinding {
         } else {
             NumberKey::Down
         };
-        self.key_target(key, large, false)
-            .is_some_and(|value| self.code_change(Some(value), options, cx))
+        let Some(value) = self.key_target(key, large, false) else {
+            return false;
+        };
+        let changed = self.code_change(Some(value), options, cx);
+        self.refresh_display(cx);
+        changed
     }
 
     fn code_change(
@@ -535,7 +544,6 @@ impl NumberInputBinding {
         self.pending = pending;
         self.baseline = baseline;
         self.pending_details = details;
-        self.show(cx);
         changed
     }
 
@@ -2015,6 +2023,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn imperative_noop_or_veto_keeps_the_number_draft(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            NumberInputBinding::new(
+                "Amount",
+                Some(3.0),
+                Settings {
+                    max: Some(10.0),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .with_change_filter(|_| false)
+        });
+        let editor = view.read_with(cx, |view, _| view.editor.clone());
+        cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
+        editor.update(cx, |editor, cx| editor.set_value("70", cx));
+        view.update(cx, |input, cx| {
+            assert!(input.edited);
+            assert!(!input.set_from_code(Some(3.0), Default::default(), cx));
+            assert!(!input.set_from_code(Some(6.0), Default::default(), cx));
+            assert!(input.edited);
+        });
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.value().to_owned()),
+            "70"
+        );
+    }
+
+    #[gpui::test]
     fn a_change_listener_that_commits_the_editor_keeps_the_stepped_value(cx: &mut TestAppContext) {
         for (text, expected) in [("-", 5.0), ("", 1.0), ("4", 5.0)] {
             let (view, cx) = cx.add_window_view(|window, cx| {
@@ -2231,6 +2269,9 @@ mod tests {
         );
         view.update(cx, |input, cx| {
             input.set_format(NumberFormatOptions::new("de"), cx)
+        });
+        view.update(cx, |input, cx| {
+            assert!(!input.set_from_code(Some(6.0), Default::default(), cx));
         });
         while clock.tick() {}
         clock.advance_clock(Duration::from_millis(300));

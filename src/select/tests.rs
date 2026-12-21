@@ -1037,6 +1037,27 @@ fn the_selected_item_can_open_over_the_trigger(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn select_aligns_the_item_matched_by_custom_equality(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        div().pt(px(150.)).child(
+            select
+                .default_value("SECOND")
+                .is_item_equal_to_value(|item, selected| item.eq_ignore_ascii_case(selected))
+                .child(trigger())
+                .child(
+                    SelectContent::new()
+                        .align_item_with_trigger(true)
+                        .children(["first", "second", "third"].map(|value| item(value, value))),
+                ),
+        )
+    });
+    page.focus_trigger();
+    page.press("down");
+    assert_eq!(page.highlighted().as_deref(), Some("second"));
+    assert_eq!(page.at("select-item-second").y, page.at("select-trigger").y);
+}
+
+#[gpui::test]
 fn scroll_arrows_show_where_the_list_can_scroll_and_scroll_it(cx: &mut TestAppContext) {
     let mut page = mount(cx, |select| {
         select.child(trigger()).child(

@@ -757,11 +757,17 @@ impl ColorPicker {
         }
     }
 
-    fn commit_field(&mut self, field: Field, text: &str, cx: &mut Context<Self>) {
+    fn commit_field(
+        &mut self,
+        field: Field,
+        text: &str,
+        event: Option<InputEvent>,
+        cx: &mut Context<Self>,
+    ) {
         if self.locked() {
             return;
         }
-        self.reason(ColorPickerValueChangeReason::InputCommit, None);
+        self.reason(ColorPickerValueChangeReason::InputCommit, event);
         let before = self.begin_interaction();
         match field {
             Field::Css => {
@@ -783,27 +789,23 @@ impl ColorPicker {
         self.finish_interaction(before, cx);
     }
 
-    fn finish_edit(&mut self, commit: bool, cx: &mut Context<Self>) {
+    fn finish_edit(&mut self, commit: bool, event: Option<InputEvent>, cx: &mut Context<Self>) {
         if let Some(draft) = self.draft.take() {
             if commit {
-                self.commit_field(draft.field, &draft.text, cx);
+                self.commit_field(draft.field, &draft.text, event, cx);
             }
             cx.notify();
         }
     }
 
     fn edit_key(&mut self, field: Field, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        self.reason(
-            ColorPickerValueChangeReason::StepKey,
-            Some(InputEvent::Key(event.clone())),
-        );
         let key = &event.keystroke;
         if self.is_disabled() {
             return;
         }
         let command = key.modifiers.control || key.modifiers.platform;
         if key.key == "escape" || key.key == "enter" {
-            self.finish_edit(key.key == "enter", cx);
+            self.finish_edit(key.key == "enter", Some(InputEvent::Key(event.clone())), cx);
             cx.stop_propagation();
             return;
         }
@@ -828,7 +830,9 @@ impl ColorPicker {
         if let Field::Channel(name) = field
             && matches!(key.key.as_str(), "up" | "down")
         {
-            self.finish_edit(true, cx);
+            let event = InputEvent::Key(event.clone());
+            self.finish_edit(true, Some(event.clone()), cx);
+            self.reason(ColorPickerValueChangeReason::StepKey, Some(event));
             let before = self.begin_interaction();
             self.step_channel(
                 name,
@@ -1244,7 +1248,7 @@ impl ColorPicker {
                                 this.finish_interaction(before, cx);
                             }
                             Some(ActionData::Value(text)) => {
-                                this.commit_field(Field::Channel(spec.name), text, cx);
+                                this.commit_field(Field::Channel(spec.name), text, None, cx);
                             }
                             _ => {}
                         }
@@ -1313,7 +1317,8 @@ impl ColorPicker {
             .when(!self.locked(), |element| {
                 element.on_a11y_action(Action::SetValue, move |data, _, cx| {
                     if let Some(ActionData::Value(text)) = data {
-                        let _ = weak.update(cx, |this, cx| this.commit_field(field, text, cx));
+                        let _ =
+                            weak.update(cx, |this, cx| this.commit_field(field, text, None, cx));
                     }
                 })
             })
@@ -1533,7 +1538,7 @@ impl FormControl for ColorPicker {
     }
 
     fn on_submit(&mut self, cx: &mut Context<Self>) {
-        self.finish_edit(true, cx);
+        self.finish_edit(true, None, cx);
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
@@ -1619,7 +1624,7 @@ impl ColorPicker {
                 .chain(self.focus.iter())
                 .map(|handle| {
                     cx.on_blur(handle, window, |this, _, cx| {
-                        this.finish_edit(true, cx);
+                        this.finish_edit(true, None, cx);
                         if this.pressed.is_none() {
                             this.finish_surface(cx);
                         }
@@ -1793,7 +1798,7 @@ mod tests {
         cx.update(|window, cx| picker.read(cx).focus[1].clone().focus(window, cx));
         press_and_release(cx, "shift-right");
         click_swatch(cx, "color-swatch-0");
-        picker.update(cx, |p, cx| p.commit_field(Field::Css, "#0000ff", cx));
+        picker.update(cx, |p, cx| p.commit_field(Field::Css, "#0000ff", None, cx));
         assert_eq!(*commits.borrow(), ["#ff2a00", "#00ff00", "#0000ff"]);
         picker.read_with(cx, |p, _| assert_eq!(p.value(), "#ff0000"));
     }
@@ -2244,6 +2249,44 @@ mod tests {
             assert_eq!(p.value(), input);
             assert_eq!(p.color().coords[0], Some(120.0));
         });
+    }
+
+    #[gpui::test]
+    fn text_fields_commit_with_the_enter_event(cx: &mut TestAppContext) {
+        use crate::kernel::ChangeSource;
+
+        for (field, draft) in [(0, "#ff141e"), (1, "255")] {
+            let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let changes = events.clone();
+            let commits = events.clone();
+            let (picker, cx) = cx.add_window_view(|_, cx| {
+                let mut picker = ColorPicker::new(
+                    parse_color("rgb(10 20 30)").unwrap(),
+                    ColorPickerSpace::Srgb,
+                    cx,
+                );
+                picker.options.on_value_change = Some(Rc::new(move |_, details| {
+                    changes.borrow_mut().push((false, (**details).clone()));
+                }));
+                picker.options.on_value_commit = Some(Rc::new(move |_, details| {
+                    commits.borrow_mut().push((true, details.clone()));
+                }));
+                picker
+            });
+            cx.update(|window, cx| picker.read(cx).fields[field].clone().focus(window, cx));
+            cx.write_to_clipboard(ClipboardItem::new_string(draft.into()));
+            cx.simulate_keystrokes("ctrl-v enter");
+            let events = events.borrow();
+            assert_eq!(events.len(), 2);
+            for ((committed, details), expected_commit) in events.iter().zip([false, true]) {
+                assert_eq!(*committed, expected_commit);
+                assert_eq!(details.reason, ColorPickerValueChangeReason::InputCommit);
+                assert_eq!(details.source, ChangeSource::Keyboard);
+                assert!(
+                    matches!(&details.event, Some(InputEvent::Key(event)) if event.keystroke.key == "enter")
+                );
+            }
+        }
     }
 
     #[gpui::test]

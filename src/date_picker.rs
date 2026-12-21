@@ -9,6 +9,7 @@ use crate::{
         Calendar, CalendarAnchorChangeReason, CalendarController, CalendarMode,
         CalendarMonthChangeReason, CalendarOptions, CalendarPageBy, CalendarValue, DateBounds,
         DateMatchers, ISOMonth, RangeRules, allowed_range, create_calendar_controller,
+        month_to_show,
     },
     date::{
         self, DateTimeFormatOptions, ISODate, MonthFormat, NameWidth, NumericFormat, WeekdayWidth,
@@ -727,30 +728,83 @@ impl DatePickerController {
         cx: &mut App,
     ) -> bool {
         let reason = options.reason.unwrap_or_default();
-        let changed = self.request_value(value, proposal(reason, options.event.clone()), true);
-        if changed {
-            if let Some(day) = self.get_value().first() {
-                self.set_month(
-                    month_of(day),
-                    DatePickerChangeOptions {
-                        reason: Some(match reason {
-                            DatePickerValueChangeReason::InputCommit => {
-                                DatePickerMonthChangeReason::InputCommit
-                            }
-                            DatePickerValueChangeReason::PresetPress => {
-                                DatePickerMonthChangeReason::PresetPress
-                            }
-                            _ => DatePickerMonthChangeReason::Imperative,
-                        }),
-                        event: options.event,
-                    },
-                    window,
-                    cx,
-                );
-            }
-            window.refresh();
+        let value = value.sorted();
+        let before = self.get_value();
+        if !self
+            .model
+            .borrow()
+            .as_ref()
+            .is_some_and(|model| model.accepts(&value))
+        {
+            return false;
         }
+        self.reset_anchor(cx);
+        let preset = reason == DatePickerValueChangeReason::PresetPress;
+        if preset && let Some(model) = self.model.borrow_mut().as_mut() {
+            model.drafts = Default::default();
+            model.invalid = Default::default();
+        }
+        let changed = self.request_value(
+            value.clone(),
+            proposal(reason, options.event.clone()),
+            !preset,
+        );
+        let held = self.get_value();
+        let first = if preset {
+            value.first()
+        } else if held != before || held == value {
+            held.first()
+        } else {
+            None
+        };
+        if let Some(day) = first {
+            self.reveal_date(
+                day,
+                DatePickerChangeOptions {
+                    reason: Some(match reason {
+                        DatePickerValueChangeReason::InputCommit => {
+                            DatePickerMonthChangeReason::InputCommit
+                        }
+                        DatePickerValueChangeReason::PresetPress => {
+                            DatePickerMonthChangeReason::PresetPress
+                        }
+                        _ => DatePickerMonthChangeReason::Imperative,
+                    }),
+                    event: options.event,
+                },
+                window,
+                cx,
+            );
+        }
+        window.refresh();
         changed
+    }
+
+    fn reset_anchor(&self, cx: &mut App) {
+        if let Some(model) = self.model.borrow_mut().as_mut() {
+            model.pending = Default::default();
+        }
+        self.calendar.sync_anchor(None, cx);
+    }
+
+    fn reveal_date(
+        &self,
+        day: &str,
+        options: DatePickerChangeOptions<DatePickerMonthChangeReason>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(month) = self.model.borrow().as_ref().and_then(|model| {
+            month_to_show(
+                day,
+                &model.month,
+                model.options.months.unwrap_or(1),
+                model.options.page_by,
+            )
+        }) else {
+            return;
+        };
+        self.set_month(month, options, window, cx);
     }
 
     fn request_value(
@@ -802,11 +856,8 @@ impl DatePickerController {
                 return false;
             }
             model.drafts = Default::default();
-            model.pending = Default::default();
             model.invalid = Default::default();
         }
-        self.calendar.sync_anchor(None, cx);
-        window.refresh();
         self.set_value(DatePickerValue::None, options, window, cx)
     }
 
@@ -1229,9 +1280,10 @@ impl DatePicker {
     pub fn configure(&self, mut options: DatePickerOptions, window: &mut Window, cx: &mut App) {
         options.controller = None;
         let opening_from_owner = options.open == Some(true) && !self.api.is_open();
-        let (close, event, field_disabled) = {
+        let (close, event, field_disabled, reveal) = {
             let mut lock = self.api.model.borrow_mut();
             let Some(model) = lock.as_mut() else { return };
+            let mut reveal = None;
             if let Some(controlled) = &options.value
                 && &model.value != controlled
             {
@@ -1242,26 +1294,27 @@ impl DatePicker {
                     model.invalid = Default::default();
                     model.pending = Default::default();
                 }
-                if std::mem::take(&mut model.accepted_for_reveal)
-                    && options.month.is_none()
-                    && let Some(first) = model.value.first()
-                {
-                    model.month = month_of(first);
+                if std::mem::take(&mut model.accepted_for_reveal) {
+                    reveal = model.value.first().map(str::to_owned);
                 }
             }
             if let Some(month) = options.month.as_ref().filter(|month| valid_month(month)) {
                 model.month.clone_from(month);
             }
             model.options = options.clone();
-            if opening_from_owner {
+            if opening_from_owner && reveal.is_none() {
                 model.month = model.initial_month();
             }
             (
                 std::mem::take(&mut model.close_after_pick),
                 model.picked.take(),
                 model.field.disabled,
+                reveal,
             )
         };
+        if let Some(day) = reveal {
+            self.api.reveal_date(&day, Default::default(), window, cx);
+        }
         let changed = options.on_open_change.clone();
         let model = Rc::downgrade(&self.api.model);
         let open_change = move |open, details: &mut ChangeDetails<ChangeReason, InputEvent>| {

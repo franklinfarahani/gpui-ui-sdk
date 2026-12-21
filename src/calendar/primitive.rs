@@ -276,6 +276,30 @@ fn month_add(month: &str, n: i64) -> ISOMonth {
     month_of(&date::add_months(&format!("{month}-01"), n))
 }
 
+/// The next visible month when the target date is outside the current page.
+pub(crate) fn month_to_show(
+    date: &str,
+    first: &str,
+    count: usize,
+    page_by: CalendarPageBy,
+) -> Option<ISOMonth> {
+    let target = month_of(date);
+    let coordinate = |month: &str| {
+        parse_iso_date(&format!("{month}-01"))
+            .map(|day| i64::from(day.year()) * 12 + i64::from(u8::from(day.month())))
+    };
+    let offset = coordinate(&target)? - coordinate(first)?;
+    let count = i64::try_from(count.max(1)).ok()?;
+    if (0..count).contains(&offset) {
+        return None;
+    }
+    Some(match page_by {
+        CalendarPageBy::Page => month_add(first, offset.div_euclid(count) * count),
+        CalendarPageBy::Month if offset < 0 => target,
+        CalendarPageBy::Month => month_add(&target, 1 - count),
+    })
+}
+
 fn civil_month(date: Date) -> ISOMonth {
     format!("{:04}-{:02}", date.year(), u8::from(date.month()))
 }
@@ -893,26 +917,9 @@ impl CalendarApi {
         cx: &mut App,
     ) {
         let s = self.context.store().get();
-        let month = month_of(date);
-        let last = month_add(&s.root.month, s.month_count() as i64 - 1);
-        if month >= s.root.month && month <= last {
+        let Some(target) = month_to_show(date, &s.root.month, s.month_count(), s.options.page_by)
+        else {
             return;
-        }
-        let target = if s.options.page_by == CalendarPageBy::Page {
-            let coordinate = |m: &str| {
-                parse_iso_date(&format!("{m}-01"))
-                    .map(|d| i64::from(d.year()) * 12 + i64::from(u8::from(d.month())))
-            };
-            let (Some(first), Some(target)) = (coordinate(&s.root.month), coordinate(&month))
-            else {
-                return;
-            };
-            let count = s.month_count() as i64;
-            month_add(&s.root.month, (target - first).div_euclid(count) * count)
-        } else if month < s.root.month {
-            month
-        } else {
-            month_add(&month, 1 - s.month_count() as i64)
         };
         self.set_month(
             target,

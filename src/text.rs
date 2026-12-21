@@ -20,7 +20,7 @@ mod typeahead;
 
 pub use editor::*;
 pub(crate) use editor::{NativeEditor, Snapshot as EditorSnapshot, text_diff};
-pub(crate) use folding::fold_text;
+pub(crate) use folding::{Folder, fold_text};
 pub use fuzzy::fuzzy_score;
 pub(crate) use fuzzy::score_folded;
 pub(crate) use history::FieldRecall;
