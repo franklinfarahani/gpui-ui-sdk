@@ -2,7 +2,7 @@
 
 use super::{PopupBehavior, PopupChangeOptions, PopupController};
 use crate::{kernel::ChangeReason, platform::Anchor};
-use gpui::{App, Global, Pixels, Point, Window, WindowId};
+use gpui::{App, Bounds, Global, Pixels, Point, Window, WindowId};
 use std::{collections::HashMap, rc::Rc, time::Duration};
 use web_time::Instant;
 
@@ -14,6 +14,7 @@ struct WarmGroup {
     active: Option<WarmPopup>,
     covered: Vec<WarmPopup>,
     closed_at: Option<Instant>,
+    escaped: Vec<(usize, Bounds<Pixels>)>,
 }
 
 struct WarmPopup {
@@ -74,6 +75,40 @@ pub(super) fn delay(delay: Duration, window: &Window, cx: &App) -> Duration {
     }
 }
 
+pub(super) fn has_escape_guard(window: &Window, cx: &App) -> bool {
+    cx.try_global::<Groups>()
+        .and_then(|groups| groups.0.get(&(window.window_handle().window_id(), true)))
+        .is_some_and(|group| !group.escaped.is_empty())
+}
+
+pub(super) fn moved_after_escape(position: Point<Pixels>, window: &Window, cx: &mut App) {
+    if has_escape_guard(window, cx)
+        && let Some(group) = cx
+            .global_mut::<Groups>()
+            .0
+            .get_mut(&(window.window_handle().window_id(), true))
+    {
+        group
+            .escaped
+            .retain(|(_, bounds)| bounds.contains(&position));
+    }
+}
+
+pub(super) fn hover_blocked<P, R>(
+    controller: &PopupController<P, R>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    let id = Rc::as_ptr(&controller.0) as usize;
+    cx.try_global::<Groups>()
+        .and_then(|groups| groups.0.get(&(window.window_handle().window_id(), true)))
+        .is_some_and(|group| {
+            group.escaped.iter().any(|(escaped, bounds)| {
+                *escaped == id && bounds.contains(&window.mouse_position())
+            })
+        })
+}
+
 pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     controller: &PopupController<P, R>,
     open: bool,
@@ -106,6 +141,16 @@ pub(super) fn change<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         group.active = None;
         group.closed_at = Some(now);
         if reason != ChangeReason::TriggerHover {
+            if tooltip && reason == ChangeReason::EscapeKey {
+                group
+                    .escaped
+                    .extend(group.covered.iter().filter_map(|previous| {
+                        let bounds = previous.anchor.as_ref()?.rect()?;
+                        bounds
+                            .contains(&window.mouse_position())
+                            .then_some((previous.id, bounds))
+                    }));
+            }
             group.covered.clear();
             return;
         }

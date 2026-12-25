@@ -1,82 +1,77 @@
-use crate::shared::styles;
-use gpui::{App, Window, div, prelude::*, px};
+use crate::shared::{
+    dialog::{backdrop, button, panel},
+    styles,
+};
+use gpui::{App, Entity, FocusHandle, Focusable, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     command::*,
+    dialog::*,
     platform::{ShortcutPlatform, is_apple},
-};
-
-use gpui::{Context, Entity, Focusable, Render, WeakEntity};
-use gpui_ui_sdk::{
-    button::Button,
-    overlays::{Dialog, OverlayHost},
-    shortcuts::{Shortcuts, bind_shortcuts},
+    popups::PopupFocusTarget,
 };
 use std::rc::Rc;
+
 struct Search {
-    host: WeakEntity<OverlayHost>,
-    shortcuts: Entity<Shortcuts>,
+    dialog: Rc<Dialog>,
+    trigger: FocusHandle,
+    content: FocusHandle,
+    command: Entity<Command>,
 }
-fn show(host: &WeakEntity<OverlayHost>, window: &mut Window, cx: &mut App) {
-    let _ = host.update(cx, |host, cx| {
-        if host.top().is_some() {
-            return;
-        }
-        let owner = cx.weak_entity();
-        let command = palette(window, cx, move |window, cx| {
-            let _ = owner.update(cx, |host, cx| {
-                if let Some(id) = host.top() {
-                    host.close(id, None, window, cx);
-                }
-            });
-        });
-        let input = command.focus_handle(cx);
-        let dialog = Dialog::build("Command palette", move |_, _| {
-            div().w(px(300.)).child(command.clone()).into_any_element()
-        })
-        .focus_targets(Some(input), None);
-        host.open(dialog, window, cx);
-    });
-}
-impl Render for Search {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let host = self.host.clone();
-        bind_shortcuts(
-            div().child(
-                Button::new()
-                    .id("search")
-                    .map(|button| styles::button(button, false))
-                    .child(if is_apple(cx) {
-                        "Search   ⌘K"
-                    } else {
-                        "Search   Ctrl+K"
-                    })
-                    .on_click(move |_, window, cx| show(&host, window, cx)),
-            ),
-            self.shortcuts.clone(),
-            |_, _| Default::default(),
-        )
-    }
-}
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    window.use_state(cx, |window, cx| {
-        let mut host = OverlayHost::empty(window, cx);
-        let owner = cx.weak_entity();
-        let callback = owner.clone();
-        let shortcuts = cx.new(|_| Shortcuts::default());
-        shortcuts.update(cx, |shortcuts, _| {
-            shortcuts.register(
-                "mod+k",
-                move |_, window, cx| show(&callback, window, cx),
-                Default::default(),
-            );
+    let search = window.use_state(cx, |window, cx| {
+        let dialog = Rc::new(Dialog::new(DialogOptions::default(), window, cx));
+        let api = dialog.api().clone();
+        let command = palette(window, cx, move |window, cx| {
+            api.close(Default::default(), None, window, cx);
         });
-        let page = cx.new(|_| Search {
-            host: owner,
-            shortcuts,
-        });
-        host.set_page(page, cx);
-        host
-    })
+        Search {
+            dialog,
+            trigger: cx.focus_handle().tab_stop(true),
+            content: cx.focus_handle(),
+            command,
+        }
+    });
+    let search = search.read(cx);
+    let dialog = search.dialog.clone();
+    let trigger_focus = search.trigger.clone();
+    let content_focus = search.content.clone();
+    let command = search.command.clone();
+    let input_focus = command.focus_handle(cx);
+    let trigger = DialogTrigger::bind(
+        &dialog,
+        "search".into(),
+        trigger_focus,
+        DialogTriggerProps {
+            shortcut: Some("mod+k".into()),
+            label: Some("Search".into()),
+            ..Default::default()
+        },
+        window,
+        cx,
+        |_| {
+            let hint = DialogShortcut::bind(Default::default(), |state| {
+                div().text_xs().ml_2().child(state.text)
+            });
+            button("Search", false).child(hint)
+        },
+    );
+    let content = DialogContent::bind(
+        &dialog,
+        content_focus,
+        DialogContentProps {
+            label: Some("Command palette".into()),
+            initial_focus: PopupFocusTarget::Handle(input_focus),
+            ..Default::default()
+        },
+        window,
+        cx,
+        |_, _, _| panel().p_0().child(command),
+    );
+    div()
+        .child(trigger)
+        .children(DialogBackdrop::bind(&dialog, |_| backdrop()))
+        .children(content)
 }
 
 fn palette(

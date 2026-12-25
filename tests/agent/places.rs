@@ -5,7 +5,7 @@ use gpui_ui_sdk::{
     basic::Collapsible,
     button::AgentButton,
     checks::AgentSwitch,
-    overlays::{Dialog, OverlayHost, PopupAgentButton, PopupControl},
+    overlays::{OverlayHost, Popup, PopupAgentButton, PopupControl},
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -24,11 +24,13 @@ async fn shared_dialog_triggers_list_in_page_order_and_open_with_the_named_paylo
         PopupControl::new("Edit", &host, move || {
             let opened = opened.clone();
             Some(
-                Dialog::build("Edit record", |_, _| gpui::div().into_any_element())
-                    .on_open_request(move |payload| {
-                        opened.borrow_mut().push(payload.map(str::to_owned));
-                        true
-                    }),
+                Popup::centered("Edit record", gpui::Role::Dialog, |_, _| {
+                    gpui::div().into_any_element()
+                })
+                .on_open_request(move |payload| {
+                    opened.borrow_mut().push(payload.map(str::to_owned));
+                    true
+                }),
             )
         })
         .named_trigger(1, "beta", "Edit Beta", Some("Beta".into()))
@@ -93,7 +95,7 @@ async fn popup_snapshot_uses_public_title_text_and_named_buttons(cx: &mut TestAp
     let secret = "Do not disclose ABCD-1234";
     cx.update(|window, cx| {
         let dialog = popup.read(cx).bind(
-            Dialog::build("Review booking", move |_, _| {
+            Popup::centered("Review booking", gpui::Role::Dialog, move |_, _| {
                 gpui::div().child(secret).into_any_element()
             })
             .agent_button(PopupAgentButton::new("Close", |popup, window, cx| {
@@ -132,7 +134,7 @@ async fn popup_snapshot_uses_public_title_text_and_named_buttons(cx: &mut TestAp
     assert!(popup.read_with(cx, |popup, _| popup.layer().is_none()));
     cx.update(|window, cx| {
         let unnamed = popup.read(cx).bind(
-            Dialog::build("", |_, _| {
+            Popup::centered("", gpui::Role::Dialog, |_, _| {
                 gpui::div().child("Descendant name").into_any_element()
             })
             .agent_button(PopupAgentButton::new("Descendant name", |_, _, _| {
@@ -271,8 +273,10 @@ fn closing_layer_children_are_absent_while_incoming_children_accept_actions(
     let handle = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Outgoing", |_, _| gpui::div().into_any_element())
-                    .transition(gpui_ui_sdk::motion::PresenceMotion::default()),
+                Popup::centered("Outgoing", gpui::Role::Dialog, |_, _| {
+                    gpui::div().into_any_element()
+                })
+                .transition(gpui_ui_sdk::motion::PresenceMotion::default()),
                 window,
                 cx,
             )
@@ -297,7 +301,9 @@ fn closing_layer_children_are_absent_while_incoming_children_accept_actions(
         host.update(cx, |host, cx| {
             host.close(handle, None, window, cx);
             host.open(
-                Dialog::build("Incoming", |_, _| gpui::div().into_any_element()),
+                Popup::centered("Incoming", gpui::Role::Dialog, |_, _| {
+                    gpui::div().into_any_element()
+                }),
                 window,
                 cx,
             )

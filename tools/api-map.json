@@ -41336,7 +41336,8 @@
      "AlertDialogContentProps",
      "AlertDialogContent"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
   },
   {
    "id": "dialog::AlertDialogContentProps.finalFocus",
@@ -41992,7 +41993,8 @@
      "AlertDialog",
      "AlertDialogOptions"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
   },
   {
    "id": "dialog::AlertDialogOptions.controller",
@@ -43511,7 +43513,8 @@
      "DialogContentProps",
      "DialogContent"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
   },
   {
    "id": "dialog::DialogContentProps.finalFocus",
@@ -44530,7 +44533,8 @@
      "Dialog",
      "DialogOptions"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
   },
   {
    "id": "dialog::DialogOptions.controller",
@@ -45030,7 +45034,8 @@
     "owners": [
      "DialogSharedOptions"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
   },
   {
    "id": "dialog::DialogSharedOptions.debug",
@@ -140563,13 +140568,14 @@
    "doc": "The `root` slot of `toastRegion`.",
    "rust": {
     "module": "toast",
-    "name": "ToastRegion",
+    "name": "ToastRegionRoot",
     "kinds": [
      "struct",
      "type"
     ]
    },
-   "derived": "toastRegion"
+   "derived": "toastRegion",
+   "renamed": "ToastRegion already names the region slot. The root of one notification has its own exported ToastState in components/toast/toast.ts."
   },
   {
    "id": "toast::toastRegion.title",
@@ -141557,90 +141563,6 @@
    }
   },
   {
-   "id": "toast::ToastRegionState.front",
-   "kind": "slot-state",
-   "module": "toast",
-   "layer": 9,
-   "name": "front",
-   "parent": "toast::ToastRegionState",
-   "doc": "Whether it's the newest, on top of a collapsed stack. A closing toast keeps it.",
-   "type": "boolean",
-   "rust": {
-    "module": "toast",
-    "name": "front",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "ToastRegionState"
-    ]
-   }
-  },
-  {
-   "id": "toast::ToastRegionState.index",
-   "kind": "slot-state",
-   "module": "toast",
-   "layer": 9,
-   "name": "index",
-   "parent": "toast::ToastRegionState",
-   "doc": "Its place in the stack, 0 for the newest.",
-   "type": "number",
-   "rust": {
-    "module": "toast",
-    "name": "index",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "ToastRegionState"
-    ]
-   }
-  },
-  {
-   "id": "toast::ToastRegionState.leaving",
-   "kind": "slot-state",
-   "module": "toast",
-   "layer": 9,
-   "name": "leaving",
-   "parent": "toast::ToastRegionState",
-   "doc": "Whether it's animating out.",
-   "type": "boolean",
-   "rust": {
-    "module": "toast",
-    "name": "leaving",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "ToastRegionState"
-    ]
-   }
-  },
-  {
-   "id": "toast::ToastRegionState.paused",
-   "kind": "slot-state",
-   "module": "toast",
-   "layer": 9,
-   "name": "paused",
-   "parent": "toast::ToastRegionState",
-   "doc": "Whether its timer is paused: the pointer or keyboard focus is in the region, the page or its window is away, it's being swiped, or one of its actions is pending. Never for a toast that stays until it's dismissed.",
-   "type": "boolean",
-   "rust": {
-    "module": "toast",
-    "name": "paused",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "ToastRegionState"
-    ]
-   }
-  },
-  {
    "id": "toast::ToastRegionState.side",
    "kind": "slot-state",
    "module": "toast",
@@ -141683,28 +141605,6 @@
    }
   },
   {
-   "id": "toast::ToastRegionState.type",
-   "kind": "slot-state",
-   "module": "toast",
-   "layer": 9,
-   "name": "type",
-   "parent": "toast::ToastRegionState",
-   "doc": "What it's about.",
-   "type": "ToastType",
-   "rust": {
-    "module": "toast",
-    "name": "r#type",
-    "kinds": [
-     "field",
-     "method"
-    ],
-    "owners": [
-     "ToastRegionState"
-    ]
-   },
-   "renamed": "`type` is a Rust keyword, so the name keeps its spelling as a raw identifier"
-  },
-  {
    "id": "toast::ToastState",
    "kind": "object",
    "module": "toast",
@@ -141725,7 +141625,7 @@
   },
   {
    "id": "toast::ToastState.expanded",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "toast",
    "layer": 9,
    "name": "expanded",
@@ -141746,7 +141646,7 @@
   },
   {
    "id": "toast::ToastState.front",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "toast",
    "layer": 9,
    "name": "front",
@@ -141767,7 +141667,7 @@
   },
   {
    "id": "toast::ToastState.index",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "toast",
    "layer": 9,
    "name": "index",
@@ -141788,7 +141688,7 @@
   },
   {
    "id": "toast::ToastState.leaving",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "toast",
    "layer": 9,
    "name": "leaving",
@@ -141809,7 +141709,7 @@
   },
   {
    "id": "toast::ToastState.paused",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "toast",
    "layer": 9,
    "name": "paused",
@@ -141830,7 +141730,7 @@
   },
   {
    "id": "toast::ToastState.type",
-   "kind": "field",
+   "kind": "slot-state",
    "module": "toast",
    "layer": 9,
    "name": "type",

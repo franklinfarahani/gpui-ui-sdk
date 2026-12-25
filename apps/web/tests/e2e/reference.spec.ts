@@ -221,13 +221,13 @@ test("the introduction and the component grid lead into the guides", async ({ pa
   const cards = page.locator("[data-components] a");
   await expect(cards).toHaveCount(55);
   const guides = page.locator('[data-components] a[data-guide="yes"]');
-  await expect(guides).toHaveCount(23);
+  await expect(guides).toHaveCount(26);
   await expect(page.locator('[data-components] a[href="/components/select/"]')).toBeVisible();
   const api = page.locator('[data-components] a[data-guide="api-only"]');
-  await expect(api).toHaveCount(32);
-  await expect(api.filter({ hasText: "Alert Dialog" })).toHaveAttribute(
+  await expect(api).toHaveCount(29);
+  await expect(guides.filter({ hasText: "Alert Dialog" })).toHaveAttribute(
     "href",
-    "/inventory/#alert-dialog",
+    "/components/alert-dialog/",
   );
   await expect(api.first()).toContainText("API only");
   await page.locator('[data-components] a[href="/components/select/"]').click();

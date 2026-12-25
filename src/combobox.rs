@@ -1732,6 +1732,7 @@ impl ComboboxApi {
             .editor
             .get_or_insert_with(|| cx.new(|cx| crate::text::TextInput::new("", window, cx).bare()))
             .clone();
+        text.update(cx, |input, _| input.set_popup_expanded(state.open));
         if self.editor_blur_watch.is_none() {
             let focus = text.read(cx).focus().clone();
             self.editor_blur_watch =

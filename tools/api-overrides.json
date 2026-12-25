@@ -69,6 +69,14 @@
       },
       "to": "Switch",
       "reason": "SwitchPrimitive names the core definition and Switch names its root part"
+    },
+    {
+      "match": {
+        "id": "toast::toastRegion.root"
+      },
+      "to": "ToastRegionRoot",
+      "state": "ToastState",
+      "reason": "ToastRegion already names the region slot. The root of one notification has its own exported ToastState in components/toast/toast.ts."
     }
   ],
   "waivers": [
@@ -1391,6 +1399,36 @@
         "id": "tree::TreeOptions.hiddenUntilFound"
       },
       "reason": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+    },
+    {
+      "match": {
+        "id": "dialog::AlertDialogContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "dialog::AlertDialogOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "dialog::DialogContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "dialog::DialogOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "dialog::DialogSharedOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
     }
   ],
   "additions": [
@@ -3713,6 +3751,178 @@
     {
       "path": "kernel::ReasonVocabulary::preset_press",
       "reason": "The typed kernel vocabulary carries the date picker preset-press reason across native controls."
+    },
+    {
+      "path": "dialog::Dialog",
+      "reason": "GPUI roots own typed controller leases and focus state. One const generic selects the Alert Dialog rules."
+    },
+    {
+      "path": "dialog::AlertDialog",
+      "reason": "GPUI roots own typed controller leases and focus state. One const generic selects the Alert Dialog rules."
+    },
+    {
+      "path": "dialog::DialogRoot",
+      "reason": "GPUI roots own typed controller leases and focus state. One const generic selects the Alert Dialog rules."
+    },
+    {
+      "path": "dialog::Confirm",
+      "reason": "Rust represents a callable confirmation queue and its attached controller with one typed owner."
+    },
+    {
+      "path": "dialog::*::bind",
+      "reason": "GPUI binds caller-owned elements to their native input, focus and AccessKit handlers at render time."
+    },
+    {
+      "path": "toast::ToastRegion*::bind",
+      "reason": "GPUI binds caller-owned elements to their native input, focus and AccessKit handlers at render time."
+    },
+    {
+      "path": "dialog::*Close::press",
+      "reason": "Native programmatic activation of a Close part shares the action path used by keyboard and pointer events."
+    },
+    {
+      "path": "dialog::*Props::label",
+      "reason": "GPUI cannot read accessible text or infer the role of an arbitrary application element."
+    },
+    {
+      "path": "dialog::*ContentProps::description",
+      "reason": "GPUI cannot read accessible text or infer the role of an arbitrary application element."
+    },
+    {
+      "path": "dialog::*CloseProps::role",
+      "reason": "GPUI cannot read accessible text or infer the role of an arbitrary application element."
+    },
+    {
+      "path": "dialog::*Options::label",
+      "reason": "GPUI cannot read accessible text or infer the role of an arbitrary application element."
+    },
+    {
+      "path": "dialog::*Options::enter_duration",
+      "reason": "GPUI exposes no browser animation list. The owner supplies the enter and exit intervals shared by the surface and backdrop."
+    },
+    {
+      "path": "dialog::*Options::exit_duration",
+      "reason": "GPUI exposes no browser animation list. The owner supplies the enter and exit intervals shared by the surface and backdrop."
+    },
+    {
+      "path": "toast::shared_toaster",
+      "reason": "A thread-local queue and weak host registration replace a callable JavaScript singleton and its symbol properties."
+    },
+    {
+      "path": "toast::HostedToaster",
+      "reason": "A thread-local queue and weak host registration replace a callable JavaScript singleton and its symbol properties."
+    },
+    {
+      "path": "toast::ToasterInternals",
+      "reason": "A thread-local queue and weak host registration replace a callable JavaScript singleton and its symbol properties."
+    },
+    {
+      "path": "toast::ToastRegionAttachment",
+      "reason": "A thread-local queue and weak host registration replace a callable JavaScript singleton and its symbol properties."
+    },
+    {
+      "path": "toast::ToasterOptions",
+      "reason": "A thread-local queue and weak host registration replace a callable JavaScript singleton and its symbol properties."
+    },
+    {
+      "path": "toast::Toaster::show",
+      "reason": "A thread-local queue and weak host registration replace a callable JavaScript singleton and its symbol properties."
+    },
+    {
+      "path": "toast::ToastPriority",
+      "reason": "Rust names the native queue input alternatives, typed task messages and duration union."
+    },
+    {
+      "path": "toast::ToastDuration",
+      "reason": "Rust names the native queue input alternatives, typed task messages and duration union."
+    },
+    {
+      "path": "toast::ToastPromiseMessages",
+      "reason": "Rust names the native queue input alternatives, typed task messages and duration union."
+    },
+    {
+      "path": "toast::ToastOptions::new",
+      "reason": "Rust names the native queue input alternatives, typed task messages and duration union."
+    },
+    {
+      "path": "toast::ToastOptions::with_data",
+      "reason": "Native application payloads are stored by type and recovered with a checked downcast."
+    },
+    {
+      "path": "toast::Toast::data_as",
+      "reason": "Native application payloads are stored by type and recovered with a checked downcast."
+    },
+    {
+      "path": "toast::ToastAction::new",
+      "reason": "GPUI callbacks and events carry action results, cancellation and dismissal details."
+    },
+    {
+      "path": "toast::ToastActionHandler",
+      "reason": "GPUI callbacks and events carry action results, cancellation and dismissal details."
+    },
+    {
+      "path": "toast::ToastDismissHandler",
+      "reason": "GPUI callbacks and events carry action results, cancellation and dismissal details."
+    },
+    {
+      "path": "toast::ToastDismissed",
+      "reason": "GPUI callbacks and events carry action results, cancellation and dismissal details."
+    },
+    {
+      "path": "toast::ToastButtonDismissed",
+      "reason": "GPUI callbacks and events carry action results, cancellation and dismissal details."
+    },
+    {
+      "path": "toast::ToastPauseReason::*",
+      "reason": "Typed native pause sources keep concurrent focus, hover, swipe and window pauses independent."
+    },
+    {
+      "path": "toast::TOAST_REGION",
+      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
+    },
+    {
+      "path": "toast::ToastRegion::new",
+      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
+    },
+    {
+      "path": "toast::ToastRegion::hosted",
+      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
+    },
+    {
+      "path": "toast::ToastRegion::api",
+      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
+    },
+    {
+      "path": "toast::ToastRegion::with_options",
+      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
+    },
+    {
+      "path": "toast::ToastRegion::render_with",
+      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
+    },
+    {
+      "path": "toast::ToastRegion::set_*",
+      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
+    },
+    {
+      "path": "toast::ToastRegionParts",
+      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
+    },
+    {
+      "path": "toast::ToastProgress",
+      "reason": "A GPUI entity owns native timers and focus handles. Applications compose its parts, provide a shared host and reconcile options without remounting."
+    },
+    {
+      "path": "toast::ToastAlign",
+      "reason": "Native placement uses typed side and alignment values."
+    },
+    {
+      "path": "toast::ToastSide",
+      "reason": "Native placement uses typed side and alignment values."
+    },
+    {
+      "path": "dialog::*ContentState::viewport",
+      "reason": "The placed viewport marker is a data attribute upstream. GPUI exposes it in the render state for app styling."
     }
   ]
 }

@@ -1,0 +1,227 @@
+---
+title: Alert Dialog
+description: Ask someone to confirm an action before you continue.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/alert-dialog.mdx">UI SDK Alert Dialog page</Upstream> at <Revision of="upstream" />.
+
+Use an alert dialog when someone needs to answer a question before an action continues, such as deleting a project.
+
+<Demo
+  name="alert-dialog/basic"
+  caption="Open the dialog with Enter to start on Cancel. Tab stays inside, clicking outside leaves it open, and Escape closes it and returns focus to the trigger."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+AlertDialog
+├── AlertDialogTrigger
+├── AlertDialogBackdrop
+└── AlertDialogContent
+    ├── AlertDialogTitle
+    ├── AlertDialogDescription
+    └── AlertDialogClose
+```
+
+## Usage
+
+<Snippet file="examples/demos/alert_dialog/basic.rs" item="fn render" />
+
+## Build Your Own
+
+Bind the Alert Dialog parts to your own elements. The SDK gives the content its role and keeps focus in the active question.
+
+## Controlled
+
+Pass `open` and handle `on_open_change` when the app owns the state.
+
+<Demo
+  name="alert-dialog/controlled"
+  caption="Choose Review Changes, then Keep Editing or Discard."
+/>
+
+## Shortcut
+
+Give the trigger a shortcut. The Shortcut part displays the keys. [Dialog](/components/dialog/#keyboard-shortcut) covers the shortcut syntax.
+
+<Demo
+  name="alert-dialog/shortcut"
+  caption="Press Cmd+Shift+H (Ctrl+Shift+H on Windows and Linux) to open the dialog without clicking."
+/>
+
+## Animation
+
+Style the content from its presence state. Set the entry and exit durations to match the app’s animation. The exit duration keeps the panel mounted through that transition.
+
+<Demo
+  name="alert-dialog/animation"
+  caption="Open and close the dialog. It slides up and fades in, and slides down and fades out before it unmounts."
+/>
+
+## Nested
+
+An alert dialog can ask a second question inside the first one. Escape closes the top question first. When the inner result confirms the action, the app can close both dialogs.
+
+<Demo
+  name="alert-dialog/nested"
+  caption="Choose Delete Workspace, then Delete. Press Escape to step back to the first question, or choose Delete Workspace to close both."
+/>
+
+## Async Action
+
+Attach an action to a Close part. It can run asynchronously while the dialog stays open. A failure leaves the action’s error available to its renderer for a retry.
+
+<Demo
+  name="alert-dialog/async-action"
+  caption="Choose Delete Project, then Delete. The first attempt fails so you can try again. While Deleting… is shown, Cancel and Escape leave the dialog open. A successful retry closes it."
+/>
+
+## Confirm From Anywhere
+
+Use the shared `confirm` function with a mounted overlay host. Its future resolves to whether the user agreed.
+
+<Demo
+  name="alert-dialog/confirm-anywhere"
+  caption="Choose Archive Project, then Archive or Cancel. The console shows the answer."
+/>
+
+## Confirm
+
+Use `create_confirm` with a typed payload to attach one alert dialog to several callers. Report `confirm` from the affirmative close part. After removing the opener, choose a neighboring button for focus.
+
+<Demo
+  name="alert-dialog/confirm"
+  caption="Delete a project. Cancel or Escape keeps it; Delete removes it and focuses a neighboring row's button. Reset Projects brings the list back."
+/>
+
+## Queued Questions
+
+Calls to the same confirm function wait their turn. A cancellation signal can withdraw a question while it waits or while it is open.
+
+<Demo
+  name="alert-dialog/queue"
+  caption="Choose Review Two Projects. Answer the Acme question, then the Globex question. The console shows both answers once the second one is in."
+/>
+
+## Styling
+
+The app supplies the backdrop, panel and actions.
+
+### AlertDialogContent [#styling-alertdialogcontent]
+
+Use the presence state to transition the alert content as it opens and closes.
+
+<Fields file="src/dialog/parts.rs" name="DialogContentProps" />
+
+## Data Attributes
+
+GPUI bind callbacks provide typed state in place of the upstream data attributes.
+
+### AlertDialogTrigger [#data-attributes-alertdialogtrigger]
+
+Style the trigger from its open state.
+
+<Fields file="src/dialog/parts.rs" name="DialogTriggerProps" />
+
+### AlertDialogBackdrop [#data-attributes-alertdialogbackdrop]
+
+Use the backdrop’s presence state for transitions.
+
+### AlertDialogContent [#data-attributes-alertdialogcontent]
+
+Use presence and nesting to distinguish the active question.
+
+### AlertDialogClose [#data-attributes-alertdialogclose]
+
+Style the action from its pending and error state. The content reports whether any action is pending.
+
+<Fields file="src/dialog/parts.rs" name="DialogCloseProps" />
+
+## API Reference
+
+Alert Dialog parts share the `gpui_ui_sdk::dialog` module.
+
+### AlertDialog
+
+Configure the root with `AlertDialogOptions`.
+
+<Fields file="src/dialog.rs" name="AlertDialogOptions" />
+
+### AlertDialogTrigger
+
+Set the label, payload and shortcut through the trigger props.
+
+### AlertDialogBackdrop
+
+Supply a backdrop element to dim the page.
+
+### AlertDialogContent
+
+Provide the question’s focus targets and content props.
+
+### AlertDialogTitle
+
+Give the alert dialog its accessible name.
+
+### AlertDialogDescription
+
+Describe the consequence of the action.
+
+### AlertDialogClose
+
+Supply a result value. `confirm` identifies the affirmative answer.
+
+### AlertDialogShortcut
+
+Render a shortcut’s key combination.
+
+<Fields file="src/dialog/parts.rs" name="DialogShortcutProps" />
+
+### Confirm Options
+
+Provide the question and response labels in `ConfirmOptions`.
+
+<Fields file="src/dialog/confirm.rs" name="ConfirmOptions" />
+
+### State
+
+Content, close and shortcut bind callbacks receive their own typed state.
+
+<Fields file="src/dialog/parts.rs" name="DialogContentState" />
+
+<Fields file="src/dialog/parts.rs" name="DialogCloseState" />
+
+<Fields file="src/dialog/parts.rs" name="DialogShortcutState" />
+
+### Reasons
+
+The open and payload callbacks report why the state changed.
+
+<Variants file="src/dialog.rs" name="AlertDialogOpenChangeReason" />
+
+<Variants file="src/dialog.rs" name="DialogPayloadChangeReason" />
+
+### Controller
+
+Use `create_alert_dialog_controller` to control a question from elsewhere in the app.
+
+<Methods file="src/popups.rs" of="PopupController" />
+
+## Accessibility
+
+Put the question in the title and the consequences in the description. Initially focus the safe answer. Escape can cancel an unanswered question. Outside presses leave it open.

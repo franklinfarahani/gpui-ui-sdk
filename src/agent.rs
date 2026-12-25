@@ -342,6 +342,7 @@ enum Write<'a> {
     Restore(&'static str, &'a Value, bool),
 }
 type Apply = Box<dyn Fn(Write<'_>, &mut App) -> Result<(), String>>;
+type DialogLayer = Box<dyn Fn(&App) -> Option<(u32, bool)>>;
 type CurrentLayer = Box<dyn Fn(&Entity<OverlayHost>, &App) -> Option<LayerId>>;
 type ResolveChoice = Box<dyn Fn(&Value, &App) -> Result<Value, String>>;
 type ChoiceMarks = Box<dyn Fn(&App) -> Vec<(Value, String)>>;
@@ -404,6 +405,7 @@ struct Entry {
     parent: Option<(u64, Value)>,
     layer: Option<LayerId>,
     current_layer: Option<CurrentLayer>,
+    dialog_layer: Option<DialogLayer>,
     requests: Option<Subscription>,
     _subscriptions: [Subscription; 2],
 }
@@ -587,7 +589,23 @@ impl Agent {
     }
 
     fn covered(&self, key: u64, cx: &App) -> bool {
-        let layer = self.entries[&key].layer;
+        let entry = &self.entries[&key];
+        if entry.info.component != "toast"
+            && let Some(top) = self
+                .entries
+                .values()
+                .filter_map(|e| e.dialog_layer.as_ref()?(cx))
+                .filter_map(|(order, modal)| modal.then_some(order))
+                .max()
+            && entry
+                .dialog_layer
+                .as_ref()
+                .and_then(|layer| layer(cx))
+                .is_none_or(|(order, _)| order < top)
+        {
+            return true;
+        }
+        let layer = entry.layer;
         self.overlay_host
             .as_ref()
             .and_then(|host| host.upgrade())
@@ -690,6 +708,7 @@ impl Agent {
                 parent: None,
                 layer: None,
                 current_layer: None,
+                dialog_layer: None,
                 info,
                 access,
                 marks: Vec::new(),
@@ -1619,6 +1638,12 @@ pub trait Control: Sized + 'static {
     ) -> Option<Subscription> {
         None
     }
+    /// Native dialog order and whether this layer blocks the page.
+    #[doc(hidden)]
+    fn dialog_layer(&self) -> Option<(u32, bool)> {
+        None
+    }
+
     /// A dynamically mounted popup may supply its own current layer within this host.
     fn current_layer(&self, _host: &Entity<OverlayHost>) -> Option<LayerId> {
         None
@@ -1755,7 +1780,10 @@ impl Agent {
         let requests = Self::observe_control(view, self.next, cx);
         self.entries.get_mut(&self.next).unwrap().requests = requests;
         let owner = view.downgrade();
-        if name.0 == "popup" {
+        if name.0 == "dialog" {
+            self.entries.get_mut(&self.next).unwrap().dialog_layer =
+                Some(Box::new(move |cx| owner.upgrade()?.read(cx).dialog_layer()));
+        } else if name.0 == "popup" {
             self.entries.get_mut(&self.next).unwrap().current_layer =
                 Some(Box::new(move |host, cx| {
                     owner.upgrade()?.read(cx).current_layer(host)

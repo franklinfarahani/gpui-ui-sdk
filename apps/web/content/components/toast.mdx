@@ -1,0 +1,261 @@
+---
+title: Toast
+description: Show notifications with actions, timed dismissal, and screen reader announcements.
+---
+
+import { Fields, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/toast.mdx">UI SDK Toast page</Upstream> at <Revision of="upstream" />.
+
+A toast reports something that happened, like a saved change or a sent message. It can offer Undo, joins the regional stack and is announced without taking focus.
+
+<Demo
+  name="toast/demo"
+  caption="Press Create Event. Choose Undo, swipe the toast away, or wait for it to close. Undo logs Event removed."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+ToastRegion
+└── Toast
+    ├── ToastTitle
+    ├── ToastDescription
+    ├── ToastProgress
+    ├── ToastAction
+    └── ToastClose
+```
+
+## Usage
+
+<Snippet file="examples/demos/toast/demo.rs" item="fn example" />
+
+## Types
+
+Use the toaster's success, info, warning, error, and loading functions. Read the type to choose a matching icon or color. A loading toast stays until it is updated or dismissed.
+
+<Demo
+  name="toast/types"
+  caption="Choose a type. Each toast shows its type's icon, and Loading turns into Photos uploaded when it finishes."
+/>
+
+## Position
+
+Set the region’s side and alignment. Start and end follow writing direction and determine which horizontal swipe can dismiss the toast.
+
+<Demo
+  name="toast/position"
+  caption="Choose a side and an alignment, then press Create Event and look for the toast at that edge of the page."
+/>
+
+## Action and Cancel
+
+Add an action and a cancel option. Use the dismissal reason to tell a timeout from a swipe or explicit button.
+
+<Demo
+  name="toast/action"
+  caption="Press Archive Message, then choose Undo or Dismiss, swipe the toast away, or let it time out. The console logs why it closed."
+/>
+
+## Link
+
+Give an action an `href` to offer a link. GPUI opens an absolute URL through the platform. This preview uses an example invoice URL because a native window has no document-relative address.
+
+<Demo name="toast/link" caption="Press Send Invoice, then follow View in the toast." />
+
+## Promise
+
+Use `promise` to show a loading toast while a future runs and update the same toast when it resolves or fails. A dismissed loading toast stays closed.
+
+<Demo
+  name="toast/promise"
+  caption="Press Save Changes to see Saving changes become Changes saved. Press it again for the error, then choose Retry."
+/>
+
+## Stacking
+
+Set `max_visible` to limit how many notifications appear at once. Queued timers start when their toast becomes visible. Hover or keyboard focus expands the stack, and `expanded` keeps it open.
+
+<Demo
+  name="toast/stacking"
+  caption="Press Add Toast a few times, then hover the stack to expand it. Past four toasts, the rest wait their turn. Check Always expanded to keep it open."
+/>
+
+## Duration
+
+Set the duration on the toaster or on an individual notification. A persistent toast stays until dismissed. `ToastProgress` tracks the timer, including pauses.
+
+<Demo
+  name="toast/duration"
+  caption="Press each button. Hover a toast to pause its timer. The session toast stays until you press Got It."
+/>
+
+<Demo
+  name="toast/progress"
+  caption="Press Save Changes and watch the bar run out with the toast. Hover the toast to pause both."
+/>
+
+## Update and Dismiss
+
+Keep the id returned when you show a toast. Use it to update or dismiss that toast. Dismissing without an id clears the toaster.
+
+<Demo
+  name="toast/update"
+  caption="Press Upload Report and watch one toast count up to Report uploaded. Cancel Upload closes it early, and Dismiss All clears every toast."
+/>
+
+## Async Action
+
+Return an asynchronous action to hold the toast open while it runs. Use pending state to show progress and error state to offer a retry.
+
+<Demo
+  name="toast/async-action"
+  caption="Press Delete File, then Undo. The button shows Restoring… until the restore finishes, then the toast closes."
+/>
+
+## Keyboard Shortcut
+
+F6 toggles focus between the newest toast and the previous location. Configure a shortcut on the region to change the key. In the embedded preview, F6 exits the preview frame. Try Alt+T in this example.
+
+<Demo
+  name="toast/shortcut"
+  caption="Press Send Message, then Alt+T (Option+T on a Mac) to focus the toast. Press Escape to dismiss it, or Alt+T again to go back."
+/>
+
+## Overlay Host and Confirm
+
+Use an overlay host to present a shared toast region and confirm questions. An explicitly mounted region owns the rendering for its toaster. See [Alert Dialog](/components/alert-dialog/) for confirm controllers.
+
+<Demo
+  name="toast/overlay-host"
+  caption="Press Delete on a project and confirm. The row goes away and a toast says so. Reset Projects brings them back."
+/>
+
+## Custom Rendering
+
+Store rendering data with the toast and read it while composing the item’s parts.
+
+<Demo
+  name="toast/custom"
+  caption="Press New Message to show a toast with Hollis Grant's initials. Choose Reply or close it."
+/>
+
+## Styling
+
+Use the region state to arrange a stack. Use each toast’s position, visibility and presence state to style the item.
+
+### ToastRegion [#styling-toastregion]
+
+Anchor the region to the requested side and alignment.
+
+<Fields file="src/toast.rs" name="ToastRegionOptions" />
+
+### Toast [#styling-toast]
+
+Style the card with its index and stack state so the newest item stays above the others.
+
+<Fields file="src/toast/queue.rs" name="ToastOptions" />
+
+## Data Attributes
+
+GPUI exposes these values as typed state in the render callback.
+
+### ToastRegion [#data-attributes-toastregion]
+
+Use expansion state to space the cards.
+
+### Toast [#data-attributes-toast]
+
+Use the toast type, pending state and position to style the item.
+
+### ToastAction [#data-attributes-toastaction]
+
+Use pending and error state to update the action’s text or appearance.
+
+<Fields file="src/toast/parts.rs" name="ToastActionProps" />
+
+### ToastProgress [#data-attributes-toastprogress]
+
+Use the timer’s current fraction to draw the bar.
+
+## API Reference
+
+Toast parts and the toaster are in `gpui_ui_sdk::toast`.
+
+### Toast
+
+Pass `ToastOptions` to the toaster to create or update a notification.
+
+### Actions
+
+Supply action and cancel options to compose its buttons.
+
+<Fields file="src/toast/queue.rs" name="ToastAction" />
+
+<Fields file="src/toast/queue.rs" name="ToastCancel" />
+
+### ToastRegion
+
+Use `ToastRegionOptions` to bind the toaster, placement, shortcut and visible limit.
+
+### ToastAction
+
+Compose an action with `ToastActionProps`.
+
+### ToastClose
+
+Compose a dismiss or cancel control with `ToastCloseProps`.
+
+<Fields file="src/toast/parts.rs" name="ToastCloseProps" />
+
+### ToastProgress
+
+Render the remaining fraction of a timed toast.
+
+### Confirm
+
+Use `ConfirmOptions` with the shared confirmation host.
+
+<Fields file="src/dialog/confirm.rs" name="ConfirmOptions" />
+
+### State
+
+Region, toast, button and progress renderers receive typed state.
+
+<Fields file="src/toast.rs" name="ToastRegionState" />
+
+<Fields file="src/toast.rs" name="ToastState" />
+
+<Fields file="src/toast/parts.rs" name="ToastButtonState" />
+
+<Fields file="src/toast/parts.rs" name="ToastProgressState" />
+
+### Reasons
+
+Dismissal distinguishes timers, actions, swipes, Escape and controller calls.
+
+<Variants file="src/toast/queue.rs" name="ToastDismissReason" />
+
+## Accessibility
+
+Supply a title and an optional description. Set announcement priority when a message warrants immediate attention.
+
+### Keyboard
+
+F6 focuses the newest toast or returns to where focus started. Use Tab to reach its actions and Escape to dismiss it.
+
+### Tested Behavior
+
+Native tests in the toast module exercise queue ordering, timers, focus, and actions.

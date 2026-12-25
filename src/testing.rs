@@ -1,7 +1,8 @@
 //! Upstream: `testing` in `@ui-sdk/core`, `packages/core/src/testing.ts`.
 //!
-//! Not ported yet. Upstream `mount(primitive, options, markup)` renders a
-//! primitive from markup. [`mount`] here takes a closure that builds a view.
+//! Native GPUI has no markup parser or document. [`mount`] builds a view in a
+//! test window, and [`check_pattern`] reads a typed accessibility projection.
+//! [`check_server`] compares two fresh windowless renders.
 //!
 //! ```
 //! # use gpui_ui_sdk::{testing::*, text::TextInput};
@@ -11,6 +12,8 @@
 //!
 //! Native GPUI test windows, input simulation, and accessibility assertions.
 
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "testing")))]
+mod dialog;
 mod pattern;
 
 pub use pattern::{Pattern, PatternNode, PatternSnapshot, check_pattern};
@@ -1116,6 +1119,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn direction_checker_compares_native_tabs_and_slider(cx: &mut TestAppContext) {
+        use crate::{
+            number::{StepRange, TrackDirection},
+            slider::SliderBinding,
+        };
+
+        check_direction(
+            cx,
+            |direction, _, cx| {
+                SettingsTabs::new(
+                    &["Account", "Password", "Billing"],
+                    TabsOptions {
+                        default_value: Some(Some("Password".into())),
+                        rtl: direction == Direction::Rtl,
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            },
+            |tabs, window, _| DirectionOutcome {
+                focus: tabs.focused_index(window).map(|index| index.to_string()),
+                state: json!(tabs.selected()),
+            },
+        )
+        .unwrap();
+
+        check_direction(
+            cx,
+            |direction, _, cx| {
+                let track = match direction {
+                    Direction::Ltr => TrackDirection::LeftToRight,
+                    Direction::Rtl => TrackDirection::RightToLeft,
+                };
+                SliderBinding::sample("Volume", StepRange::new(0., 100., 1.).unwrap(), 40., cx)
+                    .sample_direction(track)
+            },
+            |slider, window, app| DirectionOutcome {
+                focus: slider
+                    .focus_handle(app)
+                    .is_focused(window)
+                    .then(|| "volume".into()),
+                state: json!(slider.get_value().as_ref()[0]),
+            },
+        )
+        .unwrap();
+        assert!(cx.read(|app| app.windows().is_empty()));
+    }
+
+    #[gpui::test]
     fn native_tabs_restore_selection_with_direction_and_manual_activation(cx: &mut TestAppContext) {
         for (rtl, native_rtl, manual, start) in [
             (false, false, false, 0),
@@ -1931,82 +1983,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn checks_native_dialog_and_alert_dialog_focus_and_escape(cx: &mut TestAppContext) {
-        use crate::overlays::{AlertDialog, Dialog, Modality, OverlayHost};
-
-        for (pattern, role, modality) in [
-            (Pattern::Dialog, Role::Dialog, Modality::Modal),
-            (Pattern::Dialog, Role::Dialog, Modality::NonModal),
-            (Pattern::Dialog, Role::Dialog, Modality::TrapFocus),
-            (Pattern::AlertDialog, Role::AlertDialog, Modality::Modal),
-        ] {
-            let mut view = mount(cx, OverlayHost::empty);
-            let host = view.root().clone();
-            let (layer, handles) = view.context().update(|window, app| {
-                let handles = [
-                    app.focus_handle().tab_stop(true),
-                    app.focus_handle().tab_stop(true),
-                ];
-                let buttons = handles.clone();
-                let body =
-                    move |_: &mut Window, _: &mut Context<crate::overlays::Popup>| {
-                        div()
-                            .children(buttons.iter().zip(["Cancel", "Save"]).map(
-                                |(handle, label)| {
-                                    div()
-                                        .id(label)
-                                        .role(Role::Button)
-                                        .aria_label(label)
-                                        .track_focus(handle)
-                                },
-                            ))
-                            .into_any_element()
-                    };
-                let popup = if role == Role::AlertDialog {
-                    AlertDialog::build("Settings", body)
-                } else {
-                    Dialog::build("Settings", body).modality(modality)
-                }
-                .focus_targets(Some(handles[0].clone()), None);
-                let layer = host.update(app, |host, cx| host.open(popup, window, cx).0);
-                (layer, handles)
-            });
-            view.settle();
-            let tree = view.accessibility_tree().unwrap();
-            assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
-                node["aria"]["role"] == format!("{role:?}") && node["aria"]["label"] == "Settings"
-            }));
-            check_pattern(&mut view, pattern, |host, _, _| {
-                let mut dialog = PatternNode::new("dialog", role);
-                dialog.name = "Settings".into();
-                dialog.visible = host.top() == Some(layer);
-                dialog.modal = modality == Modality::Modal;
-                let nodes = std::iter::once(dialog)
-                    .chain(
-                        handles
-                            .iter()
-                            .zip(["Cancel", "Save"])
-                            .map(|(handle, label)| {
-                                let mut button = PatternNode::new(label, Role::Button);
-                                button.name = label.into();
-                                button.parent = Some("dialog".into());
-                                button.focus = Some(handle.clone());
-                                button.tab_stop = true;
-                                button
-                            }),
-                    )
-                    .collect();
-                PatternSnapshot {
-                    nodes,
-                    ..Default::default()
-                }
-            })
-            .unwrap();
-            assert!(view.read(|host, _, _| host.top().is_none()));
-        }
-    }
-
-    #[gpui::test]
     fn dialog_probes_tab_boundaries_and_reports_stalled_focus(cx: &mut TestAppContext) {
         struct DialogFixture {
             open: bool,
@@ -2161,9 +2137,12 @@ mod tests {
 
     #[gpui::test]
     fn checks_native_menu_keyboard_open_escape_reopen_and_activation(cx: &mut TestAppContext) {
+        use crate::kernel::ChangeSource;
         use crate::menus::{Menu, MenuEntry, MenuItem, MenuOpenChanged, MenuSelection, MenuSource};
         let labels = ["Copy", "Delete", "Export"];
+        let sources = Rc::new(RefCell::new(Vec::new()));
         let mut view = mount(cx, |window, cx| {
+            let observed = sources.clone();
             Menu::new(
                 "Actions",
                 labels
@@ -2173,10 +2152,16 @@ mod tests {
                 window,
                 cx,
             )
+            .on_open_change(move |open, details| {
+                if open {
+                    observed.borrow_mut().push(details.source);
+                }
+            })
         });
         let opening = view.record::<MenuOpenChanged>();
         let selected = view.record::<MenuSelection>();
         view.keys("tab enter");
+        assert_eq!(*sources.borrow(), [ChangeSource::Keyboard]);
         assert_eq!(opening.events(), [MenuOpenChanged(Some("Actions".into()))]);
         check_pattern(&mut view, Pattern::Menu, |menu, _, app| {
             let open = menu.value().is_some();
@@ -2346,12 +2331,11 @@ mod tests {
             (Role::Button, true)
         );
         let mut renders = 0;
-        assert!(
-            check_server(|| {
-                renders += 1;
-                renders
-            })
-            .is_err()
-        );
+        let mismatch = check_server(|| {
+            renders += 1;
+            renders
+        })
+        .unwrap_err();
+        assert_eq!(mismatch.problems(), ["fresh renders differ: 1 versus 2"]);
     }
 }

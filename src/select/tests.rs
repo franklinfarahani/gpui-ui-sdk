@@ -1368,27 +1368,57 @@ fn an_items_text_can_come_from_its_label(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn in_a_dialog_tab_stays_inside_and_escape_closes_one_at_a_time(cx: &mut TestAppContext) {
-    use crate::overlays::{Dialog, Modality, OverlayHost};
+    use crate::{
+        dialog::{Dialog, DialogContent, DialogOptions, create_dialog_controller},
+        popups::Modal,
+    };
 
-    for modality in [Modality::Modal, Modality::NonModal] {
+    struct DialogPage(Build);
+    impl Render for DialogPage {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            (self.0)(window, cx)
+        }
+    }
+    for modality in [Modal::Full, Modal::None] {
         for search in [false, true] {
             let select = SelectController::new();
             let controller = select.clone();
-            let (host, cx) = cx.add_window_view(OverlayHost::empty);
-            cx.update(|window, _| window.activate_window());
-            cx.update(|window, cx| {
-                host.update(cx, |host, cx| {
-                    let dialog = Dialog::build("Editor", move |_, _| {
-                        let select = Select::new().controller(&controller);
-                        let select = if search {
-                            searchable(select)
-                        } else {
-                            roles(select)
-                        };
-                        select.into_any_element()
-                    });
-                    host.open(dialog.modality(modality), window, cx);
-                })
+            let dialog = create_dialog_controller::<(), String>();
+            let api = dialog.clone();
+            let (_, cx) = cx.add_window_view(move |window, cx| {
+                window.activate_window();
+                let root = Dialog::new(
+                    DialogOptions {
+                        controller: Some(api),
+                        default_open: true,
+                        modal: modality,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                let panel = cx.focus_handle();
+                DialogPage(Box::new(move |window, cx| {
+                    div()
+                        .size_full()
+                        .children(DialogContent::bind(
+                            &root,
+                            panel.clone(),
+                            Default::default(),
+                            window,
+                            cx,
+                            |_, _, _| {
+                                let select = Select::new().controller(&controller);
+                                let select = if search {
+                                    searchable(select)
+                                } else {
+                                    roles(select)
+                                };
+                                div().w(px(220.)).child(select)
+                            },
+                        ))
+                        .into_any_element()
+                }))
             });
             cx.executor().advance_clock(Duration::from_secs(1));
             cx.run_until_parked();
@@ -1422,9 +1452,9 @@ fn in_a_dialog_tab_stays_inside_and_escape_closes_one_at_a_time(cx: &mut TestApp
             cx.simulate_keystrokes("down escape");
             cx.run_until_parked();
             assert!(!select.is_open() && on_trigger(cx));
-            assert!(host.read_with(cx, |host, _| host.top()).is_some());
+            assert!(dialog.is_open());
             cx.simulate_keystrokes("escape");
-            assert!(host.read_with(cx, |host, _| host.top()).is_none());
+            assert!(!dialog.is_open());
         }
     }
 }

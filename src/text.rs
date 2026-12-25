@@ -41,6 +41,16 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
+#[derive(Clone, Debug, PartialEq, gpui::Action)]
+#[action(no_json, no_register)]
+struct SelectInitialText;
+
+pub(crate) fn select_initial_text(window: &mut Window, cx: &mut App) {
+    if let Some(focus) = window.focused(cx) {
+        focus.dispatch_action(&SelectInitialText, window, cx);
+    }
+}
+
 /// Folds case and accents for a label comparison and trims surrounding space.
 pub(crate) fn normalize(text: &str) -> String {
     fold_text(text).trim().to_owned()
@@ -187,6 +197,7 @@ pub struct TextField<const PASSWORD: bool> {
     recall: FieldRecall,
     form: Option<FormSubmission>,
     geometry: Option<Geometry>,
+    popup_expanded: bool,
     editor_edit: (u64, bool),
     scroll: Pixels,
     _blur: gpui::Subscription,
@@ -279,6 +290,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             recall: FieldRecall::default(),
             form: None,
             geometry: None,
+            popup_expanded: false,
             editor_edit: (0, false),
             scroll: px(0.),
             _blur: blur,
@@ -342,6 +354,10 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
 
     pub(crate) fn focus(&self) -> &FocusHandle {
         &self.focus
+    }
+
+    pub(crate) fn set_popup_expanded(&mut self, expanded: bool) {
+        self.popup_expanded = expanded;
     }
 
     pub(crate) fn set_tab_stop(&mut self, tab_stop: bool, cx: &mut Context<Self>) {
@@ -720,6 +736,24 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     fn selection_changed(&self, window: &Window, cx: &mut Context<Self>) {
         window.notify_text_selection_changed(&self.focus);
         cx.notify();
+    }
+
+    fn select_initial_text(
+        &mut self,
+        _: &SelectInitialText,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.propagate();
+        if self.focus.is_focused(window)
+            && !self.disabled()
+            && !self.popup_expanded
+            && !self.edit.text.is_empty()
+        {
+            self.edit.anchor = 0;
+            self.edit.caret = self.edit.text.len();
+            self.selection_changed(window, cx);
+        }
     }
 
     fn move_caret(&mut self, at: usize, extend: bool, window: &Window, cx: &mut Context<Self>) {
@@ -1520,6 +1554,7 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                 editor
                     .track_focus(&self.focus)
                     .cursor(CursorStyle::IBeam)
+                    .on_action(cx.listener(Self::select_initial_text))
                     .on_key_down(cx.listener(Self::key_down))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             });
@@ -2249,6 +2284,33 @@ mod tests {
             FormControl::reset(field, cx);
             assert_eq!(field.value(), "initial");
             assert_eq!(field.form_values(), [FormValue::Text("initial".into())]);
+        });
+    }
+
+    #[gpui::test]
+    fn initial_text_selection_uses_the_focused_unexpanded_editor(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|window, cx| {
+            TextInput::new("Name", window, cx).with_default_value("a😀z")
+        });
+        cx.update(select_initial_text);
+        assert_eq!(field.read_with(cx, |field, _| field.edit.selection()), 6..6);
+
+        cx.update(|window, cx| {
+            field.read(cx).focus_handle(cx).focus(window, cx);
+            field.update(cx, |field, _| field.set_popup_expanded(true));
+            select_initial_text(window, cx);
+        });
+        assert_eq!(field.read_with(cx, |field, _| field.edit.selection()), 6..6);
+
+        cx.update(|window, cx| {
+            field.update(cx, |field, _| field.set_popup_expanded(false));
+            select_initial_text(window, cx);
+        });
+        field.update_in(cx, |field, window, cx| {
+            assert_eq!(
+                field.selected_text_range(false, window, cx).unwrap().range,
+                0..4
+            );
         });
     }
 

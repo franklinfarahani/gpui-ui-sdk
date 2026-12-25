@@ -77,7 +77,16 @@ type NativeHit = Box<dyn Fn(Point<Pixels>, &App) -> bool>;
 
 type LayerDismiss = Rc<dyn Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App)>;
 
+#[derive(Default)]
+pub(crate) struct DialogLayer {
+    pub(crate) panel: Option<gpui::FocusHandle>,
+    pub(crate) escape_focus: Option<gpui::FocusHandle>,
+    pub(crate) persistent: Vec<Bounds<Pixels>>,
+    pub(crate) order: Rc<Cell<Option<u32>>>,
+}
+
 struct LayerOptions {
+    scope: Option<DialogLayer>,
     on_dismiss: LayerDismiss,
     contains: Option<Contains>,
     modal: bool,
@@ -230,6 +239,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
         el,
         top_layer,
         LayerOptions {
+            scope: None,
             contains,
             modal,
             close_on_blur,
@@ -252,6 +262,7 @@ pub(crate) fn bind_popup_layer(
         el,
         false,
         LayerOptions {
+            scope: None,
             contains,
             modal,
             close_on_blur,
@@ -318,6 +329,70 @@ fn dismiss(
     }
 }
 
+pub(crate) fn covered_focus(focus: &gpui::FocusHandle, window: &Window, cx: &App) -> bool {
+    let Some(stack) = cx.try_global::<Stack>() else {
+        return false;
+    };
+    for entry in stack
+        .0
+        .iter()
+        .rev()
+        .filter_map(Weak::upgrade)
+        .filter(|e| e.window == window.window_handle().window_id())
+    {
+        let options = entry.options.borrow();
+        if let Some(panel) = options
+            .as_ref()
+            .and_then(|options| options.scope.as_ref()?.panel.as_ref())
+        {
+            if panel == focus {
+                return false;
+            }
+            if panel.contains_focused(window, cx) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn blocking_dialog(window: &Window, cx: &App) -> Option<u32> {
+    let stack = cx.try_global::<Stack>()?;
+    stack
+        .0
+        .iter()
+        .rev()
+        .filter_map(Weak::upgrade)
+        .filter(|entry| entry.window == window.window_handle().window_id())
+        .find_map(|entry| {
+            let options = entry.options.borrow();
+            let options = options.as_ref().filter(|options| options.modal)?;
+            options.scope.as_ref()?.order.get()
+        })
+}
+
+#[track_caller]
+pub(crate) fn bind_dialog_layer(
+    el: impl IntoElement,
+    modal: bool,
+    scope: DialogLayer,
+    contains: Contains,
+    on_dismiss: impl Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    layer_element(
+        el,
+        false,
+        LayerOptions {
+            scope: Some(scope),
+            modal,
+            contains: Some(contains),
+            dialog: true,
+            close_on_blur: false,
+            on_dismiss: Rc::new(on_dismiss),
+        },
+    )
+}
+
 fn escape(entry: &Weak<Entry>) -> impl Fn(&gpui::KeystrokeEvent, &mut Window, &mut App) + 'static {
     let entry = entry.clone();
     move |event, window, cx| {
@@ -333,7 +408,26 @@ fn escape(entry: &Weak<Entry>) -> impl Fn(&gpui::KeystrokeEvent, &mut Window, &m
             .default_global::<Stack>()
             .live(entry.window)
             .into_iter()
-            .rfind(|layer| !layer.persistent);
+            .rfind(|layer| {
+                !layer.persistent
+                    && layer
+                        .options
+                        .borrow()
+                        .as_ref()
+                        .and_then(|options| options.scope.as_ref()?.escape_focus.as_ref())
+                        .is_none_or(|focus| focus.contains_focused(window, cx))
+            });
+        // Inside a dialog the focused child gets first refusal (e.g. a
+        // command search clearing its query). The surface handles the bubble.
+        if entry
+            .options
+            .borrow()
+            .as_ref()
+            .and_then(|options| options.scope.as_ref()?.panel.as_ref())
+            .is_some_and(|panel| panel.contains_focused(window, cx))
+        {
+            return;
+        }
         if topmost.is_some_and(|topmost| Rc::ptr_eq(&topmost, &entry)) {
             cx.stop_propagation();
             let key = gpui::KeyDownEvent {
@@ -353,6 +447,30 @@ fn escape(entry: &Weak<Entry>) -> impl Fn(&gpui::KeystrokeEvent, &mut Window, &m
             );
         }
     }
+}
+
+// GPUI's modal hitbox is rectangular. Partition around the explicitly
+// persistent regions so the underlying controls still receive the press.
+pub(crate) fn outside(area: Bounds<Pixels>, hole: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+    let cut = area.intersect(&hole);
+    if cut.size.width <= gpui::px(0.) || cut.size.height <= gpui::px(0.) {
+        return vec![area];
+    }
+    [
+        Bounds::from_corners(area.origin, gpui::point(area.right(), cut.top())),
+        Bounds::from_corners(gpui::point(area.left(), cut.bottom()), area.bottom_right()),
+        Bounds::from_corners(
+            gpui::point(area.left(), cut.top()),
+            gpui::point(cut.left(), cut.bottom()),
+        ),
+        Bounds::from_corners(
+            gpui::point(cut.right(), cut.top()),
+            gpui::point(area.right(), cut.bottom()),
+        ),
+    ]
+    .into_iter()
+    .filter(|r| r.size.width > gpui::px(0.) && r.size.height > gpui::px(0.))
+    .collect()
 }
 
 impl Element for Layer {
@@ -439,9 +557,28 @@ impl Element for Layer {
             (layered.entry.clone(), layered)
         });
         entry.bounds.set(Some(bounds));
+        if let Some(scope) = options.as_ref().and_then(|o| o.scope.as_ref()) {
+            let live = cx.default_global::<Stack>().live(window_id);
+            scope.order.set(
+                live.iter()
+                    .position(|e| Rc::ptr_eq(e, &entry))
+                    .map(|n| n as u32),
+            );
+        }
         if options.as_ref().is_some_and(|o| o.modal) {
             let view = Bounds::new(Point::default(), window.viewport_size());
-            window.insert_hitbox(view, HitboxBehavior::BlockMouse);
+            let mut blocks = vec![view];
+            if let Some(scope) = options.as_ref().and_then(|o| o.scope.as_ref()) {
+                for hole in &scope.persistent {
+                    blocks = blocks
+                        .into_iter()
+                        .flat_map(|area| outside(area, *hole))
+                        .collect();
+                }
+            }
+            for block in blocks {
+                window.insert_hitbox(block, HitboxBehavior::BlockMouse);
+            }
         }
         entry.options.replace(options);
         self.child.prepaint(window, cx);

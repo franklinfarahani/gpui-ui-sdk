@@ -79,3 +79,12 @@ test("chained aliases retain the outer specialization and stop at a cycle", () =
   const members = new Map([[2, [shared]], [3, [day, grid]]])
   expect(memberPool(outer, types, members)).toEqual([shared, day])
 })
+
+test("the toast region and its individual roots have separate state", () => {
+  const row = (id: string) => rows.find((entry) => entry.id === `toast::${id}`)
+  expect(row("toastRegion.root")?.rust.name).toBe("ToastRegionRoot")
+  expect(row("toastRegion.region")?.rust.name).toBe("ToastRegion")
+  expect(row("ToastState.index")?.rust.owners).toEqual(["ToastState"])
+  expect(row("ToastRegionState.index")).toBeUndefined()
+  expect(row("ToastRegionState.toasts")?.rust.owners).toEqual(["ToastRegionState"])
+})

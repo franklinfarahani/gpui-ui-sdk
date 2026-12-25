@@ -389,7 +389,7 @@ async fn popup_agent_pending_confirmation_cannot_activate_or_close_a_replacement
 
 #[gpui::test]
 async fn popup_agent_refusal_waits_for_animated_dialog_exit(cx: &mut TestAppContext) {
-    use crate::{motion::PresenceMotion, overlays::Dialog};
+    use crate::{motion::PresenceMotion, overlays::Popup};
 
     let (send, approval) = oneshot::channel();
     let approval = Rc::new(RefCell::new(Some(approval)));
@@ -398,18 +398,20 @@ async fn popup_agent_refusal_waits_for_animated_dialog_exit(cx: &mut TestAppCont
         move || {
             let approval = approval.clone();
             Some(
-                Dialog::build("Dialog", |_, _| div().into_any_element())
-                    .transition(PresenceMotion::default())
-                    .agent_button(
-                        PopupAgentButton::new("Remove", |_, _, _| {
-                            panic!("Refused button activated");
-                        })
-                        .confirm_with("Remove", move |_, _, cx| {
-                            let reply = approval.borrow_mut().take().unwrap();
-                            cx.background_executor()
-                                .spawn(async move { reply.await.unwrap() })
-                        }),
-                    ),
+                Popup::centered("Dialog", gpui::Role::Dialog, |_, _| {
+                    div().into_any_element()
+                })
+                .transition(PresenceMotion::default())
+                .agent_button(
+                    PopupAgentButton::new("Remove", |_, _, _| {
+                        panic!("Refused button activated");
+                    })
+                    .confirm_with("Remove", move |_, _, cx| {
+                        let reply = approval.borrow_mut().take().unwrap();
+                        cx.background_executor()
+                            .spawn(async move { reply.await.unwrap() })
+                    }),
+                ),
             )
         },
         Access::Interactive,
@@ -480,11 +482,13 @@ async fn named_press_reaches_an_already_open_modal(cx: &mut TestAppContext) {
         move || {
             let count = count.clone();
             Some(
-                crate::overlays::Dialog::build("Dialog", |_, _| div().into_any_element())
-                    .agent_button(PopupAgentButton::new("Remove", move |_, _, _| {
-                        count.set(count.get() + 1);
-                        Task::ready(Ok(()))
-                    })),
+                crate::overlays::Popup::centered("Dialog", gpui::Role::Dialog, |_, _| {
+                    div().into_any_element()
+                })
+                .agent_button(PopupAgentButton::new("Remove", move |_, _, _| {
+                    count.set(count.get() + 1);
+                    Task::ready(Ok(()))
+                })),
             )
         },
         Access::Interactive,

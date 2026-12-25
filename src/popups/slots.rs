@@ -243,6 +243,43 @@ fn watch_trigger_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     vec![enter, leave]
 }
 
+// GPUI dispatches a touch tap as a mouse press and release in a single
+// dispatch. Focusing the element prevents the down event's default and
+// that flag survives the release. Only the focused target owns this tap.
+pub(crate) fn popup_click(
+    event: &gpui::ClickEvent,
+    focus: &FocusHandle,
+    window: &Window,
+) -> Option<InputEvent> {
+    if matches!(event, gpui::ClickEvent::Mouse(_))
+        && window.last_input_was_touch()
+        && focus.is_focused(window)
+    {
+        return Some(InputEvent::Click(gpui::ClickEvent::Touch(
+            gpui::TouchClickEvent {
+                position: event.position(),
+                tap_count: event.click_count(),
+                long_press: false,
+            },
+        )));
+    }
+    if window.default_prevented()
+        || matches!(event,gpui::ClickEvent::Keyboard(click) if click.button==gpui::KeyboardButton::Enter)
+    {
+        return None;
+    }
+    Some(InputEvent::Click(event.clone()))
+}
+
+pub(super) fn trigger_expanded(
+    preset: super::PopupPreset,
+    modal: Modal,
+    open: bool,
+) -> Option<bool> {
+    (preset.press && !(preset.behavior == PopupBehavior::Dialog && modal == Modal::Full))
+        .then_some(open)
+}
+
 pub(super) fn trigger_accessibility(
     node: &mut gpui::accesskit::Node,
     preset: super::PopupPreset,
@@ -296,6 +333,7 @@ type ShortcutAction = Rc<dyn Fn(&gpui::KeyDownEvent, &mut Window, &mut App)>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TriggerInteraction {
     pub(crate) shortcut: Option<SharedString>,
+    pub(crate) shortcut_layer: Option<Rc<Cell<Option<u32>>>>,
     pub(crate) toggleable: bool,
     pub(crate) close_on_press: bool,
     pub(crate) hint_keys: Option<SharedString>,
@@ -330,11 +368,15 @@ where
     let disabled = props.disabled || popup.options.disabled;
     let active = popup.state.trigger.get_or_insert_with(|| id.clone()) == &id;
     let open = popup.state.open && active;
+    let expanded = trigger_expanded(preset, popup.state.modal, open);
     popup.triggers.retain(|target| target.strong_count() != 0);
     drop(popup);
     let mut el = render(PopupTriggerState { open, disabled }).id(id.clone());
     if preset.press {
-        el = el.role(Role::Button).aria_expanded(open);
+        el = el.role(Role::Button);
+        if let Some(expanded) = expanded {
+            el = el.aria_expanded(expanded);
+        }
     }
     if preset.press || (disabled && preset.behavior != PopupBehavior::HoverCard) {
         el = el.a11y_synthetic_children(move |tree| {
@@ -400,10 +442,22 @@ where
     }
     let bounds = target.bounds.clone();
     let measure = bounds.clone();
+    let watch_escape = preset.group && super::warm::has_escape_guard(window, cx);
     el = el.relative().child(
-        canvas(move |bounds, _, _| measure.set(bounds), |_, (), _, _| {})
-            .absolute()
-            .inset_0(),
+        canvas(
+            move |bounds, _, _| measure.set(bounds),
+            move |_, (), window, _| {
+                if watch_escape {
+                    window.on_mouse_event(|event: &gpui::MouseMoveEvent, phase, window, cx| {
+                        if phase.capture() {
+                            super::warm::moved_after_escape(event.position, window, cx);
+                        }
+                    });
+                }
+            },
+        )
+        .absolute()
+        .inset_0(),
     );
     let anchor = anchor.or_else(|| Some(VirtualAnchor::Rect(Rc::new(move || bounds.get())).into()));
     if active {
@@ -453,7 +507,11 @@ where
                 && active
                 && (popup.preset.behavior != PopupBehavior::Tooltip || tooltip_toggle)
                 && popup.opening_reason == ChangeReason::TriggerHover;
-            let closing = close_tooltip || (toggle && active && !pin_hover);
+            let closing = close_tooltip
+                || (toggle && active && !pin_hover)
+                || (was_open
+                    && reason == ChangeReason::Shortcut
+                    && preset.behavior == PopupBehavior::Dialog);
             if pin_hover {
                 popup.opening_reason = ChangeReason::TriggerPress;
                 popup.next_hover.take();
@@ -544,7 +602,13 @@ where
                         action(event, window, cx);
                     }
                 },
-                crate::shortcuts::ShortcutOptions::default(),
+                crate::shortcuts::ShortcutOptions {
+                    layer: interaction.shortcut_layer.map(|order| {
+                        Rc::new(move || crate::shortcuts::ShortcutLayer::Popup(order.get()))
+                            as Rc<dyn Fn() -> _>
+                    }),
+                    ..Default::default()
+                },
                 window,
                 cx,
             );
@@ -567,6 +631,7 @@ where
     if preset.press || tooltip_press {
         let activate_enter = activate.clone();
         let activate_click = activate.clone();
+        let click_focus = trigger_focus.clone();
         el = el
             .on_key_down(move |event, window, cx| {
                 let stroke = &event.keystroke;
@@ -589,16 +654,8 @@ where
                 }
             })
             .on_click(move |event, window, cx| {
-                if !window.default_prevented()
-                    && !matches!(event, gpui::ClickEvent::Keyboard(click) if click.button == gpui::KeyboardButton::Enter)
-                {
-                    activate_click(
-                        true,
-                        ChangeReason::TriggerPress,
-                        Some(InputEvent::Click(event.clone())),
-                        window,
-                        cx,
-                    );
+                if let Some(input) = popup_click(event, &click_focus, window) {
+                    activate_click(true, ChangeReason::TriggerPress, Some(input), window, cx);
                 }
             });
     }
@@ -638,6 +695,11 @@ where
         el = el.on_hover(move |hovered, window, cx| {
             let activate = activate.clone();
             if *hovered {
+                if window.last_input_was_touch()
+                    || (preset.group && super::warm::hover_blocked(&controller, window, cx))
+                {
+                    return;
+                }
                 let delay = if preset.group {
                     super::warm::delay(open_delay, window, cx)
                 } else {
@@ -738,8 +800,9 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     window: &mut Window,
     cx: &mut App,
 ) {
+    controller.bind_return_route(focus, cx);
     let key = SharedString::from(format!(
-        "popup-content-focus-{:p}",
+        "popup-content-focus-{:p}-{focus:?}",
         Rc::as_ptr(&controller.0)
     ));
     let owner = Rc::downgrade(&controller.0);
@@ -759,6 +822,10 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 if popup.session != session
                     || !popup.state.open
                     || focus.contains_focused(window, cx)
+                    || popup
+                        .rules
+                        .as_ref()
+                        .is_some_and(|rules| (rules.child_active)())
                     || !window.is_window_active()
                 {
                     return;
@@ -771,6 +838,9 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                     .is_some_and(|focus| focus.contains_focused(window, cx));
                 drop(popup);
                 if matches!(modal, Modal::Full | Modal::TrapFocus) {
+                    if crate::platform::covered_focus(&focus, window, cx) {
+                        return;
+                    }
                     focus_content(&focus, window, cx);
                 } else if !at_trigger
                     && matches!(behavior, PopupBehavior::Popover | PopupBehavior::HoverCard)
@@ -951,65 +1021,7 @@ pub(crate) fn popup_content_with_options<P: Clone + PartialEq + 'static, R: Clon
                 });
             }
         }
-        let el = el.on_key_down({
-            let focus = focus.clone();
-            let controller = controller.clone();
-            move |event, window, cx| {
-                if event.keystroke.key != "tab"
-                    || window.default_prevented()
-                    || preset.behavior == PopupBehavior::Tooltip
-                {
-                    return;
-                }
-                if event.keystroke.modifiers.shift {
-                    window.focus_prev(cx);
-                } else {
-                    window.focus_next(cx);
-                }
-                if !focus.contains_focused(window, cx) {
-                    if matches!(modal, Modal::Full | Modal::TrapFocus) {
-                        focus.focus(window, cx);
-                        if event.keystroke.modifiers.shift {
-                            // The last descendant precedes the first item outside the content.
-                            let mut last = focus.clone();
-                            let mut visited = vec![focus.clone()];
-                            loop {
-                                window.focus_next(cx);
-                                if !focus.contains_focused(window, cx) {
-                                    break;
-                                }
-                                let Some(candidate) = window.focused(cx) else {
-                                    break;
-                                };
-                                if visited.contains(&candidate) {
-                                    break;
-                                }
-                                visited.push(candidate.clone());
-                                last = candidate;
-                            }
-                            last.focus(window, cx);
-                        } else {
-                            focus_content(&focus, window, cx);
-                        }
-                    } else if matches!(
-                        preset.behavior,
-                        PopupBehavior::Popover | PopupBehavior::HoverCard
-                    ) {
-                        controller.close(
-                            PopupChangeOptions {
-                                reason: Some(ChangeReason::FocusOut),
-                                event: Some(InputEvent::Key(event.clone())),
-                            },
-                            None,
-                            window,
-                            cx,
-                        );
-                    }
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-        });
+        let el = bind_tab(el, &focus, &controller, modal, preset);
         let el = if hover_enabled {
             let controller = controller.clone();
             el.on_hover(move |hovered, window, cx| {
@@ -1208,4 +1220,332 @@ pub fn popup_description<P, R>(
 #[doc(alias = "popupViewport")]
 pub fn popup_viewport(element: impl IntoElement) -> AnyElement {
     element.into_any_element()
+}
+
+fn bind_tab<P: Clone + PartialEq + 'static, R: Clone + 'static>(
+    el: gpui::Stateful<Div>,
+    focus: &FocusHandle,
+    controller: &PopupController<P, R>,
+    modal: Modal,
+    preset: super::PopupPreset,
+) -> gpui::Stateful<Div> {
+    el.on_key_down({
+        let focus = focus.clone();
+        let controller = controller.clone();
+        move |event, window, cx| {
+            if event.keystroke.key != "tab"
+                || window.default_prevented()
+                || preset.behavior == PopupBehavior::Tooltip
+            {
+                return;
+            }
+            if event.keystroke.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            if !focus.contains_focused(window, cx) {
+                if matches!(modal, Modal::Full | Modal::TrapFocus) {
+                    focus.focus(window, cx);
+                    if event.keystroke.modifiers.shift {
+                        // The last descendant precedes the first item outside the content.
+                        let mut last = focus.clone();
+                        let mut visited = vec![focus.clone()];
+                        loop {
+                            window.focus_next(cx);
+                            if !focus.contains_focused(window, cx) {
+                                break;
+                            }
+                            let Some(candidate) = window.focused(cx) else {
+                                break;
+                            };
+                            if visited.contains(&candidate) {
+                                break;
+                            }
+                            visited.push(candidate.clone());
+                            last = candidate;
+                        }
+                        last.focus(window, cx);
+                    } else {
+                        focus_content(&focus, window, cx);
+                    }
+                } else if matches!(
+                    preset.behavior,
+                    PopupBehavior::Popover | PopupBehavior::HoverCard
+                ) {
+                    controller.close(
+                        PopupChangeOptions {
+                            reason: Some(ChangeReason::FocusOut),
+                            event: Some(InputEvent::Key(event.clone())),
+                        },
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            }
+            window.prevent_default();
+            cx.stop_propagation();
+        }
+    })
+}
+
+impl<P, R> PopupController<P, R> {
+    pub(crate) fn activate_trigger(&self, id: SharedString) {
+        let mut popup = self.0.borrow_mut();
+        popup.trigger_focus = popup
+            .triggers
+            .iter()
+            .filter_map(std::rc::Weak::upgrade)
+            .find(|t| t.id == id)
+            .and_then(|t| t.focus.borrow().clone());
+        popup.state.trigger = Some(id);
+    }
+    pub(crate) fn clear_labels(&self) {
+        let mut popup = self.0.borrow_mut();
+        popup.title = None;
+        popup.description = None;
+    }
+}
+
+// A dialog is laid out once at its authored size. Unlike an anchored popup,
+// it can build its application children immediately with the current window.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>(
+    controller: &PopupController<P, R>,
+    focus: FocusHandle,
+    props: PopupContentProps,
+    inline: bool,
+    mut scope: crate::platform::DialogLayer,
+    preferred_focus: Option<FocusHandle>,
+    description: Option<SharedString>,
+    panel: Div,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let mut popup = controller.0.borrow_mut();
+    let modal = popup.state.modal;
+    let preset = popup.preset;
+    let sheet = popup.state.presentation == Presentation::Sheet;
+    let dismissible = popup.options.dismissible.unwrap_or(true);
+    let bounds = popup.content_bounds.clone();
+    let id = SharedString::from(format!("dialog-content-{:p}", Rc::as_ptr(&controller.0)));
+    let mut panel = panel.id(id.clone());
+    if !popup.state.open {
+        if !popup.state.mounted {
+            panel = panel.hidden().absolute();
+        }
+        let guard = popup.state.mounted
+            && modal == Modal::Full
+            && popup.closing_reason == Some(ChangeReason::OutsidePress);
+        let panel = panel
+            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
+            .when(guard, |panel| {
+                panel.child(
+                    canvas(
+                        move |panel, window, _| {
+                            let view =
+                                gpui::Bounds::new(gpui::Point::default(), window.viewport_size());
+                            let mut blocks = crate::platform::outside(view, panel);
+                            for hole in scope.persistent {
+                                blocks = blocks
+                                    .into_iter()
+                                    .flat_map(|area| crate::platform::outside(area, hole))
+                                    .collect();
+                            }
+                            for block in blocks {
+                                window.insert_hitbox(block, gpui::HitboxBehavior::BlockMouse);
+                            }
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            });
+        return place_dialog_surface(id, inline, sheet, panel, window);
+    }
+    let name = props
+        .label
+        .or_else(|| popup.title.clone())
+        .or_else(|| popup.trigger_label.clone());
+    let description = description.or_else(|| popup.description.clone());
+    popup.state.named = Some(name.is_some());
+    popup.state.titled = Some(popup.title.is_some());
+    popup.state.described = description.is_some();
+    popup.content_focus = Some(focus.clone());
+    popup.final_focus = props.final_focus.unwrap_or_default();
+    let initial = popup.initial_focus_pending.take();
+    let recover = initial.is_none()
+        && matches!(modal, Modal::Full | Modal::TrapFocus)
+        && !matches!(props.initial_focus, PopupFocusTarget::None)
+        && !focus.contains_focused(window, cx);
+    let session = popup.session;
+    drop(popup);
+    watch_content_focus(controller, &focus, window, cx);
+    if recover {
+        let owner = Rc::downgrade(&controller.0);
+        let panel = focus.clone();
+        window.defer(cx, move |window, cx| {
+            let Some(owner) = owner.upgrade() else {
+                return;
+            };
+            let popup = owner.borrow();
+            if !popup.state.open
+                || popup.session != session
+                || popup.content_focus.as_ref() != Some(&panel)
+                || popup
+                    .rules
+                    .as_ref()
+                    .is_some_and(|rules| (rules.child_active)())
+                || !panel.is_rendered(window)
+                || panel.contains_focused(window, cx)
+                || crate::platform::covered_focus(&panel, window, cx)
+            {
+                return;
+            }
+            drop(popup);
+            focus_content(&panel, window, cx);
+        });
+    }
+    if let Some(source) = initial {
+        let owner = Rc::downgrade(&controller.0);
+        let target = focus.clone();
+        window.defer(cx, move |window, cx| {
+            let Some(owner) = owner.upgrade() else {
+                return;
+            };
+            let popup = owner.borrow();
+            if !popup.state.open
+                || popup.session != session
+                || popup.rules.as_ref().is_some_and(|r| (r.child_active)())
+            {
+                return;
+            }
+            drop(popup);
+            match props.initial_focus {
+                PopupFocusTarget::Auto if source == ChangeSource::Touch => target.focus(window, cx),
+                PopupFocusTarget::Auto => match preferred_focus {
+                    Some(handle) if handle.is_rendered(window) => handle.focus(window, cx),
+                    _ => focus_content(&target, window, cx),
+                },
+                PopupFocusTarget::Content => target.focus(window, cx),
+                PopupFocusTarget::Handle(handle) => handle.focus(window, cx),
+                PopupFocusTarget::Trigger | PopupFocusTarget::None => return,
+            }
+            if target.contains_focused(window, cx) {
+                crate::text::select_initial_text(window, cx);
+            }
+        });
+    }
+    let panel = panel
+        .track_focus(&focus)
+        .role(preset.role.unwrap_or(Role::Dialog))
+        .when_some(name, |panel, name| panel.aria_label(name))
+        .when_some(description, |panel, text| panel.aria_description(text))
+        .a11y_synthetic_children(move |tree| dialog_accessibility(tree.parent_node(), modal))
+        .child(
+            canvas(move |area, _, _| bounds.set(Some(area)), |_, (), _, _| {})
+                .absolute()
+                .inset_0(),
+        );
+    let panel = bind_tab(panel, &focus, controller, modal, preset).on_key_down({
+        let api = controller.clone();
+        let panel = focus.clone();
+        move |event, window, cx| {
+            if event.keystroke.key == "escape"
+                && !window.default_prevented()
+                && !crate::platform::covered_focus(&panel, window, cx)
+            {
+                api.close(
+                    PopupChangeOptions {
+                        reason: Some(ChangeReason::EscapeKey),
+                        event: Some(InputEvent::Key(event.clone())),
+                    },
+                    None,
+                    window,
+                    cx,
+                );
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+        }
+    });
+    let panel = if sheet {
+        super::sheet::bind(panel, controller, dismissible, Vec::new(), window, cx)
+    } else {
+        panel
+    };
+    scope.panel = Some(focus.clone());
+    if modal == Modal::None {
+        scope.escape_focus = Some(focus);
+    }
+    let persistent = scope.persistent.clone();
+    let owner = Rc::downgrade(&controller.0);
+    let contains = Rc::new(move |point| {
+        persistent.iter().any(|area| area.contains(&point))
+            || (modal != Modal::Full
+                && owner.upgrade().is_some_and(|owner| {
+                    owner
+                        .borrow()
+                        .triggers
+                        .iter()
+                        .filter_map(|trigger| trigger.upgrade())
+                        .any(|trigger| {
+                            trigger.enabled.get() && trigger.bounds.get().contains(&point)
+                        })
+                }))
+    });
+    let controller = controller.clone();
+    let layer = crate::platform::bind_dialog_layer(
+        panel,
+        modal == Modal::Full,
+        scope,
+        contains,
+        move |reason, event, window, cx| {
+            controller.close(
+                PopupChangeOptions {
+                    reason: Some(layer_reason(reason)),
+                    event,
+                },
+                None,
+                window,
+                cx,
+            );
+        },
+    );
+    place_dialog_surface(id, inline, sheet, layer, window)
+}
+
+fn place_dialog_surface(
+    id: SharedString,
+    inline: bool,
+    sheet: bool,
+    layer: impl IntoElement,
+    window: &Window,
+) -> AnyElement {
+    if inline {
+        return div().id(id).child(layer).into_any_element();
+    }
+    let surface = if sheet {
+        anchored()
+            .anchor(gpui::Anchor::BottomLeft)
+            .position(gpui::point(gpui::px(0.), window.viewport_size().height))
+            .child(layer)
+            .into_any_element()
+    } else {
+        anchored()
+            .position(gpui::Point::default())
+            .child(
+                div()
+                    .w(window.viewport_size().width)
+                    .h(window.viewport_size().height)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(layer),
+            )
+            .into_any_element()
+    };
+    div().id(id).child(deferred(surface)).into_any_element()
 }

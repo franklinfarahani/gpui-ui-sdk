@@ -39,12 +39,12 @@ pub mod date_input;
 #[doc(alias = "date-picker")]
 pub mod date_picker;
 pub mod dates;
+pub mod dialog;
 #[doc(alias = "direct-manipulation")]
 pub mod direct_manipulation;
 pub mod disclosure;
 pub mod drag_and_drop;
 pub mod editors;
-pub mod feedback;
 pub mod field;
 pub mod file_input;
 pub mod focus;
@@ -106,6 +106,7 @@ pub mod testing;
 pub mod text;
 pub mod theme;
 pub mod timeline;
+pub mod toast;
 pub mod toggle;
 #[doc(alias = "token-input")]
 pub mod token_input;

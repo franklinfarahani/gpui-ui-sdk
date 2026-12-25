@@ -31,8 +31,8 @@ The tests below each check one reason. They do not cover every reason in the lis
 A modal dialog closes on an outside press only when the press and the release both land outside. The click does not reach the page behind it.
 
 <Source
-  file="src/overlays.rs"
-  item="fn modal_outside_requires_press_and_release_and_consumes_page_click"
+  file="src/popups/tests/triggers.rs"
+  item="fn dialog_dismissal_requires_an_outside_release_and_shields_lower_layers"
 >
   The test
 </Source>
@@ -43,11 +43,11 @@ closes it, and the page behind receives no press.
 
 An alert dialog can refuse a backdrop press. <Source file="src/overlays.rs" item="fn alert_dialog_refuses_backdrop_and_traps_tab_in_both_directions">The test</Source> checks that the dialog stays open and reports `OutsidePress` to `on_dismiss_attempt`. It also checks that Shift+Tab from the first control wraps to the last, and Tab wraps back.
 
-A controlled popup hands each close request to its owner. In <Source file="src/overlays.rs" item="fn controlled_popup_veto_does_not_supply_owner_close_reason">this test</Source> the owner refuses an Escape. The popup stays open and the host emits no close event. The owner then calls `apply_controlled_close`, which closes it without a second request.
+A controlled dialog hands each close request to its owner. In <Source file="src/dialog/tests.rs" item="fn controlled_dialog_proposals_preserve_return_values_and_restore_vetoed_payloads">this test</Source> the owner refuses the first close and accepts the second. The dialog stays open until the owner configures it as closed. The result carries the accepted close value.
 
 ## Escape for focus and hover popups
 
-A tooltip opens when its trigger takes keyboard focus. <Source file="src/feedback.rs" item="fn tooltip_opens_on_keyboard_focus_and_escape_dismisses">The test</Source> checks that Escape closes it.
+A tooltip opens when its trigger takes keyboard focus. <Source file="src/tooltip/tests.rs" item="fn tooltip_opens_on_keyboard_focus_and_escape_dismisses">The test</Source> checks that Escape closes it.
 
 A hover card can take focus. In <Source file="src/hover_card/tests.rs" item="fn keyboard_can_tab_into_hover_card_and_escape_back_to_trigger">this test</Source>, Tab moves focus into the open card. Escape then closes it and returns focus to the trigger.
 
@@ -57,6 +57,6 @@ Select lets focus continue past its trigger. <Source file="src/select/tests.rs" 
 
 ## In your app
 
-Open dialogs through an `OverlayHost`. It keeps one overlay stack per window and reports `EscapeKey` only for the top layer. Decide which dialogs may be dismissed, and give refusable ones an `on_dismiss_attempt` handler. Moving focus between controls outside a popup is the host's job. See [Select](/components/select/) for the closed-list case.
+Compose dialogs with the parts in the [Dialog guide](/components/dialog/). The window stack directs Escape to the active layer. Set the dismissal policy on each dialog and handle `on_dismiss_attempt` if the app needs to respond to a refused gesture. See [Select](/components/select/) for Tab behavior in a closed list.
 
 The inventory maps this behavior to `popups::create_popup`.

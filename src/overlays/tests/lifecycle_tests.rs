@@ -15,10 +15,12 @@ fn dialog_action_blocks_dismissal_until_success(cx: &mut TestAppContext) {
         let attempts = attempts.clone();
         let (id, popup) = host.update(cx, |host, cx| {
             host.open(
-                AlertDialog::build("Confirm", body).on_dismiss_attempt(move |details| {
-                    assert!(matches!(details.event, Some(InputEvent::Key(_))));
-                    attempts.borrow_mut().push(details.reason);
-                }),
+                Popup::centered("Confirm", gpui::Role::AlertDialog, body).on_dismiss_attempt(
+                    move |details| {
+                        assert!(matches!(details.event, Some(InputEvent::Key(_))));
+                        attempts.borrow_mut().push(details.reason);
+                    },
+                ),
                 window,
                 cx,
             )
@@ -69,7 +71,11 @@ fn dialog_action_error_can_retry_and_late_action_cannot_close_reopened_dialog(
     let (host, cx) = cx.add_window_view(OverlayHost::empty);
     let (id, popup) = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
-            host.open(Dialog::build("Details", body), window, cx)
+            host.open(
+                Popup::centered("Details", gpui::Role::Dialog, body),
+                window,
+                cx,
+            )
         })
     });
     cx.update(|window, cx| {
@@ -104,7 +110,11 @@ fn dialog_action_error_can_retry_and_late_action_cannot_close_reopened_dialog(
         });
         host.update(cx, |host, cx| {
             assert!(host.close(id, None, window, cx));
-            host.open(Dialog::build("Details", body), window, cx)
+            host.open(
+                Popup::centered("Details", gpui::Role::Dialog, body),
+                window,
+                cx,
+            )
         })
     });
     cx.run_until_parked();
@@ -217,11 +227,15 @@ fn refused_child_dismissal_keeps_its_parent_open(cx: &mut TestAppContext) {
     let (host, cx) = cx.add_window_view(OverlayHost::empty);
     let (parent, child) = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
-            let (parent, _) = host.open(Dialog::build("Parent", body), window, cx);
+            let (parent, _) = host.open(
+                Popup::centered("Parent", gpui::Role::Dialog, body),
+                window,
+                cx,
+            );
             let (child, _) = host
                 .open_child(
                     parent,
-                    Dialog::build("Child", body).dismissible(false),
+                    Popup::centered("Child", gpui::Role::Dialog, body).dismissible(false),
                     window,
                     cx,
                 )
@@ -253,7 +267,7 @@ fn dialog_switches_live_modality_and_recovers_focus(cx: &mut TestAppContext) {
         let (id, popup) = host.update(cx, |host, cx| {
             host.set_page(page, cx);
             host.open(
-                Dialog::build("Details", move |_, _| {
+                Popup::centered("Details", gpui::Role::Dialog, move |_, _| {
                     div()
                         .track_focus(&input)
                         .tab_index(0)
@@ -306,7 +320,7 @@ fn dialog_outside_press_refused_then_escape_closes(cx: &mut TestAppContext) {
         host.update(cx, |host, cx| {
             let attempts = attempts.clone();
             host.open(
-                Dialog::build("Details", body)
+                Popup::centered("Details", gpui::Role::Dialog, body)
                     .close_on_outside_press(false)
                     .on_dismiss_attempt(move |details| attempts.borrow_mut().push(details.reason)),
                 window,
@@ -331,7 +345,7 @@ fn non_dismissible_dialog_refuses_escape_but_allows_close_controls(cx: &mut Test
         host.update(cx, |host, cx| {
             let attempts = attempts.clone();
             host.open(
-                Dialog::build("Details", body)
+                Popup::centered("Details", gpui::Role::Dialog, body)
                     .dismissible(false)
                     .on_dismiss_attempt(move |details| attempts.borrow_mut().push(details.reason)),
                 window,
@@ -357,7 +371,7 @@ fn dialog_uses_first_control_when_requested_initial_focus_is_unavailable(cx: &mu
         let child = first.clone();
         host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Details", move |_, _| {
+                Popup::centered("Details", gpui::Role::Dialog, move |_, _| {
                     div()
                         .track_focus(&child)
                         .tab_index(0)
@@ -423,7 +437,11 @@ fn dialog_result_resolves_with_value_only_after_close(cx: &mut TestAppContext) {
     let (host, cx) = cx.add_window_view(OverlayHost::empty);
     let (id, _, mut result) = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
-            host.open_with_result(Dialog::build("Details", body), window, cx)
+            host.open_with_result(
+                Popup::centered("Details", gpui::Role::Dialog, body),
+                window,
+                cx,
+            )
         })
     });
     assert_eq!(result.try_recv().unwrap(), None);
@@ -447,7 +465,11 @@ fn dialog_result_resolves_on_host_release(cx: &mut TestAppContext) {
     let (host, cx) = cx.add_window_view(OverlayHost::empty);
     let (_, _, mut result) = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
-            host.open_with_result(Dialog::build("Details", body), window, cx)
+            host.open_with_result(
+                Popup::centered("Details", gpui::Role::Dialog, body),
+                window,
+                cx,
+            )
         })
     });
     assert_eq!(result.try_recv().unwrap(), None);
@@ -475,7 +497,12 @@ fn dialog_abort_resolves_and_cannot_affect_another_opening(cx: &mut TestAppConte
     abort.send(()).unwrap();
     cx.update(|window, cx| {
         host.update(cx, |host, cx| {
-            let opened = host.open_with_abort(Dialog::build("Details", body), signal, window, cx);
+            let opened = host.open_with_abort(
+                Popup::centered("Details", gpui::Role::Dialog, body),
+                signal,
+                window,
+                cx,
+            );
             assert!(matches!(
                 opened,
                 Err(OverlayResult {
@@ -490,8 +517,13 @@ fn dialog_abort_resolves_and_cannot_affect_another_opening(cx: &mut TestAppConte
     let (abort, signal) = oneshot::channel();
     let (id, _, mut result) = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
-            host.open_with_abort(Dialog::build("Details", body), signal, window, cx)
-                .unwrap()
+            host.open_with_abort(
+                Popup::centered("Details", gpui::Role::Dialog, body),
+                signal,
+                window,
+                cx,
+            )
+            .unwrap()
         })
     });
     assert_eq!(host.read_with(cx, |host, _| host.top()), Some(id));
@@ -507,15 +539,23 @@ fn dialog_abort_resolves_and_cannot_affect_another_opening(cx: &mut TestAppConte
     let (replacement, mut new_result) = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
             let (id, _, mut result) = host
-                .open_with_abort(Dialog::build("Details", body), signal, window, cx)
+                .open_with_abort(
+                    Popup::centered("Details", gpui::Role::Dialog, body),
+                    signal,
+                    window,
+                    cx,
+                )
                 .unwrap();
             assert!(host.close(id, Some("saved".into()), window, cx));
             assert_eq!(
                 result.try_recv().unwrap().unwrap().value,
                 Some("saved".into())
             );
-            let (replacement, _, new_result) =
-                host.open_with_result(Dialog::build("Details", body), window, cx);
+            let (replacement, _, new_result) = host.open_with_result(
+                Popup::centered("Details", gpui::Role::Dialog, body),
+                window,
+                cx,
+            );
             (replacement, new_result)
         })
     });
@@ -530,8 +570,12 @@ fn dialog_presets_expose_native_role_and_title(cx: &mut TestAppContext) {
     let (host, cx) = cx.add_window_view(OverlayHost::empty);
     let dialog = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
-            host.open(Dialog::build("Ordinary dialog", body), window, cx)
-                .0
+            host.open(
+                Popup::centered("Ordinary dialog", gpui::Role::Dialog, body),
+                window,
+                cx,
+            )
+            .0
         })
     });
     cx.simulate_accessibility_activation();
@@ -542,8 +586,13 @@ fn dialog_presets_expose_native_role_and_title(cx: &mut TestAppContext) {
         if role == "AlertDialog" {
             cx.update(|window, cx| {
                 host.update(cx, |host, cx| {
-                    host.open_child(dialog, AlertDialog::build(title, body), window, cx)
-                        .unwrap();
+                    host.open_child(
+                        dialog,
+                        Popup::centered(title, gpui::Role::AlertDialog, body),
+                        window,
+                        cx,
+                    )
+                    .unwrap();
                 })
             });
             cx.run_until_parked();
@@ -613,7 +662,7 @@ fn pending_non_modal_dialog_leaves_page_clicks_to_the_page(cx: &mut TestAppConte
             host.set_page(page, cx);
             let attempts = attempts.clone();
             host.open(
-                Dialog::build("Pending", body)
+                Popup::centered("Pending", gpui::Role::Dialog, body)
                     .modality(Modality::NonModal)
                     .close_on_outside_press(true)
                     .on_dismiss_attempt(move |details| attempts.borrow_mut().push(details.reason)),
@@ -790,7 +839,7 @@ fn initial_popup_preserves_focus_and_refused_request_restores_payload(cx: &mut T
         let log = changes.clone();
         host.update(cx, |host, cx| {
             let (id, popup) = host.open_initial(
-                Dialog::build("Details", body)
+                Popup::centered("Details", gpui::Role::Dialog, body)
                     .with_payload("Ada")
                     .shared_trigger_group("details"),
                 window,
@@ -801,7 +850,7 @@ fn initial_popup_preserves_focus_and_refused_request_restores_payload(cx: &mut T
             assert!(host.close(id, None, window, cx));
             assert!(
                 host.request_open(
-                    Dialog::build("Details", body)
+                    Popup::centered("Details", gpui::Role::Dialog, body)
                         .shared_trigger_group("details")
                         .with_payload("Grace")
                         .on_open_request(|payload| {
@@ -1113,7 +1162,7 @@ fn host_dialog_and_platform_layer_dismiss_in_open_order(cx: &mut TestAppContext)
     settle_dialog(cx);
     cx.update(|w, app| {
         host.update(app, |h, cx| {
-            h.open(Dialog::build("Details", body), w, cx);
+            h.open(Popup::centered("Details", gpui::Role::Dialog, body), w, cx);
         })
     });
     settle_dialog(cx);

@@ -82,7 +82,22 @@ impl Render for Stage {
         styles::begin_frame(cx);
         let colors = styles::colors();
         window.set_window_title(&self.id);
-        div()
+        let content_width = match self.id.as_str() {
+            "dialog/inline" => 320.,
+            "dialog/payload" => 310.,
+            "alert-dialog/confirm" | "toast/overlay-host" => 240.,
+            _ => 192.,
+        };
+        let stage = if self.id == "command/dialog"
+            || self.id.starts_with("dialog/")
+            || self.id.starts_with("alert-dialog/")
+        {
+            use gpui_ui_sdk::shortcuts::{SHORTCUTS, bind_shortcuts};
+            bind_shortcuts(div(), SHORTCUTS(window, cx), |_, _| Default::default())
+        } else {
+            div()
+        };
+        stage
             .id("stage")
             .track_focus(&self.focus)
             .font_family(FONT)
@@ -104,7 +119,12 @@ impl Render for Stage {
                 }
             }))
             .children(Self::end(self.ends.as_ref().map(|(first, _)| first)))
-            .child(div().w(px(192.)).child((self.example)(window, cx)))
+            .child(
+                div()
+                    .w(px(content_width))
+                    .max_w_full()
+                    .child((self.example)(window, cx)),
+            )
             .children(Self::end(self.ends.as_ref().map(|(_, last)| last)))
     }
 }
@@ -133,6 +153,8 @@ macro_rules! demos {
     };
 }
 
+#[path = "alert_dialog/mod.rs"]
+pub(crate) mod alert_dialog;
 #[path = "autocomplete/mod.rs"]
 pub(crate) mod autocomplete;
 #[path = "color_picker/mod.rs"]
@@ -143,6 +165,8 @@ pub(crate) mod combobox;
 pub(crate) mod command;
 #[path = "date_picker/mod.rs"]
 pub(crate) mod date_picker;
+#[path = "dialog/mod.rs"]
+pub(crate) mod dialog;
 #[path = "hover_card/mod.rs"]
 pub(crate) mod hover_card;
 #[path = "image_cropper/mod.rs"]
@@ -163,6 +187,8 @@ pub(crate) mod popover;
 pub(crate) mod select;
 #[path = "tabs/mod.rs"]
 pub(crate) mod tabs;
+#[path = "toast/mod.rs"]
+pub(crate) mod toast;
 #[path = "toggle/mod.rs"]
 pub(crate) mod toggle;
 #[path = "token_input/mod.rs"]
@@ -187,6 +213,9 @@ pub(crate) fn ids() -> Vec<String> {
         ("number-input", number_input::names()),
         ("listbox", listbox::names()),
         ("menu", menu::names()),
+        ("alert-dialog", alert_dialog::names()),
+        ("dialog", dialog::names()),
+        ("toast", toast::names()),
         ("popover", popover::names()),
         ("tabs", tabs::names()),
         ("toggle", toggle::names()),
@@ -222,6 +251,9 @@ pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity
         "number-input" => number_input::example(name)?,
         "listbox" => listbox::example(name)?,
         "menu" => menu::example(name)?,
+        "alert-dialog" => alert_dialog::example(name)?,
+        "dialog" => dialog::example(name)?,
+        "toast" => toast::example(name)?,
         "popover" => popover::example(name)?,
         "tabs" => tabs::example(name)?,
         "toggle" => toggle::example(name)?,

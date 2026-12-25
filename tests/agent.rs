@@ -1831,8 +1831,9 @@ fn word_targets_never_prefer_exact_untrusted_labels(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn snapshots_keep_open_controls_and_hide_empty_notifications(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::feedback::{Toast, Toaster};
-    let (toasts, cx) = cx.add_window_view(Toaster::new);
+    use gpui_ui_sdk::toast::{ToastRegion, ToastRegionOptions};
+    let (toasts, cx) = cx
+        .add_window_view(|window, cx| ToastRegion::new(ToastRegionOptions::default(), window, cx));
     let rows: Vec<_> = (0..=120).map(|id| cx.new(|_| id)).collect();
     let agent = cx.new(|cx| {
         let mut a = Agent::new(0);
@@ -1871,16 +1872,14 @@ fn snapshots_keep_open_controls_and_hide_empty_notifications(cx: &mut TestAppCon
                 .all(|info| info.component != "toast")
         );
     });
-    toasts.update(cx, |toasts, cx| {
-        toasts.push(Toast::new("Saved"), cx);
-    });
+    let _ = toasts.read_with(cx, |region, _| region.toaster().show("Saved"));
     agent.update(cx, |a, cx| {
         assert_eq!(
             a.call("query", &json!({"kind":"toast"}), cx)[0]["label"],
             "Notifications"
         );
     });
-    cx.update(|window, app| toasts.update(app, |t, cx| t.dismiss_all(window, cx)));
+    toasts.read_with(cx, |region, _| region.toaster().dismiss(None));
     agent.update(cx, |a, cx| {
         assert_eq!(a.call("query", &json!({"kind":"toast"}), cx), json!([]))
     });
@@ -1959,7 +1958,7 @@ fn mounted_modal_prevents_actions_on_covered_controls(cx: &mut TestAppContext) {
     use gpui::IntoElement;
     use gpui_ui_sdk::{
         checks::AgentSwitch,
-        overlays::{Dialog, OverlayHost},
+        overlays::{OverlayHost, Popup},
     };
     let (host, cx) = cx.add_window_view(OverlayHost::empty);
     let page = cx.new(|cx| AgentSwitch::new("Accept terms", Default::default(), cx));
@@ -1973,7 +1972,9 @@ fn mounted_modal_prevents_actions_on_covered_controls(cx: &mut TestAppContext) {
     let id = cx.update(|window, cx| {
         host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Options", |_, _| gpui::div().into_any_element()),
+                Popup::centered("Options", gpui::Role::Dialog, |_, _| {
+                    gpui::div().into_any_element()
+                }),
                 window,
                 cx,
             )

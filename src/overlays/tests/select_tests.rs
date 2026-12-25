@@ -456,7 +456,7 @@ fn scrollable_dialog_select_options_belong_to_editor_and_receive_clicks_outside(
         let child = picker.clone();
         let (id, dialog) = host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Editor", move |_, _| {
+                Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
                     div()
                         .id("scroll")
                         .overflow_y_scroll()
@@ -523,7 +523,7 @@ fn open_picker_dialog(
         let control = picker.clone();
         host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Editor", move |_, _| {
+                Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
                     div().w(px(200.)).child(control.clone()).into_any_element()
                 })
                 .modality(modality),
@@ -572,7 +572,7 @@ fn open_between_neighbors(
         let controls = (before.clone(), picker.clone(), after.clone());
         host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Editor", move |_, _| {
+                Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
                     div()
                         .w(px(200.))
                         .child(div().track_focus(&controls.0).child("Before"))
@@ -677,7 +677,7 @@ fn escape_restores_select_then_dialog_openers_after_reopening(cx: &mut TestAppCo
         let button = opener.clone();
         let parent = host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Settings", move |_, _| {
+                Popup::centered("Settings", gpui::Role::Dialog, move |_, _| {
                     div().track_focus(&button).child("Edit").into_any_element()
                 }),
                 window,
@@ -696,7 +696,7 @@ fn escape_restores_select_then_dialog_openers_after_reopening(cx: &mut TestAppCo
             host.update(cx, |host, cx| {
                 host.open_child(
                     parent,
-                    Dialog::build("Editor", move |_, _| {
+                    Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
                         div().w(px(200.)).child(control.clone()).into_any_element()
                     }),
                     window,
@@ -777,7 +777,7 @@ fn dialog_tabs_wrap_from_open_selects_with_many_background_stops(cx: &mut TestAp
         let controls = [first.clone(), last.clone()];
         host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Editor", move |_, _| {
+                Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
                     div()
                         .w(px(200.))
                         .children(controls.clone())
@@ -831,7 +831,7 @@ fn dialog_tabs_wrap_from_open_selects_with_many_background_stops(cx: &mut TestAp
         first.update(cx, |picker, cx| picker.set_disabled(true, cx));
         host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Unavailable", move |_, _| {
+                Popup::centered("Unavailable", gpui::Role::Dialog, move |_, _| {
                     div().w(px(200.)).child(first.clone()).into_any_element()
                 }),
                 window,

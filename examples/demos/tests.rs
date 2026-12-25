@@ -666,3 +666,105 @@ fn command_dialog_clears_the_search_before_escape_dismisses_it(cx: &mut TestAppC
     press("escape", cx);
     assert!(nodes("ListBox", cx).is_empty());
 }
+
+#[gpui::test]
+fn every_layer_nine_demo_mounts(cx: &mut TestAppContext) {
+    let mut count = 0;
+    for id in shared::ids() {
+        if !matches!(
+            id.split_once('/').unwrap().0,
+            "dialog" | "alert-dialog" | "toast"
+        ) {
+            continue;
+        }
+        let demo = mount(&id, cx);
+        let tree = demo.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: Value = serde_json::from_str(&tree).unwrap();
+        assert!(tree["nodes"].as_object().unwrap().len() > 1, "{id}");
+        demo.update(|window, _| window.remove_window());
+        count += 1;
+    }
+    assert_eq!(count, 42);
+}
+
+#[gpui::test]
+fn dialog_share_closes_with_escape(cx: &mut TestAppContext) {
+    let demo = mount("dialog/basic", cx);
+    press("tab enter", demo);
+    assert!(!nodes("Dialog", demo).is_empty());
+    press("escape", demo);
+    assert!(nodes("Dialog", demo).is_empty());
+}
+
+#[gpui::test]
+fn alert_dialog_initial_focus_is_cancel(cx: &mut TestAppContext) {
+    let demo = mount("alert-dialog/basic", cx);
+    press("tab enter", demo);
+    assert!(!nodes("AlertDialog", demo).is_empty());
+    assert_eq!(focused(demo)["label"], "Cancel");
+    press("enter", demo);
+    assert!(nodes("AlertDialog", demo).is_empty());
+}
+
+#[gpui::test]
+fn toast_demo_undoes_the_event(cx: &mut TestAppContext) {
+    let demo = mount("toast/demo", cx);
+    press("tab enter", demo);
+    click("toast-action", demo);
+    assert!(LOGGED.take().iter().any(|line| line == "Event removed"));
+}
+
+#[gpui::test]
+fn dialog_form_reports_the_submitter(cx: &mut TestAppContext) {
+    let demo = mount("dialog/form", cx);
+    press("tab enter", demo);
+    assert!(!nodes("Dialog", demo).is_empty());
+    press("tab tab enter", demo);
+    assert!(nodes("Dialog", demo).is_empty());
+    assert!(
+        LOGGED
+            .take()
+            .iter()
+            .any(|line| line == "Submitted: published")
+    );
+}
+
+#[gpui::test]
+fn alert_dialog_queue_presents_questions_in_order(cx: &mut TestAppContext) {
+    let demo = mount("alert-dialog/queue", cx);
+    press("tab enter", demo);
+    assert_eq!(nodes("AlertDialog", demo)[0]["label"], "Archive Acme?");
+    press("escape", demo);
+    assert_eq!(nodes("AlertDialog", demo)[0]["label"], "Archive Globex?");
+    press("tab enter", demo);
+    assert!(nodes("AlertDialog", demo).is_empty());
+    assert_eq!(LOGGED.take(), ["Acme: canceled", "Globex: confirmed"]);
+}
+
+#[gpui::test]
+fn alert_dialog_shared_host_returns_the_answer(cx: &mut TestAppContext) {
+    let demo = mount("alert-dialog/confirm-anywhere", cx);
+    press("tab enter", demo);
+    assert_eq!(
+        nodes("AlertDialog", demo)[0]["label"],
+        "Archive this project?"
+    );
+    press("tab enter", demo);
+    assert!(nodes("AlertDialog", demo).is_empty());
+    assert_eq!(LOGGED.take(), ["Archived the project"]);
+}
+
+#[gpui::test]
+fn toast_overlay_host_confirms_and_keeps_a_neighbor_focused(cx: &mut TestAppContext) {
+    let demo = mount("toast/overlay-host", cx);
+    press("tab tab enter", demo);
+    assert_eq!(nodes("AlertDialog", demo)[0]["label"], "Delete Acme?");
+    press("tab enter", demo);
+    assert!(nodes("AlertDialog", demo).is_empty());
+    assert_eq!(focused(demo)["label"], "Delete Globex");
+    assert!(
+        nodes("Region", demo)
+            .iter()
+            .any(|region| region["label"] == "Notifications")
+    );
+}

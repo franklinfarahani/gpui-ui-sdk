@@ -30,7 +30,8 @@ pub enum Pattern {
     #[doc(alias = "dialog")]
     Dialog,
     /// An open alert dialog.
-    AlertDialog,
+    #[doc(alias = "alertdialog")]
+    Alertdialog,
     /// A button that reveals or hides content.
     #[doc(alias = "disclosure")]
     Disclosure,
@@ -63,6 +64,8 @@ pub struct PatternNode {
     pub role: Role,
     /// The accessible name, including resolved labels.
     pub name: String,
+    /// The accessible description, including any resolved message.
+    pub description: String,
     /// The controlling or containing part, when applicable.
     pub parent: Option<String>,
     /// Identifiers of the nodes controlled by this part.
@@ -102,6 +105,7 @@ impl PatternNode {
             id: id.into(),
             role,
             name: String::new(),
+            description: String::new(),
             parent: None,
             controls: Vec::new(),
             popup_role: None,
@@ -289,7 +293,7 @@ impl Pattern {
             Self::Toolbar => &[Role::Toolbar],
             Self::Tree => &[Role::Tree],
             Self::Dialog => &[Role::Dialog],
-            Self::AlertDialog => &[Role::AlertDialog],
+            Self::Alertdialog => &[Role::AlertDialog],
             Self::Disclosure => &[Role::Button, Role::DisclosureTriangle],
             Self::Accordion => &[Role::Button, Role::DisclosureTriangle],
             Self::Combobox => &[Role::ComboBox, Role::EditableComboBox],
@@ -1237,9 +1241,17 @@ fn check_control<V: Render>(
     if node.disabled {
         return;
     }
-    if matches!(pattern, Pattern::Dialog | Pattern::AlertDialog) {
+    if matches!(pattern, Pattern::Dialog | Pattern::Alertdialog) {
+        if pattern == Pattern::Alertdialog && node.description.trim().is_empty() {
+            problems.push(format!("{} needs an accessible alert message", node.id));
+        }
         let inside = |state: &PatternSnapshot, part: &PatternNode| {
             part.id == node.id || is_descendant(state, part, &node.id)
+        };
+        let owner = initial.owner(node);
+        let open = |view: &mut Mounted<V>| {
+            let state = view.read(snapshot);
+            state.node(&node.id).is_some_and(|part| state.visible(part))
         };
         let page_inert = initial.background_is_inert(node);
         if page_inert && !node.modal {
@@ -1290,12 +1302,49 @@ fn check_control<V: Render>(
                 if !escaped && !moved && stops > 1 {
                     problems.push(format!("{} kept focus on {} on {key}", node.id, start.id));
                 }
+                // A nonmodal popover can close when Tab moves focus out. Open it
+                // again before testing another direction or sending Escape.
+                if !open(view) {
+                    if !node.modal
+                        && !page_inert
+                        && let Some(owner) = owner
+                        && focus_part(view, owner)
+                    {
+                        view.keys("enter");
+                    }
+                    if !open(view) {
+                        problems.push(format!("{} could not reopen after {key}", node.id));
+                        return;
+                    }
+                }
                 focus_part(view, start);
             }
         } else {
             problems.push(format!("{} needs to receive focus when opened", node.id));
+            return;
         }
-        close_popup(view, snapshot, node, initial.owner(node), problems);
+        close_popup(view, snapshot, node, owner, problems);
+        if let Some(owner) = owner {
+            let after = view.read(snapshot);
+            if !after.node(&node.id).is_some_and(|part| after.visible(part))
+                && view.read(|_, window, _| owner_has_focus(&after, window, owner))
+            {
+                view.keys("enter");
+                let reopened = view.read(snapshot);
+                if !reopened
+                    .node(&node.id)
+                    .is_some_and(|part| reopened.visible(part))
+                {
+                    problems.push(format!("{} did not reopen its dialog on Enter", owner.id));
+                } else if !view.read(|_, window, _| {
+                    reopened
+                        .physical_focus(window)
+                        .is_some_and(|part| inside(&reopened, part))
+                }) {
+                    problems.push(format!("{} did not receive focus after reopening", node.id));
+                }
+            }
+        }
         return;
     }
     if !focus_part(view, node) {
@@ -1857,7 +1906,18 @@ mod tests {
     impl Render for TrappedDialog {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div()
-                .child(div().id("background").track_focus(&self.page))
+                .child(
+                    div()
+                        .id("background")
+                        .track_focus(&self.page)
+                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "enter" {
+                                this.open = true;
+                                this.buttons[0].focus(window, cx);
+                                cx.notify();
+                            }
+                        })),
+                )
                 .children(self.open.then(|| {
                     div()
                         .id("dialog")
@@ -1953,7 +2013,7 @@ mod tests {
             } else {
                 result.unwrap();
             }
-            assert!(!view.read(|fixture, _, _| fixture.open));
+            assert_eq!(view.read(|fixture, _, _| fixture.open), has_trigger);
         }
     }
 

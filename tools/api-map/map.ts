@@ -35,7 +35,7 @@ export type Row = {
 
 export type Overrides = {
   /** Names Rust can't take, or that the forced adaptations table changes. */
-  renames: { match: Match; to: string; reason: string }[]
+  renames: { match: Match; to: string; state?: string; reason: string }[]
   /** Upstream names that have no Rust counterpart by design. */
   waivers: { match: Match; reason: string }[]
   /** Public Rust items upstream lacks that GPUI, Rust or the license requires. A path is a prefix. */
@@ -142,6 +142,7 @@ export function buildRows(surface: Surface, layers: Map<string, number>, overrid
   const slotType = (primitive: Item, slot: string, suffix: "Props" | "State") => {
     const id = `${primitive.module}::${primitive.name}.${slot}`
     const rename = overrides.renames.find((rule) => rule.match.id === id)
+    if (suffix === "State" && rename?.state && exportsByName.has(`${primitive.module}::${rename.state}`)) return rename.state
     if (rename && exportsByName.has(`${primitive.module}::${rename.to}${suffix}`)) return rename.to + suffix
     return partName(pascal(primitive.name), slot) + suffix
   }

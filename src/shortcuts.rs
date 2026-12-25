@@ -364,6 +364,10 @@ impl Shortcuts {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        let mut context = context;
+        context.blocking_layer = context
+            .blocking_layer
+            .max(crate::platform::blocking_dialog(window, cx));
         let Some(handler) = registry.read(cx).handler(event, context) else {
             return false;
         };

@@ -3,7 +3,7 @@
 //! through a function here: `SelectTrigger::new().map(styles::trigger)`.
 
 use gpui::{
-    App, BoxShadow, Div, Rgba, Window, div, hsla,
+    App, BoxShadow, Div, Entity, Rgba, SharedString, Window, div, hsla,
     prelude::{FluentBuilder, *},
     px, rgb, svg,
 };
@@ -436,4 +436,39 @@ pub(crate) fn scroll_down_arrow(arrow: SelectScrollDownArrow) -> SelectScrollDow
         .flex()
         .justify_center()
         .text_color(colors().muted)
+}
+
+/// Demo select linked to an application field.
+pub(crate) fn select_control(
+    label: &'static str,
+    options: &'static [&'static str],
+    selection: Entity<SharedString>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    Select::new()
+        .id(label)
+        .value(Some(selection.read(cx).clone()))
+        .on_value_change(move |next, _, _, cx| {
+            if let Some(next) = next {
+                selection.write(cx, next.clone());
+            }
+        })
+        .child(SelectLabel::new().child(label))
+        .child(
+            SelectTrigger::new()
+                .map(trigger)
+                .child(SelectValue::new().map(value))
+                .child(trigger_icon()),
+        )
+        .child(
+            SelectContent::new()
+                .map(content)
+                .children(options.iter().map(|option| {
+                    SelectItem::new(*option).map(item).child(*option).child(
+                        SelectItemIndicator::new()
+                            .map(item_indicator)
+                            .child(check_icon()),
+                    )
+                })),
+        )
 }

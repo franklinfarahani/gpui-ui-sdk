@@ -203,7 +203,7 @@ impl Agent {
             let actionable = action == "expect" || info.state.actions.contains(&action);
             let shared_trigger_proxy = action == "press"
                 && step.args.is_empty()
-                && info.component == "popup"
+                && matches!(info.component.as_str(), "popup" | "dialog")
                 && info.state.properties.get("open").and_then(Value::as_bool) == Some(false)
                 && info
                     .state
@@ -229,7 +229,7 @@ impl Agent {
                         {
                             (2, false)
                         }
-                        ("press", [Value::String(_)], "popup") => (
+                        ("press", [Value::String(_)], "popup" | "dialog") => (
                             1,
                             info.state.properties.get("open").and_then(Value::as_bool)
                                 == Some(true),
@@ -393,7 +393,7 @@ impl Component {
             "{} {} takes no {action} now. Available actions are {available}.",
             self.component, self.id
         );
-        if actions.contains(&"press") && self.component == "popup" {
+        if actions.contains(&"press") && matches!(self.component.as_str(), "popup" | "dialog") {
             if self.state.items.is_empty() {
                 message.push_str(
                     " Use press with a button label to open the popup and activate that button.",
@@ -430,7 +430,8 @@ impl Component {
             "setValue"
                 if !self.state.actions.contains(&"setValue")
                     && self.state.actions.contains(&"press")
-                    && (self.component == "popup" || !self.state.items.is_empty()) =>
+                    && (matches!(self.component.as_str(), "popup" | "dialog")
+                        || !self.state.items.is_empty()) =>
             {
                 "press"
             }
@@ -456,7 +457,7 @@ impl Component {
             .map_or(request.target.as_str(), |(_, name)| name.trim());
         if goal.action == "press"
             && goal.args.is_empty()
-            && self.component == "popup"
+            && matches!(self.component.as_str(), "popup" | "dialog")
             && !self.matches(&request.target)
             && !self.matches(name)
             && self

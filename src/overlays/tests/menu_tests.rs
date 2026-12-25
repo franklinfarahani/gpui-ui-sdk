@@ -94,7 +94,7 @@ fn context_menu_outside_dialog_bounds_receives_clicks(cx: &mut TestAppContext) {
         let child = menu.clone();
         let (id, dialog) = host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Editor", move |_, _| {
+                Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
                     div()
                         .w(px(140.))
                         .h(px(62.))
@@ -168,7 +168,7 @@ fn scrollable_dialog_keeps_submenu_above_controls_and_inside_window(cx: &mut Tes
         let viewport = window.viewport_size();
         let (id, dialog) = host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Editor", move |_, _| {
+                Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
                     div()
                         .w(px(200.))
                         .child(div().h(px(100.)))
@@ -285,7 +285,7 @@ fn dialog_menu_keeps_its_tab_position_and_click_target_when_trigger_scrolls_away
         let child = menu.clone();
         let (id, dialog) = host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Editor", move |window, _| {
+                Popup::centered("Editor", gpui::Role::Dialog, move |window, _| {
                     div()
                         .w(px(80.))
                         .child(div().track_focus(&stops[0]).child("Before"))
@@ -361,7 +361,7 @@ fn tab_from_open_menu_wraps_at_dialog_edges(cx: &mut TestAppContext) {
         let (start, stop, end) = (first.clone(), middle.clone(), last.clone());
         host.update(cx, |host, cx| {
             host.open(
-                Dialog::build("Editor", move |_, _| {
+                Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
                     div()
                         .child(Menubar::new().child(start.clone()))
                         .child(div().track_focus(&stop).child("Other"))

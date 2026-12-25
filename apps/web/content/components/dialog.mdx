@@ -1,0 +1,305 @@
+---
+title: Dialog
+description: Open a focused task over the page.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/dialog.mdx">UI SDK Dialog page</Upstream> at <Revision of="upstream" />.
+
+A dialog gives a task its own space, whether you are sharing a link, editing a record, or collecting details. It manages Escape, outside presses, and returning focus.
+
+<Demo
+  name="dialog/basic"
+  caption="Open Share, then close it with either Close button, Escape, or a press outside. Focus returns to Share."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Dialog
+├── DialogTrigger
+├── DialogBackdrop
+└── DialogContent
+    ├── DialogTitle
+    ├── DialogDescription
+    └── DialogClose
+```
+
+## Usage
+
+<Snippet file="examples/demos/dialog/basic.rs" item="fn render" />
+
+## Build Your Own
+
+Use the `Dialog` parts with your own GPUI elements. The app supplies layout, colors and content. The SDK binds focus, dismissal and accessibility to the parts.
+
+## Scrollable Content
+
+Give the body its own scroll area to keep the title and actions in view. To scroll the entire panel, put the content inside `DialogViewport` and let the panel grow to fit its children.
+
+<Demo
+  name="dialog/scrollable"
+  caption="Open Scrollable Content in a short window. Scroll the terms while the title and Decline/Accept buttons stay in view."
+/>
+
+<Demo
+  name="dialog/viewport"
+  caption="Open Read Terms in a short window. The whole dialog scrolls over the dimmed page, and a press beside it closes it."
+/>
+
+## Forms
+
+Validate in the native form before closing. Pass the submit button’s value as the controller’s close result. Ordinary forms stay open until the app closes the dialog.
+
+<Demo
+  name="dialog/form"
+  caption="Open New Article and choose Save Draft or Publish. The console logs the submitted button's value. An empty title prevents submission."
+/>
+
+## Focus
+
+Pass a `PopupFocusTarget` in the content props to choose the first focus and the return focus. For a specific element, use a GPUI focus handle.
+
+## Controlled
+
+Pass `open` and handle `on_open_change`. Call `details.cancel()` to veto a request. `on_open_change_complete` reports when the transition ends.
+
+<Demo
+  name="dialog/controlled"
+  caption="Check Open or press Notification Settings, then close the dialog. The console logs each change, its reason and when it finishes."
+/>
+
+## Keyboard Shortcut
+
+Pass a shortcut to the trigger. `mod+j` uses Command on Apple platforms and Control elsewhere. The Shortcut part displays the keys.
+
+<Demo
+  name="dialog/shortcut"
+  caption="Press Command+J or Control+J to open New contact. The button shows the keys, and Escape returns focus to it."
+/>
+
+## Animation
+
+Style the content and backdrop according to their presence state. Set the entry and exit durations to match the app’s animation. The exit duration keeps the parts mounted through the closing transition.
+
+<Demo
+  name="dialog/animation"
+  caption="Open the dialog and close it. The console logs when each animation finishes; focus returns as closing starts."
+/>
+
+## Modal
+
+Full modality blocks pointer interaction on the page and traps Tab. Trap Focus allows page interaction while holding Tab in the dialog. Nonmodal content allows focus to leave. Use `close_on_outside_press` to override the dismissal default.
+
+<Demo
+  name="dialog/modal"
+  caption="Choose a mode, open Notes, and try Tab or clicking the page. Check Close on outside press to compare dismissal."
+/>
+
+## Inside a Frame
+
+Place content and backdrop in their GPUI frame with inline placement. Size the frame in your layout and use Trap Focus to keep Tab within the dialog while the surrounding page remains usable.
+
+<Demo
+  name="dialog/inline"
+  caption="Open Delete Draft. The dialog and its dim cover only the frame, and Tab stays inside the dialog."
+/>
+
+## Warn Before Closing a Dirty Form
+
+Set `dismissible` to false while edits are unsaved. A refused dismissal calls `on_dismiss_attempt`. Explicit close parts and controller calls still work.
+
+<Demo
+  name="dialog/dirty-form"
+  caption="Type a post, then press Escape or click outside. Keep editing returns to the field; Discard closes the dialog and clears the draft."
+/>
+
+## Nested Dialogs
+
+Register the inner dialog under the outer dialog. Escape acts on the topmost dialog and returns focus to its trigger. Closing a parent clears its children.
+
+<Demo
+  name="dialog/nested"
+  caption="Open Account, then Change Password. Press Escape once to return to Account, and again to close it."
+/>
+
+## Opening from a Menu Item
+
+Render the dialog beside the menu. Open it with the controller after the menu closes so focus can return to the menu trigger.
+
+<Demo
+  name="dialog/from-menu"
+  caption="Open File Actions and choose Rename. Close the dialog to return focus to the File Actions button."
+/>
+
+## Opening from Anywhere
+
+Give each trigger its own payload. The content reads the current payload. `open` also accepts a payload and returns a future for the close result.
+
+<Demo
+  name="dialog/payload"
+  caption="Open a reminder from either unpaid invoice, or press Open from Code. The same dialog shows that invoice, and the console logs how it closed."
+/>
+
+## Presentation
+
+Choose a sheet explicitly or use automatic presentation for small touch screens. A swipe on a protected sheet reports an attempted dismissal.
+
+<Demo
+  name="dialog/presentation"
+  caption="Open Edit Profile as a sheet. On a touch screen, drag it down to dismiss it, or use Cancel or Save Changes."
+/>
+
+## Custom Rendering
+
+Each bind callback supplies the part state and takes the element to render.
+
+<Demo
+  name="dialog/custom-rendering"
+  caption="Open View Details. The trigger's label and the description come from their state, and Close renders as a link."
+/>
+
+## Styling
+
+The app supplies the visuals for every part. Use the state available in the bind callback to style a part as it opens, closes or changes presentation.
+
+### DialogContent [#styling-dialogcontent]
+
+Apply panel layout, color, and a presence transition to the content.
+
+<Fields file="src/dialog/parts.rs" name="DialogContentProps" />
+
+### Viewport [#styling-viewport]
+
+Give the viewport bounds and a scroll area that fit the window.
+
+## Data Attributes
+
+Use typed part state in the GPUI render callback to make the same decisions as an upstream data attribute.
+
+### DialogTrigger [#data-attributes-dialogtrigger]
+
+Use the trigger’s open and disabled state to style the button.
+
+<Fields file="src/dialog/parts.rs" name="DialogTriggerProps" />
+
+### DialogBackdrop [#data-attributes-dialogbackdrop]
+
+Use the backdrop’s presence state when animating its opacity.
+
+### DialogViewport [#data-attributes-dialogviewport]
+
+Use the viewport’s presence and presentation state when arranging the scroll area.
+
+<Fields file="src/dialog/parts.rs" name="DialogViewportProps" />
+
+### DialogContent [#data-attributes-dialogcontent]
+
+Use the content’s presence and stack state to style nested dialogs, and its presentation state to lay out sheets.
+
+### DialogClose [#data-attributes-dialogclose]
+
+Use the close part’s pending and error state to style actions. The content’s pending state covers the entire question.
+
+<Fields file="src/dialog/parts.rs" name="DialogCloseProps" />
+
+## API Reference
+
+Dialog parts are in `gpui_ui_sdk::dialog`.
+
+### Dialog
+
+Configure the root with `DialogOptions`.
+
+<Fields file="src/dialog.rs" name="DialogOptions" />
+
+### DialogTrigger
+
+Set the label, payload and optional shortcut in `DialogTriggerProps`.
+
+### DialogBackdrop
+
+Binds the app's backdrop element to the dialog.
+
+### DialogViewport
+
+Compose a scrollable viewport with `DialogViewportProps`.
+
+### DialogContent
+
+Set the label, description, focus targets and placement in `DialogContentProps`.
+
+### DialogTitle
+
+Supply the dialog’s visible and accessible title.
+
+### DialogDescription
+
+Supply context for the dialog’s task.
+
+### DialogClose
+
+Report a value or run an action with `DialogCloseProps`.
+
+### DialogShortcut
+
+Display the trigger’s key combination with `DialogShortcutProps`.
+
+<Fields file="src/dialog/parts.rs" name="DialogShortcutProps" />
+
+### State
+
+The trigger, backdrop, viewport, content, close and shortcut bind callbacks receive their respective state types.
+
+<Fields file="src/dialog/parts.rs" name="DialogBackdropState" />
+
+<Fields file="src/dialog/parts.rs" name="DialogViewportState" />
+
+<Fields file="src/dialog/parts.rs" name="DialogContentState" />
+
+<Fields file="src/dialog/parts.rs" name="DialogCloseState" />
+
+<Fields file="src/dialog/parts.rs" name="DialogShortcutState" />
+
+### Reasons
+
+Open, payload and dismissal callbacks distinguish how the change was requested.
+
+<Variants file="src/dialog.rs" name="DialogOpenChangeReason" />
+
+<Variants file="src/dialog.rs" name="DialogPayloadChangeReason" />
+
+### Controller
+
+Use `create_dialog_controller` to open, close and inspect the dialog from code. The open result carries the close reason and any return value.
+
+<Methods file="src/popups.rs" of="PopupController" />
+
+### Events
+
+The root reports open changes, completion, payload changes and refused dismissals.
+
+## Accessibility
+
+Supply a title and a meaningful label for an icon-only close button. The description gives screen readers more context.
+
+### Keyboard
+
+Enter and Space open from the trigger. Tab and Shift+Tab advance within a modal panel. Escape closes the active dialog and returns focus unless dismissal is refused.
+
+### Tested Behavior
+
+Native tests in the dialog and overlay modules exercise focus, dismissal, and modal interactions.

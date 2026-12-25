@@ -1,0 +1,88 @@
+---
+title: Testing
+description: Test a primitive's interactions, accessibility, render output, and reading direction.
+---
+
+import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/testing.mdx">UI SDK Testing page</Upstream> at <Revision of="upstream" />.
+
+Enable the `test-support` feature to use `gpui_ui_sdk::testing`. Interaction tests run in a GPUI test window. Part reads and render projection checks can run without a window.
+
+## Check a Pattern
+
+Use `check_pattern` to check the roles, names, relationships and keyboard behavior of a mounted widget. Pass the pattern and a function that projects the relevant controls into a `PatternSnapshot`. The returned error groups the problems it found.
+
+Open a menu or dialog before checking it. A menu check can activate an item. Use test actions that are safe to run. The native Alert Dialog and Dialog check reads their rendered accessibility trees and exercises the focus boundary:
+
+<Snippet
+  file="src/testing/dialog.rs"
+  item="fn checks_native_dialog_and_alert_dialog_focus_and_escape"
+/>
+
+## Mount a Primitive
+
+Use `mount` to build a GPUI view in a fresh test window. Construct the view with its real controls. `Mounted::part` finds the center of an element tagged with a debug selector, and `read` inspects the root and its current focus. Drop the mount or call `unmount` to close its window.
+
+```rust
+use gpui_ui_sdk::{testing::mount, text::TextInput};
+
+#[gpui::test]
+fn mounts_an_editor(cx: &mut gpui::TestAppContext) {
+    let mut editor = mount(cx, |window, cx| TextInput::new("Name", window, cx));
+    assert!(editor.accessibility_tree().is_some());
+}
+```
+
+## Typing, Hovering and Announcements
+
+Focus a native input before calling `type_text`. Use `keys("shift-tab enter")` for special keys. Pass a coordinate to `hover`, or start and end coordinates to `drag`. For a custom event from the view, subscribe with its event log and check the recorded events.
+
+Screen reader announcements are exposed through the mounted view's accessibility tree. Call `settle` before reading after a scheduled update. It runs ready work and advances the test clock through two frame intervals.
+
+<Snippet file="src/testing.rs" item="fn settle_runs_a_frame_requested_after_input" />
+
+## The Server's HTML
+
+GPUI does not produce server HTML. `check_server` compares the output of two fresh, windowless Rust render projections. Construct the primitive inside the closure each time, then return the attributes, state, or presence you care about. It reports unstable output. A clock read that produces the same value in both runs can go undetected.
+
+```rust
+use gpui_ui_sdk::testing::check_server;
+
+let projection = check_server(|| ("Read more", false)).unwrap();
+assert_eq!(projection, ("Read more", false));
+```
+
+## Both Directions
+
+Use `check_direction` to mount a fresh widget for each direction and compare navigation. Left in right-to-left text should match Right in left-to-right text, and vice versa. The checker also requires movement to compare.
+
+<Snippet file="src/testing.rs" item="fn direction_checker_compares_native_tabs_and_slider" />
+
+## Reading Parts
+
+Use `kernel::part_attrs`, `kernel::part_state`, and `kernel::part_present` to inspect a primitive's part without mounting its GPUI view. Attributes are typed native properties. Part state is what the renderer receives.
+
+<Snippet
+  file="src/kernel/primitive_tests.rs"
+  item="fn keyed_parts_read_latest_or_explicit_props_and_activate_their_own_value"
+/>
+
+## Picking the Platform
+
+Use `platform::set_platform` in app setup to give shortcut bindings a predictable platform. Use `platform::format_shortcut` to test label formatting directly:
+
+```rust
+use gpui_ui_sdk::platform::{ShortcutPlatform, format_shortcut};
+
+assert!(format_shortcut("mod+b", ShortcutPlatform::Apple).contains("⌘B"));
+assert!(format_shortcut("mod+b", ShortcutPlatform::Other).contains("Ctrl+B"));
+```
+
+## Testing in a Framework
+
+Render the containing GPUI view to test composition, focus restoration, overlays, and native input. Drive it through the window with `testing::mount`. Inspect its accessibility tree as well as its state. The linked native tests are the runnable counterparts to the browser harness examples on the upstream page.
+
+Run `cargo test --locked --lib --all-features testing::` to exercise the harness against native controls. Test the finished application with a keyboard and a screen reader as part of accessibility verification.

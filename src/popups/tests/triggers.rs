@@ -249,5 +249,11 @@ fn accesskit_exposes_disabled_triggers_and_only_full_modality() {
         let mut node = Node::new(Role::Dialog);
         slots::dialog_accessibility(&mut node, modal);
         assert_eq!(node.is_modal(), modal == Modal::Full);
+        for open in [false, true] {
+            assert_eq!(
+                slots::trigger_expanded(DIALOG_PRESET, modal, open),
+                (modal != Modal::Full).then_some(open)
+            );
+        }
     }
 }

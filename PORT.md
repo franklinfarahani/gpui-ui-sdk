@@ -11,7 +11,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | Upstream | Rust API |
 | --- | --- |
 | `accordion` | [`accordion::Accordion`] |
-| `alert-dialog` | [`overlays::AlertDialog`] |
+| `alert-dialog` | [`dialog::AlertDialog`] |
 | `autocomplete` | [`autocomplete::Autocomplete`] |
 | `avatar` | [`avatar::Avatar`] |
 | `button` | [`button::Button`] |
@@ -24,7 +24,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `command` | [`command::Command`] |
 | `date-input` | [`date_input::DateInput`] |
 | `date-picker` | [`date_picker::DatePicker`] |
-| `dialog` | [`overlays::Dialog`] |
+| `dialog` | [`dialog::Dialog`] |
 | `drawer` | [`overlays::Drawer`] |
 | `field` | [`field::Field`] |
 | `file-input` | [`file_input::FileInput`] |
@@ -57,7 +57,7 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `textarea` | [`input::Textarea`] |
 | `time-input` | [`date_input::TimeInput`] |
 | `timeline` | [`timeline::Timeline`] |
-| `toast` | [`feedback::Toast`] |
+| `toast` | [`toast::ToastRegion`] |
 | `toggle` | [`toggle::Toggle`] |
 | `token-input` | [`token_input::TokenInput`] |
 | `toolbar` | [`toolbar::Toolbar`] |

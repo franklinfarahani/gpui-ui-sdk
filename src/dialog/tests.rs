@@ -1,0 +1,1023 @@
+use super::*;
+use crate::{
+    kernel::{ChangeSource, with_source},
+    page::create_overlays,
+    popups::{PopupChangeOptions, PopupOpenOptions},
+    testing::mount,
+};
+use futures_channel::oneshot;
+use gpui::{Context, Modifiers, Render, TestAppContext, div, point, prelude::*, px};
+
+struct Empty;
+impl Render for Empty {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[gpui::test]
+async fn idle_confirmation_opens_synchronously_and_serializes_independent_answers(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let confirm = create_confirm::<&str>(None);
+    let root = cx.update(|window, cx| {
+        AlertDialog::new(
+            AlertDialogOptions {
+                controller: Some(confirm.controller.clone()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let (quit, signal) = oneshot::channel();
+    let (late, abort) = oneshot::channel();
+    let (first, second, third) = cx.update(|window, cx| {
+        let first = confirm.ask(Some("Acme"), Some(abort), window, cx);
+        assert!(root.api().is_open());
+        let second = confirm.ask(Some("Globex"), Some(signal), window, cx);
+        let third = confirm.ask(Some("Initech"), None, window, cx);
+        assert_eq!(root.api().get_payload(), Some("Acme"));
+        (first, second, third)
+    });
+    quit.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(!second.await);
+    assert_eq!(root.api().get_payload(), Some("Acme"));
+    cx.update(|window, cx| {
+        root.api()
+            .close(Default::default(), Some("confirm".into()), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(first.await);
+    let _ = late.send(());
+    cx.run_until_parked();
+    assert!(root.api().is_open());
+    assert_eq!(root.api().get_payload(), Some("Initech"));
+    cx.update(|window, cx| {
+        root.api()
+            .close(Default::default(), Some("cancel".into()), window, cx)
+    });
+    cx.run_until_parked();
+    assert!(!third.await);
+}
+
+#[gpui::test]
+async fn host_confirmation_can_be_abandoned_withdrawn_or_opened_exactly_once(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let host = create_overlays();
+    let confirm = create_confirm::<&str>(Some(host.clone()));
+    let entry = || {
+        host.entries()[0]
+            .data
+            .downcast_ref::<ConfirmEntry<&str>>()
+            .unwrap()
+            .clone()
+    };
+    for already in [true, false] {
+        let (abort, signal) = oneshot::channel();
+        let mut abort = Some(abort);
+        if already {
+            abort.take().unwrap().send(()).unwrap();
+        }
+        let answer = cx.update(|w, cx| confirm.ask(Some("A"), Some(signal), w, cx));
+        assert_eq!(host.entries().is_empty(), already);
+        if let Some(abort) = abort {
+            abort.send(()).unwrap();
+        }
+        cx.run_until_parked();
+        assert!(!answer.await);
+        assert!(host.entries().is_empty());
+    }
+    let (abort, signal) = oneshot::channel();
+    let abandoned = cx.update(|w, cx| confirm.ask(Some("B"), Some(signal), w, cx));
+    let first = entry();
+    first.done();
+    first.done();
+    cx.run_until_parked();
+    assert!(!abandoned.await);
+    let answer = cx.update(|w, cx| confirm.ask(Some("C"), None, w, cx));
+    let _ = abort.send(());
+    cx.run_until_parked();
+    let current = entry();
+    assert_eq!(current.payload, Some("C"));
+    let root = cx.update(|w, cx| {
+        let root = AlertDialog::new(
+            AlertDialogOptions {
+                controller: Some(current.controller.clone()),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        first.open(w, cx);
+        assert!(!root.api().is_open());
+        current.open(w, cx);
+        assert_eq!(root.api().get_payload(), Some("C"));
+        root.api()
+            .close(Default::default(), Some("confirm".into()), w, cx);
+        current.open(w, cx);
+        assert!(!root.api().is_open());
+        root
+    });
+    current.done();
+    cx.run_until_parked();
+    assert!(answer.await);
+    assert!(host.entries().is_empty());
+    drop(root);
+}
+
+#[gpui::test]
+async fn abort_closes_the_current_owned_or_hosted_question(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    for hosted in [false, true] {
+        let host = create_overlays();
+        let confirm = create_confirm::<()>(Some(host.clone()));
+        let make_root = |w: &mut Window, cx: &mut App| {
+            AlertDialog::new(
+                AlertDialogOptions {
+                    controller: Some(confirm.controller.clone()),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            )
+        };
+        let mut root = (!hosted).then(|| cx.update(make_root));
+        let (abort, signal) = oneshot::channel();
+        let answer = cx.update(|w, cx| confirm.ask(None, Some(signal), w, cx));
+        let entry = hosted.then(|| {
+            host.entries()[0]
+                .data
+                .downcast_ref::<ConfirmEntry<()>>()
+                .unwrap()
+                .clone()
+        });
+        if let Some(entry) = &entry {
+            root = Some(cx.update(make_root));
+            cx.update(|w, cx| entry.open(w, cx));
+        }
+        let root = root.unwrap();
+        assert!(root.api().is_open());
+        abort.send(()).unwrap();
+        cx.run_until_parked();
+        assert!(!answer.await);
+        assert!(!root.api().is_open());
+        if let Some(entry) = entry {
+            entry.done();
+        }
+        assert!(host.entries().is_empty());
+    }
+}
+
+#[gpui::test]
+async fn controller_reattachment_retains_the_new_owner_and_resolves_on_last_unmount(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let controller = create_dialog_controller::<(), u32>();
+    let attach = |w: &mut Window, cx: &mut App| {
+        Dialog::new(
+            DialogOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+            w,
+            cx,
+        )
+    };
+    let old = cx.update(attach);
+    let new = cx.update(attach);
+    drop(old);
+    let result = cx.update(|w, cx| controller.open(Default::default(), w, cx));
+    assert!(new.api().is_open());
+    drop(new);
+    assert_eq!(result.await.reason, ChangeReason::Unmount);
+}
+
+#[gpui::test]
+async fn controlled_dialog_proposals_preserve_return_values_and_restore_vetoed_payloads(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let refuse = Rc::new(Cell::new(true));
+    let options = |open| {
+        let log = log.clone();
+        let refuse = refuse.clone();
+        DialogOptions::<&str, u8> {
+            open: Some(open),
+            on_open_change: Some(Rc::new(move |open, change| {
+                log.borrow_mut()
+                    .push((open, change.reason, change.return_value));
+                if refuse.replace(false) {
+                    change.cancel();
+                }
+            })),
+            on_payload_change: Some(Rc::new(|payload, change| {
+                if payload == Some(&"locked") {
+                    change.cancel();
+                }
+            })),
+            ..Default::default()
+        }
+    };
+    let dialog = cx.update(|window, cx| Dialog::new(options(false), window, cx));
+    let result = cx.update(|window, cx| {
+        let api = dialog.api();
+        let open = |payload| PopupOpenOptions {
+            payload: Some(payload),
+            ..Default::default()
+        };
+        drop(api.open(open("first"), window, cx));
+        assert!(!api.is_open());
+        assert_eq!(api.get_payload(), None);
+        let result = api.open(open("second"), window, cx);
+        assert!(!api.is_open());
+        dialog.configure(options(true), window, cx);
+        drop(api.open(open("locked"), window, cx));
+        assert_eq!(api.get_payload(), Some("second"));
+        let close = PopupChangeOptions {
+            reason: Some(ChangeReason::ClosePress),
+            event: None,
+        };
+        refuse.set(true);
+        assert!(!api.close(close.clone(), Some(2), window, cx));
+        assert!(api.close(close, Some(7), window, cx));
+        assert!(api.is_open());
+        dialog.configure(options(false), window, cx);
+        result
+    });
+    assert_eq!(result.await.return_value, Some(7));
+    assert_eq!(log.borrow().len(), 4);
+    assert_eq!(
+        log.borrow()[2],
+        (false, DialogOpenChangeReason::ClosePress, Some(2))
+    );
+}
+
+#[gpui::test]
+fn placed_viewport_keeps_only_its_own_content_and_backdrop(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    cx.update(|window, cx| {
+        for presentation in [Presentation::Auto, Presentation::Sheet] {
+            let root = Dialog::<()>::new(
+                DialogOptions {
+                    presentation,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            let other = Dialog::<()>::new(Default::default(), window, cx);
+            let viewport = |placed, keep_mounted| DialogViewportProps {
+                placed,
+                keep_mounted,
+            };
+            let content = |root: &Dialog, window: &mut Window, cx: &mut App| {
+                DialogContent::bind(
+                    root,
+                    cx.focus_handle(),
+                    Default::default(),
+                    window,
+                    cx,
+                    |_, _, _| div(),
+                )
+            };
+            assert!(DialogViewport::bind(&root, viewport(true, false), |_| div()).is_none());
+            assert!(
+                DialogViewport::bind(&root, viewport(false, false), |_| div()).is_some()
+                    == (presentation == Presentation::Sheet)
+            );
+            assert!(
+                DialogViewport::bind(&root, viewport(true, true), |state| {
+                    assert!(!state.open);
+                    assert!(content(&other, window, cx).is_none());
+                    div().child(div().child(content(&root, window, cx).unwrap()))
+                })
+                .is_some()
+            );
+            assert!(DialogBackdrop::bind(&root, |_| div()).is_some());
+            root.api().set_open(true, Default::default(), window, cx);
+            let resolved = if presentation == Presentation::Sheet {
+                presentation
+            } else {
+                Presentation::Dialog
+            };
+            assert_eq!(root.api().state().presentation, resolved);
+            assert!(
+                DialogViewport::bind(&root, viewport(true, false), |state| {
+                    assert!(state.open);
+                    assert_eq!(state.presentation, resolved);
+                    div()
+                })
+                .is_some()
+            );
+        }
+    });
+}
+
+#[gpui::test]
+fn refused_dismissals_and_nested_parent_close_follow_the_open_session(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    cx.update(|w, cx| {
+        let attempts = Rc::new(RefCell::new(Vec::new()));
+        let log = attempts.clone();
+        let root = Dialog::<()>::new(
+            DialogOptions {
+                default_open: true,
+                dismissible: false,
+                on_dismiss_attempt: Some(Rc::new(move |d| log.borrow_mut().push(d.reason))),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        for reason in [
+            ChangeReason::Back,
+            ChangeReason::Swipe,
+            ChangeReason::OutsidePress,
+            ChangeReason::EscapeKey,
+        ] {
+            assert!(!root.api().close(
+                PopupChangeOptions {
+                    reason: Some(reason),
+                    event: None
+                },
+                None,
+                w,
+                cx
+            ));
+        }
+        assert_eq!(attempts.borrow().len(), 4);
+        let child = AlertDialog::<()>::new(
+            AlertDialogOptions {
+                default_open: true,
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        let grandchild = Dialog::<()>::new(
+            DialogOptions {
+                default_open: true,
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        child.set_parent(root.api());
+        grandchild.set_parent(child.api());
+        assert_eq!(root.nesting.stack(), 2);
+        assert!(root.api().close(Default::default(), None, w, cx));
+        assert!(!child.api().is_open() && !grandchild.api().is_open());
+        assert_eq!(root.nesting.stack(), 0);
+    });
+}
+
+#[gpui::test]
+async fn close_action_locks_dismissal_announces_retries_and_preserves_source(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let changes = log.clone();
+    let root = cx.update(|w, cx| {
+        AlertDialog::<()>::new(
+            AlertDialogOptions {
+                debug: true,
+                default_open: true,
+                on_open_change: Some(Rc::new(move |open, d| {
+                    if !open {
+                        changes
+                            .borrow_mut()
+                            .push((d.reason, d.source, d.return_value.clone()));
+                    }
+                })),
+                ..Default::default()
+            },
+            w,
+            cx,
+        )
+    });
+    let press = |cx: &mut gpui::VisualTestContext| {
+        let (tx, rx) = oneshot::channel::<Result<(), &str>>();
+        let rx = RefCell::new(Some(rx));
+        let props = DialogCloseProps {
+            value: Some("done".to_owned()),
+            ..Default::default()
+        }
+        .action(move |_, d, w, cx| {
+            assert_eq!(d.source, ChangeSource::Agent);
+            let rx = rx.take().unwrap();
+            w.spawn(cx, async move |_| rx.await.unwrap())
+        });
+        cx.update(|w, cx| {
+            with_source(ChangeSource::Agent, || {
+                AlertDialogClose::press(&root, &"save".into(), &props, w, cx)
+            })
+        });
+        tx
+    };
+    let failed = press(cx);
+    cx.update(|w, cx| {
+        AlertDialogClose::press(&root, &"cancel".into(), &Default::default(), w, cx);
+        for reason in [
+            ChangeReason::EscapeKey,
+            ChangeReason::TriggerPress,
+            ChangeReason::OutsidePress,
+            ChangeReason::ClosePress,
+        ] {
+            assert!(!root.api().close(
+                PopupChangeOptions {
+                    reason: Some(reason),
+                    event: None
+                },
+                None,
+                w,
+                cx
+            ));
+        }
+    });
+    assert_eq!(root.local.pending.borrow().as_deref(), Some("save"));
+    assert!(!root.local.announce.get());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(root.local.announce.get());
+    failed.send(Err("retry")).unwrap();
+    cx.run_until_parked();
+    assert!(root.api().is_open() && !root.local.announce.get());
+    assert_eq!(root.local.errors.borrow()["save"].as_ref(), "retry");
+    let late = press(cx);
+    assert!(root.local.errors.borrow().is_empty());
+    let answer = cx.update(|w, cx| {
+        assert!(root.api().close(Default::default(), None, w, cx));
+        root.api().open(Default::default(), w, cx)
+    });
+    late.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert!(root.api().is_open() && root.local.pending.borrow().is_none());
+    press(cx).send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert!(!root.api().is_open());
+    assert_eq!(answer.await.return_value.as_deref(), Some("done"));
+    assert_eq!(
+        log.borrow()[1],
+        (
+            AlertDialogOpenChangeReason::Action,
+            ChangeSource::Agent,
+            Some("done".into())
+        )
+    );
+}
+
+#[gpui::test]
+async fn typed_open_aborts_only_its_own_session(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let root = cx.update(|w, cx| Dialog::<(), u32>::new(Default::default(), w, cx));
+    for mode in 0..3 {
+        let (tx, signal) = oneshot::channel();
+        let mut tx = Some(tx);
+        if mode == 0 {
+            tx.take().unwrap().send(()).unwrap();
+        }
+        let response = cx.update(|w, cx| {
+            root.api().open(
+                PopupOpenOptions {
+                    signal: Some(signal),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            )
+        });
+        assert_eq!(root.api().is_open(), mode != 0);
+        if mode == 2 {
+            cx.update(|w, cx| {
+                root.api().close(Default::default(), Some(82), w, cx);
+                root.api().set_open(true, Default::default(), w, cx)
+            });
+        }
+        if let Some(tx) = tx {
+            let _ = tx.send(());
+        }
+        cx.run_until_parked();
+        let result = response.await;
+        assert_eq!(result.reason, ChangeReason::Imperative);
+        assert_eq!(result.return_value, (mode == 2).then_some(82));
+        assert_eq!(root.api().is_open(), mode == 2);
+    }
+}
+
+struct Surface<const A: bool> {
+    root: DialogRoot<&'static str, String, A>,
+    trigger: FocusHandle,
+    panel: FocusHandle,
+    close: FocusHandle,
+    page: Rc<Cell<usize>>,
+    payload: Cell<Option<&'static str>>,
+}
+impl<const A: bool> Render for Surface<A> {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.page.clone();
+        let root = &self.root;
+        let trigger = DialogTrigger::bind(
+            root,
+            "open".into(),
+            self.trigger.clone(),
+            DialogTriggerProps {
+                label: Some("Choose".into()),
+                payload: Some("customer"),
+                ..Default::default()
+            },
+            w,
+            cx,
+            |_| {
+                div()
+                    .occlude()
+                    .debug_selector(|| "open".into())
+                    .size(px(40.))
+            },
+        );
+        let panel = DialogContent::bind(
+            root,
+            self.panel.clone(),
+            Default::default(),
+            w,
+            cx,
+            |state, _, _| {
+                self.payload.set(state.payload);
+                div()
+                    .debug_selector(|| "sheet-content".into())
+                    .size(px(160.))
+                    .child(DialogTitle::bind(root, "Question".into(), div()))
+                    .child(DialogDescription::bind(root, "Details".into(), div()))
+                    .child(DialogClose::bind(
+                        root,
+                        "ok".into(),
+                        self.close.clone(),
+                        DialogCloseProps {
+                            value: Some("confirm".into()),
+                            label: Some("OK".into()),
+                            role: Some(Role::Link),
+                            ..Default::default()
+                        },
+                        |_| div().debug_selector(|| "ok".into()).size(px(32.)),
+                    ))
+            },
+        );
+        div()
+            .size_full()
+            .child(
+                div()
+                    .id("page")
+                    .absolute()
+                    .inset_0()
+                    .on_click(move |_, _, _| page.set(page.get() + 1)),
+            )
+            .child(trigger)
+            .children(DialogBackdrop::bind(root, |_| {
+                div().debug_selector(|| "veil".into())
+            }))
+            .children(panel)
+    }
+}
+fn surface<const A: bool>(root: DialogRoot<&'static str, String, A>, cx: &App) -> Surface<A> {
+    Surface {
+        root,
+        trigger: cx.focus_handle(),
+        panel: cx.focus_handle(),
+        close: cx.focus_handle(),
+        page: Default::default(),
+        payload: Default::default(),
+    }
+}
+
+#[gpui::test]
+async fn alert_trigger_wakes_the_named_modal_with_payload_and_returns_its_close_value(
+    cx: &mut TestAppContext,
+) {
+    let values = Rc::new(RefCell::new(Vec::new()));
+    let log = values.clone();
+    let mut view = mount(cx, |w, cx| {
+        surface(
+            AlertDialog::new(
+                AlertDialogOptions {
+                    on_payload_change: Some(Rc::new(move |p, _| log.borrow_mut().push(p.copied()))),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            ),
+            cx,
+        )
+    });
+    let api = view.read(|v, _, _| v.root.api().clone());
+    let trigger = view.part("open").unwrap();
+    view.hover(trigger);
+    view.keys("tab");
+    assert!(view.part("ok").is_none() && !api.is_open());
+    view.click(trigger, Modifiers::default());
+    view.settle();
+    assert_eq!(view.read(|v, _, _| v.payload.get()), Some("customer"));
+    assert_eq!(values.borrow().as_slice(), &[Some("customer")]);
+    assert_eq!(api.state().modal, Modal::Full);
+    let tree = view.accessibility_tree().unwrap().to_string();
+    for term in ["AlertDialog", "Question", "Details", "Link"] {
+        assert!(tree.contains(term), "{tree}");
+    }
+    view.click(point(px(80.), px(90.)), Default::default());
+    assert!(api.is_open());
+    let response = view
+        .context()
+        .update(|w, cx| api.open(Default::default(), w, cx));
+    let close = view.part("ok").unwrap();
+    view.click(close, Default::default());
+    view.settle();
+    assert!(!api.is_open(), "open after press at {close:?}, tree {tree}");
+    assert!(view.part("ok").is_none());
+    let result = response.await;
+    assert_eq!(result.reason, ChangeReason::ClosePress);
+    assert_eq!(result.return_value.as_deref(), Some("confirm"));
+}
+
+#[gpui::test]
+fn modal_retained_exit_blocks_only_backdrop_repeats_after_outside_release(cx: &mut TestAppContext) {
+    for escape in [false, true] {
+        let mut view = mount(cx, |w, cx| {
+            surface(
+                Dialog::new(
+                    DialogOptions {
+                        exit_duration: Duration::from_secs(4),
+                        presentation: Presentation::Auto,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                ),
+                cx,
+            )
+        });
+        let api = view.read(|v, _, _| v.root.api().clone());
+        let trigger = view.part("open").unwrap();
+        view.hover(trigger);
+        assert!(!api.is_open());
+        view.click(trigger, Default::default());
+        view.settle();
+        assert_eq!(api.state().presentation, Presentation::Dialog);
+        let inside = view.part("sheet-content").unwrap();
+        assert_eq!(
+            inside,
+            view.context().update(|w, _| gpui::Bounds::new(
+                gpui::Point::default(),
+                w.viewport_size()
+            )
+            .center())
+        );
+        let outside = point(px(80.), px(80.));
+        view.drag(inside, outside, Default::default());
+        view.drag(outside, inside, Default::default());
+        assert!(api.is_open());
+        view.click(inside, Default::default());
+        assert!(api.is_open());
+        if escape {
+            view.keys("escape");
+        } else {
+            view.click(outside, Default::default());
+        }
+        view.settle();
+        assert!(!api.is_open() && api.state().mounted);
+        assert_eq!(view.part("veil"), Some(inside));
+        assert_eq!(view.part("sheet-content"), Some(inside));
+        let clicks = view.read(|v, _, _| v.page.clone());
+        assert_eq!(clicks.get(), 0);
+        view.click(outside, Default::default());
+        assert_eq!(clicks.get(), usize::from(escape));
+        view.click(inside, Default::default());
+        assert_eq!(clicks.get(), usize::from(escape) + 1);
+        view.context()
+            .executor()
+            .advance_clock(Duration::from_secs(4));
+        view.settle();
+        assert!(view.part("veil").is_none() && view.part("sheet-content").is_none());
+    }
+}
+
+#[gpui::test]
+async fn hosted_questions_wait_until_the_host_retires_the_previous_entry(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let host = create_overlays();
+    let confirm = create_confirm::<&str>(Some(host.clone()));
+    let (first, second) = cx.update(|w, cx| {
+        (
+            confirm.ask(Some("one"), None, w, cx),
+            confirm.ask(Some("two"), None, w, cx),
+        )
+    });
+    for payload in ["one", "two"] {
+        cx.run_until_parked();
+        let entries = host.entries();
+        assert_eq!(entries.len(), 1);
+        let entry = entries[0]
+            .data
+            .downcast_ref::<ConfirmEntry<&str>>()
+            .unwrap();
+        assert_eq!(entry.payload, Some(payload));
+        entry.done();
+    }
+    cx.run_until_parked();
+    assert!(!first.await && !second.await && host.entries().is_empty());
+}
+
+#[gpui::test]
+fn outside_attempts_follow_live_modality_and_escape_belongs_to_the_focused_panel(
+    cx: &mut TestAppContext,
+) {
+    let attempts = Rc::new(Cell::new(0));
+    for (modal, should_report) in [
+        (Modal::None, false),
+        (Modal::TrapFocus, false),
+        (Modal::Full, true),
+    ] {
+        let mut view = mount(cx, |w, cx| {
+            surface(
+                Dialog::new(
+                    DialogOptions {
+                        default_open: true,
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                ),
+                cx,
+            )
+        });
+        let root = view.root().clone();
+        let log = attempts.clone();
+        attempts.set(0);
+        view.context().update(|w, cx| {
+            root.update(cx, |v, cx| {
+                v.root.configure(
+                    DialogOptions {
+                        modal,
+                        close_on_outside_press: Some(false),
+                        on_dismiss_attempt: Some(Rc::new(move |d| {
+                            assert_eq!(d.reason, DismissAttemptReason::OutsidePress);
+                            log.set(log.get() + 1);
+                        })),
+                        ..Default::default()
+                    },
+                    w,
+                    cx,
+                );
+                cx.notify();
+            })
+        });
+        view.settle();
+        let (api, page) = view.read(|v, _, _| (v.root.api().clone(), v.page.clone()));
+        assert_eq!(api.state().modal, modal);
+        view.click(point(px(90.), px(90.)), Default::default());
+        assert!(api.is_open());
+        assert_eq!(attempts.get(), usize::from(should_report));
+        assert_eq!(page.get(), usize::from(modal != Modal::Full));
+        if modal == Modal::None {
+            view.context()
+                .update(|w, cx| root.read(cx).trigger.clone().focus(w, cx));
+            view.keys("escape");
+            assert!(api.is_open());
+        }
+        view.context()
+            .update(|w, cx| root.read(cx).close.clone().focus(w, cx));
+        view.keys("escape");
+        assert!(!api.is_open());
+    }
+}
+
+#[gpui::test]
+fn only_explicit_close_can_leave_a_locked_dialog_and_the_owner_can_veto_it(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    cx.update(|w, cx| {
+        let veto = Rc::new(Cell::new(true));
+        let cancel = veto.clone();
+        let root = Dialog::<()>::new(
+            DialogOptions {
+                default_open: true,
+                dismissible: false,
+                on_open_change: Some(Rc::new(move |open, d| {
+                    if !open && d.reason == DialogOpenChangeReason::ClosePress {
+                        assert_eq!(d.return_value.as_deref(), Some("save"));
+                        if cancel.get() {
+                            d.cancel();
+                        }
+                    }
+                })),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        let props = DialogCloseProps {
+            value: Some("save".into()),
+            ..Default::default()
+        };
+        DialogClose::press(&root, &"save".into(), &props, w, cx);
+        assert!(root.api().is_open());
+        veto.set(false);
+        DialogClose::press(&root, &"save".into(), &props, w, cx);
+        assert!(!root.api().is_open());
+        root.api().set_open(true, Default::default(), w, cx);
+        assert!(root.api().close(
+            PopupChangeOptions {
+                reason: Some(ChangeReason::TriggerPress),
+                event: None
+            },
+            None,
+            w,
+            cx
+        ));
+        let nonmodal = Dialog::<()>::new(
+            DialogOptions {
+                default_open: true,
+                modal: Modal::None,
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        assert!(!nonmodal.api().close(
+            PopupChangeOptions {
+                reason: Some(ChangeReason::OutsidePress),
+                event: None
+            },
+            None,
+            w,
+            cx
+        ));
+    });
+}
+
+#[gpui::test]
+fn alert_preset_leaves_modality_to_the_root_and_rejects_sheet_presentation(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    cx.update(|w, cx| {
+        let api = create_alert_dialog_controller::<(), String>();
+        api.configure(
+            PopupOptions {
+                presentation: Some(Presentation::Sheet),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        assert_eq!(api.state().modal, Modal::None);
+        assert_eq!(api.state().presentation, Presentation::Popover);
+        let root = AlertDialog::new(
+            AlertDialogOptions {
+                controller: Some(api),
+                default_open: true,
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        assert_eq!(root.api().state().modal, Modal::Full);
+        assert_eq!(root.api().state().presentation, Presentation::Dialog);
+    });
+}
+
+#[gpui::test]
+fn only_the_owning_placed_viewport_lifts_the_content(cx: &mut TestAppContext) {
+    struct Placed {
+        root: Dialog,
+        panel: FocusHandle,
+        placed: bool,
+    }
+    impl Render for Placed {
+        fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut content = || {
+                DialogContent::bind(
+                    &self.root,
+                    self.panel.clone(),
+                    Default::default(),
+                    w,
+                    cx,
+                    |state, _, _| {
+                        assert_eq!(state.viewport, self.placed);
+                        div().debug_selector(|| "placed-panel".into()).size(px(80.))
+                    },
+                )
+            };
+            let element = if self.placed {
+                DialogViewport::bind(
+                    &self.root,
+                    DialogViewportProps {
+                        placed: true,
+                        keep_mounted: false,
+                    },
+                    |_| {
+                        div()
+                            .debug_selector(|| "placed-viewport".into())
+                            .child(div().pt(px(60.)).children(content()))
+                    },
+                )
+            } else {
+                content()
+            };
+            div().size(px(20.)).children(element)
+        }
+    }
+    let mut view = mount(cx, |w, cx| Placed {
+        root: Dialog::new(
+            DialogOptions {
+                default_open: true,
+                ..Default::default()
+            },
+            w,
+            cx,
+        ),
+        panel: cx.focus_handle(),
+        placed: true,
+    });
+    assert_eq!(view.part("placed-panel").unwrap().y, px(100.));
+    let center = view.part("placed-viewport").unwrap();
+    let root = view.root().clone();
+    root.update(view.context(), |v, cx| {
+        v.placed = false;
+        cx.notify();
+    });
+    view.settle();
+    assert!(view.part("placed-viewport").is_none());
+    assert_eq!(view.part("placed-panel"), Some(center));
+    view.keys("escape");
+    assert!(view.part("placed-panel").is_none());
+}
+
+#[gpui::test]
+fn a_late_action_cannot_close_a_replacement_using_the_same_controller(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let api = create_dialog_controller::<(), String>();
+    let options = || DialogOptions {
+        controller: Some(api.clone()),
+        default_open: true,
+        ..Default::default()
+    };
+    let (send, receive) = oneshot::channel();
+    let receive = RefCell::new(Some(receive));
+    let close = DialogCloseProps::default().action(move |_, _, w, cx| {
+        let receive = receive.take().unwrap();
+        w.spawn(cx, async move |_| receive.await)
+    });
+    let replacement = cx.update(|w, cx| {
+        let first = Dialog::new(options(), w, cx);
+        DialogClose::press(&first, &"save".into(), &close, w, cx);
+        let next = Dialog::new(options(), w, cx);
+        drop(first);
+        next
+    });
+    send.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(replacement.api().is_open());
+}
+
+#[gpui::test]
+fn touch_opening_an_alert_focuses_the_surface_instead_of_a_close_action(cx: &mut TestAppContext) {
+    let mut view = mount(cx, |w, cx| {
+        surface(AlertDialog::new(Default::default(), w, cx), cx)
+    });
+    let position = view.part("open").unwrap();
+    for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
+        view.context().simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(7),
+            phase,
+            position,
+            ..Default::default()
+        });
+    }
+    view.settle();
+    let state = view.read(|v, w, _| {
+        (
+            v.root.api().is_open(),
+            v.panel.is_focused(w),
+            v.close.is_focused(w),
+        )
+    });
+    assert_eq!(state, (true, true, false));
+    let position = view.part("ok").unwrap();
+    for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
+        view.context().simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(8),
+            phase,
+            position,
+            ..Default::default()
+        });
+    }
+    view.settle();
+    assert!(!view.read(|v, _, _| v.root.api().is_open()));
+}

@@ -22,7 +22,7 @@ mod sheet;
 pub(crate) use sheet::bind_surface as bind_sheet_surface;
 mod slots;
 pub(crate) use slots::{
-    TriggerInteraction, popup_content_with_options, popup_trigger_with_options,
+    TriggerInteraction, dialog_surface, popup_content_with_options, popup_trigger_with_options,
 };
 mod warm;
 
@@ -275,7 +275,71 @@ impl<P> std::fmt::Debug for PopupOptions<P> {
 
 type Waiter<R> = oneshot::Sender<PopupResult<R>>;
 
+type AcceptChange<R> = dyn Fn(bool, &PopupChangeOptions, Option<&R>) -> bool;
+type AppliedChange = dyn Fn(bool, &mut Window, &mut gpui::App);
+
+// Component rules run outside the popup borrow so a callback can inspect its controller.
+pub(crate) struct PopupRules<R> {
+    pub enter_duration: std::time::Duration,
+    pub accept: Rc<AcceptChange<R>>,
+    pub changed: Rc<AppliedChange>,
+    pub child_active: Rc<dyn Fn() -> bool>,
+}
+
+// Keep a copy of the route back through popups. A parent may close and
+// release its content while the child is still active.
+#[derive(Default)]
+struct ReturnRoutes(Vec<std::rc::Weak<ReturnRoute>>);
+impl gpui::Global for ReturnRoutes {}
+
+struct ReturnRoute {
+    panel: FocusHandle,
+    targets: Vec<FocusHandle>,
+}
+
+fn return_path(
+    window: &mut Window,
+    cx: &mut gpui::App,
+    origin: Option<FocusHandle>,
+) -> Vec<FocusHandle> {
+    let Some(origin) = origin else {
+        return Vec::new();
+    };
+    let mut path = vec![origin.clone()];
+    if let Some(parent) = cx.try_global::<ReturnRoutes>().and_then(|routes| {
+        routes
+            .0
+            .iter()
+            .rev()
+            .filter_map(std::rc::Weak::upgrade)
+            .find(|route| route.panel.contains(&origin, window))
+    }) {
+        path.extend(
+            parent
+                .targets
+                .iter()
+                .filter(|handle| **handle != origin)
+                .cloned(),
+        );
+    } else if origin.is_focused(window) && origin.is_rendered(window) {
+        // GPUI exposes tab traversal but no iterator. Snapshot the adjacent
+        // stops within this dispatch, before the page can remove the opener.
+        window.focus_next(cx);
+        if let Some(next) = window.focused(cx).filter(|next| *next != origin) {
+            path.push(next);
+        }
+        origin.focus(window, cx);
+        window.focus_prev(cx);
+        if let Some(prev) = window.focused(cx).filter(|prev| !path.contains(prev)) {
+            path.push(prev);
+        }
+        origin.focus(window, cx);
+    }
+    path
+}
+
 struct Popup<P, R> {
+    rules: Option<Rc<PopupRules<R>>>,
     state: PopupState<P>,
     options: PopupOptions<P>,
     pending_change: Option<PopupResult<R>>,
@@ -288,6 +352,8 @@ struct Popup<P, R> {
     trigger_label: Option<gpui::SharedString>,
     triggers: Vec<std::rc::Weak<slots::TriggerTarget>>,
     opener: Option<FocusHandle>,
+    return_path: Vec<FocusHandle>,
+    route: Option<Rc<ReturnRoute>>,
     trigger_focus: Option<FocusHandle>,
     waiters: Vec<Waiter<R>>,
     abort: Vec<gpui::Task<()>>,
@@ -299,6 +365,7 @@ struct Popup<P, R> {
     restore_preview_focus: bool,
     initial_focus_pending: Option<ChangeSource>,
     opening_reason: ChangeReason,
+    closing_reason: Option<ChangeReason>,
     session: u64,
     instant: bool,
     tooltip_interaction: TriggerInteraction,
@@ -343,7 +410,7 @@ impl<P, R> Drop for PopupLease<P, R> {
             if popup.mounts == 0 && popup.state.open {
                 popup.state.open = false;
                 popup.state.mounted = false;
-                popup.content_focus = None;
+                popup.route = None;
                 popup.trigger_focus = None;
                 popup.abort.clear();
                 popup.next_hover.take();
@@ -381,15 +448,17 @@ pub fn create_popup<P, R>(
 ) -> PopupController<P, R> {
     let mut state = popup_state(open, default_open);
     state.modal = preset.modal.unwrap_or_default();
-    state.presentation = if preset.behavior == PopupBehavior::Dialog {
+    state.presentation = if preset.behavior == PopupBehavior::Dialog && preset.presentation {
         Presentation::Dialog
     } else {
         Presentation::Popover
     };
     PopupController(Rc::new(RefCell::new(Popup {
+        rules: None,
         initial_focus_pending: (state.open && preset.behavior == PopupBehavior::Dialog)
             .then_some(ChangeSource::Programmatic),
         opening_reason: ChangeReason::Imperative,
+        closing_reason: None,
         session: 0,
         instant: false,
         tooltip_interaction: TriggerInteraction::default(),
@@ -408,6 +477,8 @@ pub fn create_popup<P, R>(
         trigger_label: None,
         triggers: Vec::new(),
         opener: None,
+        return_path: Vec::new(),
+        route: None,
         trigger_focus: None,
         waiters: Vec::new(),
         abort: Vec::new(),
@@ -423,6 +494,93 @@ pub fn create_popup<P, R>(
 }
 
 impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
+    pub(crate) fn restore_on_unmount(&self, window: &mut Window, cx: &mut gpui::App) {
+        let popup = self.0.borrow();
+        if matches!(popup.final_focus, PopupFocusTarget::None) {
+            return;
+        }
+        let mut targets = popup.return_path.clone();
+        if let PopupFocusTarget::Handle(handle) = &popup.final_focus {
+            targets.insert(0, handle.clone());
+        }
+        let focused = window.focused(cx);
+        if focused
+            .as_ref()
+            .is_some_and(|focus| focus.is_rendered(window))
+            && popup
+                .content_focus
+                .as_ref()
+                .is_none_or(|panel| !panel.contains_focused(window, cx))
+        {
+            return;
+        }
+        window.on_next_frame(move |window, cx| {
+            if window
+                .focused(cx)
+                .is_some_and(|active| active.is_rendered(window))
+            {
+                return;
+            }
+            if let Some(handle) = targets.iter().find(|handle| handle.is_rendered(window)) {
+                handle.focus(window, cx);
+            } else {
+                window.blur(cx);
+            }
+        });
+    }
+
+    fn bind_return_route(&self, focus: &FocusHandle, cx: &mut gpui::App) {
+        let mut popup = self.0.borrow_mut();
+        if popup
+            .route
+            .as_ref()
+            .is_some_and(|route| route.panel == *focus)
+        {
+            return;
+        }
+        let route = Rc::new(ReturnRoute {
+            panel: focus.clone(),
+            targets: popup.return_path.clone(),
+        });
+        let routes = cx.default_global::<ReturnRoutes>();
+        routes.0.retain(|route| route.strong_count() > 0);
+        routes.0.push(Rc::downgrade(&route));
+        popup.route = Some(route);
+    }
+
+    pub(crate) fn set_dialog_preset(&self, preset: PopupPreset) {
+        self.0.borrow_mut().preset = preset;
+    }
+
+    pub(crate) fn rules(&self, rules: Rc<PopupRules<R>>) {
+        self.0.borrow_mut().rules = Some(rules);
+    }
+
+    pub(crate) fn key(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+
+    pub(crate) fn attached(&self) -> bool {
+        self.0.borrow().mounts > 0
+    }
+
+    pub(crate) fn close_handler(&self) -> impl Fn(&mut Window, &mut gpui::App) + use<P, R> {
+        let owner = Rc::downgrade(&self.0);
+        move |window, cx| {
+            if let Some(owner) = owner.upgrade() {
+                PopupController(owner).close(
+                    PopupChangeOptions {
+                        reason: Some(ChangeReason::ParentClose),
+                        event: None,
+                    },
+                    None,
+                    window,
+                    cx,
+                );
+            }
+        }
+    }
+
     pub(crate) fn mount(&self) -> PopupLease<P, R> {
         self.0.borrow_mut().mounts += 1;
         PopupLease(Rc::downgrade(&self.0))
@@ -472,6 +630,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             .triggers
             .iter()
             .filter_map(|weak| weak.upgrade()?.focus.borrow().clone())
+            .filter(|focus| focus.is_rendered(window))
             .min_by_key(|focus| Some(focus) != popup.trigger_focus.as_ref());
         drop(popup);
         if let Some(focus) = focus {
@@ -573,7 +732,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             let previous = self.get_payload();
             let payload_changed = (needs_open || options.payload.is_some())
                 && self.write_payload(options.payload, &options_change);
-            if !needs_open || self.accepts(true, &options_change) {
+            if !needs_open || self.accepts(true, &options_change, None) {
                 let mut popup = self.0.borrow_mut();
                 if needs_open || (payload_changed && options.anchor.is_some()) {
                     popup.open_anchor = options.anchor;
@@ -628,7 +787,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         if self.is_open() == open {
             return false;
         }
-        if !self.accepts(open, &options) {
+        if !self.accepts(open, &options, return_value.as_ref()) {
             // The owner may render feedback about a rejected dismissal.
             window.refresh();
             return false;
@@ -649,6 +808,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         let mut popup = self.0.borrow_mut();
         if popup.options.open.is_some() {
             popup.pending_change = Some(outcome);
+            window.refresh();
         } else {
             drop(popup);
             self.apply(open, outcome, window, cx);
@@ -706,8 +866,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         self.0.borrow_mut().next_hover = Some(task);
     }
 
-    fn accepts(&self, open: bool, options: &PopupChangeOptions) -> bool {
+    fn accepts(&self, open: bool, options: &PopupChangeOptions, value: Option<&R>) -> bool {
         let popup = self.0.borrow();
+        let rules = popup.rules.clone();
         let callbacks = popup.options.clone();
         let dismissible = !popup.preset.dismissal || callbacks.dismissible.unwrap_or(true);
         drop(popup);
@@ -722,6 +883,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             )
         {
             return false;
+        }
+        if let Some(rules) = rules {
+            return (rules.accept)(open, options, value);
         }
         if !open
             && !dismissible
@@ -760,19 +924,35 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             popup.instant = instant;
         }
         popup.exit.take();
-        let duration = popup.options.exit_duration;
+        let duration = if open {
+            popup
+                .rules
+                .as_ref()
+                .map(|rules| rules.enter_duration)
+                .unwrap_or_default()
+        } else {
+            popup.options.exit_duration
+        };
         let exiting = !open && !duration.is_zero() && popup.content_bounds.get().is_some();
         popup.state.open = open;
         popup.session = popup.session.wrapping_add(1);
         popup.state.mounted = open || exiting;
+        popup.closing_reason = (!open).then_some(outcome.reason);
         if open {
             popup.opener = window.focused(cx).filter(|focus| {
-                outcome.reason == ChangeReason::Imperative
-                    && !popup.triggers.iter().any(|t| {
-                        t.upgrade()
-                            .is_some_and(|target| target.focus.borrow().as_ref() == Some(focus))
-                    })
+                matches!(
+                    outcome.reason,
+                    ChangeReason::Imperative | ChangeReason::Shortcut
+                ) && !popup.triggers.iter().any(|t| {
+                    t.upgrade()
+                        .is_some_and(|target| target.focus.borrow().as_ref() == Some(focus))
+                })
             });
+            popup.return_path = return_path(
+                window,
+                cx,
+                popup.opener.clone().or_else(|| popup.trigger_focus.clone()),
+            );
             popup.opening_reason = outcome.reason;
             popup.state.presentation =
                 presentation(popup.preset, popup.options.presentation, window);
@@ -789,6 +969,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         let reason = outcome.reason;
         if !open {
             popup.open_anchor = None;
+            popup.route = None;
             if !exiting {
                 popup.content_bounds.set(None);
             }
@@ -798,20 +979,42 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             }
             popup.abort.clear();
         }
+        let rules = popup.rules.clone();
+        drop(popup);
+        if let Some(rules) = rules {
+            (rules.changed)(open, window, cx);
+        }
+        let mut popup = self.0.borrow_mut();
         let restore = !open
             && popup
                 .content_focus
                 .as_ref()
                 .is_some_and(|focus| focus.contains_focused(window, cx));
         let final_focus = popup.final_focus.clone();
-        let opener = if !open { popup.opener.take() } else { None };
+        let opener = if !open {
+            let original = popup
+                .opener
+                .take()
+                .filter(|handle| handle.is_rendered(window));
+            let trigger = popup
+                .trigger_focus
+                .clone()
+                .filter(|handle| handle.is_rendered(window));
+            let path = std::mem::take(&mut popup.return_path);
+            original
+                .or(trigger)
+                .or_else(|| path.into_iter().find(|handle| handle.is_rendered(window)))
+        } else {
+            None
+        };
         if restore
             && matches!(
                 popup.preset.behavior,
                 PopupBehavior::HoverCard | PopupBehavior::Tooltip
             )
             && (matches!(final_focus, PopupFocusTarget::Trigger)
-                || (matches!(final_focus, PopupFocusTarget::Auto) && opener.is_none()))
+                || (matches!(final_focus, PopupFocusTarget::Auto)
+                    && (opener.is_none() || opener == popup.trigger_focus)))
         {
             popup.restore_preview_focus = true;
         }
@@ -823,6 +1026,16 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                         target.focus(window, cx);
                     } else {
                         self.focus(window, cx);
+                        if self.0.borrow().preset.behavior == PopupBehavior::Dialog
+                            && self
+                                .0
+                                .borrow()
+                                .content_focus
+                                .as_ref()
+                                .is_some_and(|panel| panel.contains_focused(window, cx))
+                        {
+                            window.blur(cx);
+                        }
                     }
                 }
                 PopupFocusTarget::Trigger => self.focus(window, cx),
@@ -831,7 +1044,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             }
         }
         warm::change(self, open, reason, true, window, cx);
-        if exiting {
+        if exiting || (open && !duration.is_zero()) {
             let weak = Rc::downgrade(&self.0);
             let executor = cx.background_executor().clone();
             self.0.borrow_mut().exit = Some(window.spawn(cx, async move |cx| {
@@ -840,11 +1053,13 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                     _ = cx.update(|window, _| {
                         {
                             let mut state = popup.borrow_mut();
-                            state.state.mounted = false;
-                            state.content_bounds.set(None);
+                            state.state.mounted = open;
+                            if !open {
+                                state.content_bounds.set(None);
+                            }
                         }
                         if let Some(complete) = on_complete {
-                            complete(false);
+                            complete(open);
                         }
                         window.refresh();
                     });
@@ -876,7 +1091,7 @@ fn presentation(
     setting: Option<Presentation>,
     window: &Window,
 ) -> Presentation {
-    let default = if preset.behavior == PopupBehavior::Dialog {
+    let default = if preset.behavior == PopupBehavior::Dialog && preset.presentation {
         Presentation::Dialog
     } else {
         Presentation::Popover

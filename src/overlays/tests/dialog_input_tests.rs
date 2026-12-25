@@ -86,7 +86,7 @@ fn open_editor(cx: &mut TestAppContext) -> (Editor, &mut VisualTestContext) {
         let save = cx.focus_handle().tab_stop(true);
         let button = save.clone();
         let field = filter.clone();
-        let dialog = Dialog::build("Editor", move |_, _| {
+        let dialog = Popup::centered("Editor", gpui::Role::Dialog, move |_, _| {
             div()
                 .id("editor")
                 .debug_selector(|| "editor".into())

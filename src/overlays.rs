@@ -360,6 +360,22 @@ impl Popup {
         Self::surface(title, Presentation::Anchored(placement), content)
     }
 
+    /// Centers a modal surface in the overlay host. Alert dialogs reject outside presses.
+    pub fn centered(
+        title: impl Into<SharedString>,
+        role: Role,
+        content: impl Fn(&mut Window, &mut Context<Self>) -> AnyElement + 'static,
+    ) -> Self {
+        let mut popup = Self::surface(title, Presentation::Center, content);
+        popup.role = role;
+        popup.modality = Modality::Modal;
+        popup.outside_release = true;
+        if role == Role::AlertDialog {
+            popup.outside = Some(false);
+        }
+        popup
+    }
+
     fn surface(
         title: impl Into<SharedString>,
         presentation: Presentation,
@@ -932,40 +948,6 @@ impl Popup {
     }
 }
 
-/// A centered dialog configuration with modal behavior by default.
-#[derive(Debug)]
-pub struct Dialog;
-
-impl Dialog {
-    /// Builds a dialog surface ready for the overlay host.
-    pub fn build(
-        title: impl Into<SharedString>,
-        content: impl Fn(&mut Window, &mut Context<Popup>) -> AnyElement + 'static,
-    ) -> Popup {
-        let mut popup = Popup::surface(title, Presentation::Center, content);
-        popup.modality = Modality::Modal;
-        popup.outside_release = true;
-        popup
-    }
-}
-
-/// A modal confirmation surface that refuses outside dismissal.
-#[derive(Debug)]
-pub struct AlertDialog;
-
-impl AlertDialog {
-    /// Builds an alert dialog. Set the initial focus target to the least destructive action.
-    pub fn build(
-        title: impl Into<SharedString>,
-        content: impl Fn(&mut Window, &mut Context<Popup>) -> AnyElement + 'static,
-    ) -> Popup {
-        let mut popup = Dialog::build(title, content);
-        popup.role = Role::AlertDialog;
-        popup.outside = Some(false);
-        popup
-    }
-}
-
 /// An edge-aligned modal drawer configuration.
 #[derive(Debug)]
 pub struct Drawer;
@@ -1188,7 +1170,21 @@ pub(crate) struct DialogPanels {
 }
 
 impl DialogPanels {
+    pub(crate) fn scoped() -> Rc<Self> {
+        Rc::new(Self {
+            owner: LayerId(0),
+            panels: RefCell::default(),
+        })
+    }
+
+    pub(crate) fn layer(self: &Rc<Self>) -> impl IntoElement {
+        PanelLayer(self.clone())
+    }
+
     pub(crate) fn current(window: &Window, cx: &App) -> Option<Rc<Self>> {
+        if let Some(panels) = crate::kernel::Scope::current().find::<Self>() {
+            return Some(panels);
+        }
         let host = window.root::<OverlayHost>().flatten()?;
         host.read(cx).dialog_panels.borrow().upgrade()
     }
@@ -1313,7 +1309,10 @@ impl Render for Popup {
             .flex()
             .flex_col()
             .when(
-                !matches!(self.presentation, Presentation::Custom(_)),
+                matches!(
+                    self.presentation,
+                    Presentation::Anchored(_) | Presentation::Drawer(_)
+                ),
                 |panel| {
                     panel
                         .bg(rgb(palette.surface))
@@ -1322,10 +1321,7 @@ impl Render for Popup {
                 },
             )
             .when(
-                matches!(
-                    self.presentation,
-                    Presentation::Center | Presentation::Anchored(_)
-                ),
+                matches!(self.presentation, Presentation::Anchored(_)),
                 |panel| panel.rounded_lg().p_4(),
             )
             .child(
@@ -1443,7 +1439,9 @@ impl Render for Popup {
                     div()
                         .absolute()
                         .inset_0()
-                        .bg(rgba(crate::theme::SCRIM))
+                        .when(!matches!(self.presentation, Presentation::Center), |el| {
+                            el.bg(rgba(crate::theme::SCRIM))
+                        })
                         .occlude(),
                 )
             })
@@ -2164,7 +2162,7 @@ impl OverlayHost {
                     ExitLayer {
                         id: entry.id,
                         presence: mounted.presence.clone()?,
-                        backdrop,
+                        backdrop: backdrop && !matches!(popup.presentation, Presentation::Center),
                         surface,
                     },
                     motion,
@@ -3153,7 +3151,7 @@ mod tests {
         let (id, original) = cx.update(|window, cx| {
             let original = window.focused(cx).unwrap();
             let painted = painted.clone();
-            let popup = Dialog::build("Animated", body)
+            let popup = Popup::centered("Animated", gpui::Role::Dialog, body)
                 .transition(PresenceMotion::default())
                 .paint_exit(move |_, _, _, _| painted.set(painted.get() + 1));
             (
@@ -3190,7 +3188,11 @@ mod tests {
         let (parent_id, parent, child_id, original) = cx.update(|window, cx| {
             let original = window.focused(cx).unwrap();
             let (parent_id, parent) = host.update(cx, |host, cx| {
-                host.open(Dialog::build("Parent", body), window, cx)
+                host.open(
+                    Popup::centered("Parent", gpui::Role::Dialog, body),
+                    window,
+                    cx,
+                )
             });
             let child_id = host.update(cx, |host, cx| {
                 host.open_child(
@@ -3240,7 +3242,11 @@ mod tests {
         });
         let (id, dialog) = cx.update(|window, cx| {
             host.update(cx, |host, cx| {
-                host.open(Dialog::build("Dialog", body), window, cx)
+                host.open(
+                    Popup::centered("Dialog", gpui::Role::Dialog, body),
+                    window,
+                    cx,
+                )
             })
         });
         cx.run_until_parked();
@@ -3276,7 +3282,7 @@ mod tests {
             let first_for_content = first.clone();
             let last_for_content = last.clone();
             let refused = refused.clone();
-            let dialog = AlertDialog::build("Confirm", move |_, _| {
+            let dialog = Popup::centered("Confirm", gpui::Role::AlertDialog, move |_, _| {
                 div()
                     .flex()
                     .gap_2()
@@ -3451,8 +3457,12 @@ mod tests {
                 events.borrow_mut().push(event.clone());
             });
             let id = host.update(cx, |host, cx| {
-                host.open(Dialog::build("Confirm", body).controlled(), window, cx)
-                    .0
+                host.open(
+                    Popup::centered("Confirm", gpui::Role::Dialog, body).controlled(),
+                    window,
+                    cx,
+                )
+                .0
             });
             (id, subscription)
         });
@@ -3506,7 +3516,7 @@ mod tests {
             let attempts = attempts.clone();
             let id = host.update(cx, |host, cx| {
                 host.open(
-                    Dialog::build("Confirm", body)
+                    Popup::centered("Confirm", gpui::Role::Dialog, body)
                         .controlled()
                         .on_close_request(move |reason, value| {
                             if reason == ChangeReason::Imperative {
@@ -3671,13 +3681,13 @@ mod tests {
             host.update(cx, |host, cx| {
                 host.set_page(page, cx);
                 let first = host.open(
-                    Dialog::build("First", body).modality(Modality::NonModal),
+                    Popup::centered("First", gpui::Role::Dialog, body).modality(Modality::NonModal),
                     window,
                     cx,
                 );
                 page_focus.focus(window, cx);
                 let last = host.open(
-                    Dialog::build("Last", body)
+                    Popup::centered("Last", gpui::Role::Dialog, body)
                         .modality(Modality::NonModal)
                         .auto_focus(false)
                         .on_dismiss_attempt({
@@ -3729,7 +3739,7 @@ mod tests {
             let decisions = decisions.clone();
             let (id, popup) = host.update(cx, |host, cx| {
                 host.open(
-                    Dialog::build("Confirm", body)
+                    Popup::centered("Confirm", gpui::Role::Dialog, body)
                         .dismissible(false)
                         .on_close_request(move |reason, value| {
                             decisions
