@@ -257,49 +257,13 @@ impl PopupControl {
     }
 }
 
-fn folded(text: &str) -> String {
-    crate::fold(&text.replace(['ß', 'ẞ'], "ss"))
-}
-
-fn words(text: &str) -> Vec<&str> {
-    text.split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect()
-}
-
 fn button_match(buttons: &[PopupAgentButton], text: &str) -> Result<PopupAgentButton, String> {
-    let needle = folded(text);
-    let asked = words(&needle);
-    let mut candidates = [Vec::new(), Vec::new(), Vec::new()];
-    for button in buttons {
-        let label = folded(&button.label);
-        let parts = words(&label);
-        if label == needle {
-            candidates[0].push(button);
-        } else if !asked.is_empty() && parts.windows(asked.len()).any(|part| part == asked) {
-            candidates[1].push(button);
-        } else if let [first, rest @ ..] = parts.as_slice()
-            && !rest.is_empty()
-            && asked.first() == Some(first)
-        {
-            let mut remaining = asked[1..].iter();
-            if rest.iter().all(|word| remaining.any(|asked| asked == word)) {
-                candidates[2].push(button);
-            }
-        }
-    }
-    match candidates
-        .iter()
-        .find(|matches| !matches.is_empty())
-        .map(Vec::as_slice)
-    {
-        Some([button]) => Ok((*button).clone()),
-        Some(matches) => Err(format!(
-            "\"{text}\" names {} buttons. Use the whole text of one.",
-            matches.len()
-        )),
-        None => Err(format!("No button \"{text}\".")),
-    }
+    crate::agent::named_button(
+        buttons.iter().map(|button| (button.label.as_str(), button)),
+        text,
+    )?
+    .cloned()
+    .ok_or_else(|| format!("No button \"{text}\"."))
 }
 
 impl Control for PopupControl {
@@ -396,11 +360,11 @@ impl Control for PopupControl {
             && let Some(text) = text
             && !self.triggers.is_empty()
         {
-            let needle = folded(text);
+            let needle = crate::agent::folded_button(text);
             let mut matching = self
                 .triggers
                 .iter()
-                .filter(|trigger| folded(&trigger.label) == needle);
+                .filter(|trigger| crate::agent::folded_button(&trigger.label) == needle);
             if let Some(trigger) = matching.next() {
                 if matching.next().is_some() {
                     return Err(format!("More than one trigger is named {text:?}."));

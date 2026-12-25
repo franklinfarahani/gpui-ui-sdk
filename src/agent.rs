@@ -7,6 +7,7 @@ mod private;
 pub use observe::{Observation, RequestedChange, observe};
 mod retired;
 mod targets;
+pub(crate) use targets::{folded_button, named_button};
 mod tools;
 pub(crate) use tools::CallQueue;
 pub use tools::agent_tools;
@@ -601,6 +602,17 @@ impl Agent {
                 .dialog_layer
                 .as_ref()
                 .and_then(|layer| layer(cx))
+                .or_else(|| {
+                    // Controls explicitly placed inside the foreground dialog
+                    // share its layer. Visibility is checked against each parent.
+                    self.ancestors(key)
+                        .ok()?
+                        .iter()
+                        .rev()
+                        .find_map(|(parent, _)| {
+                            self.entries.get(parent)?.dialog_layer.as_ref()?(cx)
+                        })
+                })
                 .is_none_or(|(order, _)| order < top)
         {
             return true;

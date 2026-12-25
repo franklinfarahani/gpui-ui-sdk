@@ -173,8 +173,11 @@ impl DialogContent {
             pending: root.local.pending.borrow().is_some(),
             presentation: state.presentation,
         };
-        root.bindings
-            .clear(props.label.clone(), props.description.clone());
+        root.bindings.clear(
+            root.local.session.get(),
+            props.label.clone(),
+            props.description.clone(),
+        );
         root.api.clear_labels();
         root.local.first_close.take();
         let panels = crate::overlays::DialogPanels::scoped();
@@ -509,7 +512,7 @@ impl DialogClose {
             root.bindings
                 .buttons
                 .borrow_mut()
-                .push((id.clone(), props.clone()));
+                .push((id.clone(), focus.clone(), props.clone()));
         }
         let local = root.local.clone();
         let focus = focus.tab_stop(root.api.is_open());
@@ -652,10 +655,10 @@ fn press<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 if cfg!(debug_assertions) && local.debug.get() {
                     eprintln!("dialog pending false action {source:?}");
                 }
-                for waiter in local.wait.take() {
-                    let _ = waiter.send(result.clone().map_err(|e| e.to_string()));
-                }
-                match result {
+                // Closing runs the session change hook synchronously. Keep the
+                // callers for this action separate from interrupted actions.
+                let waiters = local.wait.take();
+                let outcome = match result {
                     Ok(()) => crate::kernel::with_source(source, || {
                         api.close(
                             PopupChangeOptions {
@@ -666,13 +669,22 @@ fn press<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                             window,
                             cx,
                         );
+                        if api.is_open() {
+                            Err("Popup closing was refused".to_owned())
+                        } else {
+                            Ok(())
+                        }
                     }),
                     Err(error) => {
                         if cfg!(debug_assertions) && local.debug.get() {
                             eprintln!("dialog error {error} action {source:?}");
                         }
-                        local.errors.borrow_mut().insert(id, error);
+                        local.errors.borrow_mut().insert(id, error.clone());
+                        Err(error.to_string())
                     }
+                };
+                for waiter in waiters {
+                    let _ = waiter.send(outcome.clone());
                 }
                 window.refresh();
             });

@@ -516,6 +516,7 @@ struct Surface<const A: bool> {
     root: DialogRoot<&'static str, String, A>,
     trigger: FocusHandle,
     panel: FocusHandle,
+    initial: DialogInitialFocus,
     close: FocusHandle,
     page: Rc<Cell<usize>>,
     payload: Cell<Option<&'static str>>,
@@ -545,7 +546,10 @@ impl<const A: bool> Render for Surface<A> {
         let panel = DialogContent::bind(
             root,
             self.panel.clone(),
-            Default::default(),
+            DialogContentProps {
+                initial_focus: self.initial.clone(),
+                ..Default::default()
+            },
             w,
             cx,
             |state, _, _| {
@@ -590,6 +594,7 @@ fn surface<const A: bool>(root: DialogRoot<&'static str, String, A>, cx: &App) -
         root,
         trigger: cx.focus_handle(),
         panel: cx.focus_handle(),
+        initial: Default::default(),
         close: cx.focus_handle(),
         page: Default::default(),
         payload: Default::default(),
@@ -1020,4 +1025,122 @@ fn touch_opening_an_alert_focuses_the_surface_instead_of_a_close_action(cx: &mut
     }
     view.settle();
     assert!(!view.read(|v, _, _| v.root.api().is_open()));
+}
+
+#[gpui::test]
+async fn aborted_confirmation_waits_for_actual_close_before_replacing_the_question(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let confirm = create_confirm::<&str>(None);
+    let refuse = Cell::new(true);
+    let root = cx.update(|window, cx| {
+        AlertDialog::new(
+            AlertDialogOptions {
+                controller: Some(confirm.controller.clone()),
+                on_open_change: Some(Rc::new(move |open, details| {
+                    if !open && refuse.replace(false) {
+                        details.cancel();
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let (abort, signal) = oneshot::channel();
+    let (first, next) = cx.update(|w, cx| {
+        (
+            confirm.ask(Some("First"), Some(signal), w, cx),
+            confirm.ask(Some("Next"), None, w, cx),
+        )
+    });
+    abort.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(!first.await);
+    assert!(root.api().is_open());
+    assert_eq!(root.api().get_payload(), Some("First"));
+    cx.update(|w, cx| root.api().close(Default::default(), None, w, cx));
+    cx.run_until_parked();
+    assert_eq!(root.api().get_payload(), Some("Next"));
+    cx.update(|w, cx| {
+        root.api()
+            .close(Default::default(), Some("confirm".into()), w, cx)
+    });
+    cx.run_until_parked();
+    assert!(next.await);
+}
+
+#[gpui::test]
+fn entrance_completes_with_the_latest_callback_only_while_attached(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    for unmount in [true, false] {
+        let api = create_dialog_controller::<(), String>();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let options = |generation| {
+            let seen = seen.clone();
+            DialogOptions {
+                controller: Some(api.clone()),
+                enter_duration: Duration::from_millis(50),
+                on_open_change_complete: Some(Rc::new(move |open| {
+                    seen.borrow_mut().push((generation, open))
+                })),
+                ..Default::default()
+            }
+        };
+        let root = cx.update(|w, cx| Dialog::new(options(1), w, cx));
+        cx.update(|w, cx| {
+            api.set_open(true, Default::default(), w, cx);
+            root.configure(options(2), w, cx);
+        });
+        cx.run_until_parked();
+        let retained = (!unmount).then_some(root);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(api.state().mounted, retained.is_some());
+        if unmount {
+            assert!(seen.borrow().is_empty());
+        } else {
+            assert_eq!(&*seen.borrow(), &[(2, true)]);
+        }
+    }
+}
+
+#[gpui::test]
+fn unavailable_initial_focus_moves_to_the_dialog_panel(cx: &mut TestAppContext) {
+    let mut view = mount(cx, |w, cx| {
+        let mut page = surface(Dialog::new(Default::default(), w, cx), cx);
+        page.initial = DialogInitialFocus::Handle(cx.focus_handle());
+        page
+    });
+    let open = view.part("open").unwrap();
+    view.click(open, Default::default());
+    view.settle();
+    assert!(view.read(|page, w, _| page.panel.is_focused(w)));
+}
+
+#[gpui::test]
+async fn committed_native_back_requests_dismissal_and_cancelled_back_does_not(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{BackGestureEvent, BackGesturePhase::*};
+    let mut view = mount(cx, |w, cx| {
+        surface(Dialog::new(Default::default(), w, cx), cx)
+    });
+    let api = view.read(|v, _, _| v.root.api().clone());
+    let result = view
+        .context()
+        .update(|w, cx| api.open(Default::default(), w, cx));
+    view.settle();
+    for phase in [Started, Progressed, Cancelled, Started, Committed] {
+        assert!(api.is_open());
+        view.context().simulate_event(BackGestureEvent {
+            phase,
+            ..Default::default()
+        });
+        view.settle();
+    }
+    assert!(!api.is_open());
+    assert_eq!(result.await.reason, ChangeReason::Back);
 }

@@ -3,6 +3,56 @@ use gpui::{App, Context};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
+pub(crate) fn folded_button(text: &str) -> String {
+    crate::fold(&text.replace(['ß', 'ẞ'], "ss"))
+}
+
+fn button_words(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Rank labels like the upstream agent. Ambiguity at the best rank is a
+/// refusal, even if the first match would be enabled.
+pub(crate) fn named_button<S: AsRef<str>, T>(
+    buttons: impl Iterator<Item = (S, T)>,
+    text: &str,
+) -> Result<Option<T>, String> {
+    let needle = folded_button(text);
+    let asked = button_words(&needle);
+    let mut candidates = [Vec::new(), Vec::new(), Vec::new()];
+    for (text, button) in buttons {
+        let label = folded_button(text.as_ref());
+        let parts = button_words(&label);
+        if label == needle {
+            candidates[0].push(button);
+        } else if !asked.is_empty() && parts.windows(asked.len()).any(|part| part == asked) {
+            candidates[1].push(button);
+        } else if let [first, rest @ ..] = parts.as_slice()
+            && !rest.is_empty()
+            && asked.first() == Some(first)
+        {
+            let mut remaining = asked[1..].iter();
+            if rest.iter().all(|word| remaining.any(|asked| asked == word)) {
+                candidates[2].push(button);
+            }
+        }
+    }
+    for mut matches in candidates {
+        match matches.len() {
+            0 => continue,
+            1 => return Ok(matches.pop()),
+            count => {
+                return Err(format!(
+                    "\"{text}\" names {count} buttons. Use the whole text of one."
+                ));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn button_matches(label: &str, requested: &str) -> bool {
     let term = words(requested);
     !term.is_empty() && format!(" {} ", words(label)).contains(&format!(" {term} "))
@@ -455,6 +505,28 @@ impl Component {
             .target
             .rsplit_once('>')
             .map_or(request.target.as_str(), |(_, name)| name.trim());
+        if goal.action == "press" && self.component == "dialog" && goal.args.len() > 1 {
+            return Err("Expected a single dialog button name".into());
+        }
+        // When a trigger names the target and the argument names a button,
+        // preserve both. Choosing the first trigger could act on another row.
+        if goal.action == "press"
+            && self.component == "dialog"
+            && self.state.properties.get("open") == Some(&Value::Bool(false))
+            && let [Value::String(button)] = goal.args.as_slice()
+            && self
+                .state
+                .items
+                .iter()
+                .any(|item| crate::fold(item) == crate::fold(name))
+            && !self
+                .state
+                .items
+                .iter()
+                .any(|item| crate::fold(item) == crate::fold(button))
+        {
+            goal.args.push(Value::String(name.to_owned()));
+        }
         if goal.action == "press"
             && goal.args.is_empty()
             && matches!(self.component.as_str(), "popup" | "dialog")

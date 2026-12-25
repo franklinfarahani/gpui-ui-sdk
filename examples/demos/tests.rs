@@ -707,6 +707,21 @@ fn alert_dialog_initial_focus_is_cancel(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn alert_dialog_async_demo_announces_failure_and_retries(cx: &mut TestAppContext) {
+    let demo = mount("alert-dialog/async-action", cx);
+    press("tab enter tab enter", demo);
+    wait(1200, demo);
+    assert!(!nodes("AlertDialog", demo).is_empty());
+    assert_eq!(
+        nodes("Alert", demo)[0]["label"],
+        "Couldn't delete the project."
+    );
+    press("enter", demo);
+    wait(1200, demo);
+    assert!(nodes("AlertDialog", demo).is_empty());
+}
+
+#[gpui::test]
 fn toast_demo_undoes_the_event(cx: &mut TestAppContext) {
     let demo = mount("toast/demo", cx);
     press("tab enter", demo);
@@ -727,6 +742,26 @@ fn dialog_form_reports_the_submitter(cx: &mut TestAppContext) {
             .iter()
             .any(|line| line == "Submitted: published")
     );
+}
+
+#[gpui::test]
+fn dialog_dirty_form_announces_discard_and_reopens_with_a_blank_draft(cx: &mut TestAppContext) {
+    let demo = mount("dialog/dirty-form", cx);
+    click("dialog-trigger", demo);
+    press("d r a f t escape", demo);
+    assert!(!nodes("Dialog", demo).is_empty());
+    assert_eq!(nodes("Alert", demo)[0]["label"], "Discard your changes?");
+    press("tab enter", demo);
+    assert!(nodes("Alert", demo).is_empty());
+    assert_eq!(focused(demo)["role"], "MultilineTextInput");
+    assert_eq!(focused(demo)["value"], "draft");
+    press("escape tab tab enter", demo);
+    assert!(nodes("Dialog", demo).is_empty());
+    click("dialog-trigger", demo);
+    assert_eq!(focused(demo)["role"], "MultilineTextInput");
+    assert_ne!(focused(demo)["value"], "draft");
+    press("escape", demo);
+    assert!(nodes("Dialog", demo).is_empty());
 }
 
 #[gpui::test]

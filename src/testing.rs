@@ -20,7 +20,8 @@ pub use pattern::{Pattern, PatternNode, PatternSnapshot, check_pattern};
 
 use gpui::{
     App, Context, Entity, EventEmitter, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels,
-    PlatformInput, Point, Render, Subscription, TestAppContext, VisualTestContext, Window,
+    PlatformInput, Point, Render, Subscription, TestAppContext, VisualContext as _,
+    VisualTestContext, Window,
 };
 use serde_json::Value;
 use std::{cell::RefCell, error::Error, fmt, rc::Rc, time::Duration};
@@ -328,8 +329,14 @@ impl<V: Render + 'static> Mounted<V> {
 
 impl<V: Render + 'static> Drop for Mounted<V> {
     fn drop(&mut self) {
-        self.cx.update(|window, _| window.remove_window());
-        self.cx.run_until_parked();
+        if self
+            .cx
+            .window_handle()
+            .update(&mut self.cx, |_, window, _| window.remove_window())
+            .is_ok()
+        {
+            self.cx.run_until_parked();
+        }
     }
 }
 
@@ -589,6 +596,14 @@ mod tests {
         let part = view.part("checkbox").unwrap();
         view.click(part, Modifiers::default());
         assert_eq!(checkbox(&mut view)["toggled"], "True");
+    }
+
+    #[gpui::test]
+    fn unmount_accepts_a_window_already_closed_by_the_view(cx: &mut TestAppContext) {
+        let mut view = mount(cx, |_, cx| Fixture::new(cx, Direction::Ltr, true));
+        view.context().update(|window, _| window.remove_window());
+        assert!(cx.read(|app| app.windows().is_empty()));
+        view.unmount();
     }
 
     #[gpui::test]

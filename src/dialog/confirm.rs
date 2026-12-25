@@ -31,6 +31,7 @@ impl Default for ConfirmOptions {
 struct Question<P> {
     payload: Option<P>,
     answer: RefCell<Option<oneshot::Sender<bool>>>,
+    retired: RefCell<Option<oneshot::Sender<()>>>,
     opened: Cell<bool>,
     abort: RefCell<Option<gpui::Task<()>>>,
     entry_id: RefCell<Option<String>>,
@@ -82,6 +83,12 @@ impl<P: Clone + PartialEq + 'static> ConfirmEntry<P> {
 
 impl<P> Question<P> {
     fn resolve(&self, answer: bool) {
+        if let Some(retire) = self.retired.take() {
+            let _ = retire.send(());
+        }
+        self.reply(answer);
+    }
+    fn reply(&self, answer: bool) {
         self.abort.take();
         if let Some(send) = self.answer.take() {
             let _ = send.send(answer);
@@ -182,10 +189,11 @@ impl<P: Clone + PartialEq + 'static> Confirm<P> {
         cx: &mut App,
     ) -> impl Future<Output = bool> + use<P> {
         let (resolve, answer) = oneshot::channel();
-        let (send, receive) = oneshot::channel();
+        let (retire, retired) = oneshot::channel();
         let question = Rc::new(Question {
             payload,
             answer: RefCell::new(Some(resolve)),
+            retired: RefCell::new(Some(retire)),
             opened: Cell::default(),
             abort: RefCell::default(),
             entry_id: RefCell::default(),
@@ -214,6 +222,9 @@ impl<P: Clone + PartialEq + 'static> Confirm<P> {
                         };
                         _ = cx.update(|window, cx| {
                             if question.opened.get() {
+                                // The caller can withdraw immediately. The next
+                                // question must still wait for an accepted close.
+                                question.reply(false);
                                 queue.controller.close(
                                     PopupChangeOptions::default(),
                                     None,
@@ -222,9 +233,9 @@ impl<P: Clone + PartialEq + 'static> Confirm<P> {
                                 );
                             } else {
                                 queue.unmount(&question);
+                                question.resolve(false);
                                 window.refresh();
                             }
-                            question.resolve(false);
                         });
                     })));
             }
@@ -234,7 +245,7 @@ impl<P: Clone + PartialEq + 'static> Confirm<P> {
         }
         window
             .spawn(cx, async move |cx| {
-                let result = answer.await.unwrap_or(false);
+                let _ = retired.await;
                 _ = cx.update(|window, cx| {
                     let mut waiting = queue.questions.borrow_mut();
                     let was_first = waiting
@@ -246,10 +257,9 @@ impl<P: Clone + PartialEq + 'static> Confirm<P> {
                         queue.next(window, cx);
                     }
                 });
-                let _ = send.send(result);
             })
             .detach();
-        async move { receive.await.unwrap_or(false) }
+        async move { answer.await.unwrap_or(false) }
     }
 }
 

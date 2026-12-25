@@ -19,6 +19,7 @@ struct Page<const ALERT: bool> {
     panel: FocusHandle,
     close: FocusHandle,
     private: FocusHandle,
+    asynchronous: bool,
 }
 
 impl<const ALERT: bool> Page<ALERT> {
@@ -29,6 +30,7 @@ impl<const ALERT: bool> Page<ALERT> {
             panel: cx.focus_handle(),
             close: cx.focus_handle().tab_stop(true),
             private: cx.focus_handle().tab_stop(true),
+            asynchronous: false,
         }
     }
 }
@@ -58,6 +60,15 @@ impl<const ALERT: bool> Render for Page<ALERT> {
                 )
             })
             .collect::<Vec<_>>();
+            let mut close = DialogCloseProps {
+                label: Some("Close".into()),
+                value: Some("finished".to_string()),
+                ..Default::default()
+            };
+            if self.asynchronous {
+                close = close
+                    .action(|_, _, window, cx| window.spawn(cx, async move |_| Ok::<(), &str>(())));
+            }
             let content = DialogContent::bind(
                 dialog,
                 self.panel.clone(),
@@ -90,11 +101,7 @@ impl<const ALERT: bool> Render for Page<ALERT> {
                             dialog,
                             "close".into(),
                             self.close.clone(),
-                            DialogCloseProps {
-                                label: Some("Close".into()),
-                                value: Some("finished".to_string()),
-                                ..Default::default()
-                            },
+                            close,
                             |_| div().child("Close"),
                         ))
                 },
@@ -242,4 +249,147 @@ async fn agent_sees_only_public_alert_dialog_text_and_closes_by_the_public_butto
         *changes.borrow(),
         [(ChangeSource::Agent, Some("finished".into()))]
     );
+}
+
+#[gpui::test]
+async fn async_agent_close_reports_an_owner_veto(cx: &mut TestAppContext) {
+    let mut view = mount(cx, |w, cx| {
+        let dialog = cx.new(|cx| {
+            Dialog::new(
+                DialogOptions {
+                    label: Some("Edit".into()),
+                    default_open: true,
+                    on_open_change: Some(Rc::new(|open, details| {
+                        if !open {
+                            details.cancel();
+                        }
+                    })),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            )
+        });
+        let mut page = Page::new(dialog, cx);
+        page.asynchronous = true;
+        page
+    });
+    let dialog = view.read(|page, _, _| page.dialog.clone());
+    let registry = view.context().new(|cx| {
+        let mut agent = Agent::default();
+        agent.track(&dialog, Access::Interactive, cx);
+        agent
+    });
+    let result = act(&registry, &mut view, "Edit", "press", json!(["Close"])).await;
+    assert_eq!(result["ok"], false, "{result}");
+    assert!(result.to_string().contains("refused"), "{result}");
+    assert!(view.read(|page, _, cx| page.dialog.read(cx).api().is_open()));
+}
+
+#[gpui::test]
+async fn agent_can_use_a_public_trigger_and_press_a_freshly_mounted_button(
+    cx: &mut TestAppContext,
+) {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let log = changes.clone();
+    let mut view = mount(cx, |w, cx| {
+        let dialog = cx.new(|cx| {
+            Dialog::new(
+                DialogOptions {
+                    on_open_change: Some(Rc::new(move |open, details| {
+                        log.borrow_mut()
+                            .push((open, details.source, details.return_value.clone()))
+                    })),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            )
+        });
+        Page::new(dialog, cx)
+    });
+    let dialog = view.read(|page, _, _| page.dialog.clone());
+    let registry = view.context().new(|cx| {
+        let mut agent = Agent::default();
+        agent.track(&dialog, Access::Interactive, cx);
+        agent
+    });
+    let bare = act(&registry, &mut view, "dialog", "press", json!([])).await;
+    assert_eq!(bare["ok"], false, "{bare}");
+    let ambiguous = act(&registry, &mut view, "dialog", "press", json!(["Edit"])).await;
+    assert_eq!(ambiguous["ok"], false, "{ambiguous}");
+    assert!(changes.borrow().is_empty());
+    let beta = act(&registry, &mut view, "Edit Beta", "press", json!([])).await;
+    assert_eq!(beta["ok"], true, "{beta}");
+    assert_eq!(
+        view.read(|page, _, cx| page.dialog.read(cx).api().get_payload()),
+        Some("Beta".into())
+    );
+    view.keys("escape");
+    let bad = act(
+        &registry,
+        &mut view,
+        "Edit Alpha",
+        "press",
+        json!(["Missing"]),
+    )
+    .await;
+    assert_eq!(bad["ok"], false, "{bad}");
+    assert!(!view.read(|page, _, cx| page.dialog.read(cx).api().is_open()));
+    changes.borrow_mut().clear();
+    let closed = act(&registry, &mut view, "Edit Beta", "press", json!(["Close"])).await;
+    assert_eq!(closed["ok"], true, "{closed}");
+    assert_eq!(
+        view.read(|page, _, cx| page.dialog.read(cx).api().get_payload()),
+        Some("Beta".into())
+    );
+    assert_eq!(
+        &*changes.borrow(),
+        &[
+            (true, ChangeSource::Agent, None),
+            (false, ChangeSource::Agent, Some("finished".to_owned()))
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_modal_dialog_permits_its_registered_children_and_blocks_the_page(
+    cx: &mut TestAppContext,
+) {
+    use crate::checks::AgentSwitch;
+    let mut view = mount(cx, |w, cx| {
+        let dialog = cx.new(|cx| {
+            Dialog::new(
+                DialogOptions {
+                    label: Some("Edit".into()),
+                    default_open: true,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            )
+        });
+        Page::new(dialog, cx)
+    });
+    let dialog = view.read(|page, _, _| page.dialog.clone());
+    let inside = view
+        .context()
+        .new(|cx| AgentSwitch::new("Inside", Default::default(), cx));
+    let behind = view
+        .context()
+        .new(|cx| AgentSwitch::new("Behind", Default::default(), cx));
+    let registry = view.context().new(|cx| {
+        let mut agent = Agent::default();
+        let modal = agent.track(&dialog, Access::Interactive, cx);
+        let child = agent.track(&inside, Access::Interactive, cx);
+        agent.track(&behind, Access::Interactive, cx);
+        agent
+            .place_behind(&child, &modal, json!(true), "Edit", cx)
+            .unwrap();
+        agent
+    });
+    let page = act(&registry, &mut view, "Behind", "setChecked", json!([true])).await;
+    assert_eq!(page["ok"], false, "{page}");
+    let child = act(&registry, &mut view, "Inside", "setChecked", json!([true])).await;
+    assert_eq!(child["ok"], true, "{child}");
 }

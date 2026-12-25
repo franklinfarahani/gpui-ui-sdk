@@ -407,7 +407,12 @@ impl<P, R> Drop for PopupLease<P, R> {
         if let Some(popup) = self.0.upgrade() {
             let mut popup = popup.borrow_mut();
             popup.mounts -= 1;
-            if popup.mounts == 0 && popup.state.open {
+            if popup.mounts == 0 {
+                popup.exit.take();
+                popup.pending_change.take();
+                popup.initial_focus_pending = None;
+                popup.content_bounds.set(None);
+                popup.open_anchor = None;
                 popup.state.open = false;
                 popup.state.mounted = false;
                 popup.route = None;
@@ -1051,14 +1056,15 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                 executor.timer(duration).await;
                 if let Some(popup) = weak.upgrade() {
                     _ = cx.update(|window, _| {
-                        {
+                        let complete = {
                             let mut state = popup.borrow_mut();
                             state.state.mounted = open;
                             if !open {
                                 state.content_bounds.set(None);
                             }
-                        }
-                        if let Some(complete) = on_complete {
+                            state.options.on_open_change_complete.clone()
+                        };
+                        if let Some(complete) = complete {
                             complete(open);
                         }
                         window.refresh();

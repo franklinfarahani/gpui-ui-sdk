@@ -77,8 +77,11 @@ type NativeHit = Box<dyn Fn(Point<Pixels>, &App) -> bool>;
 
 type LayerDismiss = Rc<dyn Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App)>;
 
+type OnBack = Rc<dyn Fn(&mut Window, &mut App)>;
+
 #[derive(Default)]
 pub(crate) struct DialogLayer {
+    pub(crate) on_back: Option<OnBack>,
     pub(crate) panel: Option<gpui::FocusHandle>,
     pub(crate) escape_focus: Option<gpui::FocusHandle>,
     pub(crate) persistent: Vec<Bounds<Pixels>>,
@@ -600,6 +603,35 @@ impl Element for Layer {
             return;
         };
         if entry.is_dialog() {
+            let back = entry.clone();
+            window.on_mouse_event(move |event: &gpui::BackGestureEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || window.default_prevented() {
+                    return;
+                }
+                let Some(top) = cx
+                    .default_global::<Stack>()
+                    .live(back.window)
+                    .into_iter()
+                    .rfind(|layer| !layer.persistent)
+                else {
+                    return;
+                };
+                if !Rc::ptr_eq(&top, &back) {
+                    return;
+                }
+                let handler = back
+                    .options
+                    .borrow()
+                    .as_ref()
+                    .and_then(|options| options.scope.as_ref()?.on_back.clone());
+                if let Some(handler) = handler {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    if event.phase == gpui::BackGesturePhase::Committed {
+                        handler(window, cx);
+                    }
+                }
+            });
             let release = entry.clone();
             window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture

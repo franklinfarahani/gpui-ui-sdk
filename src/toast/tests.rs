@@ -378,10 +378,10 @@ fn toast_action_failure_follows_the_queued_toast(cx: &mut TestAppContext) {
     toaster.read_with(cx, |view, _| {
         let item = view.items.iter().find(|item| item.id == acted).unwrap();
         assert_eq!(
-            item.error.as_ref().map(|(_, error)| error.as_ref()),
+            item.buttons[ToastButton::Action.index()].error.as_deref(),
             Some("offline")
         );
-        assert!(item.action.is_none());
+        assert!(item.buttons.iter().all(|button| button.task.is_none()));
     });
     toaster.update_in(cx, |view, window, cx| {
         assert!(view.dismiss(&acted, window, cx))
@@ -575,12 +575,15 @@ async fn toast_action_and_async_close_retain_activation_source(cx: &mut TestAppC
             })
         })
     };
-    let pending = region.update_in(cx, |view, window, cx| {
+    region.update_in(cx, |view, window, cx| {
         window.activate_window();
         let mut toast = ToastOptions::new("Deleted");
         toast.duration = Some(ToastDuration::Persistent);
         toast.action = Some(action("Undo", calls.clone()));
         view.push(toast, cx);
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let pending = region.update_in(cx, |view, window, cx| {
         view.apply_in("press", &[json!("Undo")], window, cx)
             .unwrap()
             .unwrap()
@@ -1156,6 +1159,7 @@ async fn toast_agent_presses_action_and_close_by_label_and_waits(cx: &mut TestAp
         }));
         view.push(toast, cx)
     });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
     let pending = region.update_in(cx, |view, window, cx| {
         let state = view.inspect();
         assert_eq!(state.properties["buttons"], json!(["Undo", "Discard"]));
@@ -1168,10 +1172,7 @@ async fn toast_agent_presses_action_and_close_by_label_and_waits(cx: &mut TestAp
             view.apply_in("press", &[json!("Undo")], window, cx)
                 .is_err()
         );
-        assert!(
-            view.apply_in("press", &[json!("Discard")], window, cx)
-                .is_err()
-        );
+        assert_eq!(view.inspect().properties["buttons"], json!(["Discard"]));
         task
     });
     clock.advance_clock(Duration::from_millis(100));
@@ -1774,10 +1775,9 @@ fn toast_has_native_live_messages_pending_and_explicit_cancel(cx: &mut TestAppCo
     assert!(!statuses(cx).iter().any(|(_, label)| label == "Loading"));
     region.read_with(cx, |view, _| {
         assert_eq!(
-            view.items[0]
+            view.items[0].buttons[ToastButton::Action.index()]
                 .error
-                .as_ref()
-                .map(|(_, error)| error.as_ref()),
+                .as_deref(),
             Some("Still offline")
         );
     });
@@ -1794,7 +1794,7 @@ fn toast_agent_opens_a_link_by_its_label(cx: &mut TestAppContext) {
         view.push(
             ToastOptions {
                 action: Some(ToastAction {
-                    label: "Activity".into(),
+                    label: "View Activity".into(),
                     href: Some(url.into()),
                     on_action: None,
                     dismiss: Some(false),
@@ -1807,7 +1807,7 @@ fn toast_agent_opens_a_link_by_its_label(cx: &mut TestAppContext) {
     });
     window.update(|window, cx| window.draw(cx).clear(cx));
     region.update_in(window, |view, window, cx| {
-        assert_eq!(view.inspect().properties["buttons"][0], "Activity");
+        assert_eq!(view.inspect().properties["buttons"][0], "View Activity");
         assert!(
             view.apply_in("press", &[json!("Activity")], window, cx)
                 .unwrap()
@@ -1887,4 +1887,118 @@ fn shared_toast_and_its_internal_handle_use_the_same_queue() {
     let internal = toaster_internals(&independent);
     let _placed = internal.attach_region(true);
     assert!(internal.has_placed_region());
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn touch_can_press_the_explicit_close_on_a_nondismissible_toast(cx: &mut TestAppContext) {
+    let (region, cx) = cx.add_window_view(fixture);
+    let id = region.update(cx, |view, cx| {
+        view.push(
+            ToastOptions {
+                dismissible: Some(false),
+                duration: Some(ToastDuration::Persistent),
+                cancel: Some(ToastCancel {
+                    label: "Discard".into(),
+                    on_cancel: Some(ToastActionHandler::new(|details, _, _| {
+                        assert_eq!(details.source, ChangeSource::Touch);
+                    })),
+                }),
+                ..ToastOptions::new("Saved")
+            },
+            cx,
+        )
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let close = cx.debug_bounds("toast-close").unwrap().center();
+    toast_touch(cx, 1, TouchPhase::Started, close);
+    toast_touch(cx, 1, TouchPhase::Ended, close);
+    assert!(!region.read_with(cx, |view, _| view.contains(&id)));
+}
+
+#[gpui::test]
+fn toast_agent_cannot_press_parts_the_app_did_not_mount(cx: &mut TestAppContext) {
+    let (region, cx) = cx.add_window_view(|window, cx| {
+        fixture(window, cx).render_with(|parts, _, _| {
+            parts.region(
+                div().child(
+                    parts.list(
+                        div().children(
+                            parts
+                                .state()
+                                .toasts
+                                .iter()
+                                .map(|item| parts.root(&item.toast.id, div().child("Saved"))),
+                        ),
+                    ),
+                ),
+            )
+        })
+    });
+    let id = region.update(cx, |view, cx| {
+        view.push(
+            ToastOptions {
+                action: Some(ToastAction::new("Undo", |_, _, _| -> () {
+                    panic!("unmounted action should never run");
+                })),
+                ..ToastOptions::new("Saved")
+            },
+            cx,
+        )
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    region.update_in(cx, |view, window, cx| {
+        assert_eq!(view.inspect().properties["buttons"], json!([]));
+        assert!(
+            view.apply_in("press", &[json!("Undo")], window, cx)
+                .is_err()
+        );
+        assert!(
+            view.apply_in("press", &[json!("Dismiss")], window, cx)
+                .is_err()
+        );
+        assert!(view.contains(&id));
+    });
+}
+
+#[gpui::test]
+fn a_pending_toast_action_keeps_the_independent_close_button_usable(cx: &mut TestAppContext) {
+    let (region, cx) = cx.add_window_view(fixture);
+    let id = region.update(cx, |view, cx| {
+        view.push(
+            ToastOptions {
+                action: Some(ToastAction::new("Undo", |_, _, cx| {
+                    let timer = cx.background_executor().timer(Duration::from_secs(3));
+                    cx.background_executor().spawn(async move {
+                        timer.await;
+                        Ok::<_, SharedString>(())
+                    })
+                })),
+                cancel: Some(ToastCancel {
+                    label: "Discard".into(),
+                    on_cancel: None,
+                }),
+                ..ToastOptions::new("Saved")
+            },
+            cx,
+        )
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    region.update_in(cx, |view, window, cx| {
+        assert!(
+            view.apply_in("press", &[json!("Undo")], window, cx)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            view.apply_in("press", &[json!("Undo")], window, cx)
+                .is_err()
+        );
+        assert!(
+            view.apply_in("press", &[json!("Discard")], window, cx)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!view.contains(&id));
+    });
 }

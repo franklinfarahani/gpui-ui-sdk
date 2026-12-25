@@ -936,6 +936,20 @@ fn owner_has_focus(state: &PatternSnapshot, window: &Window, owner: &PatternNode
         .is_some_and(|part| part.id == owner.id)
 }
 
+fn controlled_popup<'a>(
+    state: &'a PatternSnapshot,
+    owner: &PatternNode,
+    role: Role,
+) -> Option<&'a PatternNode> {
+    state
+        .node(&owner.id)?
+        .controls
+        .iter()
+        .filter_map(|id| state.node(id))
+        .find(|part| part.role == role)
+        .filter(|part| state.visible(part))
+}
+
 fn close_popup<V: Render>(
     view: &mut Mounted<V>,
     snapshot: &impl Fn(&V, &Window, &App) -> PatternSnapshot,
@@ -1312,7 +1326,11 @@ fn check_control<V: Render>(
                     {
                         view.keys("enter");
                     }
-                    if !open(view) {
+                    let reopened = view.read(snapshot);
+                    if owner
+                        .and_then(|owner| controlled_popup(&reopened, owner, node.role))
+                        .is_none_or(|part| part.id != node.id)
+                    {
                         problems.push(format!("{} could not reopen after {key}", node.id));
                         return;
                     }
@@ -1331,17 +1349,25 @@ fn check_control<V: Render>(
             {
                 view.keys("enter");
                 let reopened = view.read(snapshot);
-                if !reopened
-                    .node(&node.id)
-                    .is_some_and(|part| reopened.visible(part))
-                {
-                    problems.push(format!("{} did not reopen its dialog on Enter", owner.id));
-                } else if !view.read(|_, window, _| {
-                    reopened
-                        .physical_focus(window)
-                        .is_some_and(|part| inside(&reopened, part))
-                }) {
-                    problems.push(format!("{} did not receive focus after reopening", node.id));
+                match controlled_popup(&reopened, owner, node.role) {
+                    None => {
+                        problems.push(format!("{} did not reopen its dialog on Enter", owner.id))
+                    }
+                    Some(popup)
+                        if !view.read(|_, window, _| {
+                            reopened.physical_focus(window).is_some_and(|part| {
+                                reopened.visible(part)
+                                    && (part.id == popup.id
+                                        || is_descendant(&reopened, part, &popup.id))
+                            })
+                        }) =>
+                    {
+                        problems.push(format!(
+                            "{} did not receive focus after reopening",
+                            popup.id
+                        ))
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -1899,6 +1925,7 @@ mod tests {
 
     struct TrappedDialog {
         open: bool,
+        reopened: bool,
         buttons: [FocusHandle; 2],
         page: FocusHandle,
     }
@@ -1913,6 +1940,7 @@ mod tests {
                         .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                             if event.keystroke.key == "enter" {
                                 this.open = true;
+                                this.reopened = true;
                                 this.buttons[0].focus(window, cx);
                                 cx.notify();
                             }
@@ -1964,6 +1992,7 @@ mod tests {
                 buttons[0].focus(window, cx);
                 TrappedDialog {
                     open: true,
+                    reopened: false,
                     buttons,
                     page: cx.focus_handle().tab_stop(true),
                 }
@@ -2014,6 +2043,62 @@ mod tests {
                 result.unwrap();
             }
             assert_eq!(view.read(|fixture, _, _| fixture.open), has_trigger);
+        }
+    }
+
+    #[gpui::test]
+    fn dialog_checker_requires_enter_to_open_a_controlled_dialog(cx: &mut TestAppContext) {
+        for (role, still_controls, new_id) in [
+            (Role::GenericContainer, true, false),
+            (Role::Dialog, false, false),
+            (Role::Dialog, true, true),
+        ] {
+            let mut view = mount(cx, |window, cx| {
+                let buttons = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
+                buttons[0].focus(window, cx);
+                TrappedDialog {
+                    open: true,
+                    reopened: false,
+                    buttons,
+                    page: cx.focus_handle().tab_stop(true),
+                }
+            });
+            let result = check_pattern(&mut view, Pattern::Dialog, |fixture, _, _| {
+                let id = if fixture.reopened && new_id {
+                    "replacement"
+                } else {
+                    "dialog"
+                };
+                let mut trigger = PatternNode::new("trigger", Role::Button);
+                trigger.focus = Some(fixture.page.clone());
+                if !fixture.reopened || still_controls {
+                    trigger.controls.push(id.into());
+                }
+                let mut dialog =
+                    PatternNode::new(id, if fixture.reopened { role } else { Role::Dialog });
+                dialog.visible = fixture.open;
+                dialog.name = "Settings".into();
+                let mut nodes = vec![trigger, dialog];
+                for (name, focus) in ["one", "two"].into_iter().zip(&fixture.buttons) {
+                    let mut button = PatternNode::new(name, Role::Button);
+                    button.parent = Some(id.into());
+                    button.tab_stop = true;
+                    button.focus = Some(focus.clone());
+                    nodes.push(button);
+                }
+                PatternSnapshot {
+                    nodes,
+                    ..Default::default()
+                }
+            });
+            if still_controls && role == Role::Dialog {
+                result.unwrap();
+            } else {
+                assert_eq!(
+                    result.unwrap_err().problems(),
+                    ["trigger did not reopen its dialog on Enter"]
+                );
+            }
         }
     }
 

@@ -15,7 +15,8 @@ struct Trigger<P> {
 // even when the root survives a trigger in another view.
 pub(super) struct Bindings<P, R> {
     triggers: RefCell<Vec<Trigger<P>>>,
-    pub(super) buttons: RefCell<Vec<(SharedString, DialogCloseProps<R>)>>,
+    session: Cell<Option<u64>>,
+    pub(super) buttons: RefCell<Vec<(SharedString, FocusHandle, DialogCloseProps<R>)>>,
     pub(super) title: RefCell<Option<SharedString>>,
     pub(super) description: RefCell<Option<SharedString>>,
 }
@@ -23,6 +24,7 @@ impl<P, R> Default for Bindings<P, R> {
     fn default() -> Self {
         Self {
             triggers: RefCell::default(),
+            session: Cell::default(),
             buttons: RefCell::default(),
             title: RefCell::default(),
             description: RefCell::default(),
@@ -57,7 +59,13 @@ impl<P: Clone, R> Bindings<P, R> {
             });
         }
     }
-    pub(super) fn clear(&self, title: Option<SharedString>, description: Option<SharedString>) {
+    pub(super) fn clear(
+        &self,
+        session: u64,
+        title: Option<SharedString>,
+        description: Option<SharedString>,
+    ) {
+        self.session.set(Some(session));
         self.buttons.borrow_mut().clear();
         self.title.replace(title);
         self.description.replace(description);
@@ -79,7 +87,11 @@ impl<const A: bool> Control for DialogRoot<SharedString, String, A> {
         let open = self.api.is_open();
         let mut state = State::default();
         let bindings = &self.bindings;
-        let labels = if open {
+        let triggers = bindings.triggers.borrow();
+        let enabled = triggers
+            .iter()
+            .filter(|t| t.lease.upgrade().is_some() && !t.disabled);
+        let labels = if open && bindings.session.get() == Some(self.local.session.get()) {
             if let Some(text) = bindings.description.borrow().as_ref() {
                 let mut line: String = text.chars().take(1500).collect();
                 if line.len() < text.len() {
@@ -101,22 +113,28 @@ impl<const A: bool> Control for DialogRoot<SharedString, String, A> {
                 .buttons
                 .borrow()
                 .iter()
-                .filter_map(|(_, props)| props.label.as_ref().map(ToString::to_string))
+                .filter_map(|(_, _, props)| props.label.as_ref().map(ToString::to_string))
                 .collect::<Vec<_>>()
+        } else if open {
+            Vec::new()
         } else {
-            bindings
-                .triggers
-                .borrow()
-                .iter()
-                .filter(|trigger| trigger.lease.upgrade().is_some() && !trigger.disabled)
+            enabled
+                .clone()
                 .map(|trigger| trigger.label.to_string())
                 .collect()
         };
+        if self.label.is_empty()
+            && let Some(trigger) = enabled.clone().next()
+        {
+            state
+                .properties
+                .entry("_agentLabel".to_owned())
+                .or_insert_with(|| json!(trigger.label.as_str()));
+        }
+        state.value = json!(open);
         state.properties.insert("open".into(), json!(open));
         state.properties.insert("buttons".into(), json!(labels));
-        if open {
-            state.items = labels;
-        }
+        state.items = labels;
         if !self.label.is_empty() || state.properties.contains_key("_agentLabel") {
             state.actions = vec!["open", "press", "click"];
         }
@@ -133,6 +151,7 @@ impl<const A: bool> Control for DialogRoot<SharedString, String, A> {
         cx: &mut Context<Self>,
     ) -> Result<Option<Task<Result<(), String>>>, String> {
         let mut payload = None;
+        let mut via = None;
         let requested = match (action, args) {
             ("open", []) => None,
             ("open", [Value::Object(options)])
@@ -147,58 +166,42 @@ impl<const A: bool> Control for DialogRoot<SharedString, String, A> {
                 None
             }
             ("press" | "click", []) => None,
-            ("press" | "click", [Value::String(label)]) => Some(crate::fold(label)),
+            ("press" | "click", [Value::String(label)]) => Some(label.clone()),
+            ("press", [Value::String(label), Value::String(trigger)]) if !self.api.is_open() => {
+                via = Some(trigger.clone());
+                Some(label.clone())
+            }
             _ => return Err("Expected open or press with the name of a button".into()),
         };
-        if self.api.is_open()
-            && let Some(label) = requested
-        {
-            let (id, props) = {
-                let buttons = self.bindings.buttons.borrow();
-                let mut matches = buttons.iter().filter(|(_, props)| {
-                    props
-                        .label
-                        .as_ref()
-                        .is_some_and(|text| crate::fold(text) == label)
-                });
-                let target = matches
-                    .next()
-                    .ok_or_else(|| format!("No button \"{label}\"."))?
-                    .clone();
-                if matches.next().is_some() {
-                    return Err(format!("More than one button is named {label:?}."));
-                }
-                target
+        if self.api.is_open() {
+            return match requested {
+                Some(label) => self.press_named(&label, false, window, cx),
+                None if action == "open" => Ok(None),
+                None => Err("Name the button to press".into()),
             };
-            if self.local.pending.borrow().is_some() {
-                return Err("An action is pending".into());
+        }
+
+        let mut reason = ChangeReason::Imperative;
+        let mut button = requested;
+        if action != "open" {
+            let triggers = self.bindings.triggers.borrow();
+            let live = triggers.iter().filter(|t| t.lease.upgrade().is_some());
+            let selected = if let Some(name) = via.as_ref().or(button.as_ref()) {
+                crate::agent::named_button(live.clone().map(|t| (t.label.as_str(), t)), name)?
+            } else {
+                let mut enabled = live.clone().filter(|t| !t.disabled);
+                let first = enabled.next().ok_or("No enabled trigger")?;
+                if enabled.next().is_some() {
+                    return Err("Name the trigger to press".into());
+                }
+                Some(first)
+            };
+            if via.is_some() && selected.is_none() {
+                return Err("The trigger was removed".into());
             }
-            DialogClose::press(self, &id, &props, window, cx);
-            if self.local.pending.borrow().is_some() {
-                let (send, receive) = futures_channel::oneshot::channel();
-                self.local.wait.borrow_mut().push(send);
-                return Ok(Some(cx.spawn(async move |_, _| {
-                    receive
-                        .await
-                        .unwrap_or_else(|_| Err("Dialog removed".to_owned()))
-                })));
-            }
-            if self.api.is_open() {
-                return Err("Popup closing was refused".into());
-            }
-        } else {
-            let mut reason = ChangeReason::Imperative;
-            if action != "open" {
-                let triggers = self.bindings.triggers.borrow();
-                let mut matches = triggers.iter().filter(|t| {
-                    t.lease.upgrade().is_some()
-                        && requested
-                            .as_ref()
-                            .is_none_or(|label| crate::fold(&t.label) == *label)
-                });
-                let trigger = matches.next().ok_or("No matching trigger")?;
-                if requested.is_some() && matches.next().is_some() {
-                    return Err("More than one trigger has that name".into());
+            if let Some(trigger) = selected {
+                if via.is_none() {
+                    button = None;
                 }
                 if trigger.disabled {
                     return Err("The trigger is disabled".into());
@@ -206,21 +209,126 @@ impl<const A: bool> Control for DialogRoot<SharedString, String, A> {
                 payload.clone_from(&trigger.payload);
                 self.api.activate_trigger(trigger.id.clone());
                 reason = ChangeReason::TriggerPress;
-            }
-            drop(self.api.open(
-                popups::PopupOpenOptions {
-                    reason: Some(reason),
-                    payload,
-                    ..Default::default()
-                },
-                window,
-                cx,
-            ));
-            if !self.api.is_open() {
-                return Err("Popup opening was refused".into());
+            } else if live.clone().next().is_some() && live.clone().all(|t| t.disabled) {
+                return Err("The trigger is disabled".into());
             }
         }
+        drop(self.api.open(
+            popups::PopupOpenOptions {
+                reason: Some(reason),
+                payload,
+                ..Default::default()
+            },
+            window,
+            cx,
+        ));
+        if !self.api.is_open() {
+            return Err("Popup opening was refused".into());
+        }
         cx.notify();
+        // The content and its app-owned buttons are bound during render. Let
+        // this opening draw before dispatching this or the next agent step.
+        let session = self.local.session.get();
+        let cause = Cause::current();
+        Ok(Some(cx.spawn_in(window, async move |root, cx| {
+            cx.update(|window, cx| window.draw(cx).clear(cx))
+                .map_err(|_| "Dialog window was removed")?;
+            let Some(label) = button else {
+                return Ok(());
+            };
+            let pending = cx
+                .update(|window, cx| {
+                    let root = root.upgrade().ok_or("Dialog was removed")?;
+                    root.update(cx, |root, cx| {
+                        cause.run(|| {
+                            if !root.api.is_open() || root.local.session.get() != session {
+                                return Err("Dialog was replaced".to_owned());
+                            }
+                            if crate::platform::blocking_dialog(window, cx)
+                                > root.nesting.order.get()
+                            {
+                                return Err("Dialog is no longer in the foreground".into());
+                            }
+                            root.press_named(&label, true, window, cx)
+                        })
+                    })
+                })
+                .map_err(|_| "Dialog window was removed")?;
+            match pending {
+                Ok(Some(action)) => action.await,
+                Ok(None) => Ok(()),
+                Err(error) => {
+                    // A lookup failure closes only the opening made by this
+                    // press. Wait for its retained surface to leave the stack.
+                    for _ in 0..60 {
+                        let exiting = cx
+                            .update(|_, cx| {
+                                root.upgrade().is_some_and(|entity| {
+                                    let root = entity.read(cx);
+                                    let state = root.api.state();
+                                    root.local.session.get() == session.wrapping_add(1)
+                                        && !state.open
+                                        && state.mounted
+                                })
+                            })
+                            .unwrap_or(false);
+                        if !exiting {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                    }
+                    Err(error)
+                }
+            }
+        })))
+    }
+}
+
+impl<const A: bool> DialogRoot<SharedString, String, A> {
+    fn press_named(
+        &self,
+        label: &str,
+        temporary: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Task<Result<(), String>>>, String> {
+        let find = || {
+            if self.bindings.session.get() != Some(self.local.session.get()) {
+                return Err("Dialog content has changed".into());
+            }
+            let buttons = self.bindings.buttons.borrow();
+            let rendered = buttons
+                .iter()
+                .filter(|(_, focus, _)| focus.is_rendered(window))
+                .filter_map(|(id, _, props)| Some((props.label.as_deref()?, (id, props))));
+            crate::agent::named_button(rendered, label)?
+                .map(|(id, props)| (id.clone(), props.clone()))
+                .ok_or_else(|| format!("No button \"{label}\"."))
+        };
+        let (id, props) = find().inspect_err(|_| {
+            if temporary {
+                self.api.close(Default::default(), None, window, cx);
+            }
+        })?;
+        if self.local.pending.borrow().is_some() {
+            return Err("An action is pending".into());
+        }
+        DialogClose::press(self, &id, &props, window, cx);
+        if self.local.pending.borrow().is_some() {
+            let (send, receive) = futures_channel::oneshot::channel();
+            self.local.wait.borrow_mut().push(send);
+            return Ok(Some(cx.spawn(async move |_, _| {
+                receive
+                    .await
+                    .unwrap_or_else(|_| Err("Dialog removed".to_owned()))
+            })));
+        }
+        if self.api.is_open() {
+            return Err("Popup closing was refused".into());
+        }
+
         Ok(None)
     }
 }

@@ -163,13 +163,12 @@ impl ToastRegionParts {
                     Some((SwipeAxis::Vertical, distance)) => gpui::point(px(0.), px(distance)),
                     None => gpui::point(px(0.), px(0.)),
                 };
-                let button = |button| ToastButtonState {
-                    pending: item.action.is_some() && item.active_button == Some(button),
-                    error: item
-                        .error
-                        .as_ref()
-                        .filter(|(failed, _)| *failed == button)
-                        .map(|(_, error)| error.clone()),
+                let button = |button: ToastButton| {
+                    let run = &item.buttons[button.index()];
+                    ToastButtonState {
+                        pending: run.task.is_some(),
+                        error: run.error.clone(),
+                    }
                 };
                 Item {
                     order: item.toast.order,
@@ -193,7 +192,7 @@ impl ToastRegionParts {
                     offset,
                     action: button(ToastButton::Action),
                     close: button(ToastButton::Close),
-                    announce_pending: item.announce_pending,
+                    announce_pending: item.buttons.iter().any(|button| button.announced),
                 }
             })
             .collect();
@@ -652,10 +651,24 @@ impl ToastRegionParts {
                         }
                     })
                     .on_click(move |event, window, cx| {
-                        if window.default_prevented() {
+                        // GPUI synthesizes a mouse down and up in one dispatch for a tap.
+                        // The target's focus handler consumes the down event's default.
+                        let tap = matches!(event, gpui::ClickEvent::Mouse(_))
+                            && window.last_input_was_touch()
+                            && button_focus.is_focused(window);
+                        if window.default_prevented() && !tap {
                             return;
                         }
-                        let event = InputEvent::Click(event.clone());
+                        let event = if tap {
+                            gpui::ClickEvent::Touch(gpui::TouchClickEvent {
+                                position: event.position(),
+                                tap_count: event.click_count(),
+                                long_press: false,
+                            })
+                        } else {
+                            event.clone()
+                        };
+                        let event = InputEvent::Click(event);
                         let _ = entity.update(cx, |region, cx| {
                             let _ = region.press_button(
                                 &id,

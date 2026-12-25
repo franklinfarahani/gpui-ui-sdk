@@ -1430,7 +1430,10 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
                     _ => focus_content(&target, window, cx),
                 },
                 PopupFocusTarget::Content => target.focus(window, cx),
-                PopupFocusTarget::Handle(handle) => handle.focus(window, cx),
+                PopupFocusTarget::Handle(handle) if handle.is_rendered(window) => {
+                    handle.focus(window, cx)
+                }
+                PopupFocusTarget::Handle(_) => target.focus(window, cx),
                 PopupFocusTarget::Trigger | PopupFocusTarget::None => return,
             }
             if target.contains_focused(window, cx) {
@@ -1476,6 +1479,20 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
     } else {
         panel
     };
+    let back = controller.clone();
+    scope.on_back = Some(Rc::new(move |window, cx| {
+        crate::kernel::with_source(ChangeSource::Touch, || {
+            back.close(
+                PopupChangeOptions {
+                    reason: Some(ChangeReason::Back),
+                    event: None,
+                },
+                None,
+                window,
+                cx,
+            );
+        });
+    }));
     scope.panel = Some(focus.clone());
     if modal == Modal::None {
         scope.escape_focus = Some(focus);

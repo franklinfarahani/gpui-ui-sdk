@@ -803,7 +803,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
                 local.session.set(local.session.get().wrapping_add(1));
                 local.pending.take();
                 for waiter in local.wait.take() {
-                    let _ = waiter.send(Ok(()));
+                    let _ = waiter.send(Err("Dialog action interrupted".to_owned()));
                 }
                 local.announce.set(false);
                 if open {

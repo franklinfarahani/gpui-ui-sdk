@@ -418,6 +418,14 @@ struct ToastExit {
     _task: Task<()>,
 }
 
+#[derive(Debug, Default)]
+struct ToastButtonRun {
+    task: Option<Task<()>>,
+    announcement: Option<Task<()>>,
+    announced: bool,
+    error: Option<SharedString>,
+}
+
 #[derive(Debug)]
 struct RegionItem {
     id: SharedString,
@@ -425,14 +433,10 @@ struct RegionItem {
     remaining: Option<Duration>,
     lifetime: Option<Duration>,
     countdown: Option<(web_time::Instant, Task<()>)>,
-    action: Option<Task<()>>,
+    buttons: [ToastButtonRun; 2],
     close_action: Option<ToastActionHandler>,
     action_props: ToastActionProps,
-    pending_announcement: Option<Task<()>>,
-    announce_pending: bool,
     index: usize,
-    error: Option<(ToastButton, SharedString)>,
-    active_button: Option<ToastButton>,
     focus: FocusHandle,
     button_focus: [FocusHandle; 2],
     visible: bool,
@@ -720,13 +724,9 @@ impl ToastRegion {
                     lifetime: None,
                     index: 0,
                     countdown: None,
-                    action: None,
+                    buttons: Default::default(),
                     close_action: None,
                     action_props: Default::default(),
-                    error: None,
-                    active_button: None,
-                    pending_announcement: None,
-                    announce_pending: false,
                     focus: cx.focus_handle(),
                     button_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
                     visible: false,
@@ -753,8 +753,7 @@ impl ToastRegion {
                 continue;
             }
             item.dismissed = true;
-            item.action = None;
-            item.pending_announcement = None;
+            item.buttons = Default::default();
             self.items.push(item);
         }
         self.items
@@ -885,12 +884,10 @@ impl ToastRegion {
         self.items
             .retain(|item| !item.dismissed || item.exit.is_some());
         if self.swipe.as_ref().is_some_and(|swipe| {
-            !self.items.iter().any(|item| {
-                item.id == swipe.id
-                    && item.visible
-                    && item.toast.dismissible
-                    && item.action.is_none()
-            })
+            !self
+                .items
+                .iter()
+                .any(|item| item.id == swipe.id && item.visible && item.toast.dismissible)
         }) {
             self.swipe = None;
             cx.notify();
@@ -910,7 +907,7 @@ impl ToastRegion {
             let Some(remaining) = item.remaining else {
                 continue;
             };
-            if paused || !item.visible || item.action.is_some() {
+            if paused || !item.visible || item.buttons.iter().any(|button| button.task.is_some()) {
                 if let Some((start, _)) = item.countdown.take() {
                     item.remaining =
                         Some(remaining.saturating_sub(now.saturating_duration_since(start)));
@@ -970,9 +967,10 @@ impl ToastRegion {
     ) -> bool {
         if self.swipe.is_some()
             || self.swipe_directions.is_empty()
-            || !self.items.iter().any(|item| {
-                item.visible && &item.id == id && item.toast.dismissible && item.action.is_none()
-            })
+            || !self
+                .items
+                .iter()
+                .any(|item| item.visible && &item.id == id && item.toast.dismissible)
         {
             return false;
         }
@@ -1201,11 +1199,15 @@ impl ToastRegion {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Option<Task<Result<(), String>>>, String> {
+        let index = button.index();
         let item = self
             .items
             .iter_mut()
             .find(|item| {
-                item.visible && item.exit.is_none() && item.action.is_none() && &item.id == id
+                item.visible
+                    && item.exit.is_none()
+                    && item.buttons[index].task.is_none()
+                    && &item.id == id
             })
             .ok_or("Toast button is unavailable")?;
         let (handler, href, dismiss, reason) = match button {
@@ -1236,7 +1238,7 @@ impl ToastRegion {
                 ToastDismissReason::ClosePress,
             ),
         };
-        item.error = None;
+        item.buttons[index].error = None;
         let outcome = handler.map_or(ActionOutcome::Done, |handler| {
             handler.run(ToastActionDetails { source }, window, cx)
         });
@@ -1264,21 +1266,20 @@ impl ToastRegion {
             eprintln!("[ui-sdk] toast#{id} pending=true {reason:?} {source:?}");
         }
         let timer = cx.background_executor().timer(Duration::from_secs(1));
-        item.pending_announcement = Some(cx.spawn(async move |this, cx| {
+        item.buttons[index].announcement = Some(cx.spawn(async move |this, cx| {
             timer.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(item) = this
-                    .items
-                    .iter_mut()
-                    .find(|item| item.toast.order == order && item.action.is_some())
-                {
-                    item.announce_pending = true;
-                    cx.notify();
-                }
-            });
+            let _ =
+                this.update(cx, |this, cx| {
+                    if let Some(item) = this.items.iter_mut().find(|item| {
+                        item.toast.order == order && item.buttons[index].task.is_some()
+                    }) {
+                        item.buttons[index].announced = true;
+                        cx.notify();
+                    }
+                });
         }));
         let (send, receive) = futures_channel::oneshot::channel();
-        item.action = Some(cx.spawn_in(window, async move |this, cx| {
+        item.buttons[index].task = Some(cx.spawn_in(window, async move |this, cx| {
             let outcome = task.await;
             let response = outcome.as_ref().map(|_| ()).map_err(ToString::to_string);
             if debug {
@@ -1293,11 +1294,12 @@ impl ToastRegion {
                     .iter_mut()
                     .find(|item| item.toast.order == order && !item.dismissed)
                 {
-                    item.action = None;
-                    item.pending_announcement = None;
-                    item.announce_pending = false;
-                    item.error = outcome.err().map(|error| (button, error));
-                    if item.error.is_none() && dismiss {
+                    let succeeded = outcome.is_ok();
+                    item.buttons[index] = ToastButtonRun {
+                        error: outcome.err(),
+                        ..Default::default()
+                    };
+                    if succeeded && dismiss {
                         this.close_from_button(&id, reason, source, event, window, cx);
                     }
                     this.sync_timers(cx);
@@ -1306,7 +1308,6 @@ impl ToastRegion {
             });
             let _ = send.send(applied.map_err(|err| err.to_string()).and(response));
         }));
-        item.active_button = Some(button);
         self.sync_timers(cx);
         cx.notify();
         Ok((source == ChangeSource::Agent).then(|| {
