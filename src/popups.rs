@@ -339,6 +339,7 @@ fn return_path(
 }
 
 struct Popup<P, R> {
+    drawer: Option<Rc<crate::drawer::Model>>,
     rules: Option<Rc<PopupRules<R>>>,
     state: PopupState<P>,
     options: PopupOptions<P>,
@@ -408,6 +409,9 @@ impl<P, R> Drop for PopupLease<P, R> {
             let mut popup = popup.borrow_mut();
             popup.mounts -= 1;
             if popup.mounts == 0 {
+                if let Some(sheet) = &popup.drawer {
+                    sheet.detach();
+                }
                 popup.exit.take();
                 popup.pending_change.take();
                 popup.initial_focus_pending = None;
@@ -430,6 +434,23 @@ impl<P, R> Drop for PopupLease<P, R> {
 
 /// Imperative access to a popup.
 pub struct PopupController<P = (), R = String>(Rc<RefCell<Popup<P, R>>>);
+
+impl<P, R> PopupController<P, R> {
+    pub(crate) fn drawer(&self) -> Option<Rc<crate::drawer::Model>> {
+        self.0.borrow().drawer.clone()
+    }
+
+    pub(crate) fn attach_drawer(&self, model: Rc<crate::drawer::Model>) {
+        self.0.borrow_mut().drawer = Some(model);
+    }
+
+    pub(crate) fn sync_drawer_modal(&self) {
+        let mut popup = self.0.borrow_mut();
+        if let Some(sheet) = &popup.drawer {
+            popup.state.modal = sheet.modal();
+        }
+    }
+}
 
 impl<P, R> Clone for PopupController<P, R> {
     fn clone(&self) -> Self {
@@ -459,6 +480,7 @@ pub fn create_popup<P, R>(
         Presentation::Popover
     };
     PopupController(Rc::new(RefCell::new(Popup {
+        drawer: None,
         rules: None,
         initial_focus_pending: (state.open && preset.behavior == PopupBehavior::Dialog)
             .then_some(ChangeSource::Programmatic),
@@ -651,6 +673,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             popup.state.presentation = presentation(popup.preset, options.presentation, window);
         }
         popup.state.modal = effective_modal(options.modal, popup.state.presentation, popup.preset);
+        if let Some(sheet) = &popup.drawer {
+            popup.state.modal = sheet.modal();
+        }
         let presentation_changed = previous != (popup.state.presentation, popup.state.modal);
         let open = options.open;
         let changed = open.is_some_and(|open| open != popup.state.open);
@@ -792,7 +817,23 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         if self.is_open() == open {
             return false;
         }
+        if !open
+            && options.reason == Some(ChangeReason::Back)
+            && let Some(sheet) = self.drawer()
+            && sheet.back(options.event.clone(), window, cx)
+        {
+            return false;
+        }
         if !self.accepts(open, &options, return_value.as_ref()) {
+            if !open
+                && let Some(sheet) = self.drawer()
+                && matches!(
+                    options.reason,
+                    Some(ChangeReason::Back | ChangeReason::EscapeKey | ChangeReason::OutsidePress)
+                )
+            {
+                sheet.nudge(window, cx);
+            }
             // The owner may render feedback about a rejected dismissal.
             window.refresh();
             return false;
@@ -929,7 +970,14 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             popup.instant = instant;
         }
         popup.exit.take();
-        let duration = if open {
+        let duration = if open
+            && popup
+                .drawer
+                .as_ref()
+                .is_some_and(|sheet| sheet.initially_opening())
+        {
+            std::time::Duration::ZERO
+        } else if open {
             popup
                 .rules
                 .as_ref()
@@ -970,6 +1018,10 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                 ChangeReason::TriggerHover | ChangeReason::TriggerFocus
             ))
         .then_some(outcome.source);
+        if let Some(sheet) = &popup.drawer {
+            sheet.visibility(open, exiting, window, cx);
+            popup.state.modal = sheet.modal();
+        }
         let on_complete = popup.options.on_open_change_complete.clone();
         let reason = outcome.reason;
         if !open {
@@ -1061,6 +1113,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                             state.state.mounted = open;
                             if !open {
                                 state.content_bounds.set(None);
+                                if let Some(sheet) = &state.drawer {
+                                    sheet.unmount();
+                                }
                             }
                             state.options.on_open_change_complete.clone()
                         };

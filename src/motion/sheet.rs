@@ -267,6 +267,20 @@ impl SheetMachine {
         }
     }
 
+    // A native driver can be rebound between frames. Resume at the sampled
+    // extent so catching an in-flight sheet does not jump to its destination.
+    pub(crate) fn catch_motion(&mut self, extent: f64, x: f64, y: f64, mouse: bool) {
+        let slop = if mouse {
+            self.physics.mouse_slop
+        } else {
+            self.physics.touch_slop
+        };
+        let mut drag = Drag::new(y, self.unconstrained_extent(extent));
+        drag.resume = self.resting.map(|i| (i, Origin { x, y, slop }));
+        self.extent = extent;
+        self.phase = Phase::Dragging(drag);
+    }
+
     /// Starts tracking a pointer. Its main-axis coordinate grows toward the attached edge.
     pub fn down(&mut self, time: f64, x: f64, y: f64, mouse: bool) -> Vec<SheetEffect> {
         let slop = if mouse {
@@ -381,6 +395,10 @@ impl SheetMachine {
             }
             _ => Vec::new(),
         }
+    }
+
+    pub(crate) fn scrolling_content(&self) -> bool {
+        matches!(self.phase, Phase::Scrolling { .. })
     }
 
     /// Releases a pointer with its measured velocity along the sheet axis.

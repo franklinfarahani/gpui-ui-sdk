@@ -1,6 +1,7 @@
 //! Autocomplete slots and the public schema of the native root.
 use super::*;
 use crate::{
+    combobox::ComboboxArrow,
     kernel::{PropKind, PropSchema},
     lists::{ListEntry, ListItem},
     platform::{Align, Anchor, PositionProps, Side},
@@ -627,6 +628,18 @@ impl AutocompleteViewport {
 #[derive(Debug)]
 pub struct AutocompleteArrow;
 impl AutocompleteArrow {
+    /// Renders an authored arrow only when the suggestion panel has an anchor.
+    #[must_use]
+    pub fn bind(
+        root: &Autocomplete,
+        cx: &App,
+        render: impl FnOnce(AutocompleteArrowState) -> Div,
+    ) -> gpui::AnyElement {
+        ComboboxArrow::bind(root.suggestions.read(cx), |state| {
+            render(AutocompleteArrowState { open: state.open })
+        })
+    }
+
     /// Follow the popup state, including when kept mounted.
     #[must_use]
     pub fn state(api: &AutocompleteApi, cx: &App) -> AutocompleteArrowState {

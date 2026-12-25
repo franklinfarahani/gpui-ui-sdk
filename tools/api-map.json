@@ -55308,7 +55308,8 @@
      "DrawerContentProps",
      "DrawerContent"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI defers the sheet to the same native window and has no DOM portal target."
   },
   {
    "id": "drawer::DrawerContentProps.finalFocus",
@@ -56325,7 +56326,8 @@
      "Drawer",
      "DrawerOptions"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI defers the sheet to the same native window and has no DOM portal target."
   },
   {
    "id": "drawer::DrawerOptions.controller",
@@ -56793,7 +56795,8 @@
      "Drawer",
      "DrawerOptions"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI receives platform gestures after the OS chooses the target. It cannot intercept iOS Safari edge navigation."
   },
   {
    "id": "drawer::DrawerOptions.side",
@@ -56885,7 +56888,8 @@
      "Drawer",
      "DrawerOptions"
     ]
-   }
+   },
+   "waived": "design.md forced adaptations: GPUI has no browser theme-color metadata or Safari toolbar."
   },
   {
    "id": "drawer::DrawerOutletProps",

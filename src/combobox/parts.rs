@@ -197,12 +197,17 @@ pub struct ComboboxArrowState {
 #[derive(Debug)]
 pub struct ComboboxArrow;
 impl ComboboxArrow {
-    /// Renders the app's arrow with the current popup state.
+    /// Renders the app's arrow with the current state in popover presentation.
     #[must_use]
     pub fn bind(
         combo: &Combobox,
         render: impl FnOnce(ComboboxArrowState) -> Div,
     ) -> gpui::AnyElement {
+        // An adapter can bind an explicit sheet before the Combobox entity
+        // renders and configures its popup.
+        if combo.options.presentation == Some(ComboboxPresentation::Sheet) {
+            return gpui::Empty.into_any_element();
+        }
         crate::popups::popup_arrow(&combo.popup, |state| {
             render(ComboboxArrowState { open: state.open }).into_any_element()
         })

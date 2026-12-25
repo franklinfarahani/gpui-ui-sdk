@@ -802,6 +802,10 @@ pub(super) fn arrow() -> SlotDefinition<SelectApi, (), SelectArrowState> {
                 .arrow_offset(part.handle.bounds().unwrap_or_default().size),
         }
     })
+    .present(|_, part| {
+        part.instance.options().presentation != SelectPresentation::Sheet
+            && !part.instance.sheet.get()
+    })
 }
 
 pub use crate::lists::ListSelectAllState as SelectSelectAllState;

@@ -1792,7 +1792,7 @@ impl Agent {
         let requests = Self::observe_control(view, self.next, cx);
         self.entries.get_mut(&self.next).unwrap().requests = requests;
         let owner = view.downgrade();
-        if name.0 == "dialog" {
+        if name.0 == "dialog" || name.0 == "drawer" {
             self.entries.get_mut(&self.next).unwrap().dialog_layer =
                 Some(Box::new(move |cx| owner.upgrade()?.read(cx).dialog_layer()));
         } else if name.0 == "popup" {

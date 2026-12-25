@@ -176,53 +176,6 @@ fn open_popover_updates_payload_and_anchor_atomically(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn drawer_retains_extent_when_replacement_has_no_points(cx: &mut TestAppContext) {
-    let (host, cx) = cx.add_window_view(OverlayHost::empty);
-    let (id, drawer) = cx.update(|window, cx| {
-        host.update(cx, |host, cx| {
-            host.open(
-                Drawer::build("Drawer", Side::Bottom, body).snap_points(
-                    [px(180.), px(300.)],
-                    1,
-                    None,
-                ),
-                window,
-                cx,
-            )
-        })
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        assert!(!drawer.update(cx, |drawer, cx| drawer.set_snap_points(
-            [],
-            None,
-            window,
-            cx
-        )));
-    });
-    cx.run_until_parked();
-    assert_eq!(host.read_with(cx, |host, _| host.top()), Some(id));
-    assert_eq!(
-        drawer.read_with(cx, |drawer, _| drawer.snap_index()),
-        Some(1)
-    );
-    assert_eq!(
-        drawer.read_with(cx, |drawer, _| {
-            drawer
-                .mounted
-                .as_ref()
-                .unwrap()
-                .bounds
-                .get()
-                .unwrap()
-                .size
-                .height
-        }),
-        px(300.)
-    );
-}
-
-#[gpui::test]
 fn refused_child_dismissal_keeps_its_parent_open(cx: &mut TestAppContext) {
     let (host, cx) = cx.add_window_view(OverlayHost::empty);
     let (parent, child) = cx.update(|window, cx| {

@@ -463,7 +463,7 @@ impl AlertDialogPrimitive {
     }
 }
 
-fn shared_schema() -> PropSchema {
+pub(crate) fn shared_schema() -> PropSchema {
     PropSchema::default()
         .with("open", PropKind::Boolean)
         .with("defaultOpen", PropKind::Boolean)
@@ -778,6 +778,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
         local.message.replace(shared.pending_announcement);
         local.persistent.replace(shared.persistent_elements);
         local.debug.set(shared.debug);
+        let drawer = self.api.drawer();
         let pending = local.clone();
         let local = local.clone();
         let nesting = Rc::downgrade(&self.nesting);
@@ -813,6 +814,8 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
             accept: Rc::new(move |open, options, value| {
                 let reason = options.reason.unwrap_or(ChangeReason::Imperative);
                 if !open {
+                    let modal = drawer.as_ref().map_or(modal, |sheet| sheet.modal());
+                    let outside = drawer.as_ref().map_or(outside, |sheet| sheet.outside());
                     let dismissal = DismissAttemptReason::try_from(reason).ok();
                     let blocked = pending.pending.borrow().is_some()
                         && !matches!(

@@ -44,6 +44,7 @@ pub mod dialog;
 pub mod direct_manipulation;
 pub mod disclosure;
 pub mod drag_and_drop;
+pub mod drawer;
 pub mod editors;
 pub mod field;
 pub mod file_input;
@@ -87,6 +88,7 @@ pub mod preferences;
 pub mod progress;
 pub mod radio;
 pub mod rating;
+pub mod renderer;
 pub mod resizable;
 pub mod scroll;
 #[doc(alias = "scroll-area")]

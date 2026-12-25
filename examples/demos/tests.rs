@@ -803,3 +803,42 @@ fn toast_overlay_host_confirms_and_keeps_a_neighbor_focused(cx: &mut TestAppCont
             .any(|region| region["label"] == "Notifications")
     );
 }
+
+#[gpui::test]
+fn every_drawer_demo_mounts_and_opens(cx: &mut TestAppContext) {
+    let mut count = 0;
+    for id in shared::ids()
+        .into_iter()
+        .filter(|id| id.starts_with("drawer/"))
+    {
+        let demo = mount(&id, cx);
+        let keys = if id == "drawer/non-modal" {
+            "tab tab tab tab tab tab enter"
+        } else {
+            "tab enter"
+        };
+        press(keys, demo);
+        assert_eq!(nodes("Dialog", demo).len(), 1, "{id}");
+        press("escape", demo);
+        assert!(nodes("Dialog", demo).is_empty(), "{id}");
+        if id == "drawer/action-sheet" {
+            assert!(LOGGED.take().iter().any(|line| line == "Canceled"));
+        }
+        demo.update(|window, _| window.remove_window());
+        count += 1;
+    }
+    assert_eq!(count, 9);
+}
+
+#[gpui::test]
+fn drawer_action_sheet_logs_a_chosen_value(cx: &mut TestAppContext) {
+    let demo = mount("drawer/action-sheet", cx);
+    press("tab enter", demo);
+    if focused(demo)["label"] != "Share" {
+        press("tab", demo);
+    }
+    assert_eq!(focused(demo)["label"], "Share");
+    press("enter", demo);
+    assert!(nodes("Dialog", demo).is_empty());
+    assert!(LOGGED.take().iter().any(|line| line == "Chose share"));
+}

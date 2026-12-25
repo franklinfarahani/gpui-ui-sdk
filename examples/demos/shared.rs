@@ -83,6 +83,7 @@ impl Render for Stage {
         let colors = styles::colors();
         window.set_window_title(&self.id);
         let content_width = match self.id.as_str() {
+            "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
             "dialog/inline" => 320.,
             "dialog/payload" => 310.,
             "alert-dialog/confirm" | "toast/overlay-host" => 240.,
@@ -90,6 +91,7 @@ impl Render for Stage {
         };
         let stage = if self.id == "command/dialog"
             || self.id.starts_with("dialog/")
+            || self.id.starts_with("drawer/")
             || self.id.starts_with("alert-dialog/")
         {
             use gpui_ui_sdk::shortcuts::{SHORTCUTS, bind_shortcuts};
@@ -167,6 +169,8 @@ pub(crate) mod command;
 pub(crate) mod date_picker;
 #[path = "dialog/mod.rs"]
 pub(crate) mod dialog;
+#[path = "drawer/mod.rs"]
+pub(crate) mod drawer;
 #[path = "hover_card/mod.rs"]
 pub(crate) mod hover_card;
 #[path = "image_cropper/mod.rs"]
@@ -215,6 +219,7 @@ pub(crate) fn ids() -> Vec<String> {
         ("menu", menu::names()),
         ("alert-dialog", alert_dialog::names()),
         ("dialog", dialog::names()),
+        ("drawer", drawer::names()),
         ("toast", toast::names()),
         ("popover", popover::names()),
         ("tabs", tabs::names()),
@@ -253,6 +258,7 @@ pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity
         "menu" => menu::example(name)?,
         "alert-dialog" => alert_dialog::example(name)?,
         "dialog" => dialog::example(name)?,
+        "drawer" => drawer::example(name)?,
         "toast" => toast::example(name)?,
         "popover" => popover::example(name)?,
         "tabs" => tabs::example(name)?,

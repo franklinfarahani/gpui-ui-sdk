@@ -1,0 +1,301 @@
+---
+title: Drawer
+description: A sheet you can open, drag, and resize from an edge of the window.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/drawer.mdx">UI SDK Drawer page</Upstream> at <Revision of="upstream" />.
+
+A drawer brings a task in from a window edge. It follows a drag and settles at a snap point. Modality and focus use the shared popup layer.
+
+<Demo
+  name="drawer/basic"
+  caption="Open the drawer, adjust the daily goal, then Submit or Cancel. You can also press Escape, press outside, or drag the sheet toward its edge to close it."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Drawer
+├── DrawerTrigger
+├── DrawerBackdrop
+└── DrawerContent
+    ├── DrawerTitle
+    ├── DrawerDescription
+    └── DrawerClose
+```
+
+A `DrawerHandle` is optional. Add one to move between snap points with a press or the keyboard. Content can supply its own `DrawerViewport`.
+
+## Usage
+
+Keep a `Drawer` with the view’s state. Bind the trigger, backdrop and content to the root, then bind a title, description and Close control inside the content. The Basic demo’s Code tab shows the composition with real controls.
+
+## Scrollable Content
+
+Keep the heading and actions outside the scrolling region. Pass the region’s GPUI `ScrollHandle` in `DrawerOptions::scroll_handle` and attach the same handle with `track_scroll` on the scrolling element.
+
+<Demo
+  name="drawer/scrollable"
+  caption="Open the long sheet and scroll its text. At the top, drag downward to move the sheet; on a keyboard, Tab reaches the controls and Escape closes it."
+/>
+
+## Sides
+
+Use a physical edge or the logical inline start and end. Set `rtl` for right-to-left content. The content bind callback receives the resolved physical edge in `state.side`.
+
+<Demo
+  name="drawer/sides"
+  caption="Open a sheet from each edge. Drag it back toward that edge, press outside, or press Escape to close it."
+/>
+
+## Snap Points
+
+The drawer starts at `default_snap_point` or the first available point. A drag can change the resting point, and a fling can skip intermediate points. The panel’s measured extent limits how far it can expand. Give the panel enough height or width for its largest point.
+
+| Value                                              | Extent                                          |
+| -------------------------------------------------- | ----------------------------------------------- |
+| `SnapPoint::Number(0.5)`                           | Half the viewport along the drawer axis.        |
+| `SnapPoint::Number(320.)` or `SnapPoint::Px(320.)` | 320 pixels.                                     |
+| `SnapPoint::Rem(20.)`                              | Twenty times the window’s root font size.       |
+| `SnapPoint::Percent(50.)`                          | Half the viewport along the drawer axis.        |
+| `SnapPoint::Content`                               | The panel’s measured size. This is the default. |
+
+Give the Handle an accessible name. Its press cycles through the snap points. Arrow keys along the drawer axis step without wrapping. Home and End reach the extremes. `can_expand` and `can_collapse` describe the available moves. For a single snap point, a decorative grip is enough.
+
+<Demo
+  name="drawer/snap-points"
+  caption="Open the sheet at its middle snap point. Drag it, press the handle, or Tab to the handle and use Up, Down, Home and End to try the other resting points."
+/>
+
+## Controlled
+
+Control opening with `DrawerOptions::open` and `on_open_change`, or the resting point with `snap_point` and `on_snap_point_change`. An outer `None` leaves the snap point uncontrolled. `Some(None)` sets an explicit controlled null. Call `configure` with the accepted owner values. A callback can veto the proposal with `details.cancel()`.
+
+Mount open to show the panel immediately. To play an entrance, mount closed and open on a later frame. Set an entrance or exit duration when an application animation needs the parts to remain present. `on_open_change_complete` observes the resulting transition.
+
+## Not Dismissible
+
+Set `dismissible` to `false` to refuse Escape, outside presses, Back and swipe dismissal. `on_dismiss_attempt` reports the refused gesture. An explicit Close part, a trigger or the controller can still close the drawer.
+
+## Modal
+
+Set `modal_above` to let the page remain interactive at and below the given resting point. Above it, your `modal` mode applies. The content state exposes `interactive` and `modal` so the backdrop and panel can reflect the change without moving focus.
+
+The default `Modal::Full` blocks the page and traps focus. `Modal::TrapFocus` keeps Tab inside while allowing outside clicks. `Modal::None` lets focus and pointer interaction leave the drawer. Use `close_on_outside_press` to choose whether an outside click closes a non-modal drawer.
+
+<Demo
+  name="drawer/non-modal"
+  caption="Open directions at the small snap point and choose another place behind the sheet. Expand it to make the sheet modal, then collapse it to use the page again."
+/>
+
+## Nested Drawers
+
+Bind the child’s trigger in the parent’s content or set its parent explicitly. Escape and outside presses affect the topmost surface. Closing the parent closes its children. Read `nested_open` and `stack` to style the parent while the child is open. The example narrows the parent panel in the native layout.
+
+<Demo
+  name="drawer/nested"
+  caption="Open Account, then Change Password. The parent steps back as the child opens; Escape closes one sheet at a time."
+/>
+
+## Forms
+
+A Close action can return an asynchronous result. During the action, the panel remains open. A rejected action reports an error so the user can retry. See [Alert Dialog’s async action](/components/alert-dialog/#async-action) for the shared contract.
+
+Use `keep_mounted` to preserve the drawer’s content between openings. Use a native `PopupFocusTarget::Handle` for `final_focus` to send focus to an updated control when the drawer closes.
+
+## Outlets
+
+An Outlet can render an element that follows the sheet’s progress. Supply property values in `DrawerOutletProps::keyframes` and use the interpolated values in the bind callback. Numbers with matching units interpolate continuously. Other values switch at the midpoint between frames. Bind an outside outlet to the same root. The Inbox applies its scale to layout and text sizing because GPUI does not expose a style transform for a whole subtree.
+
+<Demo
+  name="drawer/outlet"
+  caption="Open Compose, then drag the sheet slowly. The inbox behind it scales and rounds with the sheet’s progress."
+/>
+
+## Opening from Anywhere
+
+Create a `DrawerController` with `create_drawer_controller` and share it through `DrawerOptions::controller`. A trigger rendered in another view can bind to the same root. Application code can call `open` directly with `PopupOpenOptions` to include a payload, then await the result’s reason and optional return value.
+
+## Action Sheet
+
+Assign a value to each Close control and read the selected value from the open result. A gesture or Escape closes without a value. Put the least risky action first and use an [Alert Dialog](/components/alert-dialog/) for consequential choices that require confirmation.
+
+<Demo
+  name="drawer/action-sheet"
+  caption="Open Photo Options and choose an action. The console logs the returned value; dismissing the sheet counts as Cancel."
+/>
+
+## Responsive
+
+Read `window.viewport_size().width` to choose a Drawer for a narrow window or a Dialog for a wide one. Switching branches replaces the mounted root. Store the open and field values in the parent if they need to survive the switch.
+
+The popup helper `matches_sheet` takes the GPUI viewport width and whether the pointer is coarse. Use it to choose a bottom or side layout at the same threshold as other responsive popups.
+
+## Driver and Physics
+
+`DrawerDriver` selects the gesture mode. GPUI handles the sheet’s motion with native input and measured snap points. On a bottom sheet, `ScrollSnap` also lets wheel input move the sheet. `Auto` enables that behavior for coarse input when `modal_above` is unset and `expand_on_scroll` is on. GPUI supplies pan and wheel events in place of a browser CSS scroll-snap compositor.
+
+Use `DrawerOptions::physics` to tune the motion. `response` and `damping_ratio` control the spring. `momentum_damping_ratio` affects flings and `rubber_band` sets resistance beyond the limits.
+
+## Page Integration
+
+Use `persistent_elements` to supply native bounds for controls that stay usable while the drawer is modal. The viewport and backdrop stay in the GPUI window. Browser portal containers and a browser theme-color tag have no native counterpart. OS edge gestures belong to the platform.
+
+## Custom Rendering
+
+Each bind callback renders your GPUI element. Choose its content and styling from the typed state. For example, a trigger can show “Viewing” when open, and a description can explain how to resize when `expanded` is false.
+
+## Styling
+
+Use the state supplied to each part to style its element. Leave edge placement and gesture translation to the drawer. Reduced-motion mode settles without a spring animation.
+
+### DrawerContent [#styling-drawercontent]
+
+Style the panel, title, corners and inner scroll area in the bind callback. Use `side` for edge-specific geometry and `expanded` and `dragging` to change styling with movement.
+
+### Viewport [#styling-viewport]
+
+The viewport hosts a placed sheet. The SDK supplies the viewport when content binds on its own.
+
+### DrawerOutlet [#styling-draweroutlet]
+
+Read `progress`, `offset` or the interpolated `keyframes` to style the page as the sheet moves.
+
+## Data Attributes
+
+GPUI provides typed part state and native accessibility properties. The upstream HTML data attributes correspond to the following Rust inputs and states.
+
+### DrawerTrigger [#data-attributes-drawertrigger]
+
+Read `open` and `disabled` from `DrawerTriggerState`.
+
+### DrawerBackdrop [#data-attributes-drawerbackdrop]
+
+Read `open`, `nested`, `nested_open` and `interactive` from `DrawerBackdropState`.
+
+### Viewport [#data-attributes-viewport]
+
+The viewport follows the content’s presence. Use the content state for open and edge-specific styling.
+
+### DrawerContent [#data-attributes-drawercontent]
+
+Read `open`, `snap_point`, `side`, `expanded`, `dragging`, `interactive`, `nested` and `nested_open` from `DrawerContentState`.
+
+### DrawerHandle [#data-attributes-drawerhandle]
+
+Read `snap_point`, `can_expand` and `can_collapse` from `DrawerHandleState`.
+
+### DrawerClose [#data-attributes-drawerclose]
+
+Read `pending` and `error` from `DrawerCloseState`.
+
+### DrawerOutlet [#data-attributes-draweroutlet]
+
+Read `open` from `DrawerOutletState`.
+
+## API Reference
+
+### Drawer
+
+<Fields file="src/drawer.rs" name="DrawerOptions" />
+
+### DrawerTrigger
+
+Bind a control to the root with `DrawerTriggerProps`. Set a payload, accessible label, disabled state or shortcut.
+
+### DrawerBackdrop
+
+Bind the backdrop that follows the drawer’s presence and modality.
+
+### DrawerContent
+
+Set native focus targets, retention, and accessible name and description in `DrawerContentProps`.
+
+<Fields file="src/drawer/parts.rs" name="DrawerContentProps" />
+
+### DrawerHandle
+
+Bind a named resize control that steps through snap points by press or keyboard.
+
+### DrawerTitle
+
+Bind the drawer’s visible and accessible name.
+
+### DrawerDescription
+
+Bind an explanation of the drawer’s purpose.
+
+### DrawerClose
+
+Use `DrawerCloseProps` to return a value or run an action before closing.
+
+### DrawerShortcut
+
+Render the keyboard shortcut text with `DrawerShortcutProps`.
+
+### DrawerOutlet
+
+Use `DrawerOutletProps` to supply keyframes for an element outside the sheet.
+
+<Fields file="src/drawer/parts.rs" name="DrawerOutletProps" />
+
+### State
+
+The Trigger, Backdrop, Content, Handle, Close, Shortcut and Outlet bind callbacks receive typed state. See [Data Attributes](#data-attributes) for the styling fields.
+
+<Fields file="src/drawer/parts.rs" name="DrawerContentState" />
+
+<Fields file="src/drawer/parts.rs" name="DrawerHandleState" />
+
+<Fields file="src/drawer/parts.rs" name="DrawerOutletState" />
+
+### Reasons
+
+Open, payload, snap point and dismissal callbacks report the initiating action.
+
+<Variants file="src/dialog.rs" name="DialogOpenChangeReason" />
+
+<Variants file="src/drawer.rs" name="DrawerSnapPointChangeReason" />
+
+### Controller
+
+Use `create_drawer_controller` to open and close the drawer from code, get its payload, or read and change its snap point.
+
+<Methods file="src/drawer.rs" of="DrawerController" />
+
+### Events
+
+`DrawerOptions` reports open changes, transition completion, payload changes, snap point changes and refused dismissals.
+
+## Accessibility
+
+The trigger opens a native dialog. While modal, the drawer keeps focus inside and blocks the underlying page. Give the drawer a title, supply its description when helpful, and label the Handle and any icon-only Close control.
+
+### Keyboard
+
+| Key                       | Does                                                                           |
+| ------------------------- | ------------------------------------------------------------------------------ |
+| Enter, Space              | On the trigger, opens the drawer. On the Handle, moves to the next snap point. |
+| Arrow keys along the axis | On the Handle, moves one snap point without wrapping.                          |
+| Home, End                 | On the Handle, moves to the smallest or largest snap point.                    |
+| Tab, Shift+Tab            | Moves through the sheet’s controls, staying inside while it is modal.          |
+| Escape                    | Closes the topmost drawer if dismissible.                                      |
+
+On open, the drawer follows [Dialog’s focus behavior](/components/dialog/#focus). A touch open focuses the content unless you set an explicit initial focus target. On close, focus returns to the trigger or to the configured final target.
+
+### Tested Behavior
+
+The native demos exercise keyboard opening and dismissal, the photo action’s return value, and the Arabic layout with a logical inline edge. Drawer and popup tests cover snap points, gestures, dismissal, focus and native accessibility state.

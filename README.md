@@ -139,8 +139,11 @@ shortcut. Keep the form's `Rc` alive while the editor needs it.
 
 ### Overlays and layout
 
-Mount `overlays::OverlayHost` at the window root. Open dialogs, drawers and
-popovers through that host so it can dismiss nested menus and restore focus.
+Keep a `dialog::Dialog` or `drawer::Drawer` in the view and bind its parts
+to the same root. Bind `DrawerContent` to a focus handle and supply the panel
+layout. The window layer manages dismissal and focus return. Use
+`set_parent` to connect roots created independently. Mount
+`overlays::OverlayHost` for custom surfaces that use the host API.
 
 For a split view, compose `resizable::Resizable` with panels and handles.
 Use `on_layout_change` to reject a resize and `on_layout_commit` to save the

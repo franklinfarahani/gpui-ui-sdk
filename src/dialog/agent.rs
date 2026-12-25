@@ -1,5 +1,8 @@
 use super::*;
-use crate::agent::{Control, State};
+use crate::{
+    agent::{Control, State},
+    drawer::{Drawer, SnapPoint},
+};
 use gpui::{Context, Task};
 use serde_json::{Value, json};
 
@@ -69,6 +72,20 @@ impl<P: Clone, R> Bindings<P, R> {
         self.buttons.borrow_mut().clear();
         self.title.replace(title);
         self.description.replace(description);
+    }
+}
+
+impl<const A: bool> AsRef<DialogRoot<SharedString, String, A>>
+    for DialogRoot<SharedString, String, A>
+{
+    fn as_ref(&self) -> &Self {
+        self
+    }
+}
+
+impl AsRef<Dialog<SharedString, String>> for Drawer<SharedString, String> {
+    fn as_ref(&self) -> &Dialog<SharedString, String> {
+        self
     }
 }
 
@@ -149,6 +166,107 @@ impl<const A: bool> Control for DialogRoot<SharedString, String, A> {
         args: &[Value],
         window: &mut Window,
         cx: &mut Context<Self>,
+    ) -> Result<Option<Task<Result<(), String>>>, String> {
+        self.apply_popup_in(action, args, window, cx)
+    }
+}
+
+impl Control for Drawer<SharedString, String> {
+    fn name(&self) -> (&str, &str) {
+        ("drawer", self.as_ref().name().1)
+    }
+
+    fn dialog_layer(&self) -> Option<(u32, bool)> {
+        self.as_ref().dialog_layer()
+    }
+
+    fn inspect(&self) -> State {
+        let mut state = self.as_ref().inspect();
+        let point = match self.api().get_snap_point() {
+            None => Value::Null,
+            Some(SnapPoint::Number(value)) => json!(value),
+            Some(point) => json!(point.to_string()),
+        };
+        state.properties.insert("snapPoint".into(), point);
+        if !state.actions.is_empty() {
+            state.actions.extend(["setOpen", "setSnapPoint", "close"]);
+        }
+        state
+    }
+
+    fn apply(&mut self, _: &str, _: &[Value], _: &mut Context<Self>) -> Result<(), String> {
+        Err("Popup activation requires a window".into())
+    }
+
+    fn apply_in(
+        &mut self,
+        action: &str,
+        args: &[Value],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<Task<Result<(), String>>>, String> {
+        match (action, args) {
+            ("setSnapPoint", [value]) => {
+                let point = parse_snap_point(value).ok_or("Expected a snap point")?;
+                let api = self.api();
+                if api.get_snap_point() != Some(point)
+                    && !api.set_snap_point(point, None, window, cx)
+                {
+                    return Err("Snap point change was refused".into());
+                }
+                cx.notify();
+                Ok(None)
+            }
+            ("setOpen", [Value::Bool(true)]) => {
+                self.as_ref().apply_popup_in("open", &[], window, cx)
+            }
+            ("setOpen", [Value::Bool(false)]) | ("close", []) => {
+                let api = self.api();
+                if api.is_open() && !api.set_open(false, Default::default(), window, cx) {
+                    return Err("Popup closing was refused".into());
+                }
+                if api.is_open() {
+                    return Err("Popup is still open".into());
+                }
+                cx.notify();
+                Ok(None)
+            }
+            _ => self.as_ref().apply_popup_in(action, args, window, cx),
+        }
+    }
+}
+
+fn parse_snap_point(value: &Value) -> Option<SnapPoint> {
+    if let Some(number) = value.as_f64() {
+        return Some(SnapPoint::Number(number));
+    }
+    let text = value.as_str()?.trim();
+    if text == "content" {
+        return Some(SnapPoint::Content);
+    }
+    for (suffix, kind) in [
+        ("px", SnapPoint::Px as fn(f64) -> SnapPoint),
+        ("rem", SnapPoint::Rem),
+        ("%", SnapPoint::Percent),
+        ("", SnapPoint::Number),
+    ] {
+        if let Some(number) = text.strip_suffix(suffix)
+            && let Ok(number) = number.parse::<f64>()
+            && number.is_finite()
+        {
+            return Some(kind(number));
+        }
+    }
+    None
+}
+
+impl<const A: bool> DialogRoot<SharedString, String, A> {
+    fn apply_popup_in<T: AsRef<Self> + 'static>(
+        &self,
+        action: &str,
+        args: &[Value],
+        window: &mut Window,
+        cx: &mut Context<T>,
     ) -> Result<Option<Task<Result<(), String>>>, String> {
         let mut payload = None;
         let mut via = None;
@@ -240,6 +358,7 @@ impl<const A: bool> Control for DialogRoot<SharedString, String, A> {
                 .update(|window, cx| {
                     let root = root.upgrade().ok_or("Dialog was removed")?;
                     root.update(cx, |root, cx| {
+                        let root = root.as_ref();
                         cause.run(|| {
                             if !root.api.is_open() || root.local.session.get() != session {
                                 return Err("Dialog was replaced".to_owned());
@@ -264,7 +383,7 @@ impl<const A: bool> Control for DialogRoot<SharedString, String, A> {
                         let exiting = cx
                             .update(|_, cx| {
                                 root.upgrade().is_some_and(|entity| {
-                                    let root = entity.read(cx);
+                                    let root = entity.read(cx).as_ref();
                                     let state = root.api.state();
                                     root.local.session.get() == session.wrapping_add(1)
                                         && !state.open
@@ -284,15 +403,13 @@ impl<const A: bool> Control for DialogRoot<SharedString, String, A> {
             }
         })))
     }
-}
 
-impl<const A: bool> DialogRoot<SharedString, String, A> {
-    fn press_named(
+    fn press_named<T: 'static>(
         &self,
         label: &str,
         temporary: bool,
         window: &mut Window,
-        cx: &mut Context<Self>,
+        cx: &mut Context<T>,
     ) -> Result<Option<Task<Result<(), String>>>, String> {
         let find = || {
             if self.bindings.session.get() != Some(self.local.session.get()) {

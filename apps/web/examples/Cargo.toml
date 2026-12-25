@@ -17,3 +17,10 @@ wasm-bindgen = "=0.2.130"
 
 [profile.release]
 opt-level = "s"
+
+# Keep the shared preview below the per-asset limit as demos are added.
+[profile.release.package.gpui-ui-sdk-web]
+opt-level = "z"
+
+[profile.release.package.gpui-ui-sdk]
+opt-level = "z"

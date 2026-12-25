@@ -12,13 +12,6 @@
 pub mod gesture;
 mod presence;
 mod sheet;
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the drawer consumes resolved snap points when its native parts land"
-    )
-)]
 pub(crate) mod snap_points;
 
 pub use gesture::*;

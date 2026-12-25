@@ -1429,6 +1429,30 @@
         "id": "dialog::DialogSharedOptions.container"
       },
       "reason": "design.md forced adaptations: GPUI renders deferred dialog surfaces in the current window. It has no DOM portal container."
+    },
+    {
+      "match": {
+        "id": "drawer::DrawerContentProps.container"
+      },
+      "reason": "design.md forced adaptations: GPUI defers the sheet to the same native window and has no DOM portal target."
+    },
+    {
+      "match": {
+        "id": "drawer::DrawerOptions.container"
+      },
+      "reason": "design.md forced adaptations: GPUI defers the sheet to the same native window and has no DOM portal target."
+    },
+    {
+      "match": {
+        "id": "drawer::DrawerOptions.themeColor"
+      },
+      "reason": "design.md forced adaptations: GPUI has no browser theme-color metadata or Safari toolbar."
+    },
+    {
+      "match": {
+        "id": "drawer::DrawerOptions.preventEdgeSwipe"
+      },
+      "reason": "design.md forced adaptations: GPUI receives platform gestures after the OS chooses the target. It cannot intercept iOS Safari edge navigation."
     }
   ],
   "additions": [
@@ -3923,6 +3947,98 @@
     {
       "path": "dialog::*ContentState::viewport",
       "reason": "The placed viewport marker is a data attribute upstream. GPUI exposes it in the render state for app styling."
+    },
+    {
+      "path": "drawer::Drawer",
+      "reason": "GPUI binds application-owned elements to a window-scoped root in place of framework component context."
+    },
+    {
+      "path": "drawer::*::bind",
+      "reason": "GPUI binds application-owned elements to a window-scoped root in place of framework component context."
+    },
+    {
+      "path": "drawer::DrawerOptions::rtl",
+      "reason": "GPUI supplies neither the browser writing direction nor DOM scroll ancestry. The host supplies them."
+    },
+    {
+      "path": "drawer::DrawerOptions::scroll_handle",
+      "reason": "GPUI supplies neither the browser writing direction nor DOM scroll ancestry. The host supplies them."
+    },
+    {
+      "path": "drawer::DrawerOptions::label",
+      "reason": "Native accessibility and agent registration cannot inspect arbitrary text children."
+    },
+    {
+      "path": "drawer::DrawerContentProps::label",
+      "reason": "Native accessibility and agent registration cannot inspect arbitrary text children."
+    },
+    {
+      "path": "drawer::DrawerContentProps::description",
+      "reason": "Native accessibility and agent registration cannot inspect arbitrary text children."
+    },
+    {
+      "path": "drawer::DrawerOptions::enter_duration",
+      "reason": "GPUI cannot query browser animation timelines for presence."
+    },
+    {
+      "path": "drawer::DrawerOptions::exit_duration",
+      "reason": "GPUI cannot query browser animation timelines for presence."
+    },
+    {
+      "path": "drawer::DrawerOutletState::progress",
+      "reason": "GPUI has no CSS variables or Web Animations. Native render functions receive sampled values."
+    },
+    {
+      "path": "drawer::DrawerOutletState::offset",
+      "reason": "GPUI has no CSS variables or Web Animations. Native render functions receive sampled values."
+    },
+    {
+      "path": "drawer::DrawerOutletState::keyframes",
+      "reason": "GPUI has no CSS variables or Web Animations. Native render functions receive sampled values."
+    },
+    {
+      "path": "drawer::DrawerClose::press",
+      "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
+    },
+    {
+      "path": "drawer::DrawerCloseProps::label",
+      "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
+    },
+    {
+      "path": "drawer::DrawerCloseProps::role",
+      "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
+    },
+    {
+      "path": "drawer::DrawerTriggerProps::label",
+      "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
+    },
+    {
+      "path": "drawer::SnapPoint::*",
+      "reason": "The Drawer entry reexports the native Dialog actions and explicit accessible labels or the Rust variants of the SnapPoint union."
+    },
+    {
+      "path": "autocomplete::AutocompleteArrow::bind",
+      "reason": "The GPUI adapter needs a binding to omit the arrow for sheet presentation."
+    },
+    {
+      "path": "renderer::RovingScope::group",
+      "reason": "The renderer entry reexports the native type with its existing GPUI methods. Rust cannot reexport a subset of inherent methods."
+    },
+    {
+      "path": "renderer::Toaster::show",
+      "reason": "The renderer entry reexports the native type with its existing GPUI methods. Rust cannot reexport a subset of inherent methods."
+    },
+    {
+      "path": "renderer::WithFeatures::create",
+      "reason": "The renderer entry reexports the native type with its existing GPUI methods. Rust cannot reexport a subset of inherent methods."
+    },
+    {
+      "path": "renderer::WithFeatures::watch",
+      "reason": "The renderer entry reexports the native type with its existing GPUI methods. Rust cannot reexport a subset of inherent methods."
+    },
+    {
+      "path": "renderer::WithFeatures::with_generic",
+      "reason": "The renderer entry reexports the native type with its existing GPUI methods. Rust cannot reexport a subset of inherent methods."
     }
   ]
 }

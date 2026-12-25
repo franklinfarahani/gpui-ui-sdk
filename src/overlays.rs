@@ -1,7 +1,6 @@
 //! Window-local overlay hosting, focus, dismissal and positioning.
 
 mod agent;
-mod drawer_touch;
 
 pub use agent::{PopupAgentButton, PopupControl};
 
@@ -10,7 +9,6 @@ use crate::kernel::{
     InputEvent, Pending, is_dismissal, is_focus_from_keyboard,
 };
 use crate::motion::{Presence, PresenceMotion, animate_in, animate_out};
-use drawer_touch::DrawerTouch;
 use futures_channel::oneshot;
 use gpui::{
     Anchor, AnyElement, App, Bounds, ClickEvent, Context, DispatchPhase, Element, ElementId,
@@ -118,7 +116,7 @@ pub struct OverlayResult {
     pub value: Option<SharedString>,
 }
 
-/// Window edge used by a drawer or an anchored popup.
+/// Window edge used by an anchored popup.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Side {
     /// Top edge.
@@ -225,7 +223,6 @@ fn anchored_popup(placement: Placement, content: impl IntoElement) -> impl IntoE
 enum Presentation {
     Center,
     Anchored(Placement),
-    Drawer(Side),
     Custom(Option<Point<Pixels>>),
 }
 
@@ -235,33 +232,11 @@ type ExitPaint = Rc<dyn Fn(Bounds<Pixels>, f32, &mut Window, &mut App)>;
 
 type CloseRequest = Rc<dyn Fn(ChangeReason, Option<&str>) -> bool>;
 
-#[derive(Debug)]
-struct DrawerState {
-    points: Vec<Pixels>,
-    default_point: Pixels,
-    index: usize,
-    modal_above: Option<usize>,
-    gesture_start: Option<Point<Pixels>>,
-    travel: Pixels,
-    touch: Option<DrawerTouch>,
-}
-
-impl Side {
-    fn drawer_travel(self, start: Point<Pixels>, end: Point<Pixels>) -> Pixels {
-        match self {
-            Self::Top => end.y - start.y,
-            Self::Bottom => start.y - end.y,
-            Self::Left => end.x - start.x,
-            Self::Right => start.x - end.x,
-        }
-    }
-}
-
 type PayloadChanged = Rc<dyn Fn(Option<&str>, OpenReason)>;
 type OpenRequest = Rc<dyn Fn(Option<&str>) -> bool>;
 type PayloadFilter = Rc<dyn Fn(&str) -> bool>;
 
-/// A configurable native overlay surface shared by dialogs, drawers, popovers and custom layers.
+/// A configurable native overlay surface shared by dialogs, popovers and custom layers.
 pub struct Popup {
     title: SharedString,
     description: Option<SharedString>,
@@ -294,7 +269,6 @@ pub struct Popup {
     controlled: bool,
     on_refused: Option<Rc<dyn Fn(DismissAttemptDetails)>>,
     contains: Option<Contains>,
-    drawer: Option<DrawerState>,
     mounted: Option<Mounted>,
     agent_binding: Option<agent::PopupBinding>,
     agent_buttons: Vec<PopupAgentButton>,
@@ -329,7 +303,6 @@ impl std::fmt::Debug for Popup {
             .field("initial_focus", &self.initial_focus)
             .field("final_focus", &self.final_focus)
             .field("controlled", &self.controlled)
-            .field("drawer", &self.drawer)
             .field("mounted", &self.mounted)
             .field("agent_binding", &self.agent_binding)
             .field("agent_buttons", &self.agent_buttons)
@@ -413,7 +386,6 @@ impl Popup {
             controlled: false,
             on_refused: None,
             contains: None,
-            drawer: None,
             mounted: None,
             agent_binding: None,
             agent_buttons: Vec::new(),
@@ -684,7 +656,7 @@ impl Popup {
         cx: &mut Context<Self>,
     ) {
         if self.role != Role::AlertDialog && self.modality != modality {
-            let previous = self.effective_modality();
+            let previous = self.modality;
             self.modality = modality;
             self.modality_changed(previous, window, cx);
         }
@@ -830,74 +802,13 @@ impl Popup {
         });
     }
 
-    /// Returns the configured drawer snap index, if this surface is a drawer.
-    #[must_use]
-    pub fn snap_index(&self) -> Option<usize> {
-        self.drawer.as_ref().map(|state| state.index)
-    }
-
-    /// Moves a drawer to an existing snap index.
-    pub fn snap_to(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let previous_modality = self.effective_modality();
-        let Some(drawer) = &mut self.drawer else {
-            return false;
-        };
-        if index >= drawer.points.len() {
-            return false;
-        }
-        let changed = drawer.index != index;
-        drawer.index = index;
-        drawer.travel = px(0.);
-        drawer.touch = None;
-        self.modality_changed(previous_modality, window, cx);
-        changed
-    }
-
-    /// Replaces the available extents of a live drawer.
-    /// Keeps its current extent when available, then prefers the configured default.
-    pub fn set_snap_points(
-        &mut self,
-        points: impl IntoIterator<Item = Pixels>,
-        modal_above: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let previous_modality = self.effective_modality();
-        let points: Vec<_> = points.into_iter().collect();
-        let Some(drawer) = &mut self.drawer else {
-            return false;
-        };
-        if !Self::valid_snap_points(&points)
-            || (drawer.points == points && drawer.modal_above == modal_above)
-        {
-            return false;
-        }
-        let current = drawer.points[drawer.index];
-        drawer.index = points
-            .iter()
-            .position(|point| *point == current)
-            .or_else(|| {
-                points
-                    .iter()
-                    .position(|point| *point == drawer.default_point)
-            })
-            .unwrap_or(0);
-        drawer.points = points;
-        drawer.modal_above = modal_above;
-        drawer.gesture_start = None;
-        drawer.travel = px(0.);
-        drawer.touch = None;
-        self.modality_changed(previous_modality, window, cx);
-        true
-    }
-
     fn modality_changed(
         &self,
         previous_modality: Modality,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if previous_modality != self.effective_modality()
+        if previous_modality != self.modality
             && let Some(mounted) = &self.mounted
         {
             let host = mounted.host.clone();
@@ -914,18 +825,6 @@ impl Popup {
         cx.notify();
     }
 
-    fn effective_modality(&self) -> Modality {
-        if self
-            .drawer
-            .as_ref()
-            .is_some_and(|drawer| drawer.modal_above.is_some_and(|max| drawer.index <= max))
-        {
-            Modality::NonModal
-        } else {
-            self.modality
-        }
-    }
-
     fn is_inside(&self, position: Point<Pixels>) -> bool {
         self.mounted
             .as_ref()
@@ -936,83 +835,12 @@ impl Popup {
     }
 
     fn shield(&self) -> bool {
-        matches!(
-            self.presentation,
-            Presentation::Center | Presentation::Drawer(_)
-        )
+        matches!(self.presentation, Presentation::Center)
     }
 
     fn outside_enabled(&self) -> bool {
         self.outside
-            .unwrap_or_else(|| !self.shield() || self.effective_modality() != Modality::NonModal)
-    }
-}
-
-/// An edge-aligned modal drawer configuration.
-#[derive(Debug)]
-pub struct Drawer;
-
-impl Drawer {
-    /// Builds a drawer with a single default snap point.
-    pub fn build(
-        title: impl Into<SharedString>,
-        side: Side,
-        content: impl Fn(&mut Window, &mut Context<Popup>) -> AnyElement + 'static,
-    ) -> Popup {
-        let mut popup = Popup::surface(title, Presentation::Drawer(side), content);
-        popup.modality = Modality::Modal;
-        popup.outside_release = true;
-        popup.drawer = Some(DrawerState {
-            points: vec![px(320.)],
-            default_point: px(320.),
-            index: 0,
-            modal_above: None,
-            gesture_start: None,
-            travel: px(0.),
-            touch: None,
-        });
-        popup
-    }
-}
-
-impl Popup {
-    /// Sets drawer snap extents in ascending order, an initial index, and the largest
-    /// index at which the drawer leaves the page interactive.
-    #[must_use]
-    pub fn snap_points(
-        mut self,
-        points: impl IntoIterator<Item = Pixels>,
-        initial: usize,
-        modal_above: Option<usize>,
-    ) -> Self {
-        let points: Vec<_> = points.into_iter().collect();
-        if let Some(drawer) = &mut self.drawer
-            && Self::valid_snap_points(&points)
-        {
-            drawer.index = initial.min(points.len() - 1);
-            drawer.default_point = points[drawer.index];
-            drawer.modal_above = modal_above;
-            drawer.points = points;
-        }
-        self
-    }
-
-    /// Configures the preferred extent, which can become available in a later update.
-    #[must_use]
-    pub fn default_snap_point(mut self, extent: Pixels) -> Self {
-        if let Some(drawer) = &mut self.drawer {
-            drawer.default_point = extent;
-            if let Some(index) = drawer.points.iter().position(|point| *point == extent) {
-                drawer.index = index;
-            }
-        }
-        self
-    }
-
-    fn valid_snap_points(points: &[Pixels]) -> bool {
-        !points.is_empty()
-            && points.iter().all(|point| *point > px(0.))
-            && points.windows(2).all(|pair| pair[0] < pair[1])
+            .unwrap_or_else(|| !self.shield() || self.modality != Modality::NonModal)
     }
 }
 
@@ -1252,7 +1080,7 @@ impl Render for Popup {
             .presence
             .as_ref()
             .map_or(1., |presence| presence.read(cx).progress(cx));
-        let modality = self.effective_modality();
+        let modality = self.modality;
         let start = mounted
             .start
             .clone()
@@ -1309,10 +1137,7 @@ impl Render for Popup {
             .flex()
             .flex_col()
             .when(
-                matches!(
-                    self.presentation,
-                    Presentation::Anchored(_) | Presentation::Drawer(_)
-                ),
+                matches!(self.presentation, Presentation::Anchored(_)),
                 |panel| {
                     panel
                         .bg(rgb(palette.surface))
@@ -1336,36 +1161,6 @@ impl Render for Popup {
                     .tab_stop(modality.traps())
                     .size_0(),
             )
-            .when(self.drawer.is_some(), |panel| {
-                panel.child(
-                    div()
-                        .id("drawer-grip")
-                        .relative()
-                        .h(px(18.))
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .items_center()
-                        .child(
-                            div()
-                                .w(px(32.))
-                                .h(px(4.))
-                                .rounded_full()
-                                .bg(rgb(palette.muted)),
-                        )
-                        .child(Self::drawer_touch_grip(cx))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &MouseDownEvent, window, _| {
-                                if let Some(drawer) = &mut this.drawer {
-                                    drawer.touch = None;
-                                    drawer.gesture_start = Some(event.position);
-                                    window.prevent_default();
-                                }
-                            }),
-                        ),
-                )
-            })
             .child(
                 div()
                     .id("popup-content")
@@ -1393,34 +1188,6 @@ impl Render for Popup {
                 .justify_center()
                 .child(panel)
                 .into_any_element(),
-            Presentation::Drawer(side) => {
-                let drawer = self
-                    .drawer
-                    .as_mut()
-                    .expect("drawer state accompanies drawer presentation");
-                let extent = drawer.extent(window, cx).max(px(16.));
-                let panel = match side {
-                    Side::Top | Side::Bottom => panel
-                        .w_full()
-                        .max_w(viewport.width)
-                        .h(extent)
-                        .max_h(viewport.height),
-                    Side::Left | Side::Right => panel
-                        .h_full()
-                        .max_h(viewport.height)
-                        .w(extent)
-                        .max_w(viewport.width),
-                };
-                div()
-                    .size_full()
-                    .flex()
-                    .when(side == Side::Left, |view| view.justify_start())
-                    .when(side == Side::Right, |view| view.justify_end())
-                    .when(side == Side::Top, |view| view.flex_col().justify_start())
-                    .when(side == Side::Bottom, |view| view.flex_col().justify_end())
-                    .child(panel)
-                    .into_any_element()
-            }
             Presentation::Custom(Some(origin)) => anchored()
                 .position(origin)
                 .snap_to_window()
@@ -1866,8 +1633,8 @@ impl OverlayHost {
         } else {
             popup.initial_focus.clone()
         };
-        let auto_focus = !popup.preserve_opening_focus
-            && (popup.auto_focus || popup.effective_modality().traps());
+        let auto_focus =
+            !popup.preserve_opening_focus && (popup.auto_focus || popup.modality.traps());
         let presence = popup.motion.map(|motion| {
             let presence = cx.new(|_| Presence::new(false));
             animate_in(&presence, motion, None, window, cx);
@@ -1983,7 +1750,7 @@ impl OverlayHost {
 
     pub(crate) fn modal_layer(&self, cx: &App) -> Option<LayerId> {
         self.entries.iter().rev().find_map(|entry| {
-            (entry.popup.read(cx).effective_modality() == Modality::Modal).then_some(entry.id)
+            (entry.popup.read(cx).modality == Modality::Modal).then_some(entry.id)
         })
     }
 
@@ -1992,7 +1759,7 @@ impl OverlayHost {
             if Some(entry.id) == layer {
                 return true;
             }
-            if entry.popup.read(cx).effective_modality() == Modality::Modal {
+            if entry.popup.read(cx).modality == Modality::Modal {
                 return false;
             }
         }
@@ -2066,7 +1833,7 @@ impl OverlayHost {
         let popup = entry.popup.read(cx);
         let page_press = reason == ChangeReason::OutsidePress
             && matches!(popup.presentation, Presentation::Center)
-            && popup.effective_modality() == Modality::NonModal;
+            && popup.modality == Modality::NonModal;
         let refused = |popup: &Popup| {
             if !page_press
                 && let Ok(reason) = DismissAttemptReason::try_from(reason)
@@ -2153,7 +1920,7 @@ impl OverlayHost {
                 let popup = entry.popup.read(cx);
                 let mounted = popup.mounted.as_ref()?;
                 let motion = popup.motion?;
-                let backdrop = popup.effective_modality() == Modality::Modal;
+                let backdrop = popup.modality == Modality::Modal;
                 let surface = mounted.bounds.get().zip(popup.exit_paint.clone());
                 if !backdrop && surface.is_none() {
                     return None;
@@ -2328,7 +2095,7 @@ impl OverlayHost {
         let Presentation::Anchored(placement) = popup.presentation else {
             return;
         };
-        if popup.effective_modality() != Modality::NonModal
+        if popup.modality != Modality::NonModal
             || self.entries.iter().any(|entry| {
                 entry
                     .hover
@@ -2474,13 +2241,13 @@ impl OverlayHost {
             {
                 return;
             }
-            if popup.effective_modality().traps() {
+            if popup.modality.traps() {
                 if !self
                     .entries
                     .iter()
                     .rev()
                     .take_while(|entry| entry.id != id)
-                    .any(|entry| entry.popup.read(cx).effective_modality().traps())
+                    .any(|entry| entry.popup.read(cx).modality.traps())
                 {
                     self.focus_edge(id, false, window, cx);
                 }
@@ -2498,7 +2265,7 @@ impl OverlayHost {
             .entries
             .iter()
             .rev()
-            .find(|entry| entry.popup.read(cx).effective_modality().traps())
+            .find(|entry| entry.popup.read(cx).modality.traps())
             && !entry
                 .popup
                 .read(cx)
@@ -2514,7 +2281,7 @@ impl OverlayHost {
         self.entries.iter().rev().find_map(|entry| {
             let popup = entry.popup.read(cx);
             let needs_focus = matches!(popup.presentation, Presentation::Center)
-                && popup.effective_modality() == Modality::NonModal;
+                && popup.modality == Modality::NonModal;
             (!needs_focus
                 || popup.focus_handle(cx).contains_focused(window, cx)
                 || self.focus_is_in_descendant(entry.id, window, cx))
@@ -2598,7 +2365,7 @@ impl OverlayHost {
             .entries
             .iter()
             .rev()
-            .find(|entry| entry.popup.read(cx).effective_modality().traps())
+            .find(|entry| entry.popup.read(cx).modality.traps())
         else {
             return;
         };
@@ -2677,7 +2444,7 @@ impl OverlayHost {
                 break;
             }
             layers.push(entry.id);
-            consume |= popup.effective_modality().blocks();
+            consume |= popup.modality.blocks();
             if popup.shield() {
                 break;
             }
@@ -2742,56 +2509,6 @@ impl OverlayHost {
             cx.stop_propagation();
             self.consume_release = false;
         }
-        if let Some((id, popup)) = self.dragging_drawer(cx) {
-            let dismiss = popup.update(cx, |popup, cx| {
-                let drawer = popup.drawer.as_mut().unwrap();
-                let start = drawer.gesture_start.take().unwrap();
-                let Presentation::Drawer(side) = popup.presentation else {
-                    unreachable!();
-                };
-                let extent =
-                    drawer.points[drawer.index] + side.drawer_travel(start, event.position);
-                drawer.travel = px(0.);
-                let minimum = drawer.points[0];
-                if extent < minimum * 0.65 {
-                    cx.notify();
-                    return true;
-                }
-                let mut nearest = drawer.index;
-                for (index, point) in drawer.points.iter().enumerate() {
-                    if (*point - extent).abs() < (drawer.points[nearest] - extent).abs() {
-                        nearest = index;
-                    }
-                }
-                popup.snap_to(nearest, window, cx);
-                false
-            });
-            if dismiss {
-                self.request_close_from(
-                    id,
-                    ChangeReason::Swipe,
-                    None,
-                    Some(InputEvent::MouseUp(event.clone())),
-                    window,
-                    cx,
-                );
-            }
-        }
-    }
-
-    fn dragging_drawer(&self, cx: &App) -> Option<(LayerId, Entity<Popup>)> {
-        self.entries
-            .iter()
-            .rev()
-            .find(|entry| {
-                entry
-                    .popup
-                    .read(cx)
-                    .drawer
-                    .as_ref()
-                    .is_some_and(|drawer| drawer.gesture_start.is_some())
-            })
-            .map(|entry| (entry.id, entry.popup.clone()))
     }
 }
 
@@ -2804,7 +2521,7 @@ impl Render for OverlayHost {
         let modal = self
             .entries
             .iter()
-            .rposition(|entry| entry.popup.read(cx).effective_modality() == Modality::Modal);
+            .rposition(|entry| entry.popup.read(cx).modality == Modality::Modal);
         div()
             .id("overlay-host")
             .relative()
@@ -2837,36 +2554,9 @@ impl Render for OverlayHost {
                             if phase == DispatchPhase::Capture {
                                 let _ = motion.update(cx, |host, cx| {
                                     host.update_hover(Some(event.position), window, cx);
-                                    if event.pressed_button == Some(MouseButton::Left)
-                                        && let Some((_, popup)) = host.dragging_drawer(cx)
-                                    {
-                                        popup.update(cx, |popup, cx| {
-                                            let drawer = popup.drawer.as_mut().unwrap();
-                                            let start = drawer.gesture_start.unwrap();
-                                            let Presentation::Drawer(side) = popup.presentation
-                                            else {
-                                                unreachable!();
-                                            };
-                                            drawer.travel =
-                                                side.drawer_travel(start, event.position);
-                                            cx.notify();
-                                        });
-                                    }
                                 });
                             }
                         });
-                        let touch = host.clone();
-                        window.on_mouse_event(
-                            move |event: &gpui::TouchDragEvent, phase, window, cx| {
-                                if phase == DispatchPhase::Capture
-                                    && event.phase != gpui::TouchPhase::Started
-                                {
-                                    let _ = touch.update(cx, |host, cx| {
-                                        host.continue_drawer_touch(event, window, cx)
-                                    });
-                                }
-                            },
-                        );
                         let leave = host.clone();
                         window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture {
@@ -2886,7 +2576,7 @@ impl Render for OverlayHost {
                                         {
                                             break;
                                         }
-                                        if popup.effective_modality() == Modality::Modal {
+                                        if popup.modality == Modality::Modal {
                                             cx.stop_propagation();
                                             break;
                                         }
@@ -3004,7 +2694,6 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, size};
 
     mod dialog_input_tests;
-    mod drawer_touch_tests;
     mod lifecycle_tests;
     mod menu_tests;
     mod select_tests;
@@ -3561,97 +3250,6 @@ mod tests {
                 },
             ],
         );
-    }
-
-    fn replace_open_drawer_snap_points(
-        cx: &mut TestAppContext,
-        default_point: Pixels,
-        replacement: &[Pixels],
-        expected: Pixels,
-    ) {
-        let (host, cx) = cx.add_window_view(OverlayHost::empty);
-        let (id, drawer) = cx.update(|window, cx| {
-            host.update(cx, |host, cx| {
-                host.open(
-                    Drawer::build("Drawer", Side::Bottom, body)
-                        .snap_points([px(250.), px(500.)], 0, None)
-                        .default_snap_point(default_point),
-                    window,
-                    cx,
-                )
-            })
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            drawer.read_with(cx, |drawer, _| drawer.snap_index()),
-            Some(0)
-        );
-        cx.update(|window, cx| {
-            assert!(drawer.update(cx, |drawer, cx| {
-                drawer.set_snap_points(replacement.iter().copied(), None, window, cx)
-            }));
-        });
-        cx.run_until_parked();
-        assert_eq!(host.read_with(cx, |host, _| host.top()), Some(id));
-        drawer.read_with(cx, |drawer, _| {
-            let state = drawer.drawer.as_ref().unwrap();
-            assert_eq!(state.points[state.index], expected);
-            let bounds = drawer.mounted.as_ref().unwrap().bounds.get().unwrap();
-            assert_eq!(bounds.size.height, expected);
-        });
-    }
-
-    #[gpui::test]
-    fn open_drawer_uses_first_replacement_when_current_and_default_disappear(
-        cx: &mut TestAppContext,
-    ) {
-        replace_open_drawer_snap_points(cx, px(250.), &[px(100.), px(300.)], px(100.));
-    }
-
-    #[gpui::test]
-    fn open_drawer_uses_default_when_it_becomes_available(cx: &mut TestAppContext) {
-        replace_open_drawer_snap_points(cx, px(300.), &[px(100.), px(300.), px(450.)], px(300.));
-    }
-
-    #[gpui::test]
-    fn drawer_swipes_to_another_snap_then_dismisses(cx: &mut TestAppContext) {
-        let (host, cx) = cx.add_window_view(OverlayHost::empty);
-        let drawer = cx.update(|window, cx| {
-            host.update(cx, |host, cx| {
-                host.open(
-                    Drawer::build("Drawer", Side::Bottom, body).snap_points(
-                        [px(100.), px(220.)],
-                        0,
-                        Some(0),
-                    ),
-                    window,
-                    cx,
-                )
-                .1
-            })
-        });
-        cx.run_until_parked();
-        let bounds = drawer.read_with(cx, |drawer, _| {
-            drawer.mounted.as_ref().unwrap().bounds.get().unwrap()
-        });
-        let grip = point(bounds.center().x, bounds.top() + px(9.));
-        let raised = point(grip.x, grip.y - px(113.));
-        let mods = Modifiers::default();
-        cx.simulate_mouse_down(grip, MouseButton::Left, mods);
-        cx.simulate_mouse_move(raised, MouseButton::Left, mods);
-        cx.simulate_mouse_up(raised, MouseButton::Left, mods);
-        assert_eq!(
-            drawer.read_with(cx, |drawer, _| drawer.snap_index()),
-            Some(1)
-        );
-        let bounds = drawer.read_with(cx, |drawer, _| {
-            drawer.mounted.as_ref().unwrap().bounds.get().unwrap()
-        });
-        let grip = point(bounds.center().x, bounds.top() + px(9.));
-        let lowered = point(grip.x, grip.y + px(185.));
-        cx.simulate_mouse_down(grip, MouseButton::Left, mods);
-        cx.simulate_mouse_up(lowered, MouseButton::Left, mods);
-        assert_eq!(host.read_with(cx, |host, _| host.top()), None);
     }
 
     #[gpui::test]

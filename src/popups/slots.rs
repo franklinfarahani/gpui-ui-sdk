@@ -1146,15 +1146,19 @@ pub(crate) fn popup_content_with_options<P: Clone + PartialEq + 'static, R: Clon
     )
 }
 
-/// Renders a popup arrow with the shared open state.
+/// Renders a positioned popup's arrow with the shared open state.
+/// A sheet has no point on its edge that faces the trigger.
 #[doc(alias = "popupArrow")]
 pub fn popup_arrow<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     controller: &PopupController<P, R>,
     render: impl FnOnce(PopupPartState) -> AnyElement,
 ) -> AnyElement {
-    render(PopupPartState {
-        open: controller.is_open(),
-    })
+    let popup = controller.state();
+    if popup.presentation == Presentation::Sheet {
+        gpui::Empty.into_any_element()
+    } else {
+        render(PopupPartState { open: popup.open })
+    }
 }
 
 /// Renders a popup backdrop with the shared open state.
@@ -1327,6 +1331,7 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
     let modal = popup.state.modal;
     let preset = popup.preset;
     let sheet = popup.state.presentation == Presentation::Sheet;
+    let drawer = popup.drawer.clone();
     let dismissible = popup.options.dismissible.unwrap_or(true);
     let bounds = popup.content_bounds.clone();
     let id = SharedString::from(format!("dialog-content-{:p}", Rc::as_ptr(&controller.0)));
@@ -1363,6 +1368,9 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
                     .inset_0(),
                 )
             });
+        if let Some(model) = drawer {
+            return crate::drawer::surface::place(id, &model, panel, window);
+        }
         return place_dialog_surface(id, inline, sheet, panel, window);
     }
     let name = props
@@ -1474,7 +1482,9 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
             }
         }
     });
-    let panel = if sheet {
+    let panel = if let Some(model) = &drawer {
+        crate::drawer::surface::bind(model.clone(), panel, controller, window)
+    } else if sheet {
         super::sheet::bind(panel, controller, dismissible, Vec::new(), window, cx)
     } else {
         panel
@@ -1531,6 +1541,9 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
             );
         },
     );
+    if let Some(model) = drawer {
+        return crate::drawer::surface::place(id, &model, layer, window);
+    }
     place_dialog_surface(id, inline, sheet, layer, window)
 }
 
