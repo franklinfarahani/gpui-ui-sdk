@@ -67,6 +67,8 @@ impl DrawerContent {
         render: impl FnOnce(DrawerContentState<P>, &mut Window, &mut App) -> Div,
     ) -> Option<AnyElement> {
         let model = &root.api.model;
+        // Only a handle mounted in this frame may claim touches.
+        model.handle.set(None);
         model.keep.set(props.keep_mounted);
         if model.asleep.get() && !props.keep_mounted {
             return None;

@@ -16,7 +16,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     );
     let trigger = drawer.trigger("القائمة", window, cx);
     let hint = "اسحبها نحو حافتها لإغلاقها.";
-    let content = drawer.surface("القائمة", hint, window, cx, |_, window, _| {
+    let content = drawer.surface(window, cx, |_, window, _| {
         panel()
             .w(px(220.))
             .h(window.viewport_size().height)

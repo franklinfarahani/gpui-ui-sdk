@@ -37,7 +37,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         },
     );
     let trigger = drawer.trigger("Find a Place", window, cx);
-    let content = drawer.surface(TITLE, HINT, window, cx, |_, window, _| {
+    let content = drawer.surface(window, cx, |_, window, _| {
         panel()
             .h(window.viewport_size().height)
             .child(resize(&drawer.root))

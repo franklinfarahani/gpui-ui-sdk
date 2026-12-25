@@ -49,7 +49,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .zip(SIDES)
                 .map(|(drawer, (side, trigger_label, title, hint))| {
                     let trigger = drawer.trigger(trigger_label, window, cx);
-                    let content = drawer.surface(title, hint, window, cx, |_, window, _| {
+                    let content = drawer.surface(window, cx, |_, window, _| {
                         panel()
                             .when(
                                 matches!(side, DrawerSide::Left | DrawerSide::Right),

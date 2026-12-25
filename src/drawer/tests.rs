@@ -23,6 +23,7 @@ struct View {
     panel: FocusHandle,
     height: f32,
     taps: Rc<Cell<usize>>,
+    has_handle: bool,
     rendered: Rc<RefCell<Option<DrawerContentState>>>,
     outlet: Rc<RefCell<Option<DrawerOutletState>>>,
 }
@@ -46,9 +47,11 @@ impl Render for View {
                     .w(px(340.))
                     .h(px(self.height))
                     .debug_selector(|| "drawer-panel".into())
-                    .child(DrawerHandle::bind(root, "Resize", |_| {
-                        div().debug_selector(|| "resize".into()).size(px(32.))
-                    }))
+                    .when(self.has_handle, |panel| {
+                        panel.child(DrawerHandle::bind(root, "Resize", |_| {
+                            div().debug_selector(|| "resize".into()).size(px(32.))
+                        }))
+                    })
                     .child(
                         div()
                             .id("nested-control")
@@ -96,6 +99,7 @@ fn show(cx: &mut TestAppContext, options: DrawerOptions) -> Mounted<View> {
         panel: cx.focus_handle(),
         height: 400.,
         taps: Rc::default(),
+        has_handle: true,
         rendered: Rc::default(),
         outlet: Rc::default(),
     })
@@ -841,4 +845,178 @@ fn drawer_programmatic_scroll_does_not_dismiss_after_inner_wheel_or_swipe(cx: &m
     touch(&mut v, TouchPhase::Moved, end);
     touch(&mut v, TouchPhase::Ended, end);
     assert!(!api.is_open());
+}
+
+#[gpui::test]
+fn drawer_removing_handle_leaves_its_old_location_tappable(cx: &mut TestAppContext) {
+    use gpui::TouchPhase::*;
+    let mut v = show(
+        cx,
+        DrawerOptions {
+            default_open: true,
+            ..options()
+        },
+    );
+    let old = v.part("resize").unwrap();
+    let entity = v.root().clone();
+    entity.update(v.context(), |v, cx| {
+        v.has_handle = false;
+        cx.notify();
+    });
+    v.settle();
+    assert_eq!(v.part("nested-control"), Some(old));
+    touch(&mut v, Started, old);
+    touch(&mut v, Ended, old);
+    assert_eq!(v.read(|v, _, _| v.taps.get()), 1);
+    assert_eq!(v.read(|v, _, _| v.root.api().get_snap_point()), Some(SMALL));
+}
+
+#[gpui::test]
+fn drawer_new_snap_supersedes_pending_wheel_settle(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    let mut v = show(
+        cx,
+        DrawerOptions {
+            default_open: true,
+            driver: DrawerDriver::ScrollSnap,
+            ..options()
+        },
+    );
+    let api = v.read(|v, _, _| v.root.api().clone());
+    let position = v.part("resize").unwrap();
+    v.context().simulate_event(ScrollEvent {
+        position,
+        source: ScrollSource::Pointer,
+        modifiers: Default::default(),
+        touch_phase: TouchPhase::Moved,
+        delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+    });
+    assert_eq!(api.model.extent.get(), 0.);
+    v.context()
+        .update(|w, cx| assert!(api.set_snap_point(LARGE, None, w, cx)));
+    finish(&mut v);
+    finish(&mut v);
+    assert!(api.is_open());
+    assert_eq!(api.get_snap_point(), Some(LARGE));
+    assert_eq!(api.model.extent.get(), 300.);
+}
+
+#[gpui::test]
+fn drawer_reduced_motion_snap_during_entrance_finishes_visible(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut v = show(cx, options());
+    let api = v.read(|v, _, _| v.root.api().clone());
+    v.context()
+        .update(|w, cx| api.set_open(true, Default::default(), w, cx));
+    v.settle();
+    assert!(api.model.opacity.get() < 1.);
+    v.context()
+        .update(|w, cx| api.set_snap_point(LARGE, None, w, cx));
+    finish(&mut v);
+    assert_eq!(api.model.extent.get(), 300.);
+    assert_eq!(api.model.opacity.get(), 1.);
+}
+
+#[gpui::test]
+fn drawer_unmount_releases_owner_and_resets_controlled_and_closed_choices(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    for controlled in [true, false] {
+        let controller = create_drawer_controller::<(), String>();
+        let root = cx.update(|w, cx| {
+            Drawer::new(
+                DrawerOptions {
+                    controller: Some(controller.clone()),
+                    snap_point: controlled.then_some(Some(LARGE)),
+                    ..options()
+                },
+                w,
+                cx,
+            )
+        });
+        if !controlled {
+            cx.update(|w, cx| assert!(controller.set_snap_point(LARGE, None, w, cx)));
+        }
+        drop(root);
+        assert_eq!(controller.get_snap_point(), None);
+        let new = cx.update(|w, cx| {
+            Drawer::new(
+                DrawerOptions {
+                    controller: Some(controller.clone()),
+                    default_open: true,
+                    ..options()
+                },
+                w,
+                cx,
+            )
+        });
+        assert_eq!(new.api().get_snap_point(), Some(SMALL));
+    }
+}
+#[gpui::test]
+async fn drawer_detached_controller_cannot_open_or_retain_old_payload(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    let controller = create_drawer_controller::<&str, String>();
+    let root = cx.update(|w, cx| {
+        Drawer::new(
+            DrawerOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+            w,
+            cx,
+        )
+    });
+    let pending = cx.update(|w, cx| {
+        controller.open(
+            PopupOpenOptions {
+                payload: Some("first"),
+                ..Default::default()
+            },
+            w,
+            cx,
+        )
+    });
+    drop(root);
+    assert_eq!(pending.await.reason, ChangeReason::Unmount);
+    assert_eq!(controller.get_payload(), None);
+    cx.update(|w, cx| {
+        assert!(!controller.set_open(true, Default::default(), w, cx));
+        assert!(!controller.set_snap_point(LARGE, None, w, cx));
+    });
+    let detached = cx.update(|w, cx| controller.open(Default::default(), w, cx));
+    assert!(!controller.is_open());
+    assert_eq!(detached.await.reason, ChangeReason::Unmount);
+}
+
+#[gpui::test]
+fn drawer_touch_momentum_cannot_restart_the_sheet_after_a_pan_ends(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    let mut v = show(
+        cx,
+        DrawerOptions {
+            default_open: true,
+            driver: DrawerDriver::ScrollSnap,
+            ..options()
+        },
+    );
+    let api = v.read(|v, _, _| v.root.api().clone());
+    let position = v.part("nested-control").unwrap();
+    for (phase, amount) in [
+        (TouchPhase::Started, 12.),
+        (TouchPhase::Ended, 0.),
+        (TouchPhase::Moved, 120.),
+        (TouchPhase::Ended, 0.),
+    ] {
+        v.context().simulate_event(ScrollEvent {
+            position,
+            source: ScrollSource::Touch,
+            modifiers: Default::default(),
+            touch_phase: phase,
+            delta: ScrollDelta::Pixels(point(px(0.), px(amount))),
+        });
+    }
+    finish(&mut v);
+    finish(&mut v);
+    assert!(api.is_open());
+    assert_eq!(api.get_snap_point(), Some(SMALL));
 }

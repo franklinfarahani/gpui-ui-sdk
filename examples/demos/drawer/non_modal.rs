@@ -20,8 +20,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let destination = *selected.read(cx);
     let trigger = drawer.trigger("Get Directions", window, cx);
     let title = format!("To {}", PLACES[destination].0);
-    let hint = "12 min walk.";
-    let content = drawer.surface(title.clone(), hint, window, cx, |state, window, _| {
+    let content = drawer.surface(window, cx, |state, window, _| {
         let hint = if state.interactive {
             "12 min walk. Pick another place behind the sheet."
         } else {

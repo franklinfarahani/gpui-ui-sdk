@@ -294,12 +294,18 @@ impl<const A: bool> DialogRoot<SharedString, String, A> {
         if self.api.is_open() {
             return match requested {
                 Some(label) => self.press_named(&label, false, window, cx),
-                None if action == "open" => Ok(None),
+                None if action == "open" => {
+                    if payload.is_some() {
+                        self.api.open_for_agent(payload, None, window, cx)?;
+                        cx.notify();
+                    }
+                    Ok(None)
+                }
                 None => Err("Name the button to press".into()),
             };
         }
 
-        let mut reason = ChangeReason::Imperative;
+        let mut trigger_id = None;
         let mut button = requested;
         if action != "open" {
             let triggers = self.bindings.triggers.borrow();
@@ -325,24 +331,13 @@ impl<const A: bool> DialogRoot<SharedString, String, A> {
                     return Err("The trigger is disabled".into());
                 }
                 payload.clone_from(&trigger.payload);
-                self.api.activate_trigger(trigger.id.clone());
-                reason = ChangeReason::TriggerPress;
+                trigger_id = Some(trigger.id.clone());
             } else if live.clone().next().is_some() && live.clone().all(|t| t.disabled) {
                 return Err("The trigger is disabled".into());
             }
         }
-        drop(self.api.open(
-            popups::PopupOpenOptions {
-                reason: Some(reason),
-                payload,
-                ..Default::default()
-            },
-            window,
-            cx,
-        ));
-        if !self.api.is_open() {
-            return Err("Popup opening was refused".into());
-        }
+        self.api
+            .open_for_agent(payload.clone(), trigger_id, window, cx)?;
         cx.notify();
         // The content and its app-owned buttons are bound during render. Let
         // this opening draw before dispatching this or the next agent step.
@@ -360,7 +355,10 @@ impl<const A: bool> DialogRoot<SharedString, String, A> {
                     root.update(cx, |root, cx| {
                         let root = root.as_ref();
                         cause.run(|| {
-                            if !root.api.is_open() || root.local.session.get() != session {
+                            if !root.api.is_open()
+                                || root.local.session.get() != session
+                                || root.api.get_payload() != payload
+                            {
                                 return Err("Dialog was replaced".to_owned());
                             }
                             if crate::platform::blocking_dialog(window, cx)

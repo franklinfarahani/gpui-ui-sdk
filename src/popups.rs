@@ -411,6 +411,14 @@ impl<P, R> Drop for PopupLease<P, R> {
             if popup.mounts == 0 {
                 if let Some(sheet) = &popup.drawer {
                     sheet.detach();
+                    popup.options = PopupOptions::default();
+                    popup.rules = None;
+                    popup.state.payload = None;
+                    popup.state.trigger = None;
+                    popup.trigger_label = None;
+                    popup.triggers.clear();
+                    popup.title = None;
+                    popup.description = None;
                 }
                 popup.exit.take();
                 popup.pending_change.take();
@@ -436,6 +444,11 @@ impl<P, R> Drop for PopupLease<P, R> {
 pub struct PopupController<P = (), R = String>(Rc<RefCell<Popup<P, R>>>);
 
 impl<P, R> PopupController<P, R> {
+    pub(crate) fn detached_drawer(&self) -> bool {
+        let popup = self.0.borrow();
+        popup.drawer.is_some() && popup.mounts == 0
+    }
+
     pub(crate) fn drawer(&self) -> Option<Rc<crate::drawer::Model>> {
         self.0.borrow().drawer.clone()
     }
@@ -703,6 +716,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         window: &mut Window,
         cx: &mut gpui::App,
     ) -> bool {
+        if self.detached_drawer() {
+            return false;
+        }
         if !open || self.is_open() {
             return self.change(open, options, None, window, cx);
         }
@@ -753,7 +769,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             .signal
             .as_mut()
             .is_some_and(|signal| matches!(signal.try_recv(), Ok(Some(()))));
-        if !already_aborted {
+        if self.detached_drawer() {
+            let _ = send.send(result(ChangeReason::Unmount, None, None));
+        } else if !already_aborted {
             let options_change = PopupChangeOptions {
                 reason: options.reason,
                 event: options.event,
@@ -859,6 +877,43 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             drop(popup);
             self.apply(open, outcome, window, cx);
         }
+    }
+
+    // A named agent action must never continue on a different record if
+    // the owner rejects the requested payload. No close waiter is needed.
+    pub(crate) fn open_for_agent(
+        &self,
+        payload: Option<P>,
+        trigger: Option<gpui::SharedString>,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> Result<(), String> {
+        let options = PopupChangeOptions {
+            reason: Some(if trigger.is_some() {
+                ChangeReason::TriggerPress
+            } else {
+                ChangeReason::Imperative
+            }),
+            event: None,
+        };
+        let previous = self.get_payload();
+        if previous != payload && !self.write_payload(payload, &options) {
+            return Err("Popup payload change was refused".into());
+        }
+        if !self.is_open() {
+            if let Some(id) = trigger {
+                self.activate_trigger(id);
+            }
+            if !self.change(true, options.clone(), None, window, cx) {
+                self.restore_payload(previous, &options);
+                return Err("Popup opening was refused".into());
+            }
+            if !self.is_open() {
+                return Err("Popup is still closed".into());
+            }
+        }
+        window.refresh();
+        Ok(())
     }
 
     fn write_payload(&self, payload: Option<P>, options: &PopupChangeOptions) -> bool {

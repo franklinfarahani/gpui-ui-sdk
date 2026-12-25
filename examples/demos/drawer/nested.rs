@@ -10,9 +10,9 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let password = state(window, cx, Default::default());
     password.root.set_parent(account.root.api());
     let trigger = account.trigger("Account", window, cx);
-    let content = account.surface("Account", ACCOUNT, window, cx, |state, window, cx| {
+    let content = account.surface(window, cx, |state, window, cx| {
         let change = password.trigger("Change Password", window, cx);
-        let question = password.surface("Change password", PASSWORD, window, cx, |_, _, _| {
+        let question = password.surface(window, cx, |_, _, _| {
             panel()
                 .child(div().flex().justify_center().child(grip()))
                 .child(password.heading("Change password", PASSWORD))

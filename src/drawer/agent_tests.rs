@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 struct Page {
     drawer: Entity<Drawer<SharedString>>,
     opener: FocusHandle,
+    second: FocusHandle,
     panel: FocusHandle,
     close: FocusHandle,
     private: FocusHandle,
@@ -34,6 +35,19 @@ impl Render for Page {
                 window,
                 cx,
                 |_| div().child("Edit order"),
+            );
+            let second = DrawerTrigger::bind(
+                drawer,
+                "second".into(),
+                self.second.clone(),
+                DrawerTriggerProps {
+                    label: Some("Edit invoice".into()),
+                    payload: Some("invoice".into()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+                |_| div().child("Edit invoice"),
             );
             let content = DrawerContent::bind(
                 drawer,
@@ -74,7 +88,11 @@ impl Render for Page {
                         ))
                 },
             );
-            div().size_full().child(trigger).children(content)
+            div()
+                .size_full()
+                .child(trigger)
+                .child(second)
+                .children(content)
         })
     }
 }
@@ -85,6 +103,7 @@ fn view(cx: &mut TestAppContext, options: DrawerOptions<SharedString>) -> Mounte
         Page {
             drawer,
             opener: cx.focus_handle(),
+            second: cx.focus_handle(),
             panel: cx.focus_handle(),
             close: cx.focus_handle(),
             private: cx.focus_handle(),
@@ -220,4 +239,81 @@ async fn modal_drawer_agent_keeps_registered_descendants_reachable(cx: &mut Test
     assert_eq!(closed["ok"], true, "{closed}");
     let page = act(&agent, &mut view, "Behind", "setChecked", json!([true])).await;
     assert_eq!(page["ok"], true, "{page}");
+}
+
+#[gpui::test]
+async fn drawer_agent_routes_the_named_button_through_the_requested_row(cx: &mut TestAppContext) {
+    let mut view = view(cx, Default::default());
+    let drawer = view.read(|page, _, _| page.drawer.clone());
+    let agent = view.context().new(|cx| {
+        let mut agent = Agent::default();
+        agent.track(&drawer, Access::Interactive, cx);
+        agent
+    });
+    let result = act(&agent, &mut view, "Edit invoice", "press", json!(["Done"])).await;
+    assert_eq!(result["ok"], true, "{result}");
+    let api = view.read(|page, _, cx| page.drawer.read(cx).api().clone());
+    assert_eq!(api.get_payload(), Some("invoice".into()));
+    assert!(!api.is_open());
+    let invalid = act(
+        &agent,
+        &mut view,
+        "Edit invoice",
+        "press",
+        json!(["Done", "Edit order"]),
+    )
+    .await;
+    assert_eq!(invalid["ok"], false, "{invalid}");
+    assert_eq!(api.get_payload(), Some("invoice".into()));
+}
+
+#[gpui::test]
+async fn drawer_agent_checks_live_payload_handover_and_veto_before_acting(cx: &mut TestAppContext) {
+    let openings = Rc::new(Cell::new(0));
+    let count = openings.clone();
+    let mut view = view(
+        cx,
+        DrawerOptions {
+            label: Some("Editor".into()),
+            on_payload_change: Some(Rc::new(|payload: Option<&SharedString>, details| {
+                if payload.map(|s| s.as_str()) == Some("invoice") {
+                    details.cancel();
+                }
+            })),
+            on_open_change: Some(Rc::new(move |open, _| {
+                if open {
+                    count.set(count.get() + 1)
+                }
+            })),
+            ..Default::default()
+        },
+    );
+    let drawer = view.read(|page, _, _| page.drawer.clone());
+    let agent = view.context().new(|cx| {
+        let mut agent = Agent::default();
+        agent.track(&drawer, Access::Interactive, cx);
+        agent
+    });
+    let api = view.read(|page, _, cx| page.drawer.read(cx).api().clone());
+    for (name, accepted) in [("order", true), ("other", true), ("invoice", false)] {
+        let result = act(
+            &agent,
+            &mut view,
+            "Editor",
+            "open",
+            json!([{"payload":name}]),
+        )
+        .await;
+        assert_eq!(result["ok"], accepted, "{result}");
+        assert_eq!(
+            api.get_payload().as_deref(),
+            Some(if accepted { name } else { "other" })
+        );
+    }
+    assert_eq!(openings.get(), 1);
+    view.keys("escape");
+    let result = act(&agent, &mut view, "Edit invoice", "press", json!(["Done"])).await;
+    assert_eq!(result["ok"], false, "{result}");
+    assert_eq!(openings.get(), 1);
+    assert!(!api.is_open());
 }

@@ -32,24 +32,18 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             .detach();
     });
     let focus = focus.read(cx).clone();
-    let content = drawer.surface(
-        "Beach.jpg",
-        "Taken today at 9:41.",
-        window,
-        cx,
-        |_, _, _| {
-            panel()
-                .child(drawer.heading("Beach.jpg", "Taken today at 9:41."))
-                .children(
-                    CHOICES
-                        .into_iter()
-                        .zip(focus)
-                        .map(|((label, value), focus)| {
-                            close(&drawer.root, focus, label, false, Some(value))
-                        }),
-                )
-        },
-    );
+    let content = drawer.surface(window, cx, |_, _, _| {
+        panel()
+            .child(drawer.heading("Beach.jpg", "Taken today at 9:41."))
+            .children(
+                CHOICES
+                    .into_iter()
+                    .zip(focus)
+                    .map(|((label, value), focus)| {
+                        close(&drawer.root, focus, label, false, Some(value))
+                    }),
+            )
+    });
     div()
         .child(trigger)
         .children(drawer.backdrop())

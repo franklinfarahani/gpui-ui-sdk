@@ -63,8 +63,6 @@ impl Parts {
 
     fn surface(
         &self,
-        label: impl Into<SharedString>,
-        hint: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut App,
         render: impl FnOnce(DrawerContentState, &mut Window, &mut App) -> Div,
@@ -72,11 +70,7 @@ impl Parts {
         DrawerContent::bind(
             &self.root,
             self.content.clone(),
-            DrawerContentProps {
-                label: Some(label.into()),
-                description: Some(hint.into()),
-                ..Default::default()
-            },
+            DrawerContentProps::default(),
             window,
             cx,
             render,

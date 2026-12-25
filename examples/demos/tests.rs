@@ -819,6 +819,12 @@ fn every_drawer_demo_mounts_and_opens(cx: &mut TestAppContext) {
         };
         press(keys, demo);
         assert_eq!(nodes("Dialog", demo).len(), 1, "{id}");
+        if id == "drawer/non-modal" {
+            assert_eq!(
+                nodes("Dialog", demo)[0]["description"],
+                "12 min walk. Pick another place behind the sheet."
+            );
+        }
         press("escape", demo);
         assert!(nodes("Dialog", demo).is_empty(), "{id}");
         if id == "drawer/action-sheet" {

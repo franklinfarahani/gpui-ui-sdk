@@ -231,9 +231,11 @@ impl Model {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let touch = event.source == gpui::ScrollSource::Touch;
-        if !self.open.get()
-            || !self.uses_scroll_snap(touch || window.last_input_was_touch())
+        // The pan handler settles at finger release. GPUI's later momentum
+        // deltas belong to the scroller, not a new wheel gesture.
+        if event.source == gpui::ScrollSource::Touch
+            || !self.open.get()
+            || !self.uses_scroll_snap(window.last_input_was_touch())
             || window.default_prevented()
             || self.gesture.borrow().is_some()
         {
@@ -287,12 +289,7 @@ impl Model {
                                 .total_cmp(&(b.extent - extent).abs())
                         })
                         .map(|(i, _)| i);
-                    let source = if touch {
-                        crate::kernel::ChangeSource::Touch
-                    } else {
-                        crate::kernel::ChangeSource::Mouse
-                    };
-                    crate::kernel::with_source(source, || {
+                    crate::kernel::with_source(crate::kernel::ChangeSource::Mouse, || {
                         if extent <= 2. {
                             api.close(
                                 PopupChangeOptions {
@@ -487,8 +484,15 @@ pub(crate) fn place(
 ) -> AnyElement {
     let size = window.viewport_size();
     let shift = px((model.size.get() - model.extent.get()) as f32);
+    // The size is measured in prepaint, after the position for this frame
+    // was computed. Avoid flashing a fully expanded sheet on that first draw.
+    let opacity = if model.size.get() == 0. {
+        0.
+    } else {
+        model.opacity.get()
+    };
     let viewport = div()
-        .opacity(model.opacity.get())
+        .opacity(opacity)
         .w(size.width)
         .h(size.height)
         .flex()

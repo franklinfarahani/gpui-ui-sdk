@@ -279,8 +279,10 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> DrawerController<P, R> 
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        self.model
-            .change(point.into(), options.unwrap_or_default(), window, cx)
+        !self.popup.detached_drawer()
+            && self
+                .model
+                .change(point.into(), options.unwrap_or_default(), window, cx)
     }
     /// Whether the drawer is open.
     #[must_use]

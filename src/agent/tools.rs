@@ -823,7 +823,8 @@ impl Batch {
         if goal.action == "press" {
             let pressed = match (info.component.as_str(), goal.args.as_slice()) {
                 ("button", []) => Some(&info.label),
-                ("popup" | "dialog" | "toolbar" | "toast", [Value::String(name)]) => Some(name),
+                ("toolbar" | "toast", [Value::String(name)]) => Some(name),
+                (_, [Value::String(name), ..]) if info.is_popup() => Some(name),
                 _ => None,
             };
             if let Some(name) = pressed {

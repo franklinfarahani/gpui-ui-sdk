@@ -253,7 +253,7 @@ impl Agent {
             let actionable = action == "expect" || info.state.actions.contains(&action);
             let shared_trigger_proxy = action == "press"
                 && step.args.is_empty()
-                && matches!(info.component.as_str(), "popup" | "dialog")
+                && info.is_popup()
                 && info.state.properties.get("open").and_then(Value::as_bool) == Some(false)
                 && info
                     .state
@@ -279,7 +279,7 @@ impl Agent {
                         {
                             (2, false)
                         }
-                        ("press", [Value::String(_)], "popup" | "dialog") => (
+                        ("press", [Value::String(_)], _) if info.is_popup() => (
                             1,
                             info.state.properties.get("open").and_then(Value::as_bool)
                                 == Some(true),
@@ -429,6 +429,14 @@ impl State {
 }
 
 impl Component {
+    pub(super) fn is_dialog(&self) -> bool {
+        matches!(self.component.as_str(), "dialog" | "drawer")
+    }
+
+    pub(super) fn is_popup(&self) -> bool {
+        self.component == "popup" || self.is_dialog()
+    }
+
     pub(super) fn unavailable(&self, action: &str) -> String {
         if self.component == "file-input" && matches!(action, "setValue" | "addFiles") {
             return "This control takes files. Use the native chooser to add files.".into();
@@ -443,7 +451,7 @@ impl Component {
             "{} {} takes no {action} now. Available actions are {available}.",
             self.component, self.id
         );
-        if actions.contains(&"press") && matches!(self.component.as_str(), "popup" | "dialog") {
+        if actions.contains(&"press") && self.is_popup() {
             if self.state.items.is_empty() {
                 message.push_str(
                     " Use press with a button label to open the popup and activate that button.",
@@ -480,8 +488,7 @@ impl Component {
             "setValue"
                 if !self.state.actions.contains(&"setValue")
                     && self.state.actions.contains(&"press")
-                    && (matches!(self.component.as_str(), "popup" | "dialog")
-                        || !self.state.items.is_empty()) =>
+                    && (self.is_popup() || !self.state.items.is_empty()) =>
             {
                 "press"
             }
@@ -505,13 +512,13 @@ impl Component {
             .target
             .rsplit_once('>')
             .map_or(request.target.as_str(), |(_, name)| name.trim());
-        if goal.action == "press" && self.component == "dialog" && goal.args.len() > 1 {
+        if goal.action == "press" && self.is_dialog() && goal.args.len() > 1 {
             return Err("Expected a single dialog button name".into());
         }
         // When a trigger names the target and the argument names a button,
         // preserve both. Choosing the first trigger could act on another row.
         if goal.action == "press"
-            && self.component == "dialog"
+            && self.is_dialog()
             && self.state.properties.get("open") == Some(&Value::Bool(false))
             && let [Value::String(button)] = goal.args.as_slice()
             && self
@@ -529,9 +536,10 @@ impl Component {
         }
         if goal.action == "press"
             && goal.args.is_empty()
-            && matches!(self.component.as_str(), "popup" | "dialog")
-            && !self.matches(&request.target)
-            && !self.matches(name)
+            && self.is_popup()
+            && ((self.is_dialog()
+                && self.state.properties.get("open") == Some(&Value::Bool(false)))
+                || (!self.matches(&request.target) && !self.matches(name)))
             && self
                 .state
                 .items

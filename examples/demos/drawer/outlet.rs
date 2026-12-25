@@ -45,20 +45,14 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             )
             .children(MESSAGES.map(|(name, hint)| div().child(name).child(detail(hint))))
     });
-    let content = drawer.surface(
-        "New message",
-        "Write a quick note to the team.",
-        window,
-        cx,
-        |_, _, _| {
-            panel()
-                .child(div().flex().justify_center().child(grip()))
-                .child(drawer.heading("New message", "Write a quick note to the team."))
-                .child(field("To", Input::new().default_value("Design team")))
-                .child(field("Message", Textarea::new().placeholder("What's new?")))
-                .child(drawer.close("Send", true, Some("send")))
-        },
-    );
+    let content = drawer.surface(window, cx, |_, _, _| {
+        panel()
+            .child(div().flex().justify_center().child(grip()))
+            .child(drawer.heading("New message", "Write a quick note to the team."))
+            .child(field("To", Input::new().default_value("Design team")))
+            .child(field("Message", Textarea::new().placeholder("What's new?")))
+            .child(drawer.close("Send", true, Some("send")))
+    });
     div()
         .flex()
         .justify_center()

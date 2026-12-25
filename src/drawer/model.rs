@@ -150,6 +150,9 @@ impl Model {
     }
     pub(crate) fn detach(&self) {
         self.open.set(false);
+        self.controlled.set(false);
+        self.chosen_closed.set(false);
+        self.keep.set(false);
         self.unmount();
         self.options.replace(Sheet::default());
         self.initial.set(true);
@@ -371,6 +374,7 @@ impl Model {
             .map_or(0., |point| point.extent)
     }
     pub(super) fn to_target(&self, velocity: f64, window: &mut Window, cx: &App) {
+        self.cancel_wheel();
         self.animate(self.target(), velocity, window, cx);
     }
     pub(crate) fn nudge(&self, window: &mut Window, cx: &App) {
@@ -385,6 +389,9 @@ impl Model {
         self.motion.set(None);
     }
     fn animate(&self, target: f64, velocity: f64, window: &mut Window, cx: &App) {
+        if self.open.get() && self.extent.get() > 0. {
+            self.opacity.set(1.);
+        }
         let physics = self.options.borrow().physics;
         let delta = self.extent.get() - target;
         if self.size.get() == 0. || delta.abs() < 0.01 && velocity == 0. {
@@ -452,6 +459,7 @@ impl Model {
             }
         };
         if done {
+            self.opacity.set(if self.open.get() { 1. } else { 0. });
             self.extent.set(motion.target);
             self.motion.set(None);
             self.rest();
