@@ -203,6 +203,76 @@ fn writes_during_view_reads_leave_preview_values_out_of_held_state() {
 }
 
 #[test]
+fn replacing_follow_releases_captured_parts_outside_the_store_borrow() {
+    let model = store();
+    let part = model.subscribe_skipping(vec![], |_| panic!("obsolete part"));
+    model.follow(move |_| {
+        let _ = &part;
+        StatePatch::default()
+    });
+    model.follow(|_| StatePatch::default());
+    model.touch();
+}
+
+#[test]
+fn subscriptions_join_the_current_write_in_registration_order() {
+    let model = store();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let record = |name| {
+        let calls = calls.clone();
+        move |_: &StoreUpdate<State, Key>| calls.borrow_mut().push(name)
+    };
+    let late = RefCell::new(None);
+    let _first = model.subscribe({
+        let model = model.clone();
+        let added = record("late");
+        let first = record("first");
+        move |update| {
+            first(update);
+            late.borrow_mut()
+                .get_or_insert_with(|| model.subscribe(added.clone()));
+        }
+    });
+    let _second = model.subscribe(record("second"));
+    let _part = model.subscribe_skipping(vec![], record("part"));
+    model.touch();
+    assert_eq!(&*calls.borrow(), &["first", "second", "late", "part"]);
+}
+
+#[test]
+fn skipping_delivery_tracks_removed_and_appended_groups_during_a_write() {
+    let model = store();
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let record = |name| {
+        let calls = calls.clone();
+        move |_: &StoreUpdate<State, Key>| calls.borrow_mut().push(name)
+    };
+    let guards = Rc::new(RefCell::new(Vec::new()));
+    let _first = model.subscribe_skipping(vec![], {
+        let model = model.clone();
+        let guards = guards.clone();
+        let same = record("same");
+        let new = record("new");
+        let skipped = record("skipped");
+        move |_| {
+            let mut guards = guards.borrow_mut();
+            guards.clear();
+            guards.push(model.subscribe_skipping(vec![], same.clone()));
+            guards.push(model.subscribe_skipping(vec![Key::Position], new.clone()));
+            guards.push(model.subscribe_skipping(vec![Key::Checked], skipped.clone()));
+        }
+    });
+    guards
+        .borrow_mut()
+        .push(model.subscribe_skipping(vec![Key::Position], record("removed")));
+    let _other = model.subscribe_skipping(vec![Key::Checked, Key::Position], record("other"));
+    model.update(vec![Key::Checked], false, |s| s.checked = true);
+    assert_eq!(calls.take(), ["same", "new"]);
+    model.touch();
+    assert_eq!(calls.take(), ["same", "other", "new", "skipped"]);
+}
+
+#[test]
 fn live_changes_reach_selectors_without_invalidating_full_render() {
     let store = store();
     let calls = Rc::new(RefCell::new(Vec::new()));
@@ -779,18 +849,27 @@ fn selected_and_skipping_listeners_receive_live_metadata() {
     let calls = Rc::new(RefCell::new(Vec::new()));
     let _selected = store.select_with_update(|s| s.live_position == 1, {
         let calls = calls.clone();
-        move |_, update| calls.borrow_mut().push(update.live_only)
+        move |_, update| calls.borrow_mut().push(("selected", update.live_only))
     });
     let _skipping = store.subscribe_skipping(vec![Key::Position], {
         let calls = calls.clone();
-        move |update| calls.borrow_mut().push(update.live_only)
+        move |update| calls.borrow_mut().push(("skipping", update.live_only))
     });
     store.update(vec![Key::Position], false, |s| s.live_position = 1);
+    store.update(vec![Key::Checked], false, |s| s.checked = true);
     store.update(vec![Key::Checked, Key::Position], false, |s| {
-        s.checked = true;
+        s.checked = false;
         s.live_position = 0;
     });
-    assert_eq!(*calls.borrow(), [true, false, false]);
+    assert_eq!(
+        *calls.borrow(),
+        [
+            ("selected", true),
+            ("skipping", false),
+            ("skipping", false),
+            ("selected", false)
+        ]
+    );
 }
 
 #[test]

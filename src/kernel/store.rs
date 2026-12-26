@@ -78,14 +78,30 @@ impl<E: 'static> Listeners<E> {
     }
 
     pub(super) fn snapshot(&self) -> impl FnOnce(&E) + use<E> {
+        self.dispatch_before(self.1)
+    }
+
+    fn live(&self) -> impl FnOnce(&E) + use<E> {
+        self.dispatch_before(u64::MAX)
+    }
+
+    // Core iterates live sets during a write. Resume after the last id so
+    // removals, new subscriptions and nested writes need no outstanding borrow.
+    fn dispatch_before(&self, end: u64) -> impl FnOnce(&E) + use<E> {
         let source = self.0.clone();
-        let ids = source.borrow().keys().copied().collect::<Vec<_>>();
         move |event| {
-            for id in ids {
-                let listener = source.borrow().get(&id).cloned();
-                if let Some(listener) = listener {
-                    listener(event);
-                }
+            let mut next = 0;
+            loop {
+                let listener = source
+                    .borrow()
+                    .range(next..end)
+                    .next()
+                    .map(|(&id, listener)| (id, listener.clone()));
+                let Some((id, listener)) = listener else {
+                    break;
+                };
+                next = id + 1;
+                listener(event);
             }
         }
     }
@@ -203,7 +219,7 @@ impl<S, K> std::fmt::Debug for Fanout<S, K> {
     }
 }
 
-type Skipping<S, K> = Vec<(Vec<K>, Listeners<StoreUpdate<S, K>>)>;
+type Skipping<S, K> = BTreeMap<u64, (Vec<K>, Listeners<StoreUpdate<S, K>>)>;
 
 #[derive(Debug)]
 struct Inner<S, K> {
@@ -216,6 +232,7 @@ struct Inner<S, K> {
     revision: u64,
     component: Listeners<StoreUpdate<S, K>>,
     parts: Skipping<S, K>,
+    next_group: u64,
     selections: Listeners<StoreUpdate<S, K>>,
     fanout: Option<Rc<Fanout<S, K>>>,
 }
@@ -241,7 +258,8 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             writes: 0,
             revision: 0,
             component: Listeners::default(),
-            parts: Vec::new(),
+            parts: BTreeMap::new(),
+            next_group: 0,
             selections: Listeners::default(),
             fanout: None,
         })))
@@ -261,7 +279,8 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
 
     /// Reads a partial state ahead of delivery. Local writes own the keys they change.
     pub fn follow(&self, read: impl Fn(&S) -> StatePatch<S, K> + 'static) {
-        self.0.borrow_mut().following.read = Some(Rc::new(read));
+        let previous = self.0.borrow_mut().following.read.replace(Rc::new(read));
+        drop(previous);
     }
 
     fn followed(&self, state: &S, exclude: &[K]) -> Option<(S, Vec<K>)> {
@@ -393,7 +412,7 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
         let live_only = !changed.is_empty() && changed.iter().all(|key| inner.live.contains(key));
         inner.renders += u64::from(!live_only);
         inner.writes += u64::from(!delivered);
-        let component = inner.component.snapshot();
+        let component = inner.component.live();
         drop(inner);
         let update = StoreUpdate {
             previous,
@@ -402,17 +421,17 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             delivered,
         };
         component(&update);
-        let parts = self
-            .0
-            .borrow()
-            .parts
-            .iter()
-            .filter(|(skip, _)| {
+        let mut next = 0;
+        loop {
+            let parts = self.0.borrow();
+            let Some((&id, (_, group))) = parts.parts.range(next..).find(|(_, (skip, _))| {
                 update.changed.is_empty() || update.changed.iter().any(|key| !skip.contains(key))
-            })
-            .map(|(_, group)| group.snapshot())
-            .collect::<Vec<_>>();
-        for send in parts {
+            }) else {
+                break;
+            };
+            next = id + 1;
+            let send = group.live();
+            drop(parts);
             send(&update);
         }
         let selections = self.0.borrow().selections.snapshot();
@@ -437,23 +456,33 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
         listener: impl Fn(&StoreUpdate<S, K>) + 'static,
     ) -> Subscription {
         let mut inner = self.0.borrow_mut();
-        let groups = &mut inner.parts;
-        let index = groups
+        let id = inner
+            .parts
             .iter()
-            .position(|(keys, _)| *keys == skip)
+            .find_map(|(&id, (keys, _))| (*keys == skip).then_some(id))
             .unwrap_or_else(|| {
-                groups.push((skip, Listeners::default()));
-                groups.len() - 1
+                let id = inner.next_group;
+                inner.next_group += 1;
+                id
             });
-        let guard = groups[index].1.subscribe(listener);
+        let guard = inner
+            .parts
+            .entry(id)
+            .or_insert_with(|| (skip, Listeners::default()))
+            .1
+            .subscribe(listener);
         let weak = Rc::downgrade(&self.0);
         Subscription::new(move || {
             drop(guard);
-            if let Some(store) = weak.upgrade() {
-                store
-                    .borrow_mut()
+            if let Some(store) = weak.upgrade()
+                && store
+                    .borrow()
                     .parts
-                    .retain(|(_, group)| !group.is_empty());
+                    .get(&id)
+                    .is_some_and(|(_, group)| group.is_empty())
+            {
+                let removed = store.borrow_mut().parts.remove(&id);
+                drop(removed);
             }
         })
     }

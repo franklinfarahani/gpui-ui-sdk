@@ -512,15 +512,24 @@ impl<P: Primitive> PrimitiveInstance<P> {
             }
             let revision = self.store().revision();
             let held = self.store().held();
-            let mut synced = self.context.project(&options, &held).merge(&held, &[]);
-            let listeners = self.context.0.listeners.borrow().clone();
+            let mut synced = self
+                .context
+                .project(&self.options(), &held)
+                .merge(&held, &[]);
             let mut source = None;
-            for listener in listeners {
-                source = listener(&options, synced.as_ref().map(|(s, _)| s)).or(source);
+            // Each delivery has its own preview, but a nested set_options can
+            // replace the options seen by subsequent listeners and the landing.
+            for index in 0.. {
+                let listener = self.context.0.listeners.borrow().get(index).cloned();
+                let Some(listener) = listener else { break };
+                source = listener(&self.options(), synced.as_ref().map(|(s, _)| s)).or(source);
             }
             if self.store().revision() != revision {
                 let landed = self.store().held();
-                synced = self.context.project(&options, &landed).merge(&landed, &[]);
+                synced = self
+                    .context
+                    .project(&self.options(), &landed)
+                    .merge(&landed, &[]);
             }
             with_source(source, || {
                 if let Some((state, keys)) = synced {

@@ -379,6 +379,36 @@ fn part_props_require_a_matching_concrete_type(cx: &mut TestAppContext) {
 }
 
 #[test]
+fn nested_options_reach_later_listeners_and_supply_the_final_projection() {
+    let options = |count| Options {
+        count: Some(count),
+        ..Options::default()
+    };
+    let factory = define_primitive::<List>();
+    let instance = factory.create("live", options(1));
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let weak = Rc::downgrade(&instance);
+    instance.context().on_options(move |next, _| {
+        if next.count == Some(2) {
+            weak.upgrade().unwrap().set_options(options(3));
+        }
+        None
+    });
+    instance.context().on_options({
+        let seen = seen.clone();
+        move |next, projected| {
+            seen.borrow_mut()
+                .push((next.count.unwrap(), projected.unwrap().0));
+            None
+        }
+    });
+    instance.set_options(options(2));
+    assert_eq!(instance.get(), factory.create("fresh", options(3)).get());
+    assert_eq!(instance.options().count, Some(3));
+    assert_eq!(seen.take(), [(3, 3), (3, 2)]);
+}
+
+#[test]
 fn preview_delivery_and_render_version_respect_live_keys_and_listener_writes() {
     let instance = define_primitive::<List>().create(
         "l",
@@ -666,6 +696,29 @@ fn primitives_created_in_setup_follow_the_outer_lifecycle() {
             "outer stop",
         ]
     );
+}
+
+#[gpui::test]
+fn a_later_component_subscription_runs_before_a_plain_part(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create("list", Options::default());
+    cx.update(|cx| {
+        let root = instance
+            .part::<(), ()>("root", BaseSlotProps::default(), Rc::new(()), cx)
+            .unwrap();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let _part = subscribe(&root, {
+            let log = log.clone();
+            move |_| log.borrow_mut().push("part")
+        });
+        let _component = instance.subscribe({
+            let log = log.clone();
+            move || log.borrow_mut().push("component")
+        });
+        instance
+            .store()
+            .update(vec![0], false, |state| state.0 += 1);
+        assert_eq!(log.take(), ["component", "part"]);
+    });
 }
 
 #[gpui::test]
