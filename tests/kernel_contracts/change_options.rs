@@ -168,6 +168,7 @@ const _: WriterChecks = |event, window, cx| {
         forms::InputValueChangeReason,
         input::create_input_controller,
         listbox::{ListboxValue, ListboxValueChangeReason, create_listbox_controller},
+        menu::MenuOpenChangeReason,
         menubar::create_menubar_controller,
         navigation_menu::{NavigationMenuValueChangeReason, create_navigation_menu_controller},
         number_input::{
@@ -202,8 +203,8 @@ const _: WriterChecks = |event, window, cx| {
         options(ListboxValueChangeReason::Imperative, event.clone()),
         cx,
     );
-    let _: bool =
-        create_menubar_controller().close(options(ChangeReason::Imperative, event.clone()), cx);
+    let _: bool = create_menubar_controller()
+        .close(options(MenuOpenChangeReason::Imperative, event.clone()), cx);
     let _: bool = create_navigation_menu_controller().set_value(
         Some("a".into()),
         options(NavigationMenuValueChangeReason::Imperative, event.clone()),

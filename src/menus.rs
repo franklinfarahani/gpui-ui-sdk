@@ -5,8 +5,9 @@ use crate::direct_manipulation::{BindHoldOptions, PressBinding, PressEvent, bind
 use crate::kernel::{ChangeReason, EventDetails, InputEvent, Scope, dispatch};
 use crate::menu::{
     MenuActionDetails, MenuCheckedChangeDetails, MenuCheckedChangeReason, MenuContentState,
-    MenuItemState, MenuOpenChangeReason, MenuParts, MenuTriggerState, MenuValueChangeDetails,
-    MenuValueChangeReason, OnMenuAction, OnMenuCheckedChange, OnMenuOpenChange, OnMenuValueChange,
+    MenuItemState, MenuOpenChangeReason, MenuParts, MenuPayloadChangeReason, MenuTriggerState,
+    MenuValueChangeDetails, MenuValueChangeReason, OnMenuAction, OnMenuCheckedChange,
+    OnMenuOpenChange, OnMenuValueChange,
 };
 use crate::menubar::{
     Aim, Member as BarMember, MenubarApi, MenubarInstance, MenubarMember, MenubarMemberClose,
@@ -3280,9 +3281,15 @@ impl MenubarMember for MenuBarMember {
                 MenubarMemberFocus::Last => Some(false),
                 MenubarMemberFocus::Popup => None,
             };
-            menu.open_root_with_event(0, first, None, options.reason, options.event, cx);
+            let reason = match options.reason {
+                MenuPayloadChangeReason::Imperative => ChangeReason::Imperative,
+                MenuPayloadChangeReason::Shortcut => ChangeReason::Shortcut,
+                MenuPayloadChangeReason::TriggerPress => ChangeReason::TriggerPress,
+                MenuPayloadChangeReason::TriggerHover => ChangeReason::TriggerHover,
+            };
+            menu.open_root_with_event(0, first, None, reason, options.event, cx);
             if menu.open {
-                menu.opened_by_hover = options.reason == ChangeReason::TriggerHover;
+                menu.opened_by_hover = options.reason == MenuPayloadChangeReason::TriggerHover;
                 menu.focus.focus(window, cx);
             }
         });
@@ -3291,18 +3298,15 @@ impl MenubarMember for MenuBarMember {
     fn close(&self, options: MenubarMemberClose, cx: &mut App) -> bool {
         self.0
             .update(cx, |menu, cx| {
-                if !menu.open {
-                    return false;
-                }
-                menu.close_with_reason(options.reason, options.event, cx);
-                if options.focus && !menu.open {
+                let accepted = menu.request_close(options.reason.into(), options.event, cx);
+                if accepted && options.focus && !menu.open {
                     let focus = menu.focus.clone();
                     let window = menu.window;
                     cx.defer(move |cx| {
                         let _ = window.update(cx, |_, window, cx| focus.focus(window, cx));
                     });
                 }
-                !menu.open
+                accepted
             })
             .unwrap_or(false)
     }
@@ -5272,6 +5276,64 @@ mod tests {
         });
         cx.run_until_parked();
         (view, cx)
+    }
+
+    #[gpui::test]
+    fn menubar_close_reports_the_proposal_before_a_controlled_owner_applies_it(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = crate::menubar::create_menubar_controller();
+        let calls = Rc::new(Cell::new(0));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let calls = calls.clone();
+            let file = cx.new(|cx| Menu::from_options("File", crate::menu::MenuOptions {
+                open: Some(false),
+                items: vec![MenuItem::action("new", "New").into()],
+                on_open_change: Some(Rc::new(move |open, details| {
+                    assert!(!open);
+                    assert_eq!(details.reason, MenuOpenChangeReason::EscapeKey);
+                    assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                    assert!(matches!(&details.event, Some(InputEvent::Key(key)) if key.keystroke.key == "escape"));
+                    if calls.get() == 0 {
+                        details.cancel();
+                    }
+                    calls.set(calls.get() + 1);
+                })),
+                ..Default::default()
+            }, window, cx));
+            BarView {
+                options: crate::menubar::MenubarOptions {
+                    controller: Some(controller.clone()),
+                    ..Default::default()
+                },
+                menus: vec![file],
+                after: cx.focus_handle().tab_stop(true),
+                downs: 0,
+                wheels: 0,
+            }
+        });
+        crate::testing::settle(cx);
+        let file = view.read_with(cx, |view, _| view.menus[0].clone());
+        file.update(cx, |menu, cx| menu.set_controlled_open(true, cx));
+        assert!(controller.is_open());
+        let close = crate::kernel::ChangeOptions {
+            reason: Some(MenuOpenChangeReason::EscapeKey),
+            event: Some(InputEvent::Key(KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("escape").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            })),
+        };
+        cx.update(|_, cx| {
+            assert!(!controller.close(close.clone(), cx));
+            assert!(controller.is_open());
+            assert!(controller.close(close, cx));
+            assert!(controller.is_open());
+        });
+        file.update(cx, |menu, cx| menu.set_controlled_open(false, cx));
+        assert!(!controller.is_open());
+        cx.update(|_, cx| assert!(!controller.close(Default::default(), cx)));
+        assert_eq!(calls.get(), 2);
     }
 
     #[gpui::test]

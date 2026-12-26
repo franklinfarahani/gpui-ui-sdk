@@ -2,13 +2,18 @@
 //! Compose `Menubar::new().child(menu)` with a menu trigger supplied by each child.
 //! GPUI provides focus handles and measured trigger bounds for membership,
 //! roving focus and pointer dismissal. Set the writing direction explicitly.
+//!
+//! When migrating from the shared `ChangeReason`, use [`MenuOpenChangeReason`]
+//! for `close` and [`MenubarMemberClose`]. An opening member takes a
+//! [`MenuPayloadChangeReason`] because it selects the menu payload.
 
 use crate::{
     kernel::{
-        Attrs, ChangeOptions, ChangeReason, ChangeSource, Controller, InputEvent, Primitive,
-        PrimitiveContext, PrimitiveInstance, PropKind, PropSchema, Scope, SlotDefinition,
-        SlotFactory, create_controller,
+        Attrs, ChangeOptions, ChangeSource, Controller, InputEvent, Primitive, PrimitiveContext,
+        PrimitiveInstance, PropKind, PropSchema, Scope, SlotDefinition, SlotFactory,
+        create_controller,
     },
+    menu::{MenuOpenChangeReason, MenuPayloadChangeReason},
     parts::{PartSpec, Root, RootPart},
     text::Typeahead,
 };
@@ -110,7 +115,7 @@ pub struct MenubarMemberOpen {
     /// Focus destination for the newly opened menu.
     pub focus: MenubarMemberFocus,
     /// Why the bar opened the menu.
-    pub reason: ChangeReason,
+    pub reason: MenuPayloadChangeReason,
     /// Native input event.
     pub event: Option<InputEvent>,
     /// Explicit opening source when it cannot be read from the event.
@@ -121,7 +126,7 @@ pub struct MenubarMemberOpen {
 #[derive(Clone, Debug)]
 pub struct MenubarMemberClose {
     /// Why the bar closed the menu.
-    pub reason: ChangeReason,
+    pub reason: MenuOpenChangeReason,
     /// Native input event.
     pub event: Option<InputEvent>,
     /// Returns keyboard focus to the trigger when true.
@@ -330,11 +335,11 @@ impl MenubarApi {
     }
 
     /// Closes the current member and returns focus to its trigger.
-    pub fn close(&self, options: ChangeOptions, cx: &mut App) -> bool {
+    pub fn close(&self, options: ChangeOptions<MenuOpenChangeReason>, cx: &mut App) -> bool {
         self.current_member().is_some_and(|member| {
             member.close(
                 MenubarMemberClose {
-                    reason: options.reason.unwrap_or(ChangeReason::Imperative),
+                    reason: options.reason.unwrap_or(MenuOpenChangeReason::Imperative),
                     event: options.event,
                     focus: true,
                 },
@@ -447,7 +452,7 @@ impl MenubarApi {
         {
             return member.close(
                 MenubarMemberClose {
-                    reason: ChangeReason::SubmenuSwitch,
+                    reason: MenuOpenChangeReason::SubmenuSwitch,
                     event,
                     focus: false,
                 },
@@ -604,7 +609,7 @@ impl MenubarApi {
             member.open(
                 MenubarMemberOpen {
                     focus: MenubarMemberFocus::First,
-                    reason: ChangeReason::TriggerPress,
+                    reason: MenuPayloadChangeReason::TriggerPress,
                     event,
                     by: None,
                 },
@@ -614,7 +619,7 @@ impl MenubarApi {
         } else if self.current_member().is_none_or(|current| {
             current.close(
                 MenubarMemberClose {
-                    reason: ChangeReason::SubmenuSwitch,
+                    reason: MenuOpenChangeReason::SubmenuSwitch,
                     event,
                     focus: false,
                 },
@@ -698,7 +703,7 @@ impl MenubarApi {
                 member.open(
                     MenubarMemberOpen {
                         focus: MenubarMemberFocus::Popup,
-                        reason: ChangeReason::TriggerHover,
+                        reason: MenuPayloadChangeReason::TriggerHover,
                         event: None,
                         by: Some(ChangeSource::Mouse),
                     },
@@ -754,8 +759,21 @@ impl MenubarController {
         self.0.instance().is_some_and(|instance| instance.is_open())
     }
 
-    /// Dismisses the open menu.
-    pub fn close(&self, options: ChangeOptions, cx: &mut App) -> bool {
+    /// Requests dismissal of the open menu. Returns true when the menu
+    /// accepts, even if its owner has yet to apply the change.
+    ///
+    /// Use [`MenuOpenChangeReason`] for a close request. Text edits cannot dismiss a menu.
+    ///
+    /// ```compile_fail,E0308
+    /// use gpui_ui_sdk::{kernel::{ChangeOptions, ChangeReason}, menubar::create_menubar_controller};
+    /// # fn close(cx: &mut gpui::App) {
+    /// create_menubar_controller().close(ChangeOptions {
+    ///     reason: Some(ChangeReason::InputChange),
+    ///     event: None,
+    /// }, cx);
+    /// # }
+    /// ```
+    pub fn close(&self, options: ChangeOptions<MenuOpenChangeReason>, cx: &mut App) -> bool {
         self.0
             .for_action("close")
             .is_some_and(|instance| instance.close(options, cx))
