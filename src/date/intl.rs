@@ -150,6 +150,16 @@ impl DateStyle {
 /// The options of `Intl.DateTimeFormat` that calendar dates use.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct DateTimeFormatOptions {
+    /// Width of the calendar era.
+    pub era: Option<NameWidth>,
+    /// Hour at midnight UTC.
+    pub hour: Option<NumericFormat>,
+    /// Minute at midnight UTC.
+    pub minute: Option<NumericFormat>,
+    /// Second at midnight UTC.
+    pub second: Option<NumericFormat>,
+    /// Override the locale's hour cycle.
+    pub hour12: Option<bool>,
     /// The weekday's name.
     pub weekday: Option<NameWidth>,
     /// The year.
@@ -187,6 +197,7 @@ pub struct ResolvedDateTimeFormatOptions {
 /// A calendar date formatter for a locale, like `Intl.DateTimeFormat` in UTC.
 #[derive(Debug)]
 pub struct DateTimeFormat {
+    fields: Option<ExtraFields>,
     entry: &'static [usize],
     eras: &'static [(String, i32, i32)],
     // The pattern for one date, then for ranges whose greatest difference is
@@ -195,6 +206,161 @@ pub struct DateTimeFormat {
     digits: &'static [char],
     calendar: String,
     numbering_system: String,
+}
+
+#[derive(Debug)]
+struct ExtraFields {
+    era: Option<(&'static [[usize; 3]], usize)>,
+    patterns: &'static [Vec<(String, String)>],
+    time: Option<&'static [(String, String)]>,
+    time_only: bool,
+    separator: &'static (String, String),
+}
+
+impl ExtraFields {
+    fn new(
+        tag: &LocaleTag,
+        calendar: &str,
+        options: &DateTimeFormatOptions,
+        has_date: bool,
+    ) -> Option<Self> {
+        let index = |field| match field {
+            None => 0,
+            Some(NumericFormat::Numeric) => 1,
+            Some(NumericFormat::TwoDigit) => 2,
+        };
+        let fields = index(options.hour) * 9 + index(options.minute) * 3 + index(options.second);
+        if options.era.is_none() && fields == 0 {
+            return None;
+        }
+        #[derive(Deserialize)]
+        struct Fields {
+            profiles: HashMap<String, Vec<usize>>,
+            patterns: Vec<Vec<(String, String)>>,
+            #[serde(rename = "eraProfiles")]
+            era_profiles: HashMap<String, HashMap<String, usize>>,
+            #[serde(rename = "eraLayouts")]
+            era_layouts: Vec<Vec<[usize; 3]>>,
+        }
+        static DATA: OnceLock<Fields> = OnceLock::new();
+        let data = DATA.get_or_init(|| {
+            serde_json::from_str(include_str!("utc-fields.json")).expect("generated UTC fields")
+        });
+        let locale = supported(tag).unwrap_or("en");
+        let ids = &data.profiles[locale];
+        let pattern = |i: usize| data.patterns[ids[i]].as_slice();
+        let cycle = match options.hour12 {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        Some(Self {
+            era: options.era.and_then(|width| {
+                let layout = data.era_profiles[locale].get(calendar)?;
+                let index = match width {
+                    NameWidth::Short => 0,
+                    NameWidth::Long => 1,
+                    NameWidth::Narrow => 2,
+                };
+                Some((data.era_layouts[*layout].as_slice(), index))
+            }),
+            patterns: &data.patterns,
+            time: (fields > 0).then(|| pattern(4 + fields * 3 + cycle)),
+            time_only: !has_date && options.era.is_none(),
+            separator: &pattern(3)[0],
+        })
+    }
+
+    fn era_pattern(&self, era: usize) -> Option<&'static [(String, String)]> {
+        let (layout, width) = self.era?;
+        Some(self.patterns[layout.get(era)?[width]].as_slice())
+    }
+
+    fn era_name(&self, era: usize) -> Option<&'static str> {
+        self.era_pattern(era)?
+            .iter()
+            .find(|(kind, _)| kind == "era")
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn apply(
+        &self,
+        mut date: Vec<DateTimeFormatPart>,
+        era: usize,
+        native: impl Fn(String) -> String,
+    ) -> Vec<DateTimeFormatPart> {
+        use DateTimeFormatPartTypes as Kind;
+        if self.time_only {
+            date.clear();
+        }
+        if let Some(pattern) = self.era_pattern(era)
+            && self.era_name(era).is_some()
+            && !date.iter().any(|part| part.r#type == Kind::Era)
+        {
+            let year = date.iter().rposition(|part| part.r#type == Kind::Year);
+            let index = year.unwrap_or(date.len());
+            let parts = pattern
+                .iter()
+                .filter_map(|(field, value)| match field.as_str() {
+                    "year" => year.map(|i| date[i].clone()),
+                    "literal" if year.is_none() => None,
+                    _ => Some(DateTimeFormatPart {
+                        r#type: if field == "era" {
+                            Kind::Era
+                        } else {
+                            Kind::Literal
+                        },
+                        value: value.clone(),
+                    }),
+                })
+                .collect::<Vec<_>>();
+            date.splice(index..index + usize::from(year.is_some()), parts);
+        }
+        if let Some(pattern) = self.time {
+            let mut time = pattern
+                .iter()
+                .map(|(field, value)| DateTimeFormatPart {
+                    r#type: match field.as_str() {
+                        "hour" => Kind::Hour,
+                        "minute" => Kind::Minute,
+                        "second" => Kind::Second,
+                        "dayPeriod" => Kind::DayPeriod,
+                        _ => Kind::Literal,
+                    },
+                    value: native(value.clone()),
+                })
+                .collect::<Vec<_>>();
+            if date.is_empty() {
+                return time;
+            }
+            let separator = DateTimeFormatPart {
+                r#type: Kind::Literal,
+                value: self.separator.1.clone(),
+            };
+            if self.separator.0 == "timeFirst" {
+                time.push(separator);
+                time.extend(date);
+                return time;
+            }
+            date.push(separator);
+            date.extend(time);
+        }
+        date
+    }
+}
+
+// ICU's Buddhist, ROC and Japanese calendars use Julian civil dates before
+// the Gregorian cutover. Weekdays still belong to the original UTC instant.
+fn julian(date: DateParts) -> DateParts {
+    let days = to_days(date.year.into(), date.month.into(), date.day.into()) + 2_440_588 + 32_082;
+    let years = (4 * days + 3) / 1461;
+    let rest = days - 1461 * years / 4;
+    let months = (5 * rest + 2) / 153;
+    DateParts {
+        year: (years - 4800 + months / 10) as i32,
+        month: (months + 3 - 12 * (months / 10)) as i32,
+        day: (rest - (153 * months + 2) / 5 + 1) as i32,
+    }
 }
 
 const KINDS: usize = 5;
@@ -824,7 +990,12 @@ impl DateTimeFormat {
             || options.month.is_some()
             || options.day.is_some();
         assert!(
-            options.date_style.is_none() || !has_fields,
+            options.date_style.is_none()
+                || !(has_fields
+                    || options.era.is_some()
+                    || options.hour.is_some()
+                    || options.minute.is_some()
+                    || options.second.is_some()),
             "Can't set option dateStyle when other date fields are set"
         );
         let numeric = || Some("numeric".to_string());
@@ -859,6 +1030,12 @@ impl DateTimeFormat {
             .iter()
             .position(|known| *known == calendar)
             .unwrap_or(0);
+        let fields = ExtraFields::new(
+            &tag,
+            &data.calendars[formatted],
+            options,
+            has_fields || options.date_style.is_some(),
+        );
         let numbering_system = options
             .numbering_system
             .map(str::to_owned)
@@ -873,6 +1050,7 @@ impl DateTimeFormat {
         let entry = &data.entries[locale.entries()[formatted]];
         let set = data.set(entry[0]);
         Self {
+            fields,
             entry,
             eras: &data.eras[&data.calendars[formatted]],
             patterns: (0..KINDS)
@@ -946,7 +1124,7 @@ impl DateTimeFormat {
                 .map(|c| c.to_digit(10).map_or(c, |d| self.digits[d as usize]))
                 .collect()
         };
-        pattern
+        let parts = pattern
             .iter()
             .map(|token| match token {
                 Token::Literal(text) => DateTimeFormatPart {
@@ -960,8 +1138,16 @@ impl DateTimeFormat {
                     first,
                     week,
                 } => {
-                    let date = if *is_end { end } else { start };
-                    let era = self.era(date);
+                    let instant = if *is_end { end } else { start };
+                    let era = self.era(instant);
+                    let date = if matches!(self.calendar.as_str(), "buddhist" | "roc" | "japanese")
+                        && (instant.year, instant.month, instant.day) < (1582, 10, 15)
+                        && !matches!(field, 'E' | 'Y')
+                    {
+                        julian(instant)
+                    } else {
+                        instant
+                    };
                     let first = first.as_deref().filter(|word| !word.is_empty());
                     let names = |index: usize| match rep {
                         Rep::Names(list) => data.names[self.entry[1 + list]]
@@ -999,11 +1185,21 @@ impl DateTimeFormat {
                             let iso = format!("{:04}-{:02}-{:02}", date.year, date.month, date.day);
                             (Type::Weekday, names(super::weekday(&iso) as usize))
                         }
-                        _ => (Type::Era, names(era)),
+                        _ => (
+                            Type::Era,
+                            self.fields
+                                .as_ref()
+                                .and_then(|fields| fields.era_name(era))
+                                .map_or_else(|| names(era), str::to_owned),
+                        ),
                     };
                     DateTimeFormatPart { r#type, value }
                 }
             })
-            .collect()
+            .collect();
+        match &self.fields {
+            Some(fields) => fields.apply(parts, self.era(start), native),
+            None => parts,
+        }
     }
 }

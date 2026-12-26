@@ -744,3 +744,120 @@ fn every_locale_intl_supports_in_its_own_script_calendar_and_week() {
         "BE 2567/12/30, M – F, 2569/01/02, F"
     );
 }
+
+#[test]
+fn explicit_era_and_midnight_fields_follow_the_locale() {
+    let mut fields = DateTimeFormatOptions {
+        era: Some(NameWidth::Short),
+        year: Some(NumericFormat::Numeric),
+        ..Default::default()
+    };
+    assert_eq!(
+        format_date("2026-10-16", Some("en-US"), Some(fields.clone())),
+        "2026 AD"
+    );
+    fields.era = Some(NameWidth::Long);
+    assert_eq!(
+        format_date("2026-10-16", Some("en-US"), Some(fields)),
+        "2026 Anno Domini"
+    );
+    let mut time = DateTimeFormatOptions {
+        hour: Some(NumericFormat::Numeric),
+        minute: Some(NumericFormat::TwoDigit),
+        second: Some(NumericFormat::TwoDigit),
+        ..Default::default()
+    };
+    assert_eq!(
+        format_date("2026-10-16", Some("en-US"), Some(time.clone())),
+        "12:00:00 AM"
+    );
+    time.hour12 = Some(false);
+    assert_eq!(
+        format_date("2026-10-16", Some("en-US"), Some(time)),
+        "00:00:00"
+    );
+}
+
+#[test]
+fn historical_calendar_labels_observe_the_icu_cutover() {
+    for (calendar, date, expected) in [
+        ("gregory", "1500-03-01", "03/01/1500"),
+        ("iso8601", "1500-03-01", "1500-03-01"),
+        ("buddhist", "1500-03-01", "02/20/2043 BE"),
+        ("buddhist", "1582-10-14", "10/04/2125 BE"),
+        ("buddhist", "1582-10-15", "10/15/2125 BE"),
+        ("roc", "1500-01-01", "12/23/413 B.R.O.C."),
+        ("japanese", "1500-03-01", "02/20/9 Meiō (1492–1501)"),
+    ] {
+        let mut fields = options(None, Some("numeric"), Some("2-digit"), Some("2-digit"));
+        fields.calendar = Some(calendar);
+        assert_eq!(
+            format_date(date, Some("en-US"), Some(fields)),
+            expected,
+            "{calendar} {date}"
+        );
+    }
+}
+
+#[test]
+fn named_time_zones_preserve_skipped_days_and_historical_offsets() {
+    for (instant, zone, expected) in [
+        ("2011-12-30T09:59:59Z", "Pacific/Apia", "2011-12-29"),
+        ("2011-12-30T10:00:00Z", "Pacific/Apia", "2011-12-31"),
+        ("1985-12-31T18:29:59Z", "Asia/Kathmandu", "1985-12-31"),
+        ("1985-12-31T18:30:00Z", "Asia/Kathmandu", "1986-01-01"),
+        ("1900-01-01T23:55:00Z", "Europe/Paris", "1900-01-02"),
+    ] {
+        assert_eq!(
+            format::today_at(instant.parse().unwrap(), Some(zone)),
+            expected,
+            "{instant} in {zone}"
+        );
+    }
+}
+
+#[test]
+fn explicit_era_width_uses_the_selected_calendar_and_date() {
+    for (locale, calendar, date, width, expected) in [
+        (
+            "en-US",
+            "japanese",
+            "2019-05-01",
+            NameWidth::Long,
+            "05/01/1 Reiwa",
+        ),
+        (
+            "en-US",
+            "japanese",
+            "1989-01-08",
+            NameWidth::Short,
+            "01/08/1 Heisei",
+        ),
+        (
+            "en-US",
+            "roc",
+            "1500-01-01",
+            NameWidth::Long,
+            "12/23/413 B.R.O.C.",
+        ),
+        (
+            "en-US",
+            "buddhist",
+            "1500-03-01",
+            NameWidth::Long,
+            "02/20/2043 BE",
+        ),
+        (
+            "fr-FR",
+            "gregory",
+            "1500-03-01",
+            NameWidth::Long,
+            "01/03/1500 après Jésus-Christ",
+        ),
+    ] {
+        let mut fields = options(None, Some("numeric"), Some("2-digit"), Some("2-digit"));
+        fields.calendar = Some(calendar);
+        fields.era = Some(width);
+        assert_eq!(format_date(date, Some(locale), Some(fields)), expected);
+    }
+}

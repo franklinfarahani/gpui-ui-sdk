@@ -80,6 +80,11 @@ fn strip_direction_marks(text: &str) -> String {
 }
 
 const NUMERIC_DATE: DateTimeFormatOptions = DateTimeFormatOptions {
+    era: None,
+    hour: None,
+    minute: None,
+    second: None,
+    hour12: None,
     weekday: None,
     year: Some(NumericFormat::Numeric),
     month: Some(MonthFormat::TwoDigit),
