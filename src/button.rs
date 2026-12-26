@@ -29,10 +29,7 @@ use crate::{
     },
     parts::{PartSpec, Root, RootPart},
 };
-use gpui::{
-    AnyElement, App, Bounds, ClickEvent, KeyboardButton, Pixels, SharedString, Task, Window,
-    accesskit::Role,
-};
+use gpui::{AnyElement, App, Bounds, Pixels, SharedString, Task, Window, accesskit::Role};
 use std::{
     cell::RefCell,
     rc::{Rc, Weak},
@@ -365,29 +362,7 @@ impl PartSpec for ButtonPart {
                 busy: store.pending,
                 ..Attrs::default()
             })
-            // A native button presses on Enter as it goes down, and on Space
-            // as it comes up, which is GPUI's own.
-            .on_key_down(|part, event, window, cx| {
-                let stroke = &event.keystroke;
-                if !window.default_prevented()
-                    && stroke.key == "enter"
-                    && !stroke.modifiers.modified()
-                {
-                    window.prevent_default();
-                    // GPUI Web cancels the browser's line break only when propagation
-                    // stops. Otherwise beforeinput sends a second Enter, even on repeat.
-                    cx.stop_propagation();
-                    if !event.is_held {
-                        part.instance.press(ChangeSource::Keyboard, window, cx);
-                    }
-                }
-            })
             .press(|part, press, window, cx| {
-                if let Some(ClickEvent::Keyboard(click)) = press.event
-                    && click.button == KeyboardButton::Enter
-                {
-                    return;
-                }
                 part.instance.press(press.source, window, cx);
             })
     }

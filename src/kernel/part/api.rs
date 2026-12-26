@@ -309,7 +309,13 @@ impl<P: Primitive, Props: 'static, V: 'static> SlotDefinition<P, Props, V> {
 /// Collects the same native event and activation handlers used by the GPUI adapter.
 /// Apply them to a stateful element. Events read the latest committed props.
 pub fn handlers<P: Primitive, Props: 'static, V: 'static>(part: &Part<P, Props, V>) -> Handlers {
-    part.definition().handlers(&part.current())
+    let definition = part.definition();
+    let context = part.current();
+    let mut handlers = definition.handlers(&context);
+    if handlers.role.is_none() && handlers.click.is_some() {
+        handlers.role = definition.read_attrs(&part.store().get(), &context).role;
+    }
+    handlers
 }
 
 /// A mount callback for a persistent handle. Repeating the same state does nothing.

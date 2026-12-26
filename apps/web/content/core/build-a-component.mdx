@@ -30,7 +30,7 @@ gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
 
 The `Primitive` implementation in the example's Code tab starts with mute off. `setup` stores a `PrimitiveContext` so the button's `toggle` method can update its store and refresh its view. `slots` registers the `root` slot.
 
-The slot declares a button role and a tab stop. Its `attrs` maps the muted state to GPUI's accessible toggle state. The `press` handler toggles on a click or when you release Space. Enter toggles on the first keydown. The handler stops propagation even on repeats so the browser preview doesn't send a second Enter for a line break.
+The slot declares a button role and a tab stop. Its `attrs` maps the muted state to GPUI's accessible toggle state. The kernel calls the same `press` handler for a click, the first Enter keydown, or a Space release.
 
 ## Render It
 

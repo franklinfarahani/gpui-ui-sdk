@@ -56,23 +56,7 @@ impl PartSpec for MuteRoot {
                 toggled: Some(Toggled::from(*muted)),
                 ..Attrs::default()
             })
-            .on_key_down(|part, event, window, cx| {
-                let key = &event.keystroke;
-                if key.key == "enter" && !key.modifiers.modified() {
-                    window.prevent_default();
-                    // Stop the browser from sending a second Enter via beforeinput.
-                    cx.stop_propagation();
-                    if !event.is_held {
-                        part.instance.toggle(cx);
-                    }
-                }
-            })
-            .press(|part, press, _, cx| {
-                // Enter already fired on key down. GPUI activates Space on release.
-                if !matches!(press.event, Some(gpui::ClickEvent::Keyboard(key)) if key.button == gpui::KeyboardButton::Enter) {
-                    part.instance.toggle(cx);
-                }
-            })
+            .press(|part, _, _, cx| part.instance.toggle(cx))
     }
 }
 

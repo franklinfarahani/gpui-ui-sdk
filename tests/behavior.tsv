@@ -492,9 +492,11 @@ building-blocks.test.ts	914	locale_canonicalization_and_page_precedence
 button-role-keys.test.ts	72	disclosure_activates_on_enter_down_and_space_up
 button-role-keys.test.ts	98	handled_keydown_cannot_activate_disclosure
 button-role-keys.test.ts	109	collapsible_mount_and_keyboard_lifecycle
+button-role-keys.test.ts	118	button_handlers_share_one_host_in_binding_order
 button-role-keys.test.ts	138	disclosure_activates_on_enter_down_and_space_up
 button-role-keys.test.ts	150	disclosure_activates_on_enter_down_and_space_up
 button-role-keys.test.ts	161	collapsible_trigger_toggles_the_body_until_disabled
+button-role-keys.test.ts	196	keyboard_press_follows_the_authored_role_on_the_same_target
 button-role-keys.test.ts	215	popup_link_preserves_its_role_and_leaves_enter_to_the_author
 button-role-keys.test.ts	242	navigation_trigger_activates_on_enter_down_and_space_up
 button-role-keys.test.ts	268	date_picker_native_div_trigger_opens_on_enter

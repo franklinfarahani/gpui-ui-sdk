@@ -1185,7 +1185,7 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         let click = self.press.map(|press| {
             let context = context.clone();
             let touch_release = self.touch_release;
-            Box::new(
+            Rc::new(
                 move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
                     let tap = touch_release.is_some()
                         && matches!(event, ClickEvent::Mouse(_))
@@ -1205,9 +1205,11 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
                     let event = Some(event);
                     press(&part, Press { event, source }, window, cx)
                 },
-            ) as PointerHandler<ClickEvent>
+            ) as Rc<Click>
         });
         Handlers {
+            handle: context.handle.clone(),
+            role: self.role,
             click,
             pointer,
             attach,
@@ -1258,6 +1260,7 @@ pub(crate) fn part_name<P: Primitive>(slot: &str, key: &str) -> SharedString {
 
 type Attach = Box<dyn FnOnce(&mut Interactivity)>;
 type PointerHandler<E> = Box<dyn Fn(&E, &mut Window, &mut App)>;
+type Click = dyn Fn(&ClickEvent, &mut Window, &mut App);
 
 #[derive(Default)]
 pub(crate) struct PointerHandlers {
@@ -1295,7 +1298,9 @@ impl PointerHandlers {
 /// Native event, click and accessibility handlers for one part.
 #[must_use]
 pub struct Handlers {
-    click: Option<PointerHandler<ClickEvent>>,
+    handle: Rc<PartHandle>,
+    role: Option<Role>,
+    click: Option<Rc<Click>>,
     pointer: PointerHandlers,
     attach: Vec<Attach>,
     adjust: Option<Rc<Adjust>>,
@@ -1311,18 +1316,22 @@ impl std::fmt::Debug for Handlers {
 }
 
 impl Handlers {
-    /// Attaches native handlers. GPUI converts keyboard activation into a click on a focused element.
+    /// Attaches handlers to a host that manages its own focus. Bind button
+    /// handlers to the keyboard target itself. GPUI doesn't expose the host's
+    /// focus handle here to distinguish events bubbling from a nested control.
     pub fn apply<E: InteractiveElement>(self, element: Stateful<E>) -> Stateful<E>
     where
         Stateful<E>: StatefulInteractiveElement,
     {
-        self.apply_with_role(element, None)
+        let role = self.role;
+        self.apply_with_role(element, role, false)
     }
 
     fn apply_with_role<E: InteractiveElement>(
         self,
         mut element: Stateful<E>,
         role: Option<Role>,
+        tracks_part_focus: bool,
     ) -> Stateful<E>
     where
         Stateful<E>: StatefulInteractiveElement,
@@ -1340,10 +1349,45 @@ impl Handlers {
             attach(element.interactivity());
         }
         if let Some(click) = self.click {
+            if role == Some(Role::Button) {
+                let press = click.clone();
+                let handle = self.handle;
+                element
+                    .interactivity()
+                    .on_key_down(move |event, window, cx| {
+                        let stroke = &event.keystroke;
+                        if stroke.key != "enter"
+                            || stroke.modifiers.modified()
+                            || window.default_prevented()
+                            || (tracks_part_focus && !handle.focus.is_focused(window))
+                        {
+                            return;
+                        }
+                        if !event.is_held {
+                            let event = ClickEvent::Keyboard(gpui::KeyboardClickEvent {
+                                button: gpui::KeyboardButton::Enter,
+                                bounds: handle.bounds().unwrap_or_default(),
+                            });
+                            press(&event, window, cx);
+                        }
+                        // A renderer-owned button consumes Enter (including Web's
+                        // line break). A shared host runs all its bindings in order.
+                        if tracks_part_focus {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    });
+            }
             element.interactivity().on_click(move |event, window, cx| {
-                // GPUI synthesizes Space clicks for every focusable element.
-                // A link leaves Space to the surrounding scroll view.
-                if role == Some(Role::Link) && matches!(event, ClickEvent::Keyboard(key) if key.button == gpui::KeyboardButton::Space) {
+                // GPUI synthesizes both clicks on release, even without a role.
+                if let ClickEvent::Keyboard(key) = event
+                    && matches!(
+                        (role, key.button),
+                        (None, _)
+                            | (Some(Role::Link), gpui::KeyboardButton::Space)
+                            | (Some(Role::Button), gpui::KeyboardButton::Enter)
+                    )
+                {
                     return;
                 }
                 click(event, window, cx);
@@ -1487,7 +1531,9 @@ impl PartProps {
         if let Some(role) = self.attrs.role {
             element = element.role(role);
         }
-        let mut element = self.handlers.apply_with_role(element, self.attrs.role);
+        let mut element = self
+            .handlers
+            .apply_with_role(element, self.attrs.role, true);
         let attrs = self.attrs;
         #[cfg(debug_assertions)]
         if let Some(lease) = self.lease.upgrade() {
