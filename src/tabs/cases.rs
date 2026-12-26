@@ -742,21 +742,37 @@ fn tabs_panel_observers_see_the_new_value_and_outgoing_exit_together(cx: &mut Te
         })
     });
     let samples = Rc::new(RefCell::new(Vec::new()));
-    let _subscriptions = [outgoing.clone(), incoming].map(|panel| {
+    let _subscriptions = [outgoing, incoming].map(|panel| {
         let samples = samples.clone();
-        let outgoing = outgoing.clone();
+        let observed = panel.clone();
         let api = api.clone();
         subscribe(&panel, move |_| {
+            let state = api.get();
+            let key = observed.key();
+            let panel = part_state(&observed);
+            assert_eq!(panel.exiting, state.exiting.contains_key(key));
+            assert_eq!(panel.selected, state.value.as_ref() == Some(key));
+            let exiting = state.exiting.keys().cloned().collect::<Vec<_>>();
             samples
                 .borrow_mut()
-                .push((api.get_value(), part_state(&outgoing).exiting));
+                .push((key.clone(), state.value, exiting));
         })
     });
 
     assert!(select(&controller, 1, false, cx));
     assert_eq!(
         &*samples.borrow(),
-        &[(Some(KEYS[1].into()), true), (Some(KEYS[1].into()), true)]
+        &[KEYS[0], KEYS[0], KEYS[1]]
+            .map(|key| { (key.into(), Some(KEYS[1].into()), vec![KEYS[0].into()]) })
+    );
+
+    // The owner can reverse an exit before the animation finishes. Its
+    // delivered write includes the new exit membership in the same pass.
+    samples.borrow_mut().clear();
+    owner(&view, 0, cx);
+    assert_eq!(
+        &*samples.borrow(),
+        &[KEYS[1], KEYS[0]].map(|key| { (key.into(), Some(KEYS[0].into()), vec![KEYS[1].into()]) })
     );
 }
 
@@ -826,7 +842,10 @@ fn tabs_subscriptions_only_hear_changed_selection_stop_exit_and_membership(
         assert_eq!(sample, expected);
     };
     assert!(select(&controller, 1, false, cx));
-    assert_heard(&["list", "panel 1", "panel 2", "tab 1", "tab 2"]);
+    // Five distinct parts. The list and outgoing panel hear both writes.
+    assert_heard(&[
+        "list", "list", "panel 1", "panel 1", "panel 2", "tab 1", "tab 2",
+    ]);
     crate::testing::settle(cx);
     cx.executor().advance_clock(exit_duration);
     crate::testing::settle(cx);
@@ -854,7 +873,7 @@ fn tabs_subscriptions_only_hear_changed_selection_stop_exit_and_membership(
     cx.update(|window, cx| {
         assert!(controller.set_value(Some("gone".into()), Default::default(), window, cx));
     });
-    assert_heard(&["list", "panel 2", "tab 2"]);
+    assert_heard(&["list", "list", "panel 2", "panel 2", "tab 2"]);
     cx.update(|window, cx| {
         assert!(controller.set_value(None, Default::default(), window, cx));
     });

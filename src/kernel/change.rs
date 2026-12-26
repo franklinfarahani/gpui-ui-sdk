@@ -553,6 +553,15 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
     /// Enables controlled mode and applies the owner's value, or releases control
     /// on `None`. A matching reply consumes the proposal and returns its source.
     pub fn sync(&self, controlled: Option<T>) -> Option<ChangeSource> {
+        self.sync_with(controlled, self.write)
+    }
+
+    /// Apply fields derived from the owner's value in the same delivered write.
+    pub(crate) fn sync_with(
+        &self,
+        controlled: Option<T>,
+        write: fn(&mut S, T),
+    ) -> Option<ChangeSource> {
         let previous = self.store.held();
         let previous = (self.read)(&previous);
         let mut channel = self.channel.borrow_mut();
@@ -570,9 +579,8 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
         let source = pending
             .filter(|(asked, _)| asked == &value)
             .map(|(_, source)| source);
-        self.store.update(vec![self.key.clone()], true, |state| {
-            (self.write)(state, value)
-        });
+        self.store
+            .update(vec![self.key.clone()], true, |state| write(state, value));
         source
     }
 

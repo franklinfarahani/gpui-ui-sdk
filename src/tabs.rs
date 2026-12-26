@@ -222,19 +222,23 @@ pub struct TabsStore {
 }
 
 impl TabsStore {
-    fn write_value(&mut self, next: Option<SharedString>) {
-        if self.value == next {
+    fn sync_value(&mut self, next: Option<SharedString>) {
+        let old = std::mem::replace(&mut self.value, next);
+        self.update_exits(old.as_ref());
+    }
+
+    fn update_exits(&mut self, old: Option<&SharedString>) {
+        if self.value.as_ref() == old {
             return;
         }
-        if let Some(next) = &next {
+        if let Some(next) = &self.value {
             Rc::make_mut(&mut self.exiting).remove(next);
         }
-        if let Some(old) = &self.value
+        if let Some(old) = old
             && let Some(duration) = self.panels.get(old).filter(|duration| !duration.is_zero())
         {
             Rc::make_mut(&mut self.exiting).insert(old.clone(), *duration);
         }
-        self.value = next;
     }
 
     fn selected(&self) -> Option<&SharedString> {
@@ -358,9 +362,20 @@ impl Primitive for TabsApi {
             context.store().clone(),
             (),
             |state| &state.value,
-            TabsStore::write_value,
+            |state, next| state.value = next,
         );
         value.sync(context.options().value.clone());
+        // A local selection publishes the exit before parts hear the selection.
+        // A controlled reply already carries both fields in the owner's write.
+        let store = context.store().clone();
+        let exits = context.store().subscribe(move |update| {
+            if !update.delivered && store.get().value != update.previous.value {
+                store.update(vec![()], false, |state| {
+                    state.update_exits(update.previous.value.as_ref());
+                });
+            }
+        });
+        context.on_destroy(move || drop(exits));
         Self {
             context: context.clone(),
             value,
@@ -379,7 +394,7 @@ impl Primitive for TabsApi {
     fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
         let old = self.value.get();
         let controlled = context.options().value.clone();
-        let source = self.value.sync(controlled);
+        let source = self.value.sync_with(controlled, TabsStore::sync_value);
         self.prune_exit_tasks();
         if old != self.value.get() {
             self.panel_change(old, source == Some(crate::kernel::ChangeSource::Agent));
