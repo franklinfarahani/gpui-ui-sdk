@@ -220,6 +220,12 @@ impl MenuItem {
     }
 
     /// Creates an enabled command that closes on selection.
+    /// Supply a label even if the value is already a string.
+    ///
+    /// ```compile_fail,E0061
+    /// use gpui_ui_sdk::menu::MenuItem;
+    /// MenuItem::action("copy");
+    /// ```
     pub fn action(value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         Self {
             value: value.into(),

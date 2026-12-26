@@ -881,6 +881,19 @@ impl<T: 'static, M: SelectMode<T>> SelectController<T, M> {
 
     /// Selects a value, as a user would. Returns false when nothing changed,
     /// or it was canceled. Disabled and read-only selects accept only Reset.
+    ///
+    /// Escape closes the popup. It cannot be the reason for a value change.
+    ///
+    /// ```compile_fail,E0308
+    /// use gpui_ui_sdk::{kernel::InputEvent, select::*};
+    /// # fn change(event: InputEvent, window: &mut gpui::Window, cx: &mut gpui::App) {
+    /// let select = create_select_controller::<String, Single>();
+    /// select.set_value(Some("b".into()), SelectChangeOptions {
+    ///     reason: Some(SelectOpenChangeReason::EscapeKey),
+    ///     event: Some(event),
+    /// }, window, cx);
+    /// # }
+    /// ```
     #[doc(alias = "setValue")]
     pub fn set_value(
         &self,

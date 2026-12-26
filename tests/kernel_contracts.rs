@@ -1,5 +1,8 @@
 //! Consumer checks for the pinned kernel's compile-only contracts.
 
+#[path = "kernel_contracts/change_options.rs"]
+mod change_options;
+
 use gpui::{
     IntoElement, TestAppContext,
     accesskit::{Role, Toggled},

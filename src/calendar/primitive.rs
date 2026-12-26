@@ -132,14 +132,14 @@ reasons!(CalendarAnchorChangeReason, "Why the range anchor changed.",
 ///
 /// Calendar month operations accept Calendar-specific reasons.
 ///
-/// ```compile_fail
-/// use gpui_ui_sdk::{calendar::CalendarChangeOptions, date_picker::DatePickerMonthChangeReason};
-///
-/// let _: CalendarChangeOptions<gpui_ui_sdk::calendar::CalendarMonthChangeReason> =
-///     CalendarChangeOptions {
-///         reason: Some(DatePickerMonthChangeReason::InputCommit),
-///         event: None,
-///     };
+/// ```compile_fail,E0308
+/// use gpui_ui_sdk::{calendar::*, date_picker::DatePickerMonthChangeReason};
+/// # fn step(cx: &mut gpui::App) {
+/// create_calendar_controller().previous(CalendarChangeOptions {
+///     reason: Some(DatePickerMonthChangeReason::InputCommit),
+///     event: None,
+/// }, cx);
+/// # }
 /// ```
 pub type CalendarChangeOptions<R = CalendarValueChangeReason> = ChangeOptions<R>;
 type Listener<T, R> = Rc<dyn Fn(T, &mut ChangeDetails<R, InputEvent>)>;
@@ -1126,6 +1126,18 @@ impl CalendarController {
         self.0.instance().map(|i| i.get_month())
     }
     /// Requests a new selectable value.
+    ///
+    /// Only Date Picker has a clear button.
+    ///
+    /// ```compile_fail,E0308
+    /// use gpui_ui_sdk::{calendar::*, date_picker::DatePickerValueChangeReason};
+    /// # fn clear(cx: &mut gpui::App) {
+    /// create_calendar_controller().set_value(CalendarValue::Single(None), CalendarChangeOptions {
+    ///     reason: Some(DatePickerValueChangeReason::ClearPress),
+    ///     event: None,
+    /// }, cx);
+    /// # }
+    /// ```
     #[doc(alias = "setValue")]
     pub fn set_value(
         &self,
@@ -1138,6 +1150,18 @@ impl CalendarController {
             .is_some_and(|i| i.set_value(value, options, cx))
     }
     /// Requests a new month.
+    ///
+    /// Only Date Picker has presets.
+    ///
+    /// ```compile_fail,E0308
+    /// use gpui_ui_sdk::{calendar::*, date_picker::DatePickerMonthChangeReason};
+    /// # fn preset(cx: &mut gpui::App) {
+    /// create_calendar_controller().set_month("2026-10".into(), CalendarChangeOptions {
+    ///     reason: Some(DatePickerMonthChangeReason::PresetPress),
+    ///     event: None,
+    /// }, cx);
+    /// # }
+    /// ```
     #[doc(alias = "setMonth")]
     pub fn set_month(
         &self,

@@ -919,6 +919,18 @@ impl DatePickerController {
     }
 
     /// Steps by one month or page in reverse.
+    ///
+    /// Month changes accept picker-specific reasons, including input commits and presets.
+    ///
+    /// ```compile_fail,E0308
+    /// use gpui_ui_sdk::{date_picker::*, kernel::ChangeReason};
+    /// # fn step(window: &mut gpui::Window, cx: &mut gpui::App) {
+    /// create_date_picker_controller().previous(DatePickerChangeOptions {
+    ///     reason: Some(ChangeReason::Scroll),
+    ///     event: None,
+    /// }, window, cx);
+    /// # }
+    /// ```
     pub fn previous(
         &self,
         options: DatePickerChangeOptions<DatePickerMonthChangeReason>,
