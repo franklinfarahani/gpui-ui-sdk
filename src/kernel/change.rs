@@ -622,7 +622,9 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static, T: Clone + 
                 let source = format!("{source:?}").to_lowercase();
                 let id = context.id().clone();
                 let alive = context.alive();
-                let timer = cx.background_executor().timer(super::LATE_VALUE_WAIT);
+                let timer = cx
+                    .background_executor()
+                    .timer(super::history::LATE_VALUE_WAIT);
                 let task = cx.spawn(async move |_| {
                     timer.await;
                     if alive() {

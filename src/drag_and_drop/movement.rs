@@ -1964,6 +1964,55 @@ mod tests {
     }
 
     #[test]
+    fn a_second_keyboard_drop_stays_visible_until_the_final_owner_reply() {
+        let mut reorder = create_reorder(
+            keys(&["a", "b", "c", "d"]),
+            ReorderOptions {
+                controlled: true,
+                ..Default::default()
+            },
+        );
+        for (item, direction) in [("a", "down"), ("c", "up")] {
+            for key in ["space", direction, "space"] {
+                press(&mut reorder, item, key, false, 1);
+            }
+        }
+        let second = ["b", "c", "a", "d"];
+        assert_eq!(reorder.order(), second);
+        reorder.replace_order(keys(&["b", "a", "c", "d"]));
+        assert_eq!(reorder.order(), second);
+        let deadline = reorder.pending_deadline().unwrap();
+        reorder.replace_order(keys(&second));
+        assert_eq!(reorder.committed(), second);
+        assert_eq!(reorder.order(), second);
+        assert!(reorder.draft().is_none());
+        assert!(reorder.pending_deadline().is_none());
+        assert!(!reorder.expire_pending(deadline));
+    }
+
+    #[test]
+    fn repeating_a_controlled_target_does_not_replay_an_old_drop() {
+        let mut reorder = create_reorder(
+            keys(&["a", "b", "c"]),
+            ReorderOptions {
+                controlled: true,
+                ..Default::default()
+            },
+        );
+        for target in [1, 2, 1] {
+            assert!(reorder.grab("a", ReorderInput::Pointer));
+            assert!(reorder.move_to(target));
+            assert!(reorder.drop());
+        }
+        for reply in [["b", "a", "c"], ["b", "c", "a"], ["b", "a", "c"]] {
+            reorder.replace_order(keys(&reply));
+            assert_eq!(reorder.order(), ["b", "a", "c"]);
+            assert!(reorder.draft().is_none());
+        }
+        assert!(reorder.pending_deadline().is_none());
+    }
+
+    #[test]
     fn controlled_drops_remain_visible_while_acknowledgments_arrive() {
         let mut reorder = create_reorder(
             keys(&["a", "b", "c"]),

@@ -319,34 +319,6 @@ fn live_changes_reach_selectors_without_invalidating_full_render() {
 }
 
 #[test]
-fn draft_waits_through_an_earlier_reply_and_expires_at_deadline() {
-    let mut draft = DraftSettlement::default();
-    draft.settle(2, 1, &1, Duration::ZERO);
-    draft.settle(3, 1, &1, Duration::from_millis(100));
-    assert_eq!(*draft.latest(&1), 3);
-    assert!(!draft.observe(&2, Duration::from_millis(200)));
-    assert_eq!(*draft.latest(&2), 3);
-    assert!(!draft.observe(&2, Duration::from_millis(1199)));
-    assert!(draft.observe(&2, Duration::from_millis(1200)));
-    assert_eq!(*draft.latest(&2), 2);
-    draft.settle(4, 2, &4, Duration::from_millis(1700));
-    assert!(draft.resting().is_none());
-}
-
-#[test]
-fn final_owner_reply_clears_the_resting_draft_immediately() {
-    let mut draft = DraftSettlement::default();
-    draft.settle(2, 1, &1, Duration::ZERO);
-    draft.settle(3, 1, &1, Duration::from_millis(100));
-    assert!(!draft.observe(&2, Duration::from_millis(200)));
-    assert_eq!(*draft.latest(&2), 3);
-    assert!(draft.observe(&3, Duration::from_millis(201)));
-    assert_eq!(draft.resting(), None);
-    assert_eq!(draft.deadline(), None);
-    assert_eq!(*draft.latest(&3), 3);
-}
-
-#[test]
 fn bounded_history_and_redo_invalidation() {
     let mut history = create_undo_stack(
         0,
@@ -686,21 +658,32 @@ fn primitive_drop_releases_kept_work() {
     assert_eq!(Rc::strong_count(&work), 1);
 }
 
-#[test]
-fn repeated_draft_target_settles_when_the_owner_already_shows_it() {
-    let mut draft = DraftSettlement::default();
-    draft.settle(2, 1, &1, Duration::ZERO);
-    draft.settle(3, 1, &1, Duration::ZERO);
-    draft.settle(2, 1, &2, Duration::from_millis(5));
-    assert_eq!(draft.resting(), None);
-    assert_eq!(draft.deadline(), None);
-
-    draft.settle(3, 2, &2, Duration::ZERO);
-    draft.settle(2, 2, &2, Duration::ZERO);
-    assert_eq!(draft.resting(), None);
+// Upstream test/drag-helpers.test.ts.
+#[gpui::test]
+fn settle_draft_sees_a_followed_owner_value_before_the_next_write(cx: &mut TestAppContext) {
+    for immediate in [true, false] {
+        let store = Store::new(1, []);
+        let owner = Rc::new(std::cell::Cell::new(if immediate { 2 } else { 1 }));
+        store.follow({
+            let owner = owner.clone();
+            move |_| {
+                let mut patch = StatePatch::default();
+                patch.set(0, |s| s, owner.get());
+                patch
+            }
+        });
+        let cleared = Rc::new(std::cell::Cell::new(false));
+        let flag = cleared.clone();
+        cx.update(|cx| drop(settle_draft(&store, |s| *s, 1, move || flag.set(true), cx)));
+        assert_eq!(cleared.get(), immediate);
+        assert_eq!(writes(&store), 0);
+        owner.set(2);
+        store.touch();
+        assert!(cleared.get());
+        assert_eq!(store.held(), 1);
+    }
 }
 
-// Upstream test/drag-helpers.test.ts.
 #[gpui::test]
 fn settle_draft_clears_on_immediate_and_late_writes(cx: &mut TestAppContext) {
     let store = Store::new((1, Some(2)), [()]);

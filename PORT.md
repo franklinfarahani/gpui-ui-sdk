@@ -21,6 +21,12 @@ A Menu or Trigger Menu controller resolves with
 `popups::PopupResultReason::Unmount`. The enum keeps the unmount outcome
 out of close requests and preserves each component's allowed reasons in Rust.
 
+For a controlled draft, use `kernel::settle_draft` and call the returned stop
+function on teardown. It observes the owner's value and clears the draft after
+one second if the owner keeps the old value. This replaces manual polling with
+`DraftSettlement` and the public `LATE_VALUE_WAIT` constant. Reorder and transfer
+already track overlapping drops internally.
+
 ### Components
 
 | Upstream | Rust API |

@@ -165,7 +165,7 @@ impl<S> UndoStack<S> {
 }
 
 /// How long a settled draft may wait for controlled state.
-pub const LATE_VALUE_WAIT: Duration = Duration::from_secs(1);
+pub(super) const LATE_VALUE_WAIT: Duration = Duration::from_secs(1);
 
 struct DraftWait {
     _subscription: Subscription,
@@ -205,7 +205,7 @@ where
     K: Clone + PartialEq + 'static,
     V: PartialEq + 'static,
 {
-    if value(&store.held()) != before {
+    if value(&store.get()) != before {
         clear();
         return Box::new(|| {});
     }
@@ -216,7 +216,7 @@ where
     // subscriber would leave the old draft visible to those listeners.
     let observed = store.clone();
     let subscription = store.subscribe(move |_| {
-        if value(&observed.held()) != before
+        if value(&observed.get()) != before
             && let Some(wait) = notify.upgrade()
         {
             finish_draft(&wait, true);
@@ -234,97 +234,4 @@ where
         clear: Box::new(clear),
     });
     Box::new(move || finish_draft(&wait, false))
-}
-
-/// A preview kept on screen while a controlled value catches up. The caller drives
-/// observations from store notifications and calls `observe` again at the deadline.
-#[derive(Debug)]
-pub struct DraftSettlement<T> {
-    resting: Option<Resting<T>>,
-}
-
-#[derive(Debug)]
-struct Resting<T> {
-    shown: T,
-    stale: T,
-    earlier: Vec<T>,
-    since: Duration,
-}
-
-impl<T> Default for DraftSettlement<T> {
-    fn default() -> Self {
-        Self { resting: None }
-    }
-}
-
-impl<T: Clone + PartialEq> DraftSettlement<T> {
-    /// Places a draft at rest and checks whether the write already arrived.
-    pub fn settle(&mut self, shown: T, before: T, held: &T, now: Duration) {
-        if &shown == held {
-            self.clear();
-            return;
-        }
-        let mut earlier = Vec::new();
-        if let Some(previous) = self.resting.take() {
-            earlier = previous.earlier;
-            earlier.push(previous.shown);
-        }
-        self.resting = Some(Resting {
-            shown,
-            stale: before,
-            earlier,
-            since: now,
-        });
-        self.observe(held, now);
-    }
-
-    /// Processes a controlled reply or a timeout. Returns whether the draft cleared.
-    pub fn observe(&mut self, held: &T, now: Duration) -> bool {
-        let Some(resting) = &mut self.resting else {
-            return false;
-        };
-        if *held == resting.shown {
-            self.clear();
-            return true;
-        }
-        if *held != resting.stale {
-            if let Some(index) = resting.earlier.iter().position(|earlier| earlier == held) {
-                resting.earlier.drain(..=index);
-                resting.stale = held.clone();
-                resting.since = now;
-                return false;
-            }
-        } else if now.saturating_sub(resting.since) < LATE_VALUE_WAIT {
-            return false;
-        }
-        self.resting = None;
-        true
-    }
-
-    /// Resolves the state displayed over an outstanding controlled reply.
-    pub fn latest<'a>(&'a self, held: &'a T) -> &'a T {
-        self.resting
-            .as_ref()
-            .filter(|resting| {
-                resting.shown != *held && (resting.stale == *held || resting.earlier.contains(held))
-            })
-            .map_or(held, |resting| &resting.shown)
-    }
-
-    /// The value of the resting preview, if any.
-    pub fn resting(&self) -> Option<&T> {
-        self.resting.as_ref().map(|resting| &resting.shown)
-    }
-
-    /// The next time at which the renderer should check for expiration.
-    pub fn deadline(&self) -> Option<Duration> {
-        self.resting
-            .as_ref()
-            .map(|resting| resting.since.saturating_add(LATE_VALUE_WAIT))
-    }
-
-    /// Stops waiting and discards the resting preview.
-    pub fn clear(&mut self) {
-        self.resting = None;
-    }
 }
