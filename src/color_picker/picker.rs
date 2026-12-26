@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::forms::{FormValue, Violation};
 use crate::kernel::{ChangeOptions, ChangeSource, InputEvent, PropKind, PropSchema};
 use gpui::prelude::FluentBuilder;
 use gpui::{Entity, SharedString, WeakEntity};
@@ -19,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::{
     agent::{Control, State},
-    forms::{FormControl, FormValue, Violation},
+    forms::FormControl,
 };
 
 use crate::color::{
@@ -611,7 +613,11 @@ impl ColorPicker {
     }
 
     /// Start one host selection. A later edit, reset or lock cancels the request.
-    pub(super) fn pick_screen_color(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(super) fn pick_screen_color(
+        &mut self,
+        event: Option<InputEvent>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.locked() || self.sampling.is_some() {
             return false;
         }
@@ -626,7 +632,7 @@ impl ColorPicker {
                 if let Some(color) = selected
                     && !picker.locked()
                 {
-                    picker.reason(ColorPickerValueChangeReason::EyeDropperPick, None);
+                    picker.reason(ColorPickerValueChangeReason::EyeDropperPick, event);
                     let before = picker.begin_interaction();
                     picker.set_color(color, cx);
                     picker.finish_interaction(before, cx);
@@ -1526,6 +1532,7 @@ impl FormControl for ColorPicker {
         }
     }
 
+    #[cfg(test)]
     fn form_values(&self) -> Vec<FormValue> {
         if self.is_disabled() {
             return Vec::new();
@@ -1533,6 +1540,7 @@ impl FormControl for ColorPicker {
         vec![FormValue::Text(self.value().into())]
     }
 
+    #[cfg(test)]
     fn violations(&self) -> Vec<Violation> {
         Vec::new()
     }
@@ -2324,6 +2332,95 @@ mod tests {
     }
 
     #[gpui::test]
+    fn unavailable_and_canceled_screen_picks_leave_the_value_unchanged(cx: &mut TestAppContext) {
+        let (picker, cx) = cx.add_window_view(|_, cx| {
+            ColorPicker::new(parse_color("red").unwrap(), ColorPickerSpace::Hsv, cx)
+        });
+        let _changes = cx.update(|_, cx| {
+            cx.subscribe(&picker, |_, _: &ColorChanged, _| {
+                panic!("unexpected change")
+            })
+        });
+        let _commits = cx.update(|_, cx| {
+            cx.subscribe(&picker, |_, _: &ColorCommitted, _| {
+                panic!("unexpected commit")
+            })
+        });
+        picker.update(cx, |picker, cx| {
+            assert!(!picker.pick_screen_color(None, cx));
+            picker.eyedropper = Some(Box::new(|| Box::pin(async { None })));
+            assert!(picker.pick_screen_color(None, cx));
+            assert!(!picker.pick_screen_color(None, cx));
+        });
+        cx.run_until_parked();
+        picker.update(cx, |picker, cx| {
+            assert_eq!(picker.value(), "#ff0000");
+            assert!(picker.pick_screen_color(None, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn mounted_eye_dropper_preserves_the_click_in_change_and_commit(cx: &mut TestAppContext) {
+        use gpui::AppContext;
+
+        struct Host(Entity<ColorPicker>);
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().children(
+                    ColorPickerEyeDropper::bind(&self.0, cx)
+                        .map(|button| button.debug_selector(|| "sampler".into()).size(px(40.))),
+                )
+            }
+        }
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let changes = events.clone();
+        let commits = events.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Host(cx.new(|cx| {
+                ColorPicker::from_options(
+                    ColorPickerOptions {
+                        default_value: Some("red".into()),
+                        on_value_change: Some(Rc::new(move |value, details| {
+                            changes.borrow_mut().push((
+                                false,
+                                value.to_owned(),
+                                (**details).clone(),
+                            ));
+                        })),
+                        on_value_commit: Some(Rc::new(move |value, details| {
+                            commits
+                                .borrow_mut()
+                                .push((true, value.to_owned(), details.clone()));
+                        })),
+                        ..Default::default()
+                    },
+                    cx,
+                )
+                .with_eyedropper(|| async { parse_color("blue") })
+            }))
+        });
+        let point = cx.debug_bounds("sampler").unwrap().center();
+        cx.simulate_click(point, gpui::Modifiers::default());
+        crate::testing::settle(cx);
+        let events = events.borrow();
+        assert_eq!(events.len(), 2);
+        for ((committed, value, details), expected) in events.iter().zip([false, true]) {
+            assert_eq!(*committed, expected);
+            assert_eq!(value, "#0000ff");
+            assert_eq!(details.reason, ColorPickerValueChangeReason::EyeDropperPick);
+            assert_eq!(details.source, ChangeSource::Mouse);
+            assert!(matches!(
+                &details.event,
+                Some(InputEvent::Click(gpui::ClickEvent::Mouse(_)))
+            ));
+        }
+        view.read_with(cx, |view, cx| {
+            assert_eq!(view.0.read(cx).value(), "#0000ff")
+        });
+    }
+
+    #[gpui::test]
     fn screen_pick_commits_once_and_reset_cancels_a_late_result(cx: &mut TestAppContext) {
         let (picker, cx) = cx.add_window_view(|_, cx| {
             ColorPicker::new(parse_color("red").unwrap(), ColorPickerSpace::Hsv, cx)
@@ -2337,13 +2434,13 @@ mod tests {
             })
         });
         picker.update(cx, |p, cx| {
-            assert!(p.pick_screen_color(cx));
-            assert!(!p.pick_screen_color(cx));
+            assert!(p.pick_screen_color(None, cx));
+            assert!(!p.pick_screen_color(None, cx));
             p.reset(cx);
         });
         cx.run_until_parked();
         assert_eq!(commits.get(), 0);
-        picker.update(cx, |p, cx| assert!(p.pick_screen_color(cx)));
+        picker.update(cx, |p, cx| assert!(p.pick_screen_color(None, cx)));
         cx.run_until_parked();
         assert_eq!(commits.get(), 1);
         picker.read_with(cx, |p, _| assert_eq!(p.value(), "#0000ff"));

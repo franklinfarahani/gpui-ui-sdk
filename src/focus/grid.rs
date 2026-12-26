@@ -194,19 +194,20 @@ impl GridFocus {
             .flat_map(move |row| (0..cols).map(move |col| GridCell::new(row, col)))
     }
 
-    /// The item's tab index. GPUI callers give the stop a native tab index of zero.
+    /// The active cell, or the first enabled cell before the grid has focus.
+    /// Read this once when rendering a batch of cells. Each call samples the
+    /// current options, including changes captured by the disabled predicate.
+    #[must_use]
+    pub fn tab_stop(&self) -> Option<GridCell> {
+        self.active()
+            .or_else(|| self.cells().find(|&cell| self.allowed(cell)))
+    }
+
+    /// The item's tab index. To render a whole grid use [`Self::tab_stop`] once.
     #[must_use]
     #[doc(alias = "tabIndex")]
     pub fn tab_index(&self, cell: GridCell) -> i32 {
-        if self
-            .active()
-            .or_else(|| self.cells().find(|&cell| self.allowed(cell)))
-            == Some(cell)
-        {
-            0
-        } else {
-            -1
-        }
+        if self.tab_stop() == Some(cell) { 0 } else { -1 }
     }
 
     /// Registers a mounted cell and removes it when the subscription drops.
@@ -474,6 +475,14 @@ mod tests {
     use std::cell::Cell;
 
     fn setup(disabled: Option<Rc<dyn Fn(GridCell) -> bool>>) -> GridFocus {
+        sized(3, 3, disabled)
+    }
+
+    fn sized(
+        rows: usize,
+        cols: usize,
+        disabled: Option<Rc<dyn Fn(GridCell) -> bool>>,
+    ) -> GridFocus {
         let active = Rc::new(Cell::new(None));
         create_grid_focus(GridFocusOptions {
             key: GridFocusKey {
@@ -483,8 +492,8 @@ mod tests {
                 }),
                 set: Rc::new(move |cell| active.set(cell)),
             },
-            rows: Rc::new(|| 3),
-            cols: Rc::new(|| 3),
+            rows: Rc::new(move || rows),
+            cols: Rc::new(move || cols),
             disabled,
             page_size: None,
             reveal: None,
@@ -521,6 +530,165 @@ mod tests {
             grid.destination(NavigationKey::End, true, false),
             Some(GridCell::new(2, 2))
         );
+    }
+
+    #[test]
+    fn grid_render_samples_the_initial_stop_once_and_refreshes_the_next_frame() {
+        let calls = Rc::new(Cell::new(0));
+        let first_row = Rc::new(Cell::new(50));
+        let grid = sized(
+            100,
+            4,
+            Some(Rc::new({
+                let calls = calls.clone();
+                let first_row = first_row.clone();
+                move |cell| {
+                    calls.set(calls.get() + 1);
+                    cell.row < first_row.get()
+                }
+            })),
+        );
+        for row in [50, 1] {
+            calls.set(0);
+            first_row.set(row);
+            let stop = grid.tab_stop();
+            let stops = grid
+                .cells()
+                .filter(|cell| Some(*cell) == stop)
+                .collect::<Vec<_>>();
+            assert_eq!(stops, [GridCell::new(row, 0)]);
+            assert_eq!(calls.get(), row * 4 + 1);
+        }
+        grid.set_active(Some(GridCell::new(53, 2)));
+        calls.set(0);
+        assert_eq!(grid.tab_stop(), grid.active());
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn changing_disabled_rows_updates_the_initial_grid_stop() {
+        let disabled_row = Rc::new(Cell::new(0));
+        let grid = setup(Some(Rc::new({
+            let disabled_row = disabled_row.clone();
+            move |cell| cell.row == disabled_row.get()
+        })));
+        assert_eq!(grid.tab_index(GridCell::new(0, 0)), -1);
+        assert_eq!(grid.tab_index(GridCell::new(1, 0)), 0);
+        disabled_row.set(1);
+        assert_eq!(grid.tab_index(GridCell::new(0, 0)), 0);
+        assert_eq!(grid.tab_index(GridCell::new(1, 0)), -1);
+    }
+
+    #[gpui::test]
+    fn grid_dispatch_moves_one_stop_and_reports_shift_after_skipping_a_row(
+        cx: &mut TestAppContext,
+    ) {
+        struct Grid {
+            grid: GridFocus,
+            handles: [FocusHandle; 9],
+            bindings: Vec<Subscription>,
+        }
+
+        impl Render for Grid {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                if self.bindings.is_empty() {
+                    self.bindings
+                        .extend(self.handles.iter().enumerate().map(|(index, handle)| {
+                            self.grid.bind(
+                                handle.clone(),
+                                GridCell::new(index / 3, index % 3),
+                                window,
+                            )
+                        }));
+                }
+                div()
+                    .on_key_down(cx.listener(|this, event, window, cx| {
+                        this.grid.keydown(event, false, window, cx);
+                    }))
+                    .children(self.handles.iter().enumerate().map(|(index, handle)| {
+                        let stop = self.grid.tab_index(GridCell::new(index / 3, index % 3)) == 0;
+                        div().track_focus(&handle.clone().tab_stop(stop))
+                    }))
+            }
+        }
+
+        let active = Rc::new(Cell::new(None));
+        let revealed = Rc::new(RefCell::new(Vec::new()));
+        let moves = Rc::new(RefCell::new(Vec::new()));
+        let disabled_row = Rc::new(Cell::new(None));
+        let (view, cx) = cx.add_window_view(|_, cx| Grid {
+            grid: create_grid_focus(GridFocusOptions {
+                key: GridFocusKey {
+                    get: Rc::new({
+                        let active = active.clone();
+                        move || active.get()
+                    }),
+                    set: Rc::new({
+                        let active = active.clone();
+                        move |cell| active.set(cell)
+                    }),
+                },
+                rows: Rc::new(|| 3),
+                cols: Rc::new(|| 3),
+                disabled: Some(Rc::new({
+                    let disabled_row = disabled_row.clone();
+                    move |cell| Some(cell.row) == disabled_row.get()
+                })),
+                page_size: Some(Rc::new(|| 1)),
+                reveal: Some(Rc::new({
+                    let revealed = revealed.clone();
+                    move |cell| revealed.borrow_mut().push(cell)
+                })),
+                on_move: Some(Rc::new({
+                    let moves = moves.clone();
+                    move |cell, details| moves.borrow_mut().push((cell, details))
+                })),
+            }),
+            handles: std::array::from_fn(|_| cx.focus_handle()),
+            bindings: Vec::new(),
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert_eq!(view.grid.tab_index(GridCell::new(0, 0)), 0);
+            assert_eq!(view.grid.tab_index(GridCell::new(0, 1)), -1);
+            view.handles[0].clone().focus(window, cx);
+        });
+        for (keys, row, col) in [
+            ("right", 0, 1),
+            ("end", 0, 2),
+            ("pagedown", 1, 2),
+            ("pageup", 0, 2),
+            ("cmd-end", 2, 2),
+            ("cmd-home", 0, 0),
+            ("up", 0, 0),
+        ] {
+            cx.simulate_keystrokes(keys);
+            let expected = GridCell::new(row, col);
+            cx.update(|window, cx| {
+                let view = view.read(cx);
+                assert_eq!(view.grid.active(), Some(expected), "{keys}");
+                assert!(view.handles[row * 3 + col].is_focused(window), "{keys}");
+                assert_eq!(
+                    view.grid
+                        .cells()
+                        .filter(|&cell| view.grid.tab_index(cell) == 0)
+                        .count(),
+                    1
+                );
+            });
+        }
+        disabled_row.set(Some(1));
+        cx.simulate_keystrokes("shift-down");
+        let end = GridCell::new(2, 0);
+        assert_eq!(active.get(), Some(end));
+        assert_eq!(revealed.borrow().last(), Some(&end));
+        let moves = moves.borrow();
+        let (to, details) = moves.last().unwrap();
+        assert_eq!(*to, end);
+        assert_eq!(details.from, Some(GridCell::new(0, 0)));
+        assert_eq!(details.reason, GridFocusReason::ListNavigation);
+        assert!(details.shift);
     }
 
     #[test]

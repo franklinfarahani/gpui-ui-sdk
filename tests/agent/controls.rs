@@ -6,7 +6,7 @@ fn action(target: &str, name: &str, args: Value) -> Value {
 
 #[gpui::test]
 fn vetoed_agent_clear_stops_the_batch(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{checks::AgentSwitch, kernel::ChangeSource, text::TextInput};
+    use gpui_ui_sdk::{agent::AgentSwitch, kernel::ChangeSource, text::TextInput};
 
     let (note, cx) = cx.add_window_view(|window, cx| {
         let mut input = TextInput::new("Note", window, cx).with_default_value("Draft");
@@ -44,7 +44,8 @@ fn vetoed_agent_clear_stops_the_batch(cx: &mut TestAppContext) {
 #[gpui::test]
 fn agent_checkbox_veto_and_explicit_submission_values(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
-        checks::{AgentCheckbox, AgentSwitch, CheckState, ToggleOptions},
+        agent::{AgentCheckbox, AgentSwitch, ToggleOptions},
+        forms::CheckedState,
         kernel::{Cause, ChangeSource},
     };
 
@@ -105,10 +106,10 @@ fn agent_checkbox_veto_and_explicit_submission_values(cx: &mut TestAppContext) {
                 cx,
             );
             assert_eq!(result["error"]["step"], 0, "{result}");
-            assert_eq!(terms.read(cx).checked(), CheckState::Unchecked);
-            assert_eq!(beta.read(cx).checked(), CheckState::Unchecked);
+            assert_eq!(terms.read(cx).checked(), CheckedState::Unchecked);
+            assert_eq!(beta.read(cx).checked(), CheckedState::Unchecked);
         });
-        assert!(terms.update(cx, |terms, cx| terms.set_checked(CheckState::Checked, cx)));
+        assert!(terms.update(cx, |terms, cx| terms.set_checked(CheckedState::Checked, cx)));
     });
 }
 
@@ -647,7 +648,10 @@ fn native_navigation_menu_agent_cannot_open_a_disabled_trigger(cx: &mut TestAppC
 #[gpui::test]
 async fn agent_acknowledges_a_checkbox_removed_by_its_change_callback(cx: &mut TestAppContext) {
     use gpui::{Context, IntoElement, Render, Window};
-    use gpui_ui_sdk::checks::{AgentCheckbox, CheckState, ToggleOptions};
+    use gpui_ui_sdk::{
+        agent::{AgentCheckbox, ToggleOptions},
+        forms::CheckedState,
+    };
     use std::{cell::RefCell, rc::Rc};
 
     struct Host;
@@ -664,7 +668,7 @@ async fn agent_acknowledges_a_checkbox_removed_by_its_change_callback(cx: &mut T
         AgentCheckbox::new(
             "Water the plants",
             ToggleOptions {
-                checked: Some(CheckState::Unchecked),
+                checked: Some(CheckedState::Unchecked),
                 ..Default::default()
             },
             cx,
@@ -701,7 +705,7 @@ async fn agent_acknowledges_a_checkbox_removed_by_its_change_callback(cx: &mut T
 fn native_toggle_group_agent_checks_marks_and_disabled_members_in_sets(cx: &mut TestAppContext) {
     use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
     use gpui_ui_sdk::{
-        navigation::Item,
+        focus::Item,
         toggle::{
             Toggle, ToggleGroup, ToggleGroupAgentBinding, ToggleGroupController,
             ToggleGroupOptions, ToggleOptions, create_toggle_group_controller,

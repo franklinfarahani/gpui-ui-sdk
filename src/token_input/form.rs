@@ -77,7 +77,11 @@ impl Control for Member {
 }
 impl RenderOnce for TokenInputEditor {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let around = Around::find(&Scope::current(), self.0.read(cx).form_id.as_ref(), None);
+        let around = Around::find(
+            &Scope::for_window(window),
+            self.0.read(cx).form_id.as_ref(),
+            None,
+        );
         let props = around.props();
         let member = window
             .use_keyed_state(("token-input-form", self.0.entity_id()), cx, |_, _| {

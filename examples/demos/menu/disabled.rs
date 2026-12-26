@@ -9,7 +9,7 @@ use gpui_ui_sdk::menu::{
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let mut undo = item("undo", "Undo", Some("mod+z"));
     undo.disabled = true;
-    let document = cx.new(|cx| {
+    let document = window.use_state(cx, |window, cx| {
         menu(
             "Document",
             MenuOptions {
@@ -64,7 +64,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             cx,
         )
     });
-    let locked = cx.new(|cx| {
+    let locked = window.use_state(cx, |window, cx| {
         let colors = crate::shared::styles::colors();
         menu(
             "Locked",

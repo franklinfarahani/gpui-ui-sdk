@@ -12,10 +12,14 @@ use crate::{
     },
     parts::{Mount, PartElement, PartSpec, Root, RootPart},
 };
-use gpui::{AnyElement, App, SharedString, Window, accesskit::Role};
+use gpui::{
+    AnyElement, App, IntoElement, Pixels, SharedString, Window, accesskit::Role, point, px,
+};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
+    time::Duration,
 };
 
 /// Orientation of the tabs and their keyboard navigation.
@@ -70,6 +74,9 @@ pub enum TabsValueChangeReason {
     /// Arrow or boundary navigation moved focus.
     #[doc(alias = "list-navigation")]
     ListNavigation,
+    /// Application search revealed a retained panel.
+    #[doc(alias = "find-in-page")]
+    FindInPage,
     /// The selected tab was removed.
     #[doc(alias = "item-removed")]
     ItemRemoved,
@@ -104,6 +111,9 @@ pub struct TabsOptions {
     pub rtl: bool,
     /// Wraps arrow key movement.
     pub r#loop: bool,
+    /// Retains a closed panel so application search can reveal it.
+    #[doc(alias = "hiddenUntilFound")]
+    pub hidden_until_found: bool,
     /// An external controller.
     pub controller: Option<TabsController>,
     /// Enables diagnostics.
@@ -120,6 +130,7 @@ impl Default for TabsOptions {
             activation: TabsActivation::Automatic,
             rtl: false,
             r#loop: true,
+            hidden_until_found: false,
             controller: None,
             debug: false,
         }
@@ -135,6 +146,7 @@ impl std::fmt::Debug for TabsOptions {
             .field("activation", &self.activation)
             .field("rtl", &self.rtl)
             .field("loop", &self.r#loop)
+            .field("hidden_until_found", &self.hidden_until_found)
             .finish_non_exhaustive()
     }
 }
@@ -176,6 +188,11 @@ pub struct TabsPanelProps {
     /// Keep child parts mounted when hidden.
     #[doc(alias = "keepMounted")]
     pub keep_mounted: bool,
+    /// Overrides retention for application search on this panel.
+    #[doc(alias = "hiddenUntilFound")]
+    pub hidden_until_found: Option<bool>,
+    /// Retains the outgoing panel for its native animation. GPUI has no CSS animation inspector.
+    pub exit_duration: Duration,
 }
 
 /// State of a panel.
@@ -183,6 +200,8 @@ pub struct TabsPanelProps {
 pub struct TabsPanelState {
     /// Whether it is selected.
     pub selected: bool,
+    /// Whether the outgoing panel is retained for its exit animation.
+    pub exiting: bool,
 }
 
 /// State of a tab list.
@@ -192,11 +211,101 @@ pub struct TabsListState {
     pub orientation: TabsOrientation,
 }
 
+/// Opaque state backing native Tabs subscriptions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TabsStore {
+    value: Option<SharedString>,
+    fallback: bool,
+    enabled: Rc<Vec<SharedString>>,
+    panels: Rc<HashMap<SharedString, Duration>>,
+    exiting: Rc<HashMap<SharedString, Duration>>,
+}
+
+impl TabsStore {
+    fn write_value(&mut self, next: Option<SharedString>) {
+        if self.value == next {
+            return;
+        }
+        if let Some(next) = &next {
+            Rc::make_mut(&mut self.exiting).remove(next);
+        }
+        if let Some(old) = &self.value
+            && let Some(duration) = self.panels.get(old).filter(|duration| !duration.is_zero())
+        {
+            Rc::make_mut(&mut self.exiting).insert(old.clone(), *duration);
+        }
+        self.value = next;
+    }
+
+    fn selected(&self) -> Option<&SharedString> {
+        self.value
+            .as_ref()
+            .or_else(|| self.fallback.then(|| self.enabled.first()).flatten())
+    }
+
+    fn stop(&self) -> Option<&SharedString> {
+        self.value
+            .as_ref()
+            .filter(|value| self.enabled.contains(value))
+            .or_else(|| self.enabled.first())
+    }
+}
+
+fn notify_keys<const N: usize>(keys: [Option<&SharedString>; N], notify: &mut dyn FnMut(&str)) {
+    for (index, key) in keys.iter().enumerate() {
+        if let Some(key) = key
+            && !keys[..index].contains(&Some(*key))
+        {
+            notify(key);
+        }
+    }
+}
+
+fn moved_tabs(before: &TabsStore, after: &TabsStore, notify: &mut dyn FnMut(&str)) -> bool {
+    let value = before.selected() != after.selected();
+    let stop = before.stop() != after.stop();
+    let moved = [
+        value.then(|| before.selected()).flatten(),
+        value.then(|| after.selected()).flatten(),
+        stop.then(|| before.stop()).flatten(),
+        stop.then(|| after.stop()).flatten(),
+    ];
+    notify_keys(moved, notify);
+    if Rc::ptr_eq(&before.panels, &after.panels) {
+        return false;
+    }
+    for key in before.panels.keys().chain(after.panels.keys()) {
+        if before.panels.contains_key(key) != after.panels.contains_key(key)
+            && !moved.contains(&Some(key))
+        {
+            notify(key);
+        }
+    }
+    false
+}
+
+fn moved_panels(before: &TabsStore, after: &TabsStore, notify: &mut dyn FnMut(&str)) -> bool {
+    let value = before.selected() != after.selected();
+    let moved = [
+        value.then(|| before.selected()).flatten(),
+        value.then(|| after.selected()).flatten(),
+    ];
+    notify_keys(moved, notify);
+    for key in before.exiting.keys().chain(after.exiting.keys()) {
+        if before.exiting.contains_key(key) != after.exiting.contains_key(key)
+            && !moved.contains(&Some(key))
+        {
+            notify(key);
+        }
+    }
+    false
+}
+
 /// Implements selection and keyboard focus for tabs.
 #[derive(Debug)]
 pub struct TabsApi {
     context: PrimitiveContext<Self>,
-    value: Change<Option<SharedString>, (), Option<SharedString>>,
+    value: Change<TabsStore, (), Option<SharedString>>,
     direction: Cell<TabsDirection>,
     hover: RefCell<Option<SharedString>>,
     mounted_keys: RefCell<Vec<SharedString>>,
@@ -204,6 +313,7 @@ pub struct TabsApi {
     checked: Cell<bool>,
     observed: RefCell<Option<SharedString>>,
     retained: RefCell<std::collections::HashSet<SharedString>>,
+    exit_tasks: RefCell<HashMap<SharedString, gpui::Task<()>>>,
     agent_on: RefCell<Option<SharedString>>,
 }
 
@@ -213,7 +323,7 @@ pub type TabsPrimitive = TabsApi;
 impl Primitive for TabsApi {
     const NAME: &'static str = "tabs";
     type Options = TabsOptions;
-    type State = Option<SharedString>;
+    type State = TabsStore;
     type Key = ();
 
     fn controller(options: &Self::Options) -> Option<Controller<Self>> {
@@ -223,20 +333,32 @@ impl Primitive for TabsApi {
             .map(|controller| controller.0.clone())
     }
 
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+    }
+
     fn state(options: &Self::Options) -> Self::State {
-        options
-            .value
-            .clone()
-            .or_else(|| options.default_value.clone())
-            .flatten()
+        TabsStore {
+            value: options
+                .value
+                .clone()
+                .or_else(|| options.default_value.clone())
+                .flatten(),
+            fallback: options.value.is_none(),
+            ..Default::default()
+        }
     }
 
     fn setup(context: &PrimitiveContext<Self>) -> Self {
         let value = create_change(
             context.store().clone(),
             (),
-            |value| value,
-            |value, next| *value = next,
+            |state| &state.value,
+            TabsStore::write_value,
         );
         value.sync(context.options().value.clone());
         Self {
@@ -249,13 +371,16 @@ impl Primitive for TabsApi {
             checked: Cell::new(false),
             observed: RefCell::default(),
             retained: RefCell::default(),
+            exit_tasks: RefCell::default(),
             agent_on: RefCell::default(),
         }
     }
 
     fn sync(&self, _: &Self::Options, context: &PrimitiveContext<Self>) {
         let old = self.value.get();
-        let source = self.value.sync(context.options().value.clone());
+        let controlled = context.options().value.clone();
+        let source = self.value.sync(controlled);
+        self.prune_exit_tasks();
         if old != self.value.get() {
             self.panel_change(old, source == Some(crate::kernel::ChangeSource::Agent));
         }
@@ -290,6 +415,7 @@ impl TabsApi {
             .with("orientation", String)
             .with("activation", String)
             .with("loop", Boolean)
+            .with("hiddenUntilFound", Boolean)
             .with("controller", Value)
             .with("debug", Boolean)
     }
@@ -312,6 +438,30 @@ impl TabsApi {
             .map(|tab| tab.key().clone())
     }
 
+    fn keep_panel(&self, props: &TabsPanelProps) -> bool {
+        props.keep_mounted
+            || props
+                .hidden_until_found
+                .unwrap_or(self.context.options().hidden_until_found)
+            || self.retained.borrow().contains(&props.value)
+    }
+
+    fn prune_exit_tasks(&self) {
+        let state = self.context.store().get();
+        self.exit_tasks
+            .borrow_mut()
+            .retain(|key, _| state.exiting.contains_key(key));
+    }
+
+    fn finish_exit(&self, key: &str, cx: &mut App) {
+        self.exit_tasks.borrow_mut().remove(key);
+        if self.context.store().update(vec![()], false, |state| {
+            Rc::make_mut(&mut state.exiting).remove(key);
+        }) {
+            self.context.notify(cx);
+        }
+    }
+
     // An agent can visit several panels without discarding the person's
     // local edits. Release a retained panel once they leave it themselves.
     fn panel_change(&self, old: Option<SharedString>, agent: bool) {
@@ -326,44 +476,133 @@ impl TabsApi {
             .replace(if agent { self.value.get() } else { None });
     }
 
-    fn reconcile(&self, window: &mut Window, cx: &mut App) {
+    fn reconcile(&self, window: &mut Window, cx: &mut App) -> bool {
         let tabs = self.tabs();
+        let enabled = tabs
+            .iter()
+            .filter(|tab| {
+                tab.props::<TabsTabProps>()
+                    .is_some_and(|props| !props.disabled)
+            })
+            .map(|tab| tab.key().clone())
+            .collect::<Vec<_>>();
+        let reduce_motion = cx.reduce_motion();
+        let panels = self
+            .context
+            .parts()
+            .all("panel")
+            .into_iter()
+            .filter_map(|panel| {
+                let props = panel.props::<TabsPanelProps>()?;
+                let duration = if reduce_motion {
+                    Duration::ZERO
+                } else {
+                    props.exit_duration
+                };
+                Some((panel.key().clone(), duration))
+            })
+            .collect::<HashMap<_, _>>();
+        let options = self.context.options();
         let keys: Vec<_> = tabs.iter().map(|tab| tab.key().clone()).collect();
+        let initial = !keys.is_empty() && !self.checked.replace(true);
+        let value = self.value.get();
+        let pick_initial = initial
+            && options.value.is_none()
+            && value.as_ref().is_none_or(|key| !keys.contains(key));
+        self.context.store().update(vec![()], true, |state| {
+            state.fallback = !self.checked.get() && options.value.is_none();
+            if pick_initial {
+                state.value = enabled.first().cloned();
+            }
+            if *state.enabled != enabled {
+                state.enabled = Rc::new(enabled);
+            }
+            if *state.panels != panels {
+                Rc::make_mut(&mut state.exiting)
+                    .retain(|key, _| panels.get(key).is_some_and(|duration| !duration.is_zero()));
+                state.panels = Rc::new(panels);
+            }
+        });
+        if pick_initial {
+            self.context.notify(cx);
+        }
+        self.prune_exit_tasks();
+
         if *self.mounted_keys.borrow() == keys {
-            return;
+            return false;
         }
         self.labels
             .borrow_mut()
             .retain(|key, _| self.context.parts().get("tab", key).is_some());
-        if keys.is_empty() {
-            return;
-        }
         self.retained.borrow_mut().retain(|key| keys.contains(key));
         self.mounted_keys.replace(keys.clone());
-        let initial = !self.checked.replace(true);
-        let value = self.value.get();
-        let options = self.context.options();
-        if options.value.is_some() || value.as_ref().is_some_and(|key| keys.contains(key)) {
+        if keys.is_empty() {
+            return false;
+        }
+        if !initial
+            && options.value.is_none()
+            && value.as_ref().is_none_or(|key| !keys.contains(key))
+            && let Some(key) = self.stop()
+        {
+            self.set_value(
+                Some(key),
+                EventDetails {
+                    reason: TabsValueChangeReason::ItemRemoved,
+                    event: None,
+                    source: crate::kernel::ChangeSource::Programmatic,
+                },
+                window,
+                cx,
+            );
+        }
+        true
+    }
+
+    fn reveal(&self, key: &str, window: &mut Window) {
+        let parts = self.context.parts();
+        let Some(list) = parts.first("list") else {
+            return;
+        };
+        let scroll = list.scroll();
+        let max = scroll.max_offset();
+        if max == point(px(0.), px(0.)) {
             return;
         }
-        if let Some(key) = self.stop() {
-            if initial {
-                self.context
-                    .store()
-                    .update(vec![()], false, |value| *value = Some(key));
-                self.context.notify(cx);
+        let Some(tab) = parts.get("tab", key).and_then(|part| part.bounds()) else {
+            return;
+        };
+        let viewport = scroll.bounds();
+        if viewport.is_empty() || tab.is_empty() {
+            return;
+        }
+        let adjustment = |start: Pixels, end: Pixels, edge_start: Pixels, edge_end: Pixels| {
+            if start < edge_start {
+                edge_start - start
+            } else if end > edge_end {
+                edge_end - end
             } else {
-                self.set_value(
-                    Some(key),
-                    EventDetails {
-                        reason: TabsValueChangeReason::ItemRemoved,
-                        event: None,
-                        source: crate::kernel::ChangeSource::Programmatic,
-                    },
-                    window,
-                    cx,
-                );
+                px(0.)
             }
+        };
+        let horizontal = if self.context.options().rtl {
+            -adjustment(
+                -tab.right(),
+                -tab.left(),
+                -viewport.right(),
+                -viewport.left(),
+            )
+        } else {
+            adjustment(tab.left(), tab.right(), viewport.left(), viewport.right())
+        };
+        let before = scroll.offset();
+        let after = point(
+            (before.x + horizontal).clamp(-max.x, px(0.)),
+            (before.y + adjustment(tab.top(), tab.bottom(), viewport.top(), viewport.bottom()))
+                .clamp(-max.y, px(0.)),
+        );
+        if after != before {
+            scroll.set_offset(after);
+            window.refresh();
         }
     }
 
@@ -371,12 +610,16 @@ impl TabsApi {
     #[must_use]
     #[doc(alias = "getValue")]
     pub fn get_value(&self) -> Option<SharedString> {
-        let options = self.context.options();
-        self.value.get().or_else(|| {
-            (options.value.is_none() && options.default_value.is_none())
-                .then(|| self.stop())
-                .flatten()
-        })
+        self.value.get()
+    }
+
+    fn shows(&self, key: &SharedString) -> bool {
+        if let Some(value) = self.get_value() {
+            return &value == key;
+        }
+        !self.checked.get()
+            && self.context.options().value.is_none()
+            && self.stop().as_ref() == Some(key)
     }
 
     /// Proposes a new value, which may be absent.
@@ -388,6 +631,14 @@ impl TabsApi {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        if let Some(key) = &value
+            && self
+                .context
+                .props::<TabsTabProps>("tab", key)
+                .is_some_and(|props| props.disabled)
+        {
+            return false;
+        }
         let options = self.context.options();
         let tabs = self.tabs();
         let old = self.get_value();
@@ -428,6 +679,7 @@ impl TabsApi {
             }
         });
         if accepted {
+            self.prune_exit_tasks();
             if options.value.is_none() && old != self.value.get() {
                 self.panel_change(old, agent);
             }
@@ -444,13 +696,6 @@ impl TabsApi {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        if self
-            .context
-            .props::<TabsTabProps>("tab", &value)
-            .is_some_and(|props| props.disabled)
-        {
-            return false;
-        }
         self.set_value(Some(value), how, window, cx)
     }
 
@@ -461,6 +706,7 @@ impl TabsApi {
             .and_then(|key| self.context.parts().get("tab", &key))
         {
             stop.focus().focus(window, cx);
+            self.reveal(stop.key(), window);
         }
     }
 
@@ -503,6 +749,7 @@ impl TabsApi {
         cx.stop_propagation();
         let tab = &tabs[index];
         tab.focus().focus(window, cx);
+        self.reveal(tab.key(), window);
         if options.activation == TabsActivation::Automatic {
             self.select(
                 tab.key().clone(),
@@ -546,9 +793,15 @@ impl RootPart for TabsPart {
         let tabs = Rc::downgrade(tabs);
         window.defer(cx, move |window, cx| {
             if let Some(tabs) = tabs.upgrade() {
-                tabs.reconcile(window, cx);
+                let registered = tabs.reconcile(window, cx);
                 let selected = tabs.get_value();
-                if *tabs.observed.borrow() != selected {
+                let changed = *tabs.observed.borrow() != selected;
+                if (registered || changed)
+                    && let Some(key) = &selected
+                {
+                    tabs.reveal(key, window);
+                }
+                if changed {
                     tabs.observed.replace(selected);
                     if let Some(controller) = &tabs.context.options().controller {
                         controller
@@ -594,6 +847,7 @@ impl PartSpec for TabsListPart {
             orientation: part.instance.context.options().orientation,
         })
         .role(Role::TabList)
+        .scrolls()
         .attrs(|_, part| Attrs {
             orientation: Some(match part.instance.context.options().orientation {
                 TabsOrientation::Vertical => gpui::Orientation::Vertical,
@@ -641,9 +895,15 @@ impl PartSpec for TabsTabPart {
 
     fn slot() -> SlotDefinition<TabsApi, TabsTabProps, TabsTabState> {
         SlotDefinition::new("tab", |_, part: &Part<TabsTabProps>| TabsTabState {
-            selected: part.instance.get_value().as_ref() == Some(&part.props.value),
+            selected: part.instance.shows(&part.props.value),
             disabled: part.props.disabled,
         })
+        .selects(crate::kernel::Selects::reader(
+            (),
+            "tab-state",
+            |part| vec![part.props.value.clone()],
+            moved_tabs,
+        ))
         .key(|props| props.value.clone())
         .role(Role::Tab)
         .focusable(|_, part| {
@@ -654,7 +914,7 @@ impl PartSpec for TabsTabPart {
             }
         })
         .attrs(|_, part| Attrs {
-            selected: Some(part.instance.get_value().as_ref() == Some(&part.props.value)),
+            selected: Some(part.instance.shows(&part.props.value)),
             disabled: part.props.disabled,
             ..Attrs::default()
         })
@@ -689,24 +949,75 @@ impl PartSpec for TabsPanelPart {
 
     fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
         let part = mount.context();
-        if (part.props.keep_mounted || part.instance.retained.borrow().contains(&part.props.value))
-            && part.instance.get_value().as_ref() != Some(&part.props.value)
+        let key = part.props.value.clone();
+        let selected = part.instance.shows(&key);
+        let exit_duration = part
+            .instance
+            .context
+            .store()
+            .get()
+            .exiting
+            .get(&key)
+            .copied();
+        if !selected
+            && !cx.reduce_motion()
+            && let Some(duration) = exit_duration
         {
-            return mount.hidden();
+            let weak = Rc::downgrade(&part.instance);
+            part.instance
+                .exit_tasks
+                .borrow_mut()
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let timer = cx.background_executor().timer(duration);
+                    window.spawn(cx, async move |cx| {
+                        timer.await;
+                        let _ = cx.update(|window, cx| {
+                            if let Some(owner) = weak.upgrade() {
+                                owner.finish_exit(&key, cx);
+                                window.refresh();
+                            }
+                        });
+                    })
+                });
+            return mount.build(window, cx);
+        }
+        if !selected {
+            return if part.instance.keep_panel(&part.props) {
+                mount.hidden()
+            } else {
+                gpui::Empty.into_any_element()
+            };
         }
         mount.build(window, cx)
     }
 
     fn slot() -> SlotDefinition<TabsApi, TabsPanelProps, TabsPanelState> {
-        SlotDefinition::new("panel", |_, part: &Part<TabsPanelProps>| TabsPanelState {
-            selected: part.instance.get_value().as_ref() == Some(&part.props.value),
+        use crate::kernel::{PropKind, PropSchema};
+        SlotDefinition::new("panel", |state: &TabsStore, part: &Part<TabsPanelProps>| {
+            TabsPanelState {
+                selected: part.instance.shows(&part.props.value),
+                exiting: state.exiting.contains_key(&part.props.value),
+            }
         })
+        .selects(crate::kernel::Selects::reader(
+            (),
+            "panel-state",
+            |part| vec![part.props.value.clone()],
+            moved_panels,
+        ))
         .key(|props| props.value.clone())
+        .props(
+            PropSchema::default()
+                .with("value", PropKind::String)
+                .with("keepMounted", PropKind::Boolean)
+                .with("hiddenUntilFound", PropKind::Boolean),
+        )
         .role(Role::TabPanel)
-        .present(|_, part| {
-            part.props.keep_mounted
-                || part.instance.retained.borrow().contains(&part.props.value)
-                || part.instance.get_value().as_ref() == Some(&part.props.value)
+        .present(|state, part| {
+            part.instance.keep_panel(&part.props)
+                || state.exiting.contains_key(&part.props.value)
+                || part.instance.shows(&part.props.value)
         })
     }
 }
@@ -878,14 +1189,20 @@ impl TabsController {
 }
 
 fn interaction(options: TabsChangeOptions) -> Interaction {
-    let source = ChangeOptions {
-        reason: None::<ChangeReason>,
-        event: options.event.clone(),
-    }
-    .resolve(ChangeReason::Imperative)
-    .source;
+    let reason = options.reason.unwrap_or(TabsValueChangeReason::Imperative);
+    let common_reason = match reason {
+        TabsValueChangeReason::FindInPage => ChangeReason::FindInPage,
+        TabsValueChangeReason::Imperative => ChangeReason::Imperative,
+        TabsValueChangeReason::ItemPress => ChangeReason::ItemPress,
+        TabsValueChangeReason::ItemRemoved => ChangeReason::ItemRemoved,
+        TabsValueChangeReason::ListNavigation => ChangeReason::ListNavigation,
+    };
+    let source = common_reason.source(
+        options.event.as_ref().map(InputEvent::source),
+        Default::default(),
+    );
     EventDetails {
-        reason: options.reason.unwrap_or(TabsValueChangeReason::Imperative),
+        reason,
         event: options.event,
         source,
     }
@@ -918,6 +1235,7 @@ mod tests {
                     TabsPanel::with_props(TabsPanelProps {
                         value: value.into(),
                         keep_mounted: false,
+                        ..Default::default()
                     })
                     .child(value)
                 }))

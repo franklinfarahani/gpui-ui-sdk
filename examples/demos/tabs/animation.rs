@@ -72,15 +72,24 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     )
     .child(
         div()
+            .relative()
             .overflow_hidden()
             .children(ITEMS.map(|(value, _, text)| {
                 TabsPanel::with_props(TabsPanelProps {
                     value: value.into(),
-                    keep_mounted: false,
+                    exit_duration: Duration::from_millis(150),
+                    ..Default::default()
                 })
-                .render(move |props, _, _, cx| {
-                    let panel =
-                        props.apply(div().relative().p_3().text_color(colors.muted).child(text));
+                .render(move |props, state, _, cx| {
+                    let exiting = state.exiting;
+                    let panel = props.apply(
+                        div()
+                            .relative()
+                            .p_3()
+                            .text_color(colors.muted)
+                            .child(text)
+                            .when(exiting, |panel| panel.absolute().inset_0()),
+                    );
                     if revision == 0 || cx.reduce_motion() {
                         panel.into_any_element()
                     } else {
@@ -89,9 +98,12 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                                 SharedString::from(format!("{value}-{revision}")),
                                 Animation::new(Duration::from_millis(150)),
                                 move |panel, progress| {
-                                    panel
-                                        .left(px(12. * direction * (1. - progress)))
-                                        .opacity(progress)
+                                    let (x, opacity) = if exiting {
+                                        (-12. * direction * progress, 1. - progress)
+                                    } else {
+                                        (12. * direction * (1. - progress), progress)
+                                    };
+                                    panel.left(px(x)).opacity(opacity)
                                 },
                             )
                             .into_any_element()

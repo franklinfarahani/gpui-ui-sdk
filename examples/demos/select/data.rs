@@ -3,6 +3,7 @@ use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
     lists::ListEntry,
+    lists::{ListItem},
     select::*,
 };
 

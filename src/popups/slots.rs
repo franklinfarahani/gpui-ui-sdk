@@ -15,9 +15,18 @@ use std::{
     rc::Rc,
 };
 
+// GPUI's debug tree omits hidden. Read that flag from the actual AccessKit
+// node during a mounted shortcut test, before GPUI serializes its projection.
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "shortcuts")))]
+thread_local! {
+    pub(crate) static LAST_HINT_HIDDEN: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
 // The trigger already announces the keys. Suppress the visual hint and its children.
 pub(super) fn shortcut_accessibility(node: &mut gpui::accesskit::Node) {
     node.set_hidden();
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "shortcuts")))]
+    LAST_HINT_HIDDEN.set(Some(node.is_hidden()));
 }
 
 pub(crate) fn shortcut_hint(hint: AnyElement) -> AnyElement {
@@ -144,11 +153,45 @@ type FocusAction = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(super) struct TriggerTarget {
     id: SharedString,
     enabled: Cell<bool>,
+    hover_enabled: Cell<bool>,
+    hover_revision: Cell<u64>,
     pub(super) focus: RefCell<Option<FocusHandle>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
-    shortcut_registered: Cell<bool>,
-    shortcut_text: Rc<RefCell<Option<SharedString>>>,
+    unregister: RefCell<Option<UnregisterShortcut>>,
 }
+
+impl TriggerTarget {
+    fn invalidate_hover(&self) {
+        self.hover_revision
+            .set(self.hover_revision.get().wrapping_add(1));
+    }
+}
+
+impl<P, R> PopupController<P, R> {
+    pub(crate) fn reconcile_trigger_policy(
+        &self,
+        disabled: bool,
+        open_on_hover: bool,
+        window: &mut Window,
+    ) {
+        let mut popup = self.0.borrow_mut();
+        if popup.options.disabled == disabled && popup.options.open_on_hover == open_on_hover {
+            return;
+        }
+        for target in popup.triggers.iter().filter_map(std::rc::Weak::upgrade) {
+            target.invalidate_hover();
+        }
+        // An open surface can have a pending close. Only discard timers
+        // here when they cannot represent an existing surface's dismissal.
+        if !popup.state.open {
+            popup.next_hover.take();
+            popup.next_focus.take();
+        }
+        window.refresh();
+    }
+}
+
+type UnregisterShortcut = Box<dyn FnOnce(&mut App)>;
 
 struct TriggerBinding<P, R> {
     mount: PopupLease<P, R>,
@@ -332,6 +375,7 @@ type ShortcutAction = Rc<dyn Fn(&gpui::KeyDownEvent, &mut Window, &mut App)>;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TriggerInteraction {
+    pub(crate) press: bool,
     pub(crate) shortcut: Option<SharedString>,
     pub(crate) shortcut_layer: Option<Rc<Cell<Option<u32>>>>,
     pub(crate) toggleable: bool,
@@ -357,7 +401,8 @@ where
     E: gpui::Element + InteractiveElement + ParentElement + Styled,
 {
     let mut popup = controller.0.borrow_mut();
-    let preset = popup.preset;
+    let mut preset = popup.preset;
+    preset.press |= interaction.press;
     let hover_enabled = preset.hover && (!preset.press || popup.options.open_on_hover);
     let open_delay = popup.options.delay.or(preset.delay).unwrap_or_default();
     let close_delay = popup
@@ -372,8 +417,12 @@ where
     popup.triggers.retain(|target| target.strong_count() != 0);
     drop(popup);
     let mut el = render(PopupTriggerState { open, disabled }).id(id.clone());
+    let authored_role = el.a11y_role();
+    let link = authored_role == Some(Role::Link);
     if preset.press {
-        el = el.role(Role::Button);
+        if authored_role.is_none() {
+            el = el.role(Role::Button);
+        }
         if let Some(expanded) = expanded {
             el = el.aria_expanded(expanded);
         }
@@ -408,7 +457,13 @@ where
         "popup-trigger-{:p}-{id}",
         Rc::as_ptr(&controller.0)
     ));
-    let binding = window.use_keyed_state(binding_id, cx, |_, _| {
+    let binding = window.use_keyed_state(binding_id, cx, |_, cx| {
+        cx.on_release(|binding: &mut TriggerBinding<P, R>, cx| {
+            if let Some(unregister) = binding.target.unregister.take() {
+                unregister(cx);
+            }
+        })
+        .detach();
         let target = Rc::new(TriggerTarget {
             id: id.clone(),
             ..Default::default()
@@ -427,10 +482,24 @@ where
         }
     });
     let target = binding.read(cx).target.clone();
-    target.enabled.set(!disabled);
-    if disabled {
+    let enabled = !disabled;
+    let enabled_changed = target.enabled.replace(enabled) != enabled;
+    let hover_changed = target.hover_enabled.replace(hover_enabled) != hover_enabled;
+    if enabled_changed || hover_changed {
+        target.invalidate_hover();
+    }
+    let keys_changed = binding
+        .read(cx)
+        .shortcut
+        .borrow()
+        .as_ref()
+        .map(|(keys, _)| keys)
+        != interaction.shortcut.as_ref();
+    if disabled || keys_changed {
         binding.read(cx).shortcut.take();
-        target.shortcut_text.take();
+        if let Some(unregister) = target.unregister.take() {
+            unregister(cx);
+        }
     }
     let previous = target
         .focus
@@ -468,7 +537,7 @@ where
     }
     if disabled {
         binding.read(cx).focus.take();
-        if hover_enabled && open && preset.behavior == PopupBehavior::HoverCard {
+        if hover_enabled && open {
             let controller = controller.clone();
             el = el.on_hover(move |hovered, window, cx| {
                 if !*hovered {
@@ -479,18 +548,29 @@ where
         return el.into_any_element();
     }
     let lease = Rc::downgrade(&target);
+    let hover_revision = target.hover_revision.get();
     let tooltip_toggle = interaction.toggleable;
     let trigger_focus = focus.clone();
     let activate = Rc::new({
         let weak = Rc::downgrade(&controller.0);
         move |toggle: bool, reason, event, window: &mut Window, cx: &mut App| {
-            let (Some(inner), Some(_trigger)) =
+            let (Some(inner), Some(trigger)) =
                 (weak.upgrade(), lease.upgrade().filter(|t| t.enabled.get()))
             else {
                 return;
             };
             let controller = PopupController(inner);
             let mut popup = controller.0.borrow_mut();
+            if popup.options.disabled
+                || (matches!(
+                    reason,
+                    ChangeReason::TriggerHover | ChangeReason::TriggerFocus
+                ) && trigger.hover_revision.get() != hover_revision)
+                || (reason == ChangeReason::TriggerHover
+                    && (!preset.hover || (preset.press && !popup.options.open_on_hover)))
+            {
+                return;
+            }
             let was_open = popup.state.open;
             let active = was_open && popup.state.trigger.as_ref() == Some(&id);
             let close_tooltip = reason == ChangeReason::TriggerPress
@@ -566,11 +646,10 @@ where
             window.refresh();
         }
     });
-    let previously_registered = binding.read(cx).shortcut.borrow().is_some();
     if let Some(keys) = interaction.shortcut {
         let activate_shortcut = activate.clone();
         binding.read(cx).shortcut.replace(Some((
-            keys,
+            keys.clone(),
             Rc::new(move |event, window, cx| {
                 activate_shortcut(
                     true,
@@ -581,14 +660,10 @@ where
                 );
             }),
         )));
-        if !previously_registered && !binding.read(cx).target.shortcut_registered.replace(true) {
-            let key_source = binding.downgrade();
-            let action_source = key_source.clone();
-            let keys_cell = target.shortcut_text.clone();
+        if target.unregister.borrow().is_none() {
+            let action_source = binding.downgrade();
             let unregister = crate::shortcuts::register_shortcut(
-                crate::shortcuts::ShortcutKeys::Dynamic(Rc::new(move || {
-                    keys_cell.borrow().as_ref().map(ToString::to_string)
-                })),
+                keys.to_string(),
                 move |event, window, cx| {
                     let action = action_source.upgrade().and_then(|entity| {
                         entity
@@ -612,20 +687,9 @@ where
                 window,
                 cx,
             );
-            cx.observe_release(&binding, move |_, cx| unregister(cx))
-                .detach();
+            target.unregister.replace(Some(Box::new(unregister)));
         }
-    } else {
-        binding.read(cx).shortcut.take();
     }
-    target.shortcut_text.replace(
-        binding
-            .read(cx)
-            .shortcut
-            .borrow()
-            .as_ref()
-            .map(|(keys, _)| keys.clone()),
-    );
     let tooltip_press = preset.behavior == PopupBehavior::Tooltip
         && (interaction.toggleable || interaction.close_on_press);
     if preset.press || tooltip_press {
@@ -635,7 +699,8 @@ where
         el = el
             .on_key_down(move |event, window, cx| {
                 let stroke = &event.keystroke;
-                if !window.default_prevented()
+                if !link
+                    && !window.default_prevented()
                     && stroke.key == "enter"
                     && !stroke.modifiers.modified()
                     && !event.is_held
@@ -654,6 +719,9 @@ where
                 }
             })
             .on_click(move |event, window, cx| {
+                if link && matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                    return;
+                }
                 if let Some(input) = popup_click(event, &click_focus, window) {
                     activate_click(true, ChangeReason::TriggerPress, Some(input), window, cx);
                 }
@@ -801,6 +869,7 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     cx: &mut App,
 ) {
     controller.bind_return_route(focus, cx);
+    controller.content_bound(window, cx);
     let key = SharedString::from(format!(
         "popup-content-focus-{:p}-{focus:?}",
         Rc::as_ptr(&controller.0)
@@ -888,6 +957,31 @@ pub(crate) fn popup_content_with_options<P: Clone + PartialEq + 'static, R: Clon
     cx: &mut App,
     render: impl Fn(PopupContentState<P>) -> Div + 'static,
 ) -> Option<AnyElement> {
+    render_popup_content(controller, focus, props, inline, false, window, cx, render)
+}
+
+pub(crate) fn popup_content_with_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
+    controller: &PopupController<P, R>,
+    focus: FocusHandle,
+    props: PopupContentProps,
+    window: &mut Window,
+    cx: &mut App,
+    render: impl Fn(PopupContentState<P>) -> Div + 'static,
+) -> Option<AnyElement> {
+    render_popup_content(controller, focus, props, false, true, window, cx, render)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
+    controller: &PopupController<P, R>,
+    focus: FocusHandle,
+    props: PopupContentProps,
+    inline: bool,
+    focus_on_open: bool,
+    window: &mut Window,
+    cx: &mut App,
+    render: impl Fn(PopupContentState<P>) -> Div + 'static,
+) -> Option<AnyElement> {
     let mut popup = controller.0.borrow_mut();
     let state = PopupContentState {
         open: popup.state.open,
@@ -902,11 +996,29 @@ pub(crate) fn popup_content_with_options<P: Clone + PartialEq + 'static, R: Clon
             .mounted
             .then(|| popup.content_bounds.get())
             .flatten();
+        if exiting.is_none() && !props.keep_mounted {
+            popup.unbind_labels();
+            return None;
+        }
+        popup.title = None;
+        popup.description = None;
         drop(popup);
+        let panel = render(state);
+        // Retained and exiting panels still bind their authored children.
+        // Read their labels together, after every child has had a chance to bind.
+        {
+            let mut popup = controller.0.borrow_mut();
+            let named = props.label.is_some()
+                || popup.title.is_some()
+                || ((popup.preset.trigger_name || popup.preset.role == Some(Role::Dialog))
+                    && popup.trigger_label.is_some());
+            let described = popup.description.is_some();
+            popup.bind_labels(named, described);
+        }
         if let Some(bounds) = exiting {
             watch_content_focus(controller, &focus, window, cx);
             let id = SharedString::from(format!("popup-exit-{:p}", Rc::as_ptr(&controller.0)));
-            let panel = render(state)
+            let panel = panel
                 .w(bounds.size.width)
                 .h(bounds.size.height)
                 .overflow_hidden()
@@ -919,9 +1031,7 @@ pub(crate) fn popup_content_with_options<P: Clone + PartialEq + 'static, R: Clon
                 deferred(anchored().position(bounds.origin).child(panel)).into_any_element(),
             );
         }
-        return props
-            .keep_mounted
-            .then(|| render(state).hidden().into_any_element());
+        return Some(panel.hidden().into_any_element());
     }
     let preset = popup.preset;
     let trigger = popup.open_anchor.clone().or_else(|| popup.anchor.clone());
@@ -953,7 +1063,7 @@ pub(crate) fn popup_content_with_options<P: Clone + PartialEq + 'static, R: Clon
     );
     watch_content_focus(controller, &focus, window, cx);
     if let Some(source) = focus_pending
-        && preset.press
+        && (preset.press || focus_on_open)
     {
         window.defer(cx, move |window, cx| match props.initial_focus {
             PopupFocusTarget::Auto if source == ChangeSource::Touch => {
@@ -1003,9 +1113,8 @@ pub(crate) fn popup_content_with_options<P: Clone + PartialEq + 'static, R: Clon
                         None
                     }
                 });
-            popup.state.named = Some(name.is_some());
-            popup.state.titled = Some(popup.title.is_some());
-            popup.state.described = popup.description.is_some();
+            let described = popup.description.is_some();
+            popup.bind_labels(name.is_some(), described);
             if let Some(name) = name {
                 el = el.aria_label(name);
             }
@@ -1305,6 +1414,10 @@ impl<P, R> PopupController<P, R> {
             .and_then(|t| t.focus.borrow().clone());
         popup.state.trigger = Some(id);
     }
+    pub(crate) fn unbind_labels(&self) {
+        self.0.borrow_mut().unbind_labels();
+    }
+
     pub(crate) fn clear_labels(&self) {
         let mut popup = self.0.borrow_mut();
         popup.title = None;
@@ -1336,6 +1449,12 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
     let bounds = popup.content_bounds.clone();
     let id = SharedString::from(format!("dialog-content-{:p}", Rc::as_ptr(&controller.0)));
     let mut panel = panel.id(id.clone());
+    let name = props
+        .label
+        .or_else(|| popup.title.clone())
+        .or_else(|| popup.trigger_label.clone());
+    let description = description.or_else(|| popup.description.clone());
+    popup.bind_labels(name.is_some(), description.is_some());
     if !popup.state.open {
         if !popup.state.mounted {
             panel = panel.hidden().absolute();
@@ -1373,14 +1492,6 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
         }
         return place_dialog_surface(id, inline, sheet, panel, window);
     }
-    let name = props
-        .label
-        .or_else(|| popup.title.clone())
-        .or_else(|| popup.trigger_label.clone());
-    let description = description.or_else(|| popup.description.clone());
-    popup.state.named = Some(name.is_some());
-    popup.state.titled = Some(popup.title.is_some());
-    popup.state.described = description.is_some();
     popup.content_focus = Some(focus.clone());
     popup.final_focus = props.final_focus.unwrap_or_default();
     let initial = popup.initial_focus_pending.take();

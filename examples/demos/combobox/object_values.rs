@@ -19,7 +19,7 @@ impl gpui_ui_sdk::kernel::ItemKey for Reviewer {
     }
 }
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let controller = create_combobox_controller();
     let names = [
         ("ada", "Ada Lovelace"),
@@ -49,7 +49,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
         });
     options.label = Some("Reviewer".into());
     options.controller = Some(controller.clone());
-    let combo = cx.new(|cx| {
+    let combo = window.use_state(cx, |_, cx| {
         let mut combo = Combobox::new(options, cx);
         combo.set_parts(parts("Reviewer", controller), cx);
         combo

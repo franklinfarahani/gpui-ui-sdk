@@ -2,7 +2,7 @@
 //! Use `create_tree_collection(tree_data_nodes(&items).into_iter().map(|(node, _)| node))`.
 //! A Rust result reports cyclic input, and flattened rows borrow the original data.
 
-use crate::collections::{Tree, TreeCycle, TreeNode};
+use crate::collections::Tree;
 use gpui::SharedString;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -19,6 +19,18 @@ pub struct TreeCollectionNode {
     pub branch: bool,
 }
 
+/// A tree could not be constructed because its parent links form a cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TreeCycle;
+
+impl std::fmt::Display for TreeCycle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("tree parent links contain a cycle")
+    }
+}
+
+impl std::error::Error for TreeCycle {}
+
 /// A node's one-based sibling position and sibling count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TreePosition {
@@ -31,7 +43,7 @@ pub struct TreePosition {
 /// Tree topology, with siblings in input order.
 #[derive(Clone, Debug)]
 pub struct TreeCollection {
-    pub(super) tree: Tree<SharedString, ()>,
+    pub(super) tree: Tree,
     visible: RefCell<Option<Visible>>,
 }
 
@@ -51,13 +63,7 @@ struct Visible {
 pub fn create_tree_collection(
     nodes: impl IntoIterator<Item = TreeCollectionNode>,
 ) -> Result<TreeCollection, TreeCycle> {
-    let tree = Tree::new(nodes.into_iter().map(|node| TreeNode {
-        key: node.key,
-        parent: node.parent,
-        branch: node.branch,
-        disabled: false,
-        data: (),
-    }))?;
+    let tree = Tree::new(nodes)?;
     Ok(TreeCollection {
         tree,
         visible: RefCell::new(None),
@@ -403,18 +409,41 @@ mod tests {
                 parent: Some(missing),
                 branch: false,
             },
+            TreeCollectionNode {
+                key: orphan.clone(),
+                parent: Some(parent.clone()),
+                branch: true,
+            },
         ])
         .unwrap();
         assert_eq!(tree.children(None), [parent.clone(), orphan.clone()]);
         assert_eq!(tree.children(Some(&parent)), std::slice::from_ref(&child));
         assert_eq!(tree.parent(&orphan), None);
-        assert!(
+        assert!(!tree.is_branch(&orphan));
+        assert_eq!(
             create_tree_collection([TreeCollectionNode {
                 key: child.clone(),
-                parent: Some(child),
+                parent: Some(child.clone()),
                 branch: true,
             }])
-            .is_err()
+            .unwrap_err(),
+            TreeCycle
+        );
+        assert_eq!(
+            create_tree_collection([
+                TreeCollectionNode {
+                    key: child.clone(),
+                    parent: Some(parent.clone()),
+                    branch: false,
+                },
+                TreeCollectionNode {
+                    key: parent,
+                    parent: Some(child),
+                    branch: false,
+                },
+            ])
+            .unwrap_err(),
+            TreeCycle
         );
     }
 

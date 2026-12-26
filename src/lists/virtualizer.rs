@@ -186,12 +186,6 @@ impl Virtualizer {
     /// Scrolls to a row using the requested alignment.
     #[doc(alias = "scrollToIndex")]
     pub fn scroll_to_index(&mut self, index: usize, align: VirtualAlign, cx: &mut Context<Self>) {
-        let align = match align {
-            VirtualAlign::Auto => ScrollAlign::Auto,
-            VirtualAlign::Start => ScrollAlign::Start,
-            VirtualAlign::Center => ScrollAlign::Center,
-            VirtualAlign::End => ScrollAlign::End,
-        };
         self.scroll_to_row_default(index, align, cx);
     }
 
@@ -199,6 +193,9 @@ impl Virtualizer {
     #[must_use]
     #[doc(alias = "findableText")]
     pub fn findable_text(&self, index: usize) -> Vec<String> {
+        if index >= self.model.rows.len() {
+            return Vec::new();
+        }
         self.options
             .as_ref()
             .and_then(|options| options.findable.as_ref())
@@ -208,10 +205,7 @@ impl Virtualizer {
 
 use crate::lists::{StickToBottom, StickToBottomState};
 use crate::scroll::ScrollAxis;
-use crate::{
-    layout::ScrollAlign,
-    text::{TextChanged, TextInput},
-};
+use crate::text::{TextChanged, TextInput};
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
@@ -470,7 +464,7 @@ impl MeasuredVirtualizer {
     }
 
     /// Scrolls a row into view using its latest geometry.
-    pub fn scroll_to_row(&mut self, index: usize, align: ScrollAlign) -> bool {
+    pub fn scroll_to_row(&mut self, index: usize, align: VirtualAlign) -> bool {
         if index >= self.rows.len() {
             return false;
         }
@@ -484,14 +478,14 @@ impl MeasuredVirtualizer {
         true
     }
 
-    fn target(&self, index: usize, align: ScrollAlign, previous: f64) -> f64 {
+    fn target(&self, index: usize, align: VirtualAlign, previous: f64) -> f64 {
         let start = self.starts[index];
         let end = self.starts[index + 1] + self.margin - self.viewport;
         let target = match align {
-            ScrollAlign::Start => start,
-            ScrollAlign::Center => (start + end) / 2.0,
-            ScrollAlign::End => end,
-            ScrollAlign::Auto => previous.clamp(start.min(end), start.max(end)),
+            VirtualAlign::Start => start,
+            VirtualAlign::Center => (start + end) / 2.0,
+            VirtualAlign::End => end,
+            VirtualAlign::Auto => previous.clamp(start.min(end), start.max(end)),
         };
         target.clamp(0., (self.size() + self.margin - self.viewport).max(0.))
     }
@@ -513,7 +507,7 @@ struct ListFind {
 #[derive(Debug)]
 struct RowMotion {
     index: usize,
-    align: ScrollAlign,
+    align: VirtualAlign,
     start: f64,
     started: Instant,
     duration: Duration,
@@ -546,7 +540,7 @@ pub struct Virtualizer {
     motion: Option<RowMotion>,
     default_scroll_duration: Duration,
     snapshot: Arc<VirtualListSnapshot>,
-    align_after_layout: Option<(usize, ScrollAlign, f64)>,
+    align_after_layout: Option<(usize, VirtualAlign, f64)>,
 }
 
 impl std::fmt::Debug for Virtualizer {
@@ -662,7 +656,7 @@ impl Virtualizer {
         let Some(find) = &mut self.find else { return };
         find.current = Some(current);
         let row = find.matches[current];
-        self.start_row_scroll(row, ScrollAlign::Center, Duration::ZERO, cx);
+        self.start_row_scroll(row, VirtualAlign::Center, Duration::ZERO, cx);
         if let Some(find) = &mut self.find {
             find.highlighted = true;
         }
@@ -777,7 +771,7 @@ impl Virtualizer {
     pub fn scroll_to_row_default(
         &mut self,
         index: usize,
-        align: ScrollAlign,
+        align: VirtualAlign,
         cx: &mut Context<Self>,
     ) -> bool {
         self.scroll_to_row(index, align, self.default_scroll_duration, cx)
@@ -827,7 +821,7 @@ impl Virtualizer {
     pub fn scroll_to_row(
         &mut self,
         index: usize,
-        align: ScrollAlign,
+        align: VirtualAlign,
         duration: Duration,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -839,7 +833,7 @@ impl Virtualizer {
     fn start_row_scroll(
         &mut self,
         index: usize,
-        align: ScrollAlign,
+        align: VirtualAlign,
         duration: Duration,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -1230,7 +1224,7 @@ mod tests {
         });
         visual.run_until_parked();
         let start = view.update(visual, |list, cx| {
-            assert!(list.scroll_to_row_default(500, ScrollAlign::Start, cx));
+            assert!(list.scroll_to_row_default(500, VirtualAlign::Start, cx));
             assert!(list.motion.is_some());
             list.model.offset()
         });
@@ -1267,13 +1261,91 @@ mod tests {
         view.update(visual, |list, cx| {
             assert_eq!(list.model.offset(), 0.);
             list.axis.write(&list.handle, 150.);
-            assert!(list.scroll_to_row(5, ScrollAlign::Auto, Duration::ZERO, cx));
+            assert!(list.scroll_to_row(5, VirtualAlign::Auto, Duration::ZERO, cx));
             assert_eq!(list.axis.offset(&list.handle), 100.);
         });
         visual.run_until_parked();
         view.read_with(visual, |list, _| {
             assert_eq!(list.model.offset(), 100.);
             assert_eq!(list.snapshot().items[0].index, 5);
+        });
+    }
+
+    #[gpui::test]
+    fn configured_find_refresh_uses_live_text_and_skips_retired_indices(cx: &mut TestAppContext) {
+        use gpui::{InteractiveElement, VisualContext};
+        use std::{cell::RefCell, rc::Rc};
+
+        struct View(Entity<Virtualizer>);
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.clone())
+            }
+        }
+        let data = Rc::new(RefCell::new(vec![
+            ("first", "old"),
+            ("target", "needle"),
+            ("third", "other"),
+        ]));
+        let count = data.clone();
+        let keys = data.clone();
+        let findable = data.clone();
+        let render = data.clone();
+        let (view, visual) = cx.add_window_view(|_, cx| {
+            View(create_virtualizer(
+                VirtualizerOptions {
+                    count: Box::new(move || count.borrow().len()),
+                    estimate: Box::new(|_| 24.),
+                    key: Some(Box::new(move |index| keys.borrow()[index].0.into())),
+                    findable: Some(Rc::new(move |index| {
+                        let (name, text) = findable.borrow()[index];
+                        vec![name.into(), text.into()]
+                    })),
+                    ..Default::default()
+                },
+                move |item, _, _| {
+                    let (name, text) = render.borrow()[item.index];
+                    div()
+                        .id(item.key.clone())
+                        .role(gpui::Role::ListBoxOption)
+                        .aria_label(format!("{name} {text}"))
+                        .h(px(24.))
+                        .child(text)
+                        .into_any_element()
+                },
+                cx,
+            ))
+        });
+        let list = view.read_with(visual, |view, _| view.0.clone());
+        visual.simulate_accessibility_activation();
+        crate::testing::settle(visual);
+        visual.focus(&list);
+        visual.simulate_keystrokes("ctrl-f");
+        visual.simulate_input("needle");
+        crate::testing::settle(visual);
+        list.read_with(visual, |list, _| assert_eq!(list.found_row(), Some(1)));
+
+        list.update(visual, |list, cx| {
+            *data.borrow_mut() = vec![("target", "changed")];
+            list.refresh(cx);
+            assert_eq!(list.findable_text(0), ["target", "changed"]);
+            assert!(list.findable_text(1).is_empty());
+        });
+        crate::testing::settle(visual);
+        list.read_with(visual, |list, _| {
+            assert!(list.found_row().is_none());
+            assert_eq!(
+                list.items()
+                    .iter()
+                    .map(|item| item.index)
+                    .collect::<Vec<_>>(),
+                [0]
+            );
+        });
+        visual.update(|window, _| {
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("target changed"), "{tree}");
+            assert!(!tree.contains("target needle"), "{tree}");
         });
     }
 
@@ -1423,10 +1495,10 @@ mod tests {
         list.set_rows(rows(0..100));
         list.set_viewport(100.0);
         list.set_scroll_margin(20.0);
-        list.scroll_to_row(10, ScrollAlign::Start);
+        list.scroll_to_row(10, VirtualAlign::Start);
         assert_eq!(list.offset(), 200.0);
         assert_eq!(list.items().first().unwrap().index, 9);
-        list.scroll_to_row(20, ScrollAlign::Center);
+        list.scroll_to_row(20, VirtualAlign::Center);
         assert_eq!(list.offset(), 370.0);
     }
 
@@ -1448,7 +1520,7 @@ mod tests {
         });
         visual.run_until_parked();
         view.update(visual, |list, cx| {
-            assert!(list.scroll_to_row(250, ScrollAlign::Start, Duration::from_millis(200), cx));
+            assert!(list.scroll_to_row(250, VirtualAlign::Start, Duration::from_millis(200), cx));
         });
         visual.executor().advance_clock(Duration::from_millis(100));
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -1470,7 +1542,7 @@ mod tests {
         list.set_rows(rows(0..4));
         list.set_viewport(10.);
         list.set_offset(24.);
-        assert!(!list.scroll_to_row(1, ScrollAlign::Auto));
+        assert!(!list.scroll_to_row(1, VirtualAlign::Auto));
         assert_eq!(list.offset(), 24.);
     }
 
@@ -1490,7 +1562,7 @@ mod tests {
         visual.run_until_parked();
         visual.focus(&view);
         view.update(visual, |list, cx| {
-            assert!(list.scroll_to_row(80, ScrollAlign::Start, Duration::from_millis(200), cx))
+            assert!(list.scroll_to_row(80, VirtualAlign::Start, Duration::from_millis(200), cx))
         });
         visual.executor().advance_clock(Duration::from_millis(100));
         visual.update(|window, cx| window.draw(cx).clear(cx));
@@ -1510,7 +1582,7 @@ mod tests {
             assert_eq!(list.axis.offset(&list.handle), 2500.)
         });
         view.update(visual, |list, cx| {
-            assert!(list.scroll_to_row(80, ScrollAlign::Start, Duration::ZERO, cx))
+            assert!(list.scroll_to_row(80, VirtualAlign::Start, Duration::ZERO, cx))
         });
         view.read_with(visual, |list, _| assert_eq!(list.model.offset(), 1600.));
     }
@@ -1533,7 +1605,7 @@ mod tests {
         let mut list = MeasuredVirtualizer::new(1);
         list.set_rows(rows(0..100));
         list.set_viewport(60.0);
-        list.scroll_to_row(50, ScrollAlign::Start);
+        list.scroll_to_row(50, VirtualAlign::Start);
         list.measure(49, &"49".into(), 28.0);
         list.measure(50, &"50".into(), 32.0);
         assert_eq!(list.offset(), 1008.0);
@@ -1546,7 +1618,7 @@ mod tests {
         list.set_rows(rows(1..10));
         list.set_viewport(20.0);
         list.measure(2, &"3".into(), 32.0);
-        list.scroll_to_row(3, ScrollAlign::Start);
+        list.scroll_to_row(3, VirtualAlign::Start);
         assert_eq!(list.offset(), 72.0);
         list.set_rows(rows(0..10));
         assert_eq!(list.offset(), 92.0);
@@ -1573,7 +1645,7 @@ mod tests {
         });
         visual.run_until_parked();
         view.update(visual, |list, cx| {
-            assert!(list.scroll_to_row(120, ScrollAlign::End, Duration::ZERO, cx))
+            assert!(list.scroll_to_row(120, VirtualAlign::End, Duration::ZERO, cx))
         });
         visual.run_until_parked();
         view.read_with(visual, |list, _| {
@@ -1599,7 +1671,7 @@ mod tests {
         view.update(visual, |view, cx| {
             view.update_model(
                 |model| {
-                    model.scroll_to_row(40, ScrollAlign::Start);
+                    model.scroll_to_row(40, VirtualAlign::Start);
                 },
                 cx,
             )
@@ -1757,7 +1829,7 @@ mod tests {
             view.update(visual, |list, cx| {
                 let bottom = list.axis.offset(&list.handle);
                 assert_eq!(bottom, list.model.size() - list.model.viewport);
-                assert!(!list.scroll_to_row(999, ScrollAlign::Start, Duration::ZERO, cx));
+                assert!(!list.scroll_to_row(999, VirtualAlign::Start, Duration::ZERO, cx));
                 assert_eq!(list.axis.offset(&list.handle), bottom);
                 list.axis.write(&list.handle, 2500.);
                 cx.notify();
@@ -1870,9 +1942,9 @@ mod tests {
 
         list.set_kept([500]);
         assert!(list.items().iter().any(|item| item.index == 500));
-        list.scroll_to_row(900, ScrollAlign::Auto);
+        list.scroll_to_row(900, VirtualAlign::Auto);
         assert_eq!(list.offset(), 17920.);
-        list.scroll_to_row(10, ScrollAlign::Start);
+        list.scroll_to_row(10, VirtualAlign::Start);
         assert_eq!(list.offset(), 200.);
     }
 
@@ -1906,7 +1978,7 @@ mod tests {
                                     .update(cx, |list, cx| {
                                         assert!(list.scroll_to_row(
                                             250,
-                                            ScrollAlign::Start,
+                                            VirtualAlign::Start,
                                             Duration::from_millis(200),
                                             cx
                                         ));

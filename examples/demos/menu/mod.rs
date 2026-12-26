@@ -16,6 +16,7 @@ demos!(
     animation,
     presentation,
     icons,
+    rtl,
     payload
 );
 
@@ -31,7 +32,7 @@ fn item(value: &'static str, label: &'static str, shortcut: Option<&'static str>
     })
 }
 
-fn menu(
+pub(crate) fn menu(
     label: &'static str,
     mut options: MenuOptions,
     window: &mut Window,

@@ -316,6 +316,124 @@ mod tests {
     }
 
     #[gpui::test]
+    fn nested_scrollports_use_live_occlusion_then_scroll_the_outer_port(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Context, InteractiveElement, Render, Styled, div, prelude::*};
+        use std::cell::Cell;
+
+        struct NestedScrollports {
+            outer: ScrollHandle,
+            inner: ScrollHandle,
+        }
+
+        impl Render for NestedScrollports {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .id("outer")
+                    .size(px(180.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.outer)
+                    .child(
+                        div()
+                            .id("inner")
+                            .size(px(100.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.inner)
+                            .child(div().h(px(300.))),
+                    )
+                    .child(div().h(px(360.)))
+            }
+        }
+
+        let outer = ScrollHandle::new();
+        let inner = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view(|_, _| NestedScrollports {
+            outer: outer.clone(),
+            inner: inner.clone(),
+        });
+        crate::testing::settle(cx);
+        assert!(inner.max_offset().y >= px(15.));
+        assert!(outer.max_offset().y >= px(60.));
+        outer.set_offset(point(px(0.), px(-60.)));
+        inner.set_offset(point(px(0.), px(-15.)));
+        let ports = [
+            ScrollTarget {
+                id: 1,
+                handle: inner.clone(),
+                inset: ScrollInset::default(),
+            },
+            ScrollTarget {
+                id: 2,
+                handle: outer.clone(),
+                inset: ScrollInset::default(),
+            },
+        ];
+        let occluded = Rc::new(Cell::new(false));
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let scroller = create_auto_scroll(AutoScrollOptions {
+            inset: Some(Rc::new({
+                let occluded = occluded.clone();
+                move |port| ScrollInset {
+                    top: if occluded.get() {
+                        if port.id == 1 { px(40.) } else { px(55.) }
+                    } else {
+                        px(0.)
+                    },
+                    ..Default::default()
+                }
+            })),
+            on_scroll: Some(Rc::new({
+                let reports = reports.clone();
+                move |entries, _, _| {
+                    reports.borrow_mut().push(
+                        entries
+                            .iter()
+                            .map(|entry| (entry.id, entry.displacement.y))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            })),
+            ..Default::default()
+        })
+        .with_hit_path({
+            let ports = ports.clone();
+            move |_, _, _| Some(ports.to_vec())
+        });
+        cx.update(|window, cx| {
+            let pointer = point(
+                inner.bounds().left() + px(50.),
+                inner.bounds().top() + px(50.),
+            );
+            scroller.update(pointer, Some(ports.to_vec()), window);
+            window.simulate_next_frame(cx);
+            assert!(reports.borrow().is_empty());
+            assert_eq!(outer.offset().y, px(-60.));
+
+            occluded.set(true);
+            scroller.update(pointer, None, window);
+            window.simulate_next_frame(cx);
+            assert_eq!(inner.offset().y, px(-6.));
+            assert_eq!(outer.offset().y, px(-60.));
+            window.simulate_next_frame(cx);
+            assert_eq!(inner.offset().y, px(0.));
+            assert_eq!(outer.offset().y, px(-60.));
+            window.simulate_next_frame(cx);
+            assert_eq!(outer.offset().y, px(-42.));
+            assert_eq!(
+                reports.borrow().last().unwrap(),
+                &[(1, px(-15.)), (2, px(-18.))]
+            );
+
+            let offset = outer.offset();
+            scroller.stop();
+            window.simulate_next_frame(cx);
+            assert_eq!(outer.offset(), offset);
+            assert_eq!(reports.borrow().len(), 3);
+        });
+    }
+
+    #[gpui::test]
     fn native_scrollport_retains_the_edge_and_reports_total_displacement(
         cx: &mut gpui::TestAppContext,
     ) {

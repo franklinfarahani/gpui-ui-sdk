@@ -83,6 +83,7 @@ type Prepare = Box<dyn FnOnce(Bounds<Pixels>, &mut Window)>;
 /// tree, and keeps while a cached view reuses its last frame.
 #[derive(Default)]
 pub(crate) struct Lease {
+    revision: Cell<u64>,
     binding: RefCell<Option<Subscription>>,
     definition: RefCell<Option<Rc<dyn Any>>>,
 }
@@ -104,9 +105,17 @@ impl Lease {
         if same && self.binding.borrow().is_some() {
             return;
         }
+        // Both cleanup and start can synchronously install a newer binding.
+        let revision = self.revision.get() + 1;
+        self.revision.set(revision);
         self.definition.replace(next);
         drop(self.binding.take());
-        self.binding.replace(Some(start()));
+        if self.revision.get() == revision {
+            let binding = start();
+            if self.revision.get() == revision {
+                self.binding.replace(Some(binding));
+            }
+        }
     }
 }
 
@@ -249,7 +258,7 @@ impl Parts {
             .filter(|((name, k), part)| {
                 *name == slot && key.is_none_or(|key| key == k.as_ref()) && part.is_connected()
             })
-            .min_by_key(|(_, part)| part.order.get())
+            .min_by_key(|(_, part)| (Reverse(part.frame.get()), part.order.get()))
             .map(|(_, part)| part.clone())
     }
 
@@ -578,6 +587,8 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
     external_exit: Option<fn(&PartContext<P, Props>)>,
     name: &'static str,
     role: Option<Role>,
+    #[cfg(debug_assertions)]
+    checks: RoleChecks,
     state: Read<P, Props, V>,
     present: Option<Read<P, Props, bool>>,
     attrs: Read<P, Props, Attrs>,
@@ -590,6 +601,17 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
     pub(crate) adjust: Option<PartAdjust<P, Props>>,
     press: Option<OnPress<P, Props>>,
     touch_release: Option<TouchRelease<P, Props>>,
+}
+
+// The role and live accessibility attributes can depend on state. Check the
+// merged result, including the final live values, once per problem per slot.
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct RoleChecks {
+    roles: Option<&'static [Role]>,
+    keys: Option<&'static [&'static str]>,
+    focus: bool,
+    reported: RefCell<std::collections::HashSet<(Role, &'static str)>>,
 }
 
 impl<P: Primitive, Props, V> std::fmt::Debug for SlotDefinition<P, Props, V> {
@@ -619,6 +641,8 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         Self {
             name,
             role: None,
+            #[cfg(debug_assertions)]
+            checks: RoleChecks::default(),
             state,
             present: None,
             schema: PropSchema::default(),
@@ -648,6 +672,30 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
     #[must_use]
     pub fn role(mut self, role: Role) -> Self {
         self.role = Some(role);
+        self
+    }
+
+    /// Lists the roles an attribute reader may choose as the state changes.
+    /// Development builds check the final role against this list.
+    #[must_use]
+    #[cfg_attr(not(debug_assertions), allow(unused_mut, unused_variables))]
+    pub fn roles(mut self, roles: &'static [Role]) -> Self {
+        #[cfg(debug_assertions)]
+        {
+            self.checks.roles = Some(roles);
+        }
+        self
+    }
+
+    /// Declares keys handled by this slot. An empty list delegates keyboard
+    /// handling to another part, such as a combobox's editor.
+    #[must_use]
+    #[cfg_attr(not(debug_assertions), allow(unused_mut, unused_variables))]
+    pub fn keys(mut self, keys: &'static [&'static str]) -> Self {
+        #[cfg(debug_assertions)]
+        {
+            self.checks.keys = Some(keys);
+        }
         self
     }
 
@@ -683,6 +731,10 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
     /// Whether the part takes keyboard focus.
     #[must_use]
     pub fn focusable(mut self, focusable: Read<P, Props, Focusable>) -> Self {
+        #[cfg(debug_assertions)]
+        {
+            self.checks.focus = true;
+        }
         self.focusable = focusable;
         self
     }
@@ -804,6 +856,68 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         self
     }
 
+    #[cfg(debug_assertions)]
+    fn report(&self, role: Role, problem: &'static str) {
+        if self.checks.reported.borrow_mut().insert((role, problem)) {
+            super::warn(
+                format_args!(
+                    "the \"{}\" part has role {role:?}, which {problem}",
+                    self.name
+                ),
+                Some((P::LABEL, None)),
+            );
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn check_declaration(&self) {
+        let role = self.role.unwrap_or(Role::GenericContainer);
+        if self.checks.keys.is_some_and(|keys| !keys.is_empty())
+            && !self
+                .on
+                .iter()
+                .any(|h| matches!(h, On::KeyDown(_) | On::CaptureKeyDown(_)))
+        {
+            self.report(role, "lists keys but has no keydown handler");
+        }
+        if role == Role::ListBox && self.checks.keys.is_none() {
+            self.report(role, "needs its keyboard handling declared with keys");
+        }
+        if matches!(role, Role::ListBoxOption | Role::CheckBox) {
+            if !self.checks.focus {
+                self.report(role, "needs a focus policy");
+            }
+            if self.press.is_none() {
+                self.report(role, "needs a press handler");
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn check_attrs(&self, attrs: &Attrs) {
+        let Some(role) = attrs.role else { return };
+        if self
+            .checks
+            .roles
+            .is_some_and(|roles| !roles.contains(&role))
+        {
+            self.report(role, "is absent from the declared roles");
+        }
+        match role {
+            Role::CheckBox if attrs.toggled.is_none() => self.report(role, "needs aria-checked"),
+            Role::ListBoxOption if attrs.selected.is_none() => {
+                self.report(role, "needs aria-selected")
+            }
+            Role::Group | Role::GenericContainer if attrs.orientation.is_some() => {
+                self.report(role, "does not take aria-orientation")
+            }
+            Role::GenericContainer if attrs.label.is_some() => {
+                self.report(role, "does not take an accessible name")
+            }
+            _ => {}
+        }
+    }
+
     fn read_attrs(&self, state: &P::State, part: &PartContext<P, Props>) -> Attrs {
         let mut attrs = (self.attrs)(state, part);
         if let Some(live) = &self.live {
@@ -811,6 +925,8 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         }
         attrs.slot = Some(part_name::<P>(self.name, ""));
         attrs.role = self.role.or(attrs.role);
+        #[cfg(debug_assertions)]
+        self.check_attrs(&attrs);
         attrs
     }
 
@@ -857,7 +973,6 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
                 let attrs = self.read_attrs(&state, context);
                 RenderedPart {
                     name: part_name::<P>(self.name, &context.handle.key),
-                    role: attrs.role,
                     attrs,
                     state: (self.state)(&state, context),
                     focus,
@@ -951,11 +1066,11 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
                 }),
             });
         }
-        if let Some(press) = self.press {
+        let click = self.press.map(|press| {
             let context = context.clone();
             let touch_release = self.touch_release;
-            attach.push(Box::new(move |i| {
-                i.on_click(move |event, window, cx| {
+            Box::new(
+                move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
                     let tap = touch_release.is_some()
                         && matches!(event, ClickEvent::Mouse(_))
                         && window.last_input_was_touch();
@@ -973,10 +1088,11 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
                     };
                     let event = Some(event);
                     press(&part, Press { event, source }, window, cx)
-                })
-            }));
-        }
+                },
+            ) as PointerHandler<ClickEvent>
+        });
         Handlers {
+            click,
             pointer,
             attach,
             adjust: self.adjust.map(|adjust| {
@@ -1011,9 +1127,12 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
 
 /// `select-trigger`, or `select-item-viewer` for a part with a key. The root's
 /// is the component's own name.
-fn part_name<P: Primitive>(slot: &str, key: &str) -> SharedString {
-    if slot == "root" {
+pub(crate) fn part_name<P: Primitive>(slot: &str, key: &str) -> SharedString {
+    if slot == "root" && key.is_empty() {
         P::NAME.into()
+    } else if slot == "root" {
+        // A group can own multiple keyed roots, for example one per radio.
+        format!("{}-{key}", P::NAME).into()
     } else if key.is_empty() {
         format!("{}-{slot}", P::NAME).into()
     } else {
@@ -1060,6 +1179,7 @@ impl PointerHandlers {
 /// Native event, click and accessibility handlers for one part.
 #[must_use]
 pub struct Handlers {
+    click: Option<PointerHandler<ClickEvent>>,
     pointer: PointerHandlers,
     attach: Vec<Attach>,
     adjust: Option<Rc<Adjust>>,
@@ -1076,7 +1196,18 @@ impl std::fmt::Debug for Handlers {
 
 impl Handlers {
     /// Attaches native handlers. GPUI converts keyboard activation into a click on a focused element.
-    pub fn apply<E: InteractiveElement>(self, mut element: Stateful<E>) -> Stateful<E>
+    pub fn apply<E: InteractiveElement>(self, element: Stateful<E>) -> Stateful<E>
+    where
+        Stateful<E>: StatefulInteractiveElement,
+    {
+        self.apply_with_role(element, None)
+    }
+
+    fn apply_with_role<E: InteractiveElement>(
+        self,
+        mut element: Stateful<E>,
+        role: Option<Role>,
+    ) -> Stateful<E>
     where
         Stateful<E>: StatefulInteractiveElement,
     {
@@ -1091,6 +1222,16 @@ impl Handlers {
         }
         for attach in self.attach {
             attach(element.interactivity());
+        }
+        if let Some(click) = self.click {
+            element.interactivity().on_click(move |event, window, cx| {
+                // GPUI synthesizes Space clicks for every focusable element.
+                // A link leaves Space to the surrounding scroll view.
+                if role == Some(Role::Link) && matches!(event, ClickEvent::Keyboard(key) if key.button == gpui::KeyboardButton::Space) {
+                    return;
+                }
+                click(event, window, cx);
+            });
         }
         if let Some(adjust) = self.adjust {
             for action in [
@@ -1116,7 +1257,6 @@ impl Handlers {
 /// One part of this frame: its state, and the props its element takes.
 pub struct RenderedPart<V> {
     name: SharedString,
-    role: Option<Role>,
     attrs: Attrs,
     state: V,
     focus: Option<(FocusHandle, bool)>,
@@ -1128,7 +1268,6 @@ impl<V> std::fmt::Debug for RenderedPart<V> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RenderedPart")
             .field("name", &self.name)
-            .field("role", &self.role)
             .field("attrs", &self.attrs)
             .field("focus", &self.focus)
             .field("scroll", &self.scroll)
@@ -1152,7 +1291,6 @@ impl<V> RenderedPart<V> {
         let props = PartProps {
             id: id.unwrap_or_else(|| ElementId::Name(self.name.clone())),
             name: self.name,
-            role: self.role,
             attrs: self.attrs,
             focus: self.focus,
             scroll: self.scroll,
@@ -1169,7 +1307,6 @@ impl<V> RenderedPart<V> {
 pub struct PartProps {
     id: ElementId,
     name: SharedString,
-    role: Option<Role>,
     attrs: Attrs,
     focus: Option<(FocusHandle, bool)>,
     pub(crate) scroll: Option<ScrollHandle>,
@@ -1182,7 +1319,6 @@ impl std::fmt::Debug for PartProps {
         f.debug_struct("PartProps")
             .field("id", &self.id)
             .field("name", &self.name)
-            .field("role", &self.role)
             .field("attrs", &self.attrs)
             .field("focus", &self.focus)
             .field("scroll", &self.scroll)
@@ -1228,10 +1364,10 @@ impl PartProps {
         if let Some(scroll) = &self.scroll {
             element = element.track_scroll(scroll);
         }
-        if let Some(role) = self.role {
+        if let Some(role) = self.attrs.role {
             element = element.role(role);
         }
-        let mut element = self.handlers.apply(element);
+        let mut element = self.handlers.apply_with_role(element, self.attrs.role);
         let attrs = self.attrs;
         if let Some(axis) = attrs.orientation {
             element = element.aria_orientation(axis);
@@ -1297,3 +1433,7 @@ impl PartProps {
 
 mod api;
 pub use api::*;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "kernel")))]
+#[path = "part/tests.rs"]
+mod tests;

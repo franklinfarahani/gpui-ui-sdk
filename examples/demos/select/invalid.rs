@@ -25,7 +25,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         .on_submit(|data, _, _| {
             log(format!(
                 "Submitted shipping={}",
-                data.get("shipping").map(|value| value.as_ref()).unwrap_or("null")
+                data.get("shipping").and_then(gpui_ui_sdk::forms::FormValue::as_text).map(|value| value.as_ref()).unwrap_or("null")
             ))
         })
         .child(

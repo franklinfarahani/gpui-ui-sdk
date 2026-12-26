@@ -385,7 +385,6 @@ impl CanvasView {
         transform: Viewport,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        let palette = crate::theme::Palette::get(cx);
         let Some(connect) = &self.manipulation.connect else {
             return Vec::new();
         };
@@ -419,11 +418,11 @@ impl CanvasView {
                     .h(px((rect.height * transform.zoom) as f32))
                     .rounded_full()
                     .border_1()
-                    .border_color(rgb(palette.on_highlight))
+                    .border_color(rgb(0x103f83))
                     .bg(rgb(match connect.role(key) {
-                        Some(ConnectRole::Source | ConnectRole::Target) => palette.accent,
-                        Some(ConnectRole::Candidate) => palette.selection,
-                        None => palette.surface,
+                        Some(ConnectRole::Source | ConnectRole::Target) => 0x145fc0,
+                        Some(ConnectRole::Candidate) => 0xbcd8ff,
+                        None => 0xffffff,
                     }))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -487,7 +486,6 @@ fn as_rect(rect: ResizeBox) -> Rect {
 }
 
 pub(super) fn paint_previews(
-    palette: crate::theme::Palette,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     lasso: Option<Rect>,
@@ -499,10 +497,10 @@ pub(super) fn paint_previews(
             bounds.origin + point(px(rect.left as f32), px(rect.top as f32)),
             size(px(rect.width() as f32), px(rect.height() as f32)),
         );
-        window.paint_quad(gpui::fill(rect, rgb(palette.accent).opacity(0.2)));
+        window.paint_quad(gpui::fill(rect, rgb(0x145fc0).opacity(0.2)));
         window.paint_quad(gpui::outline(
             rect,
-            rgb(palette.accent),
+            rgb(0x145fc0),
             gpui::BorderStyle::default(),
         ));
     }
@@ -511,7 +509,7 @@ pub(super) fn paint_previews(
         path.move_to(bounds.origin + pixels(from));
         path.line_to(bounds.origin + pixels(to));
         if let Ok(path) = path.build() {
-            window.paint_path(path, rgb(palette.accent));
+            window.paint_path(path, rgb(0x145fc0));
         }
     }
 }

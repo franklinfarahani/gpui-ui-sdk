@@ -2104,13 +2104,16 @@ mod tests {
 
     #[gpui::test]
     fn checkbox_checker_ignores_hidden_form_control(cx: &mut TestAppContext) {
-        use crate::checks::{AgentCheckbox, CheckState, ToggleOptions};
+        use crate::{
+            agent::{AgentCheckbox, ToggleOptions},
+            forms::CheckedState,
+        };
 
         let mut view = mount(cx, |_, cx| {
             AgentCheckbox::new(
                 "Cheese",
                 ToggleOptions {
-                    default_checked: Some(CheckState::Checked),
+                    default_checked: Some(CheckedState::Checked),
                     ..Default::default()
                 },
                 cx,
@@ -2123,7 +2126,7 @@ mod tests {
             button.name = "Cheese".into();
             button.parent = Some("toppings".into());
             button.focus = Some(checkbox.focus_handle(app));
-            button.toggled = Some((checkbox.checked() == CheckState::Checked).into());
+            button.toggled = Some((checkbox.checked() == CheckedState::Checked).into());
             let mut form_control = PatternNode::new("form control", Role::CheckBox);
             form_control.parent = Some("toppings".into());
             form_control.visible = false;
@@ -2136,7 +2139,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             view.read(|checkbox, _, _| checkbox.checked()),
-            CheckState::Checked
+            CheckedState::Checked
         );
     }
 

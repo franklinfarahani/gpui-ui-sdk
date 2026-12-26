@@ -40,7 +40,7 @@ impl Render for Preview {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| {
+    window.use_state(cx, |window, cx| {
         let editor = cx.new(|cx| {
             TokenInput::new("Message", Vec::new(), window, cx)
                 .with_placeholder("Type / for commands…")

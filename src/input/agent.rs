@@ -84,8 +84,12 @@ impl TextAgentBinding {
             return Ok(());
         }
         let accepted = match &self.editor {
-            Editor::Input(controller) => controller.set_value(value, window, cx),
-            Editor::Textarea(controller) => controller.set_value(value, window, cx),
+            Editor::Input(controller) => {
+                controller.set_value(value, Default::default(), window, cx)
+            }
+            Editor::Textarea(controller) => {
+                controller.set_value(value, Default::default(), window, cx)
+            }
         };
         // The agent verifies public writes against the new value. A private
         // setter must acknowledge a veto just like a repeated value.

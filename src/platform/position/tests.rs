@@ -31,6 +31,21 @@ fn opens_below_the_anchor_lined_up_with_its_start() {
 }
 
 #[test]
+fn a_point_is_a_zero_size_start_anchor() {
+    let result = compute_placement(
+        rect(100., 100., 0., 0.),
+        popup(),
+        viewport(),
+        Placing {
+            side_offset: px(0.),
+            ..options()
+        },
+    );
+    assert_eq!(result.origin, point(px(100.), px(100.)));
+    assert_eq!(result.side, PhysicalSide::Bottom);
+}
+
+#[test]
 fn flips_above_when_there_is_no_room_below() {
     let result = compute_placement(rect(100., 700., 80., 30.), popup(), viewport(), options());
     assert_eq!(result.origin.y, px(396.));
@@ -104,6 +119,45 @@ fn inline_start_and_inline_end_are_start_and_end() {
     }
     assert_eq!(place(Side::InlineStart, false).side, PhysicalSide::Left);
     assert_eq!(place(Side::InlineStart, true).side, PhysicalSide::Right);
+}
+
+#[test]
+fn logical_sides_follow_reading_direction_before_collision_flips() {
+    for (side, rtl, preferred) in [
+        (Side::Start, false, PhysicalSide::Left),
+        (Side::End, false, PhysicalSide::Right),
+        (Side::Start, true, PhysicalSide::Right),
+        (Side::End, true, PhysicalSide::Left),
+    ] {
+        let options = Placing {
+            side,
+            rtl,
+            side_offset: px(0.),
+            ..options()
+        };
+        let roomy = compute_placement(rect(450., 300., 100., 40.), popup(), viewport(), options);
+        assert_eq!(roomy.side, preferred, "{side:?}, rtl={rtl}");
+
+        let x = if preferred == PhysicalSide::Left {
+            10.
+        } else {
+            890.
+        };
+        let constrained = compute_placement(rect(x, 300., 100., 40.), popup(), viewport(), options);
+        assert_eq!(
+            constrained.side,
+            preferred.opposite(),
+            "{side:?}, rtl={rtl}"
+        );
+        assert_eq!(
+            constrained.origin.x,
+            px(if preferred == PhysicalSide::Left {
+                110.
+            } else {
+                690.
+            }),
+        );
+    }
 }
 
 #[test]
@@ -414,4 +468,75 @@ fn native_scroll_keeps_placement_attached_to_offscreen_anchor(cx: &mut gpui::Tes
         placement.borrow().placement.unwrap().origin,
         point(px(-520.), px(134.))
     );
+}
+
+#[gpui::test]
+fn position_retains_exit_geometry_when_a_native_anchor_detaches(cx: &mut TestAppContext) {
+    use crate::kernel::{PartHandle, Parts, Scope};
+    use gpui::{Context, IntoElement, ParentElement, Render, Styled, canvas, div};
+
+    struct Anchored {
+        handle: Rc<PartHandle>,
+        present: bool,
+        hidden: Rc<Cell<usize>>,
+        drawn: Rc<Cell<Option<Bounds<Pixels>>>>,
+    }
+
+    impl Render for Anchored {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let hidden = self.hidden.clone();
+            let drawn = self.drawn.clone();
+            div()
+                .children(self.present.then(|| {
+                    crate::parts::wrap(
+                        Scope::default(),
+                        div().w(px(30.)).h(px(20.)),
+                        Some("tracked-anchor".into()),
+                        vec![self.handle.clone()],
+                    )
+                }))
+                .child(position(
+                    self.handle.clone(),
+                    move |_, _, _| {
+                        let drawn = drawn.clone();
+                        canvas(move |bounds, _, _| drawn.set(Some(bounds)), |_, _, _, _| {})
+                            .size(px(40.))
+                            .into_any_element()
+                    },
+                    PositionOptions::default(),
+                    Some(Rc::new(move |_, _| hidden.set(hidden.get() + 1))),
+                ))
+        }
+    }
+
+    let hidden = Rc::new(Cell::new(0));
+    let drawn = Rc::new(Cell::new(None));
+    let (view, cx) = cx.add_window_view(|_, cx| Anchored {
+        handle: Parts::default().ensure("anchor", &"tracked".into(), cx),
+        present: true,
+        hidden: hidden.clone(),
+        drawn: drawn.clone(),
+    });
+    crate::testing::settle(cx);
+    let geometry = drawn.get().expect("placed popup");
+    assert_eq!(hidden.get(), 0);
+
+    view.update(cx, |view, cx| {
+        view.present = false;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    // A cached frame may still hold the previous element lease. Draw again
+    // after GPUI drops it and read the anchored state with the popup still mounted.
+    cx.update(|window, _| window.refresh());
+    crate::testing::settle(cx);
+    view.read_with(cx, |view, _| {
+        assert!(Anchor::Element(view.handle.clone()).rect().is_none());
+    });
+    assert_eq!(hidden.get(), 0);
+    assert_eq!(drawn.get(), Some(geometry));
+
+    cx.update(|window, _| window.refresh());
+    crate::testing::settle(cx);
+    assert_eq!(hidden.get(), 0);
 }

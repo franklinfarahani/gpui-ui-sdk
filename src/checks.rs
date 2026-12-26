@@ -1,29 +1,16 @@
-//! Stateful checkbox and switch views.
+//! Entity adapters for registering and observing checked values with the agent.
 
-pub use crate::controls::CheckState;
+use crate::forms::{CheckboxCheckedChangeReason, CheckedState};
 use gpui::{
     App, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, KeyboardButton, Render,
     Role, SharedString, Stateful, Toggled, Window, div, prelude::*,
 };
 
 /// A three-state checkbox. Pressing a mixed checkbox checks it.
-pub type AgentCheckbox = Toggle<CheckState>;
+pub type AgentCheckbox = Toggle<CheckedState>;
 
 /// A binary on/off switch.
 pub type AgentSwitch = Toggle<bool>;
-
-/// Why a checkbox or switch requested a change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CheckedChangeReason {
-    /// Pointer, Space key, or assistive technology activation.
-    Press,
-    /// A caller requested a new value.
-    Imperative,
-    /// The owning form reset.
-    Reset,
-    /// The owning form restored a saved value.
-    Restore,
-}
 
 /// The old and requested checked states and the action that caused the request.
 ///
@@ -36,7 +23,7 @@ pub struct CheckedChange<T> {
     /// The requested value.
     pub checked: T,
     /// The origin of the request.
-    pub reason: CheckedChangeReason,
+    pub reason: CheckboxCheckedChangeReason,
 }
 
 /// Initial options for a checkbox or switch.
@@ -151,12 +138,12 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
 
     /// Requests a value as a user would and reports whether it was accepted.
     pub fn set_checked(&mut self, checked: T, cx: &mut Context<Self>) -> bool {
-        self.request(checked, CheckedChangeReason::Imperative, cx)
+        self.request(checked, CheckboxCheckedChangeReason::Imperative, cx)
     }
 
     /// Requests an explicit assignment, including on a disabled or read-only control.
     pub fn write_checked(&mut self, checked: T, cx: &mut Context<Self>) -> bool {
-        self.change(checked, CheckedChangeReason::Imperative, cx)
+        self.change(checked, CheckboxCheckedChangeReason::Imperative, cx)
     }
 
     /// Requests a reset even if the control is disabled or read-only.
@@ -167,14 +154,14 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
         }
         self.change(
             self.options.default_checked.unwrap_or(self.initial),
-            CheckedChangeReason::Reset,
+            CheckboxCheckedChangeReason::Reset,
             cx,
         )
     }
 
     /// Requests restoration of a saved value, including on a disabled or read-only control.
     pub fn restore(&mut self, checked: T, cx: &mut Context<Self>) -> bool {
-        self.change(checked, CheckedChangeReason::Restore, cx)
+        self.change(checked, CheckboxCheckedChangeReason::Restore, cx)
     }
 
     /// Returns whether this control satisfies its required constraint.
@@ -202,11 +189,21 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
         ))
     }
 
-    fn request(&mut self, checked: T, reason: CheckedChangeReason, cx: &mut Context<Self>) -> bool {
+    fn request(
+        &mut self,
+        checked: T,
+        reason: CheckboxCheckedChangeReason,
+        cx: &mut Context<Self>,
+    ) -> bool {
         !self.disabled() && !self.options.read_only && self.change(checked, reason, cx)
     }
 
-    fn change(&mut self, checked: T, reason: CheckedChangeReason, cx: &mut Context<Self>) -> bool {
+    fn change(
+        &mut self,
+        checked: T,
+        reason: CheckboxCheckedChangeReason,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let previous = self.checked();
         if checked == previous {
             return false;
@@ -240,7 +237,7 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
             source: Some(input),
             acting_for: None,
         };
-        cause.run(|| self.request(checked, CheckedChangeReason::Press, cx));
+        cause.run(|| self.request(checked, CheckboxCheckedChangeReason::Press, cx));
     }
 
     fn root(
@@ -295,9 +292,9 @@ impl CheckedValue for bool {
     }
 }
 
-impl CheckedValue for CheckState {
+impl CheckedValue for CheckedState {
     fn is_on(&self) -> bool {
-        *self == CheckState::Checked
+        *self == CheckedState::Checked
     }
 }
 
@@ -321,6 +318,7 @@ impl AgentSwitch {
     }
 }
 
+#[cfg(test)]
 impl<T: CheckedValue + Copy + Default + Eq + 'static> crate::forms::FormControl for Toggle<T> {
     fn set_field_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.form_disabled == disabled {
@@ -370,12 +368,12 @@ trait AgentChecked: CheckedValue + Copy + Default + Eq {
     fn toggled(self) -> Self;
 }
 
-impl AgentChecked for CheckState {
+impl AgentChecked for CheckedState {
     const KIND: &'static str = "checkbox";
 
     fn to_json(self) -> serde_json::Value {
         match self {
-            Self::Mixed => "indeterminate".into(),
+            Self::Indeterminate => "indeterminate".into(),
             _ => self.is_on().into(),
         }
     }
@@ -384,13 +382,13 @@ impl AgentChecked for CheckState {
         match (value.as_bool(), value.as_str()) {
             (Some(true), _) => Some(Self::Checked),
             (Some(false), _) => Some(Self::Unchecked),
-            (_, Some("mixed" | "indeterminate")) => Some(Self::Mixed),
+            (_, Some("mixed" | "indeterminate")) => Some(Self::Indeterminate),
             _ => None,
         }
     }
 
     fn toggled(self) -> Self {
-        CheckState::toggled(self)
+        Self::from(self != Self::Checked)
     }
 }
 
@@ -424,10 +422,10 @@ impl<T: AgentChecked + 'static> crate::agent::Control for Toggle<T> {
         Some(cx.subscribe(view, move |_, event: &CheckedRequest<T>, cx| {
             let change = event.0;
             let reason = match change.reason {
-                CheckedChangeReason::Press => ChangeReason::Press,
-                CheckedChangeReason::Reset => ChangeReason::Reset,
-                CheckedChangeReason::Restore => ChangeReason::Restore,
-                CheckedChangeReason::Imperative => ChangeReason::Imperative,
+                CheckboxCheckedChangeReason::Press => ChangeReason::Press,
+                CheckboxCheckedChangeReason::Reset => ChangeReason::Reset,
+                CheckboxCheckedChangeReason::Restore => ChangeReason::Restore,
+                CheckboxCheckedChangeReason::Imperative => ChangeReason::Imperative,
             };
             notify(
                 crate::agent::RequestedChange {
@@ -498,12 +496,18 @@ impl<T: AgentChecked + 'static> crate::agent::Control for Toggle<T> {
 impl Render for AgentCheckbox {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let toggled = match self.checked() {
-            CheckState::Checked => Toggled::True,
-            CheckState::Unchecked => Toggled::False,
-            CheckState::Mixed => Toggled::Mixed,
+            CheckedState::Checked => Toggled::True,
+            CheckedState::Unchecked => Toggled::False,
+            CheckedState::Indeterminate => Toggled::Mixed,
         };
-        self.root("checkbox", Role::CheckBox, toggled, CheckState::toggled, cx)
-            .child(self.label.clone())
+        self.root(
+            "checkbox",
+            Role::CheckBox,
+            toggled,
+            AgentChecked::toggled,
+            cx,
+        )
+        .child(self.label.clone())
     }
 }
 
@@ -523,6 +527,14 @@ impl Render for AgentSwitch {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "checks")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checking_does_not_leave_the_control_mixed() {
+        assert_eq!(CheckedState::Indeterminate.toggled(), CheckedState::Checked);
+        assert_eq!(CheckedState::Checked.toggled(), CheckedState::Unchecked);
+        assert_eq!(CheckedState::Unchecked.toggled(), CheckedState::Checked);
+    }
+
     use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px};
     use std::{cell::RefCell, rc::Rc};
 
@@ -542,7 +554,7 @@ mod tests {
             AgentCheckbox::new(
                 "Select",
                 ToggleOptions {
-                    default_checked: Some(CheckState::Mixed),
+                    default_checked: Some(CheckedState::Indeterminate),
                     ..Default::default()
                 },
                 cx,
@@ -560,17 +572,17 @@ mod tests {
         press_key(cx, "enter");
         assert_eq!(
             checkbox.read_with(cx, |view, _| view.checked()),
-            CheckState::Mixed
+            CheckedState::Indeterminate
         );
         press_key(cx, "space");
         assert_eq!(
             checkbox.read_with(cx, |view, _| view.checked()),
-            CheckState::Checked
+            CheckedState::Checked
         );
         press_key(cx, "space");
         assert_eq!(
             checkbox.read_with(cx, |view, _| view.checked()),
-            CheckState::Unchecked
+            CheckedState::Unchecked
         );
     }
 
@@ -652,7 +664,7 @@ mod tests {
                 let changes = changes.clone();
                 move |change| {
                     changes.borrow_mut().push(change);
-                    change.reason != CheckedChangeReason::Press
+                    change.reason != CheckboxCheckedChangeReason::Press
                 }
             })
         });
@@ -671,17 +683,17 @@ mod tests {
                 CheckedChange {
                     previous: true,
                     checked: false,
-                    reason: CheckedChangeReason::Press
+                    reason: CheckboxCheckedChangeReason::Press
                 },
                 CheckedChange {
                     previous: true,
                     checked: false,
-                    reason: CheckedChangeReason::Imperative
+                    reason: CheckboxCheckedChangeReason::Imperative
                 },
                 CheckedChange {
                     previous: false,
                     checked: true,
-                    reason: CheckedChangeReason::Reset
+                    reason: CheckboxCheckedChangeReason::Reset
                 },
             ]
         );
@@ -692,13 +704,13 @@ mod tests {
         let events = Rc::new(RefCell::new(Vec::new()));
         let (checkbox, cx) = cx.add_window_view(|_, cx| {
             AgentCheckbox::new("Accept", ToggleOptions::default(), cx)
-                .on_checked_change(|change| change.checked != CheckState::Unchecked)
+                .on_checked_change(|change| change.checked != CheckedState::Unchecked)
         });
         cx.update(|_, app| {
             let events = events.clone();
             app.subscribe(
                 &checkbox,
-                move |_, change: &CheckedChange<CheckState>, _| {
+                move |_, change: &CheckedChange<CheckedState>, _| {
                     events.borrow_mut().push(*change);
                 },
             )
@@ -710,14 +722,14 @@ mod tests {
         assert_eq!(
             *events.borrow(),
             [CheckedChange {
-                previous: CheckState::Unchecked,
-                checked: CheckState::Checked,
-                reason: CheckedChangeReason::Press,
+                previous: CheckedState::Unchecked,
+                checked: CheckedState::Checked,
+                reason: CheckboxCheckedChangeReason::Press,
             }]
         );
         assert_eq!(
             checkbox.read_with(cx, |view, _| view.checked()),
-            CheckState::Checked
+            CheckedState::Checked
         );
     }
 
@@ -729,7 +741,7 @@ mod tests {
             AgentCheckbox::new(
                 "Terms",
                 ToggleOptions {
-                    checked: Some(CheckState::Unchecked),
+                    checked: Some(CheckedState::Unchecked),
                     ..Default::default()
                 },
                 cx,
@@ -741,18 +753,18 @@ mod tests {
         });
         checkbox.update(cx, |view, cx| {
             assert!(view.toggle(cx));
-            assert_eq!(view.checked(), CheckState::Unchecked);
+            assert_eq!(view.checked(), CheckedState::Unchecked);
             view.set_options(
                 ToggleOptions {
-                    checked: Some(CheckState::Checked),
+                    checked: Some(CheckedState::Checked),
                     ..Default::default()
                 },
                 cx,
             );
-            assert_eq!(view.checked(), CheckState::Checked);
+            assert_eq!(view.checked(), CheckedState::Checked);
             view.set_options(
                 ToggleOptions {
-                    default_checked: Some(CheckState::Unchecked),
+                    default_checked: Some(CheckedState::Unchecked),
                     required: true,
                     name: Some("terms".into()),
                     value: Some("yes".into()),
@@ -761,12 +773,12 @@ mod tests {
                 cx,
             );
             assert!(view.reset(cx));
-            assert_eq!(view.checked(), CheckState::Unchecked);
+            assert_eq!(view.checked(), CheckedState::Unchecked);
             assert!(!view.is_valid());
             assert!(view.form_entry().is_none());
             view.set_options(
                 ToggleOptions {
-                    default_checked: Some(CheckState::Checked),
+                    default_checked: Some(CheckedState::Checked),
                     ..view.options.clone()
                 },
                 cx,
@@ -776,8 +788,11 @@ mod tests {
             let (name, value) = view.form_entry().unwrap();
             assert_eq!((name.as_ref(), value.as_ref()), ("terms", "yes"));
         });
-        assert_eq!(requests.borrow()[0].checked, CheckState::Checked);
-        assert_eq!(requests.borrow()[0].reason, CheckedChangeReason::Imperative);
+        assert_eq!(requests.borrow()[0].checked, CheckedState::Checked);
+        assert_eq!(
+            requests.borrow()[0].reason,
+            CheckboxCheckedChangeReason::Imperative
+        );
     }
 
     #[gpui::test]
@@ -788,7 +803,7 @@ mod tests {
             AgentCheckbox::new(
                 "Terms",
                 ToggleOptions {
-                    default_checked: Some(CheckState::Mixed),
+                    default_checked: Some(CheckedState::Indeterminate),
                     ..Default::default()
                 },
                 cx,
@@ -800,15 +815,21 @@ mod tests {
         });
         checkbox.update(cx, |view, cx| {
             assert!(view.toggle(cx));
-            assert_eq!(view.checked(), CheckState::Checked);
+            assert_eq!(view.checked(), CheckedState::Checked);
             assert!(view.toggle(cx));
-            assert_eq!(view.checked(), CheckState::Unchecked);
+            assert_eq!(view.checked(), CheckedState::Unchecked);
         });
         assert_eq!(
             *events.borrow(),
             [
-                (CheckState::Checked, CheckedChangeReason::Imperative),
-                (CheckState::Unchecked, CheckedChangeReason::Imperative),
+                (
+                    CheckedState::Checked,
+                    CheckboxCheckedChangeReason::Imperative
+                ),
+                (
+                    CheckedState::Unchecked,
+                    CheckboxCheckedChangeReason::Imperative
+                ),
             ]
         );
     }
@@ -816,8 +837,8 @@ mod tests {
     #[gpui::test]
     fn checkbox_remembers_synced_default_after_options_omit_it(cx: &mut TestAppContext) {
         let options = ToggleOptions {
-            checked: Some(CheckState::Checked),
-            default_checked: Some(CheckState::Unchecked),
+            checked: Some(CheckedState::Checked),
+            default_checked: Some(CheckedState::Unchecked),
             ..Default::default()
         };
         let checkbox = cx.new(|cx| AgentCheckbox::new("Terms", options.clone(), cx));
@@ -825,7 +846,7 @@ mod tests {
             view.set_options(options, cx);
             view.set_options(ToggleOptions::default(), cx);
             assert!(view.reset(cx));
-            assert_eq!(view.checked(), CheckState::Unchecked);
+            assert_eq!(view.checked(), CheckedState::Unchecked);
         });
     }
 
@@ -847,7 +868,7 @@ mod tests {
         cx.simulate_click(gpui::point(px(10.), px(10.)), gpui::Modifiers::default());
         checkbox.update(cx, |view, cx| {
             assert!(!view.toggle(cx));
-            assert_eq!(view.checked(), CheckState::Unchecked);
+            assert_eq!(view.checked(), CheckedState::Unchecked);
             view.set_options(
                 ToggleOptions {
                     disabled: true,
@@ -860,7 +881,7 @@ mod tests {
         cx.simulate_click(gpui::point(px(10.), px(10.)), gpui::Modifiers::default());
         assert_eq!(
             checkbox.read_with(cx, |view, _| view.checked()),
-            CheckState::Unchecked
+            CheckedState::Unchecked
         );
     }
 
@@ -927,7 +948,7 @@ mod tests {
                 },
                 cx,
             )
-            .on_checked_change(|change| change.checked != CheckState::Mixed)
+            .on_checked_change(|change| change.checked != CheckedState::Indeterminate)
         });
         checkbox.update(cx, |checkbox, cx| {
             assert_eq!(checkbox.violations()[0].code.as_ref(), "valueMissing");
@@ -939,10 +960,10 @@ mod tests {
             checkbox.set_field_disabled(true, cx);
             let mut options = checkbox.options.clone();
             options.disabled = true;
-            options.checked = Some(CheckState::Checked);
+            options.checked = Some(CheckedState::Checked);
             checkbox.set_options(options, cx);
             checkbox.set_field_disabled(false, cx);
-            assert_eq!(checkbox.checked(), CheckState::Checked);
+            assert_eq!(checkbox.checked(), CheckedState::Checked);
             assert!(checkbox.form_values().is_empty());
             let mut options = checkbox.options.clone();
             options.disabled = false;

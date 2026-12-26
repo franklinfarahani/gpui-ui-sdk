@@ -7,12 +7,12 @@ use crate::{
     kernel::{
         Controller, Primitive, PrimitiveContext, PrimitiveInstance, Scope, create_controller,
     },
-    parts::{Provide, use_instance},
+    parts::{FormWindow, Provide, use_instance},
 };
 use gpui::{
     AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    accesskit::Role, div,
+    WindowId, accesskit::Role, div,
 };
 use std::{
     cell::RefCell,
@@ -85,8 +85,10 @@ impl Primitive for FormApi {
     }
 }
 
+type NamedForms = HashMap<(WindowId, SharedString), Weak<PrimitiveInstance<FormApi>>>;
+
 thread_local! {
-    static NAMED: RefCell<HashMap<SharedString, Weak<PrimitiveInstance<FormApi>>>> = RefCell::default();
+    static NAMED: RefCell<NamedForms> = RefCell::default();
 }
 
 /// The form a control belongs to: the one its `form` option names, else the
@@ -96,7 +98,15 @@ pub(crate) fn form_of(
     scope: &Scope,
 ) -> Option<Rc<PrimitiveInstance<FormApi>>> {
     match named {
-        Some(name) => NAMED.with(|named| named.borrow().get(name).and_then(Weak::upgrade)),
+        Some(name) => {
+            let window = scope.find::<FormWindow>()?.0;
+            NAMED.with_borrow(|named| {
+                named
+                    .get(&(window, name.clone()))
+                    .and_then(Weak::upgrade)
+                    .filter(|form| form.options().name.as_ref() == Some(name))
+            })
+        }
         None => scope.find::<PrimitiveInstance<FormApi>>(),
     }
 }
@@ -292,11 +302,43 @@ impl ParentElement for Form {
 impl RenderOnce for Form {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let name = self.options.name.clone();
+        let previous = self
+            .options
+            .controller
+            .as_ref()
+            .and_then(|c| c.0.instance())
+            .and_then(|form| form.options().name.clone().map(|name| (name, form)));
         let (form, id) = use_instance::<FormApi>(self.id, self.options, window, cx);
-        if let Some(name) = name {
-            NAMED.with(|named| named.borrow_mut().insert(name, Rc::downgrade(&form)));
+        let window_id = window.window_handle().window_id();
+        let name_changed = NAMED.with_borrow_mut(|named| {
+            if let Some((old, previous)) = previous
+                && Some(&old) != name.as_ref()
+            {
+                let key = (window_id, old);
+                if named
+                    .get(&key)
+                    .is_some_and(|entry| entry.as_ptr() == Rc::as_ptr(&previous))
+                {
+                    named.remove(&key);
+                }
+            }
+            let Some(name) = name else { return false };
+            let key = (window_id, name);
+            if named
+                .get(&key)
+                .is_some_and(|entry| entry.as_ptr() == Rc::as_ptr(&form))
+            {
+                return false;
+            }
+            named.retain(|_, entry| entry.strong_count() != 0);
+            named.insert(key, Rc::downgrade(&form));
+            true
+        });
+        if name_changed {
+            // A control before its form may already have laid out in this frame.
+            window.on_next_frame(|window, _| window.refresh());
         }
-        Scope::current()
+        Scope::for_window(window)
             .with(form)
             .wrap(self.host.id(id).role(Role::Form).children(self.children))
     }

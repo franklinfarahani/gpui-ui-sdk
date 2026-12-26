@@ -58,6 +58,7 @@ pub struct TextareaApi {
     context: PrimitiveContext<Self>,
     value: Change<InputStore, (), SharedString>,
     editor: RefCell<Option<(Entity<editor::Textarea>, Subscription)>>,
+    observed_edit: Cell<u64>,
     field: RefCell<FieldProps>,
 }
 /// Definition of the multiline primitive.
@@ -88,32 +89,31 @@ impl TextareaApi {
     pub fn set_value(
         &self,
         value: impl Into<SharedString>,
+        options: InputChangeOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        self.request(value.into(), ChangeReason::Imperative, window, cx)
+        self.request(value.into(), input_interaction(options), window, cx)
     }
     fn request(
         &self,
         value: SharedString,
-        reason: ChangeReason,
+        interaction: Interaction,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
         let options = self.context.options();
-        let accepted = self
-            .value
-            .request(value, how(reason, None), |next, details| {
-                if let Some(handler) = &options.on_value_change {
-                    handler(next, details, window, cx);
-                }
-            });
+        let accepted = self.value.request(value, interaction, |next, details| {
+            if let Some(handler) = &options.on_value_change {
+                handler(next, details, window, cx);
+            }
+        });
         self.context.notify(cx);
         accepted
     }
     /// Clears the text.
-    pub fn clear(&self, window: &mut Window, cx: &mut App) -> bool {
-        self.set_value("", window, cx)
+    pub fn clear(&self, options: InputChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+        self.set_value("", options, window, cx)
     }
     /// Moves focus into the editor.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -145,6 +145,10 @@ impl Primitive for TextareaApi {
     fn controller(o: &Self::Options) -> Option<Controller<Self>> {
         o.controller.as_ref().map(|c| c.0.clone())
     }
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+    }
+
     fn state(o: &Self::Options) -> InputStore {
         let value = o
             .value
@@ -168,6 +172,7 @@ impl Primitive for TextareaApi {
             context: context.clone(),
             value,
             editor: RefCell::default(),
+            observed_edit: Cell::default(),
             field: RefCell::default(),
         }
     }
@@ -224,7 +229,20 @@ impl Control for PrimitiveInstance<TextareaApi> {
             .default_value
             .clone()
             .unwrap_or_else(|| self.get().initial);
-        self.request(initial, ChangeReason::Reset, window, cx);
+        self.request(
+            initial.clone(),
+            how(InputValueChangeReason::Reset, None),
+            window,
+            cx,
+        );
+        // An unchanged default can be a recalled entry. Only discard the
+        // draft if the reset actually left the editor at its default.
+        if options.value.is_none()
+            && self.get_value() == initial
+            && let Some((editor, _)) = self.editor.borrow().as_ref()
+        {
+            editor.update(cx, |editor, _| editor.reset_recall());
+        }
     }
 }
 
@@ -256,7 +274,10 @@ impl RootPart for TextareaPart {
         cx: &mut App,
     ) {
         let around = Around::find(scope, None, None);
-        let field = around.props();
+        let mut field = around.props();
+        if let Some(label) = scope.find::<crate::parts::RootLabel>() {
+            field.label = Some(label.0.clone());
+        }
         api.field.replace(field.clone());
         around.join(api.clone());
         let o = api.options();
@@ -277,11 +298,13 @@ impl RootPart for TextareaPart {
             let weak = Rc::downgrade(api);
             let changes = window.observe(&editor, cx, move |editor, window, cx| {
                 if let Some(api) = weak.upgrade() {
-                    let text = editor.read(cx).committed_value();
+                    let editor = editor.read(cx);
+                    api.observed_edit.set(editor.edit_revision());
+                    let text = editor.committed_value();
                     if text != api.get_value().as_ref() {
                         api.request(
                             text.to_owned().into(),
-                            ChangeReason::InputChange,
+                            how(InputValueChangeReason::InputChange, None),
                             window,
                             cx,
                         );
@@ -311,8 +334,14 @@ impl RootPart for TextareaPart {
         if let Some((editor, _)) = &*api.editor.borrow() {
             editor.update(cx, |e, cx| {
                 e.set_options(options, window, cx);
+                e.form = around
+                    .form()
+                    .map(|owner| crate::text::FormSubmission(Rc::downgrade(&owner)));
                 e.set_submit(submit);
-                if e.committed_value() != api.get_value().as_ref() {
+                // A GPUI draw may precede delivery of the native edit.
+                if api.observed_edit.get() == e.edit_revision()
+                    && e.committed_value() != api.get_value().as_ref()
+                {
                     e.set_controlled_value(Some(&api.get_value()), window, cx);
                     e.set_controlled_value(None, window, cx);
                 }
@@ -439,14 +468,20 @@ impl TextareaController {
     }
     /// Proposes new text.
     #[doc(alias = "setValue")]
-    pub fn set_value(&self, value: impl Into<SharedString>, w: &mut Window, cx: &mut App) -> bool {
+    pub fn set_value(
+        &self,
+        value: impl Into<SharedString>,
+        options: InputChangeOptions,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         self.0
             .instance()
-            .is_some_and(|api| api.set_value(value, w, cx))
+            .is_some_and(|api| api.set_value(value, options, w, cx))
     }
     /// Requests an empty value.
-    pub fn clear(&self, w: &mut Window, cx: &mut App) -> bool {
-        self.set_value("", w, cx)
+    pub fn clear(&self, options: InputChangeOptions, w: &mut Window, cx: &mut App) -> bool {
+        self.set_value("", options, w, cx)
     }
     /// Focuses the editor.
     pub fn focus(&self, w: &mut Window, cx: &mut App) {

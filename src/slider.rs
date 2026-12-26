@@ -377,6 +377,10 @@ impl Primitive for SliderApi {
         }
         patch
     }
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+    }
+
     fn state(o: &SliderOptions) -> SliderStore {
         let value = o
             .value
@@ -520,6 +524,15 @@ impl SliderApi {
                     d.cancel();
                 }
             }
+            #[cfg(debug_assertions)]
+            crate::kernel::dev::events::Write {
+                component: Self::NAME,
+                id: self.context.id(),
+                key: "value",
+                reason: d.reason.into(),
+                source: d.source,
+            }
+            .change(serde_json::json!(v), d.canceled(), o.value.is_some());
         })
     }
 
@@ -556,6 +569,15 @@ impl SliderApi {
             thumb: edit.index,
             details: interaction(edit.reason, edit.event),
         };
+        #[cfg(debug_assertions)]
+        crate::kernel::dev::events::Write {
+            component: Self::NAME,
+            id: self.context.id(),
+            key: "value",
+            reason: details.reason.into(),
+            source: details.source,
+        }
+        .commit(serde_json::json!(v));
         if let Some(cb) = &o.on_value_commit {
             cb(&v, &details);
         }
@@ -652,7 +674,8 @@ impl Control for PrimitiveInstance<SliderApi> {
                 self.get_value()
                     .as_ref()
                     .iter()
-                    .map(ToString::to_string)
+                    .copied()
+                    .map(submitted_number)
                     .collect::<Vec<_>>()
                     .join("/"),
             );
@@ -677,6 +700,19 @@ impl Control for PrimitiveInstance<SliderApi> {
             self.request(self.get().initial, Reason::Reset, None, None, cx);
         }
     }
+}
+
+fn submitted_number(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    if value.is_finite() && value.abs() >= 1e21 {
+        return format!("{value:e}").replace('e', "e+");
+    }
+    if value.abs() < 1e-6 {
+        return format!("{value:e}");
+    }
+    value.to_string()
 }
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "slider")))]
 mod tests;

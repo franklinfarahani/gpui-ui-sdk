@@ -73,7 +73,7 @@ impl ListFilter {
                     |label| {
                         let text = folder.fold(label);
                         if matches!(self, Self::StartsWith) {
-                            text.starts_with(needle)
+                            text.trim_start_matches(|ch| ch <= ' ').starts_with(needle)
                         } else {
                             text.contains(needle)
                         }
@@ -88,7 +88,7 @@ impl ListFilter {
         }
     }
 
-    fn filter(&self, data: &ListData, query: &str) -> ListData {
+    pub(crate) fn filter(&self, data: &ListData, query: &str) -> ListData {
         if query.trim().is_empty() || matches!(self, Self::Off) {
             return data.clone();
         }
@@ -228,6 +228,7 @@ pub struct ListboxBehavior {
     typeahead: Typeahead,
     started: web_time::Instant,
     viewport: Option<(FocusHandle, ScrollHandle)>,
+    revealed_index: Option<usize>,
 }
 impl fmt::Debug for ListboxBehavior {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -274,12 +275,14 @@ fn create_filtered_listbox(
         typeahead: Typeahead::default(),
         started: cx.background_executor().now(),
         viewport: None,
+        revealed_index: None,
     })
 }
 impl ListboxBehavior {
     /// Supply the list's focus fallback and scroll handle.
     pub fn connect(&mut self, focus: FocusHandle, scroll: ScrollHandle) {
         self.viewport = Some((focus, scroll));
+        self.revealed_index = None;
     }
     /// Register a mounted option or update its props.
     pub fn bind(
@@ -502,17 +505,12 @@ impl ListboxBehavior {
     ) {
         self.placed = None;
         let key = index.map(|i| rows[i].key.clone());
-        if *self.options.key.borrow() == key {
-            return;
+        let changed = *self.options.key.borrow() != key;
+        if changed {
+            self.revealed_index = None;
         }
-        self.options.key.replace(key.clone());
-        if let Some(key) = &key {
-            if self.options.focus == ListFocus::Real
-                && let Some(bound) = self.bound.iter().find(|b| &b.option.key == key)
-            {
-                bound.focus.focus(window, cx);
-            }
-            if !matches!(
+        if self.revealed_index != index
+            && !matches!(
                 event,
                 Some(
                     InputEvent::MouseMove(_)
@@ -520,10 +518,26 @@ impl ListboxBehavior {
                         | InputEvent::MouseUp(_)
                         | InputEvent::Click(_)
                 )
-            ) && let (Some((_, scroll)), Some(index)) = (&self.viewport, index)
-            {
-                scroll.scroll_to_item(index);
+            )
+            && let (Some((_, scroll)), Some(index)) = (&self.viewport, index)
+        {
+            // The same highlighted key can move when filtering changes its index.
+            // ScrollHandle resolves the new index against the next layout.
+            scroll.scroll_to_item(index);
+            self.revealed_index = Some(index);
+            if !changed {
+                cx.notify();
             }
+        }
+        if !changed {
+            return;
+        }
+        self.options.key.replace(key.clone());
+        if let Some(key) = &key
+            && self.options.focus == ListFocus::Real
+            && let Some(bound) = self.bound.iter().find(|b| &b.option.key == key)
+        {
+            bound.focus.focus(window, cx);
         }
         if let Some(listener) = &self.options.on_highlight {
             listener(key.as_deref(), ListHighlightDetails { index, event });
@@ -945,6 +959,20 @@ mod tests {
         });
     }
 
+    #[test]
+    fn native_prefix_filter_skips_pinned_leading_spaces() {
+        let data = vec![
+            ListItem::new("a", "  Äpple").into(),
+            ListItem::new("b", "Pear").into(),
+        ]
+        .into();
+        let filtered = ListFilter::StartsWith.filter(&data, "  äp  ");
+        assert!(matches!(
+            &*filtered,
+            [ListEntry::Item(item)] if item.label == "  Äpple"
+        ));
+    }
+
     #[gpui::test]
     fn list_behavior_moves_and_filters_ten_thousand_items(cx: &mut TestAppContext) {
         let (_, visual) = cx.add_window_view(|_, _| Host);
@@ -1160,25 +1188,6 @@ mod tests {
     }
 
     #[test]
-    fn list_labels_use_a_conjunction_when_a_limit_is_supplied() {
-        let labels = ["Apple", "Banana", "Orange", "Pear"].map(SharedString::from);
-        let more = |count| format!("{count} more").into();
-        assert_eq!(
-            join_labels(&labels[..3], None, more),
-            "Apple, Banana, Orange"
-        );
-        assert_eq!(
-            join_labels(&labels, Some(2), more),
-            "Apple, Banana, and 2 more"
-        );
-        assert_eq!(join_labels(&labels[..2], Some(2), more), "Apple and Banana");
-        assert_eq!(
-            join_labels(&labels[..3], Some(1), |n| format!("+{n}").into()),
-            "Apple and +2"
-        );
-    }
-
-    #[test]
     fn list_drops_unmounted_rows_even_without_a_filter() {
         let listing = Listing::default();
         let data = ["a", "b"].map(|key| ListEntry::Item(ListItem::new(key, key)));
@@ -1320,6 +1329,85 @@ mod native_tests {
         });
         visual.update(|window, cx| window.draw(cx).clear(cx));
         assert!(scroll.offset().y < point(px(0.), px(0.)).y);
+    }
+
+    #[gpui::test]
+    fn filtered_list_reveals_the_highlight_at_its_new_layout_index(cx: &mut TestAppContext) {
+        struct FilteredViewport {
+            list: Entity<ListboxBehavior>,
+            scroll: ScrollHandle,
+            _watch: Subscription,
+        }
+        impl Render for FilteredViewport {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let list = self.list.read(cx);
+                div()
+                    .id("filtered-viewport")
+                    .w(px(200.))
+                    .h(px(100.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .children(
+                        list.visible_rows()
+                            .iter()
+                            .map(|row| div().h(px(20.)).flex_none().child(row.label.clone())),
+                    )
+            }
+        }
+        let query = Rc::new(RefCell::new(SharedString::default()));
+        let search = query.clone();
+        let scroll = ScrollHandle::new();
+        let (host, visual) = cx.add_window_view(|_, cx| {
+            let data: ListData = (0..40)
+                .map(|index| {
+                    let kind = if index < 30 { "Page" } else { "Chart" };
+                    ListItem::new(format!("{kind} {index}"), format!("{kind} {index}")).into()
+                })
+                .collect();
+            let list = create_listbox(
+                "results",
+                ListboxBehaviorOptions {
+                    focus: ListFocus::Virtual,
+                    items: Some(Rc::new(move || data.clone())),
+                    query: Some(Rc::new(move || search.borrow().clone())),
+                    ..Default::default()
+                },
+                cx,
+            );
+            list.update(cx, |list, cx| {
+                list.connect(cx.focus_handle(), scroll.clone())
+            });
+            let watch = cx.observe(&list, |_, _, cx| cx.notify());
+            FilteredViewport {
+                list,
+                scroll: scroll.clone(),
+                _watch: watch,
+            }
+        });
+        crate::testing::settle(visual);
+        let list = host.read_with(visual, |host, _| host.list.clone());
+        visual.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.highlight(Some("Chart 30".into()), None, window, cx);
+            });
+        });
+        crate::testing::settle(visual);
+        assert!(scroll.offset().y < px(-100.));
+        query.replace("chart".into());
+        visual.update(|window, cx| {
+            list.update(cx, |list, cx| {
+                list.r#move(ListMove::First, None, window, cx)
+            });
+        });
+        crate::testing::settle(visual);
+        list.read_with(visual, |list, _| {
+            assert_eq!(list.count(), 10);
+            assert_eq!(
+                list.active_id().as_deref(),
+                Some("results-option-Chart%2030")
+            );
+        });
+        assert_eq!(scroll.offset().y, px(0.));
     }
 
     #[gpui::test]

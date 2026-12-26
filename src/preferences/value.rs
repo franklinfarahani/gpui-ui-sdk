@@ -1,10 +1,15 @@
 use crate::storage::ValueStorage;
 use gpui::{
-    App, AppContext, Context, Entity, SharedString, Subscription, Window, WindowAppearance,
+    AnyWindowHandle, App, AppContext, Context, Entity, EntityId, Global, SharedString,
+    Subscription, WeakEntity, Window, WindowAppearance, WindowId,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::{Rc, Weak},
+};
 
 use super::follow;
 use crate::kernel::{ChangeDetails, ChangeOptions, ChangeReason, InputEvent, dispatch};
@@ -28,6 +33,16 @@ pub struct PreferenceOptions<T> {
     /// Callback for a proposed change.
     #[doc(alias = "onValueChange")]
     pub on_value_change: Option<PreferenceCallback<T>>,
+}
+
+type StorageWatch = RefCell<Option<Subscription>>;
+
+impl<T> Drop for Preference<T> {
+    fn drop(&mut self) {
+        if let Some(watcher) = self.watcher.upgrade() {
+            watcher.take();
+        }
+    }
 }
 
 impl<T> std::fmt::Debug for PreferenceOptions<T> {
@@ -122,8 +137,9 @@ pub struct Preference<T> {
     allowed: Vec<T>,
     storage: Option<ValueStorage>,
     saved: Option<SharedString>,
+    pending_restore: bool,
     accept: Option<PreferenceCallback<T>>,
-    _subscription: Option<Subscription>,
+    watcher: Weak<StorageWatch>,
 }
 
 impl<T> std::fmt::Debug for Preference<T> {
@@ -131,7 +147,6 @@ impl<T> std::fmt::Debug for Preference<T> {
         f.debug_struct("Preference")
             .field("storage", &self.storage)
             .field("saved", &self.saved)
-            .field("_subscription", &self._subscription)
             .finish_non_exhaustive()
     }
 }
@@ -161,27 +176,23 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
             on_value_change: accept,
         } = options;
         cx.new(|cx| {
-            let subscription = storage.as_ref().map(|storage| {
-                let preference: gpui::WeakEntity<Self> = cx.weak_entity();
-                storage.subscribe(
-                    move |_, cx| {
-                        let preference = preference.clone();
-                        // A write from inside `set` arrives while the preference is updating.
-                        cx.defer(move |cx| {
-                            let _ = preference.update(cx, |preference, cx| preference.restore(cx));
-                        });
-                    },
-                    cx,
-                )
-            });
             let saved = storage.as_ref().and_then(|storage| storage.get(cx));
-            let value = saved
+            let restored = saved
                 .as_deref()
                 .and_then(decode)
-                .filter(|saved| allowed.contains(saved))
-                .unwrap_or_else(|| default.clone());
+                .filter(|saved| allowed.contains(saved));
+            let pending_restore = restored.is_some()
+                && restored.as_ref() != Some(&default)
+                && storage
+                    .as_ref()
+                    .is_some_and(|storage| !storage.reads_on_server());
+            let value = restored.unwrap_or_else(|| default.clone());
             Self {
-                initial: value.clone(),
+                initial: if pending_restore {
+                    default.clone()
+                } else {
+                    value.clone()
+                },
                 value,
                 attribute,
                 global,
@@ -189,8 +200,9 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
                 allowed,
                 storage,
                 saved,
+                pending_restore,
                 accept,
-                _subscription: subscription,
+                watcher: Weak::new(),
             }
         })
     }
@@ -229,7 +241,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
         self.storage.as_ref()
     }
 
-    /// The first choice read from native storage or the default.
+    /// The default choice, or the initial value from cookie storage.
     #[doc(alias = "initialState")]
     pub fn initial_state(&self) -> &T {
         &self.initial
@@ -241,9 +253,45 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
         mut listener: impl FnMut(T, &mut App) + 'static,
         cx: &mut App,
     ) -> Subscription {
-        cx.observe(source, move |source, cx| {
+        let native = cx.observe(source, move |source, cx| {
             listener(source.read(cx).value.clone(), cx)
-        })
+        });
+        let watcher = Self::watch_storage(source, cx);
+        Subscription::new(move || drop((native, watcher)))
+    }
+
+    // Keep one observation per preference, shared by direct subscribers and
+    // any color schemes using it. A retained entity alone does not poll disk.
+    fn watch_storage(source: &Entity<Self>, cx: &mut App) -> Option<Rc<StorageWatch>> {
+        let preference = source.read(cx);
+        let storage = preference.storage.clone()?;
+        if let Some(watcher) = preference.watcher.upgrade() {
+            return Some(watcher);
+        }
+        let watcher = Rc::<StorageWatch>::default();
+        let weak = Rc::downgrade(&watcher);
+        let target = source.downgrade();
+        let guard = storage.subscribe(
+            move |_, cx| {
+                let weak = weak.clone();
+                let target = target.clone();
+                // A write from inside set can arrive while the entity is borrowed.
+                cx.defer(move |cx| {
+                    if weak.upgrade().is_some() {
+                        let _ = target.update(cx, |preference, cx| {
+                            preference.restore(ChangeReason::StorageSync, cx);
+                        });
+                    }
+                });
+            },
+            cx,
+        );
+        watcher.replace(Some(guard));
+        source.update(cx, |preference, cx| {
+            preference.watcher = Rc::downgrade(&watcher);
+            preference.restore(ChangeReason::Restore, cx);
+        });
+        Some(watcher)
     }
 
     /// Writes the current state on deferred attachment and follows later changes.
@@ -272,6 +320,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
         if !self.accepts(&next, change) {
             return false;
         }
+        self.pending_restore = false;
         if !matches!(reason, ChangeReason::Restore | ChangeReason::StorageSync)
             && let Some(storage) = &self.storage
             && let Some(encoded) = encode(&next)
@@ -292,12 +341,17 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
             })
     }
 
-    fn restore(&mut self, cx: &mut Context<Self>) {
+    fn restore(&mut self, reason: ChangeReason, cx: &mut Context<Self>) {
         let Some(storage) = &self.storage else {
             return;
         };
         let saved = storage.get(cx);
-        if self.saved == saved {
+        if self.pending_restore {
+            // Before the first subscription get() previews the saved choice.
+            // Restore still proposes it against the original default.
+            self.pending_restore = false;
+            self.value = self.default.clone();
+        } else if self.saved == saved {
             return;
         }
         let next = saved
@@ -309,7 +363,7 @@ impl<T: Clone + PartialEq + Serialize + DeserializeOwned + 'static> Preference<T
         if self.accepts(
             &next,
             ChangeOptions {
-                reason: Some(ChangeReason::StorageSync),
+                reason: Some(reason),
                 event: None,
             },
         ) {
@@ -454,8 +508,69 @@ pub struct ColorScheme {
     initial_state: ColorSchemeState,
     on_system_value_change: Option<Box<dyn Fn(SystemColorScheme)>>,
     subscribers: Rc<Cell<usize>>,
-    _appearance: Option<Subscription>,
+    window: Option<AnyWindowHandle>,
+    appearance: RefCell<Weak<AppearanceRegistration>>,
     _preference: Subscription,
+}
+
+type AppearanceRegistration = RefCell<Option<AppearanceLease>>;
+type Schemes = RefCell<BTreeMap<EntityId, WeakEntity<ColorScheme>>>;
+
+struct AppearanceWatch {
+    schemes: Rc<Schemes>,
+    _observer: Subscription,
+}
+
+fn deliver_appearance(schemes: &Schemes, appearance: WindowAppearance, cx: &mut App) {
+    let snapshot = schemes.borrow().clone();
+    for (id, source) in snapshot {
+        if schemes.borrow().contains_key(&id) {
+            let _ = source.update(cx, |scheme, cx| {
+                scheme.update_appearance(appearance, cx);
+            });
+        }
+    }
+}
+
+struct AppearanceLease {
+    watch: Rc<AppearanceWatch>,
+    id: EntityId,
+}
+
+impl Drop for AppearanceLease {
+    fn drop(&mut self) {
+        self.watch.schemes.borrow_mut().remove(&self.id);
+    }
+}
+
+#[derive(Default)]
+struct AppearanceWatches(BTreeMap<WindowId, Weak<AppearanceWatch>>);
+
+impl Global for AppearanceWatches {}
+
+fn watch_appearance(
+    source: &Entity<ColorScheme>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AppearanceLease {
+    let id = window.window_handle().window_id();
+    let watches = &mut cx.default_global::<AppearanceWatches>().0;
+    let watch = watches.get(&id).and_then(Weak::upgrade).unwrap_or_else(|| {
+        watches.retain(|_, watch| watch.strong_count() != 0);
+        let schemes = Rc::<Schemes>::default();
+        let observers = schemes.clone();
+        let watch = Rc::new(AppearanceWatch {
+            schemes,
+            _observer: window.observe_window_appearance(move |window, cx| {
+                deliver_appearance(&observers, window.appearance(), cx);
+            }),
+        });
+        watches.insert(id, Rc::downgrade(&watch));
+        watch
+    });
+    let id = source.entity_id();
+    watch.schemes.borrow_mut().insert(id, source.downgrade());
+    AppearanceLease { watch, id }
 }
 
 /// Creates a color scheme that follows the supplied native window, if any.
@@ -493,6 +608,14 @@ impl std::fmt::Debug for ColorScheme {
     }
 }
 
+impl Drop for ColorScheme {
+    fn drop(&mut self) {
+        if let Some(appearance) = self.appearance.get_mut().upgrade() {
+            appearance.take();
+        }
+    }
+}
+
 impl ColorScheme {
     fn create(
         preference: Entity<Preference<ColorSchemeValue>>,
@@ -509,11 +632,8 @@ impl ColorScheme {
             initial_state,
             on_system_value_change,
             subscribers: Rc::default(),
-            _appearance: window.map(|window| {
-                cx.observe_window_appearance(window, |scheme: &mut Self, window, cx| {
-                    scheme.update_appearance(window.appearance(), cx);
-                })
-            }),
+            window: window.map(|window| window.window_handle()),
+            appearance: RefCell::default(),
             _preference: cx.observe(&preference, |_, _, cx| cx.notify()),
             preference,
         })
@@ -625,15 +745,52 @@ impl ColorScheme {
         mut listener: impl FnMut(ColorSchemeState, &mut App) + 'static,
         cx: &mut App,
     ) -> Subscription {
+        let preference = source.read(cx).preference.clone();
         let subscribers = source.read(cx).subscribers.clone();
         subscribers.set(subscribers.get() + 1);
+        let appearance = Self::subscribe_appearance(source, cx);
         let native = cx.observe(source, move |source, cx| {
             listener(source.read(cx).get(cx), cx)
         });
+        let watcher = Preference::watch_storage(&preference, cx);
         Subscription::new(move || {
+            drop(watcher);
             subscribers.set(subscribers.get() - 1);
             drop(native);
+            drop(appearance);
         })
+    }
+
+    fn subscribe_appearance(
+        source: &Entity<Self>,
+        cx: &mut App,
+    ) -> Option<Rc<AppearanceRegistration>> {
+        let scheme = source.read(cx);
+        let handle = scheme.window?;
+        if let Some(appearance) = scheme.appearance.borrow().upgrade() {
+            return Some(appearance);
+        }
+        let appearance = Rc::<AppearanceRegistration>::default();
+        let weak = Rc::downgrade(&appearance);
+        scheme.appearance.replace(weak.clone());
+        let source = source.downgrade();
+        // Registration can be requested while the caller already holds the window.
+        cx.defer(move |cx| {
+            if let (Some(appearance), Some(source)) = (weak.upgrade(), source.upgrade()) {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let lease = watch_appearance(&source, window, cx);
+                    appearance.replace(Some(lease));
+                    source.update(cx, |scheme, cx| {
+                        let system = window.appearance().into();
+                        if scheme.system != system {
+                            scheme.system = system;
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+        });
+        Some(appearance)
     }
 
     /// Writes the current state on deferred attachment and follows later changes.
@@ -745,6 +902,84 @@ mod tests {
     }
 
     #[gpui::test]
+    fn schemes_share_the_window_observer_until_the_last_subscriber_drops(cx: &mut TestAppContext) {
+        let window = cx.add_window(|window, cx| {
+            SchemeView(create_color_scheme(
+                ColorSchemeOptions {
+                    view: Some(window),
+                    ..Default::default()
+                },
+                cx,
+            ))
+        });
+        let make_log = || Rc::new(RefCell::new(Vec::new()));
+        let left_log = make_log();
+        let right_log = make_log();
+        let (first, second, repeat, right) = window
+            .update(cx, |view, window, cx| {
+                let right = create_color_scheme(
+                    ColorSchemeOptions {
+                        view: Some(window),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                let observe = |source: &Entity<ColorScheme>,
+                               log: Rc<RefCell<Vec<SystemColorScheme>>>,
+                               cx: &mut App| {
+                    ColorScheme::subscribe(
+                        source,
+                        move |state, _| log.borrow_mut().push(state.system),
+                        cx,
+                    )
+                };
+                (
+                    observe(&view.0, left_log.clone(), cx),
+                    observe(&right, right_log.clone(), cx),
+                    ColorScheme::subscribe(&view.0, |_, _| {}, cx),
+                    right,
+                )
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let handle: AnyWindowHandle = window.into();
+        let watch = cx.update(|cx| {
+            let watch = cx.global::<AppearanceWatches>().0[&handle.window_id()].clone();
+            assert_eq!(watch.upgrade().unwrap().schemes.borrow().len(), 2);
+            watch
+        });
+        assert_eq!(watch.strong_count(), 2);
+        let deliver = |appearance, cx: &mut App| {
+            let current = watch.upgrade().unwrap();
+            deliver_appearance(&current.schemes, appearance, cx);
+        };
+        cx.update(|cx| deliver(WindowAppearance::Dark, cx));
+        assert_eq!(*left_log.borrow(), [SystemColorScheme::Dark]);
+        assert_eq!(*right_log.borrow(), [SystemColorScheme::Dark]);
+        drop(first);
+        assert_eq!(watch.strong_count(), 2);
+        drop(repeat);
+        assert_eq!(watch.strong_count(), 1);
+        cx.update(|cx| deliver(WindowAppearance::Light, cx));
+        assert_eq!(*left_log.borrow(), [SystemColorScheme::Dark]);
+        assert_eq!(
+            *right_log.borrow(),
+            [SystemColorScheme::Dark, SystemColorScheme::Light]
+        );
+        cx.update(|cx| deliver(WindowAppearance::Dark, cx));
+        drop(second);
+        assert!(watch.upgrade().is_none());
+        let resubscribed = cx.update(|cx| ColorScheme::subscribe(&right, |_, _| {}, cx));
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                assert_eq!(right.read(cx).get(cx).system, window.appearance().into());
+            })
+            .unwrap();
+        drop(resubscribed);
+    }
+
+    #[gpui::test]
     fn chosen_scheme_overrides_each_windows_system_palette(cx: &mut TestAppContext) {
         use ColorSchemeValue::{Light, System};
         let preference = cx.update(|cx| ColorScheme::preference(System, None, cx));
@@ -827,6 +1062,153 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cookie_choice_is_initial_without_a_restore_request(cx: &mut TestAppContext) {
+        use crate::storage::create_cookie_storage;
+        let dir = temporary_dir("gpui-preference-cookie");
+        cx.update(|cx| {
+            set_storage_file(dir.join("storage.json"), cx).unwrap();
+            let storage = create_cookie_storage("scheme", Default::default());
+            assert!(storage.set("light", cx));
+            let scheme = create_color_scheme(
+                ColorSchemeOptions {
+                    storage: Some(storage),
+                    on_value_change: Some(Box::new(|_, _| {
+                        panic!("cookie is already the initial choice")
+                    })),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(
+                scheme.read(cx).initial_state().value,
+                ColorSchemeValue::Light
+            );
+            let _guard = ColorScheme::subscribe(&scheme, |_, _| {}, cx);
+            assert_eq!(scheme.read(cx).get(cx).value, ColorSchemeValue::Light);
+        });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn first_subscriber_reads_storage_again_after_the_initial_preview(cx: &mut TestAppContext) {
+        use ColorSchemeValue::{Dark, Light, System};
+        let store = create_session_storage("preview");
+        let preference = cx.update(|cx| {
+            assert!(store.set("dark", cx));
+            ColorScheme::preference(System, Some(store.clone()), cx)
+        });
+        cx.update(|cx| assert!(store.set("light", cx)));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let guard = cx.update(|cx| {
+            assert_eq!(*preference.read(cx).get(), Dark);
+            let seen = seen.clone();
+            Preference::subscribe(
+                &preference,
+                move |value, _| seen.borrow_mut().push(value),
+                cx,
+            )
+        });
+        assert_eq!(*seen.borrow(), [Light]);
+        cx.update(|cx| {
+            assert!(store.set("dark", cx));
+            drop(guard);
+        });
+        cx.update(|cx| assert_eq!(*preference.read(cx).get(), Light));
+        assert_eq!(*seen.borrow(), [Light]);
+    }
+
+    #[gpui::test]
+    fn saved_choice_reports_restore_on_first_subscribe(cx: &mut TestAppContext) {
+        for cancel in [false, true] {
+            cx.update(|cx| {
+                use ColorSchemeValue::{Dark, System};
+                let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let storage = create_session_storage("initial-scheme");
+                assert!(storage.set("dark", cx));
+                let scheme = create_color_scheme(
+                    ColorSchemeOptions {
+                        storage: Some(storage.clone()),
+                        on_value_change: Some(Box::new({
+                            let seen = seen.clone();
+                            move |value, details| {
+                                seen.borrow_mut().push((*value, details.reason));
+                                if cancel {
+                                    details.cancel();
+                                }
+                            }
+                        })),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+                assert_eq!(scheme.read(cx).initial_state().value, System);
+                assert_eq!(scheme.read(cx).get(cx).value, Dark);
+                assert!(seen.borrow().is_empty());
+                drop(ColorScheme::subscribe(&scheme, |_, _| {}, cx));
+                let _second = ColorScheme::subscribe(&scheme, |_, _| {}, cx);
+                assert_eq!(*seen.borrow(), [(Dark, ChangeReason::Restore)]);
+                assert_eq!(
+                    scheme.read(cx).get(cx).value,
+                    if cancel { System } else { Dark }
+                );
+                assert_eq!(storage.get(cx).as_deref(), Some("dark"));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn storage_changes_while_detached_are_restored_only_on_resubscribe(cx: &mut TestAppContext) {
+        use ColorSchemeValue::{Dark, Light, System};
+        let store = create_session_storage("detached");
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let scheme = cx.update(|cx| {
+            create_color_scheme(
+                ColorSchemeOptions {
+                    storage: Some(store.clone()),
+                    on_value_change: Some(Box::new({
+                        let changes = changes.clone();
+                        move |value, details| changes.borrow_mut().push((*value, details.reason))
+                    })),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let subscribe = |cx: &mut TestAppContext| {
+            cx.update(|cx| ColorScheme::subscribe(&scheme, |_, _| {}, cx))
+        };
+        let first = subscribe(cx);
+        let second = subscribe(cx);
+        drop(first);
+        scheme.update(cx, |scheme, cx| {
+            assert!(scheme.set(
+                Dark,
+                ChangeOptions {
+                    reason: Some(ChangeReason::ItemPress),
+                    event: None
+                },
+                cx
+            ));
+        });
+        drop(second);
+        cx.update(|cx| assert!(store.remove(cx)));
+        cx.update(|cx| assert_eq!(scheme.read(cx).get(cx).value, Dark));
+        assert_eq!(*changes.borrow(), [(Dark, ChangeReason::ItemPress)]);
+        let third = subscribe(cx);
+        cx.update(|cx| assert_eq!(scheme.read(cx).get(cx).value, System));
+        assert_eq!(changes.borrow()[1], (System, ChangeReason::Restore));
+        drop(third);
+        cx.update(|cx| assert!(store.set("light", cx)));
+        cx.update(|cx| assert_eq!(scheme.read(cx).get(cx).value, System));
+        let _fourth = subscribe(cx);
+        cx.update(|cx| assert_eq!(scheme.read(cx).get(cx).value, Light));
+        assert_eq!(changes.borrow()[2], (Light, ChangeReason::Restore));
+        cx.update(|cx| assert!(store.set("dark", cx)));
+        assert_eq!(changes.borrow()[3], (Dark, ChangeReason::StorageSync));
+        assert_eq!(changes.borrow().len(), 4);
+    }
+
+    #[gpui::test]
     fn stored_choices_validate_and_report_their_change_origin(cx: &mut TestAppContext) {
         use ColorSchemeValue::{Dark, Light, System};
         let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -843,6 +1225,7 @@ mod tests {
             });
             scheme
         });
+        let _watch = cx.update(|cx| Preference::subscribe(&scheme, |_, _| {}, cx));
         scheme.update(cx, |scheme, cx| {
             assert!(scheme.set(Light, ChangeOptions::default(), cx))
         });
@@ -932,9 +1315,13 @@ mod tests {
             .update(cx, |view, _, cx| {
                 let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
                 let seen = events.clone();
-                let observer = cx.observe(&view.0, move |_, scheme, cx| {
-                    seen.borrow_mut().push(scheme.read(cx).get(cx).value);
-                });
+                let observer = ColorScheme::subscribe(
+                    &view.0,
+                    move |state, _| {
+                        seen.borrow_mut().push(state.value);
+                    },
+                    cx,
+                );
                 (events, observer, view.0.downgrade())
             })
             .unwrap();
@@ -991,6 +1378,7 @@ mod tests {
             assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Light);
             preference
         });
+        let _watch = cx.update(|cx| Preference::subscribe(&preference, |_, _| {}, cx));
         // A folder where the file should be: the write can't replace it.
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
@@ -1003,6 +1391,9 @@ mod tests {
             assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Dark);
             assert_eq!(storage.get(cx).as_deref(), Some("light"));
         });
+        drop(_watch);
+        let _resubscribed = cx.update(|cx| Preference::subscribe(&preference, |_, _| {}, cx));
+        cx.update(|cx| assert_eq!(*preference.read(cx).get(), ColorSchemeValue::Dark));
         fs::remove_dir(&path).unwrap();
         // The file is gone, so the next write finds no saved scheme, and the
         // preference follows it back to its default.
@@ -1047,6 +1438,7 @@ mod tests {
             });
             preference
         });
+        let _watch = cx.update(|cx| Preference::subscribe(&preference, |_, _| {}, cx));
         cx.update(|cx| {
             assert!(!preference.update(cx, |p, cx| p.set(
                 ColorSchemeValue::Light,

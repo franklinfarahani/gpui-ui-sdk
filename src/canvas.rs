@@ -293,18 +293,20 @@ pub enum ViewportReason {
 }
 
 /// A viewport update for listeners, including a default keyboard zoom announcement.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ViewportChange {
     /// New viewport transform.
     pub viewport: Viewport,
     /// Source of the change.
     pub reason: ViewportReason,
+    /// The originating key press for keyboard zoom.
+    pub event: Option<gpui::KeyDownEvent>,
 }
 
 impl ViewportChange {
     /// Default English announcement for keyboard zoom.
     #[must_use]
-    pub fn message(self) -> Option<String> {
+    pub fn message(&self) -> Option<String> {
         (self.reason == ViewportReason::ZoomKey)
             .then(|| format!("Zoom {}%", (self.viewport.zoom * 100.).round()))
     }
@@ -322,7 +324,7 @@ struct ViewportGesture {
 pub struct CanvasViewport {
     viewport: Viewport,
     surface: ResizeBox,
-    pointers: std::collections::BTreeMap<u64, Point>,
+    pointers: Vec<(u64, Point)>,
     gesture: Option<ViewportGesture>,
     panning: bool,
     pub(crate) space_held: bool,
@@ -372,7 +374,17 @@ impl CanvasViewport {
     }
 
     fn apply(&mut self, next: Viewport, reason: ViewportReason) -> Option<ViewportChange> {
+        self.apply_event(next, reason, None)
+    }
+
+    fn apply_event(
+        &mut self,
+        next: Viewport,
+        reason: ViewportReason,
+        event: Option<gpui::KeyDownEvent>,
+    ) -> Option<ViewportChange> {
         let change = ViewportChange {
+            event,
             viewport: next,
             reason,
         };
@@ -381,7 +393,7 @@ impl CanvasViewport {
                 .options
                 .set
                 .as_ref()
-                .is_some_and(|set| !set(next, change))
+                .is_some_and(|set| !set(next, change.clone()))
         {
             return None;
         }
@@ -603,19 +615,57 @@ impl CanvasViewport {
         }
     }
 
-    /// Handles unmodified zoom keys, returning whether the key was consumed.
-    pub fn zoom_key(
+    /// Handles +, =, -, _ and 0. A recognized key is consumed even at a zoom limit.
+    pub fn keydown(
         &mut self,
-        name: &str,
-        anchor: Option<Point>,
+        event: &gpui::KeyDownEvent,
+        at: Option<Point>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        self.key_change(event, at, window, cx).0
+    }
+
+    pub(crate) fn key_change(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        at: Option<Point>,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
     ) -> (bool, Option<ViewportChange>) {
-        let reason = ViewportReason::ZoomKey;
-        let change = match name {
-            "+" | "=" => self.zoom_by(1.25, anchor, reason),
-            "-" | "_" => self.zoom_by(0.8, anchor, reason),
-            "0" => self.zoom_to(1., anchor, reason),
+        let stroke = &event.keystroke;
+        let modifiers = stroke.modifiers;
+        if modifiers.alt || modifiers.control || modifiers.platform {
+            return (false, None);
+        }
+        let mut next = self.get();
+        let zoom = match stroke.key_char.as_deref().unwrap_or(&stroke.key) {
+            "+" | "=" => next.zoom * 1.25,
+            "-" | "_" => next.zoom * 0.8,
+            "0" => 1.,
             _ => return (false, None),
         };
+        window.prevent_default();
+        let (min, max) = self.zoom_limits();
+        if !next.zoom_to(zoom, self.anchor(at), min, max) {
+            return (true, None);
+        }
+        let change = self.apply_event(next, ViewportReason::ZoomKey, Some(event.clone()));
+        if change.is_some() {
+            let zoom = self.get().zoom;
+            let text = self.options.message.as_ref().map_or_else(
+                || format!("Zoom {}%", (zoom * 100.).round()),
+                |format| format(zoom),
+            );
+            crate::platform::announce(
+                text,
+                crate::platform::AnnounceOptions {
+                    window: Some(window.window_handle()),
+                    ..Default::default()
+                },
+                cx,
+            );
+        }
         (true, change)
     }
 
@@ -632,10 +682,12 @@ impl CanvasViewport {
 
     /// Starts a pointer gesture. Pass either a surface press or a middle-button press as allowed.
     pub fn pointer_down(&mut self, id: u64, screen: Point, allowed: bool) -> bool {
-        if !(screen.finite() && (allowed || self.space_held)) || self.pointers.contains_key(&id) {
+        if !(screen.finite() && (allowed || self.space_held))
+            || self.pointers.iter().any(|(pointer, _)| *pointer == id)
+        {
             return false;
         }
-        self.pointers.insert(id, screen);
+        self.pointers.push((id, screen));
         self.rebase();
         true
     }
@@ -645,7 +697,11 @@ impl CanvasViewport {
         if !screen.finite() {
             return None;
         }
-        *self.pointers.get_mut(&id)? = screen;
+        let (_, position) = self
+            .pointers
+            .iter_mut()
+            .find(|(pointer, _)| *pointer == id)?;
+        *position = screen;
         let gesture = self.gesture?;
         let (center, distance) = self.pointer_geometry()?;
         let dx = center.x - gesture.center.x;
@@ -688,9 +744,10 @@ impl CanvasViewport {
 
     /// Releases a pointer. True means the gesture crossed the threshold and should consume the click.
     pub fn pointer_up(&mut self, id: u64) -> bool {
-        if self.pointers.remove(&id).is_none() {
+        let Some(index) = self.pointers.iter().position(|(pointer, _)| *pointer == id) else {
             return false;
-        }
+        };
+        self.pointers.remove(index);
         let panned = self.panning;
         if self.pointers.is_empty() {
             self.panning = false;
@@ -705,18 +762,6 @@ impl CanvasViewport {
         self.gesture = None;
         self.panning = false;
         self.space_held = false;
-    }
-
-    /// Formats the announcement for an accepted zoom-key change.
-    #[must_use]
-    pub fn zoom_message(&self, change: ViewportChange) -> Option<String> {
-        if change.reason != ViewportReason::ZoomKey {
-            return None;
-        }
-        self.options.message.as_ref().map_or_else(
-            || change.message(),
-            |format| Some(format(change.viewport.zoom)),
-        )
     }
 
     fn zoom_limits(&self) -> (f64, f64) {
@@ -744,7 +789,7 @@ impl CanvasViewport {
     }
 
     fn pointer_geometry(&self) -> Option<(Point, f64)> {
-        let mut points = self.pointers.values();
+        let mut points = self.pointers.iter().map(|(_, point)| point);
         let first = points.next()?;
         let distance = points
             .next()
@@ -752,8 +797,8 @@ impl CanvasViewport {
         let count = self.pointers.len() as f64;
         let center = self
             .pointers
-            .values()
-            .fold(Point::default(), |sum, p| Point {
+            .iter()
+            .fold(Point::default(), |sum, (_, p)| Point {
                 x: sum.x + p.x / count,
                 y: sum.y + p.y / count,
             });
@@ -775,6 +820,35 @@ impl CanvasViewport {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn viewport_uses_the_first_two_pressed_pointers_and_releases_its_anchor() {
+        let mut canvas = create_viewport(ViewportOptions::default());
+        let point = |x| Point { x, y: 20. };
+        assert!(canvas.pointer_down(20, point(20.), true));
+        assert!(canvas.pointer_down(40, point(40.), true));
+        let anchor = canvas.to_canvas(point(30.));
+        assert_eq!(
+            canvas.pointer_move(40, point(50.)).unwrap().reason,
+            ViewportReason::Pinch
+        );
+        assert_eq!(canvas.to_screen(anchor), point(35.));
+        assert_eq!(canvas.get().zoom, 1.5);
+
+        assert!(canvas.pointer_down(5, point(80.), true));
+        let after_third = canvas.pointer_move(5, point(83.)).unwrap();
+        assert_eq!(after_third.viewport.zoom, 1.5);
+        assert!(canvas.pointer_up(5));
+        assert!(canvas.pointer_up(20));
+        assert_eq!(
+            canvas.pointer_move(40, point(60.)).unwrap().reason,
+            ViewportReason::Drag
+        );
+        canvas.cancel();
+        assert!(!canvas.is_panning());
+        assert!(canvas.pointer_move(40, point(70.)).is_none());
+        assert!(!canvas.pointer_up(40));
+    }
 
     #[test]
     fn controlled_viewport_keeps_the_pointer_anchor_and_respects_owner_refusal() {

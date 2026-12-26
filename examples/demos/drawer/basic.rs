@@ -2,7 +2,7 @@ use super::{close, grip, panel, state};
 use gpui::{App, Window, div, prelude::*};
 use gpui_ui_sdk::{
     button::Button,
-    platform::{announce, prepare_announcements},
+    platform::{AnnounceOptions, announce, prepare_announcements},
 };
 
 const INITIAL: i32 = 350;
@@ -28,13 +28,20 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     .child(icon),
                 false,
             )
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
                 let next = calories.update(cx, |current, cx| {
                     *current = (*current + delta).clamp(MIN, MAX);
                     cx.notify();
                     *current
                 });
-                announce(next.to_string(), Default::default(), cx);
+                announce(
+                    next.to_string(),
+                    AnnounceOptions {
+                        window: Some(window.window_handle()),
+                        ..Default::default()
+                    },
+                    cx,
+                );
             })
         };
         panel()
@@ -70,7 +77,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             )
     });
     div()
-        .child(prepare_announcements(cx))
+        .child(prepare_announcements(window, cx))
         .child(trigger)
         .children(drawer.backdrop())
         .children(content)

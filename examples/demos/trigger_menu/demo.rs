@@ -37,19 +37,21 @@ impl Render for Preview {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let people = [
-        ("hollis", "Hollis Grant"),
-        ("ines", "Inès Moreau"),
-        ("kofi", "Kofi Mensah"),
-        ("wren", "Wren Takahashi"),
-        ("tomasz", "Tomasz Wójcik"),
-    ]
-    .map(|(value, label)| TriggerMenuDataItem::new(value, label));
     preview(
         window,
         cx,
         "Type @ to mention someone…",
-        TriggerDefinition::new("@", Vec::from(people)),
+        || {
+            let people = [
+                ("hollis", "Hollis Grant"),
+                ("ines", "Inès Moreau"),
+                ("kofi", "Kofi Mensah"),
+                ("wren", "Wren Takahashi"),
+                ("tomasz", "Tomasz Wójcik"),
+            ]
+            .map(|(value, label)| TriggerMenuDataItem::new(value, label));
+            TriggerDefinition::new("@", Vec::from(people))
+        },
         false,
     )
 }
@@ -58,10 +60,11 @@ pub(super) fn preview(
     window: &mut Window,
     cx: &mut App,
     placeholder: &'static str,
-    rule: TriggerDefinition,
+    rule: impl FnOnce() -> TriggerDefinition,
     virtualized: bool,
 ) -> impl IntoElement {
-    cx.new(|cx| {
+    window.use_keyed_state(placeholder, cx, |window, cx| {
+        let rule = rule();
         let editor = cx.new(|cx| {
             TokenInput::new("Message", Vec::new(), window, cx).with_placeholder(placeholder)
         });

@@ -100,11 +100,14 @@ pub(super) fn trigger() -> SlotDefinition<SelectApi, SelectTriggerProps, SelectT
         },
     )
     .role(Role::ComboBox)
-    .focusable(|_, part| {
-        if part.instance.is_disabled() || part.props.disabled {
-            Focusable::No
-        } else {
+    .focusable(|state, part| {
+        if !part.instance.is_disabled() && !part.props.disabled {
             Focusable::Tab
+        } else if state.open {
+            // Keep the trigger's place in tab order while the list closes.
+            Focusable::Programmatic
+        } else {
+            Focusable::No
         }
     })
     .attrs(|state, part| {
@@ -120,14 +123,19 @@ pub(super) fn trigger() -> SlotDefinition<SelectApi, SelectTriggerProps, SelectT
                 name(api).or_else(own)
             },
             description: unavailable(api),
-            value: (!labels.is_empty()).then(|| join_labels(&labels, None, |_| "".into())),
+            value: (!labels.is_empty()).then(|| join_labels(&labels, None, None, None)),
             placeholder: options.placeholder.clone().filter(|_| labels.is_empty()),
             expanded: Some(state.open),
+            disabled: api.is_disabled() || part.props.disabled,
             ..Attrs::default()
         }
     })
     .on_key_down(|part, event, window, cx| {
-        if !part.props.disabled {
+        if part.instance.is_disabled() || part.props.disabled {
+            if matches!(event.keystroke.key.as_str(), "escape" | "tab") {
+                part.instance.list_key(event, window, cx);
+            }
+        } else {
             part.instance.trigger_key(event, window, cx);
         }
     })
@@ -209,13 +217,15 @@ pub(super) fn value() -> SlotDefinition<SelectApi, SelectValueProps, SelectValue
         "value",
         |state: &SelectState, part: &Part<SelectValueProps>| {
             let labels = part.instance.labels();
-            let more = |count| match &part.props.more_label {
-                Some(more) => more(count),
-                None => format!("{count} more").into(),
-            };
+            let options = part.instance.options();
             SelectValueState {
                 value: state.value.clone(),
-                label: join_labels(&labels, part.props.max_labels, more),
+                label: join_labels(
+                    &labels,
+                    part.props.max_labels,
+                    part.props.more_label.as_deref(),
+                    options.locale.as_deref(),
+                ),
                 placeholder: labels.is_empty(),
                 labels,
                 disabled: part.instance.is_disabled(),
@@ -263,6 +273,7 @@ pub(super) fn content() -> SlotDefinition<SelectApi, SelectContentProps, SelectC
         |state: &SelectState, part: &Part<SelectContentProps>| content_state(state.open, part),
     )
     .role(Role::ListBox)
+    .keys(&["ArrowDown", "ArrowUp", "Home", "End", "typeahead"])
     .attrs(|_, part| Attrs {
         label: name(&part.instance),
         ..Attrs::default()
@@ -360,14 +371,18 @@ pub(super) fn join_input(part: &Part<SelectInputProps>, window: &mut Window, cx:
             let Some(select) = select.upgrade() else {
                 return;
             };
-            let input = input.read(cx);
-            if is_composing(input) {
-                return;
-            }
-            let text = SharedString::from(input.value().to_owned());
-            if text != select.query() {
-                let how = how(ChangeReason::InputChange, None);
-                select.request_query(text, how, window, cx);
+            let text = SharedString::from(input.read(cx).value().to_owned());
+            let composing = is_composing(input.read(cx))
+                && crate::lists::defer_marked_text(&input, &text, window, cx);
+            let restore = text != select.query();
+            select.edit_query(
+                text,
+                how(ChangeReason::InputChange, None),
+                composing,
+                window,
+                cx,
+            );
+            if restore && !composing {
                 select.context.notify(cx);
             }
         });
@@ -389,6 +404,7 @@ pub(super) fn join_input(part: &Part<SelectInputProps>, window: &mut Window, cx:
 /// An item's props.
 #[derive(Debug)]
 pub struct SelectItemProps {
+    pub(super) projected: bool,
     /// Original item value.
     pub value: Value,
     pub(super) label: Option<SharedString>,
@@ -423,14 +439,18 @@ pub(super) fn join_item(part: &Part<SelectItemProps>, text: SharedString) {
         .around
         .find::<AroundGroup>()
         .map(|group| group.0.clone());
-    if let Some(group) = &group {
+    let item =
+        crate::lists::ListItem::new(props.value.clone(), label.clone()).disabled(props.disabled);
+    if let Some(group) = &group
+        && !props.projected
+    {
         api.members
             .borrow_mut()
             .entry(group.clone())
             .or_default()
-            .insert(key.clone(), label.clone());
+            .insert(key.clone(), item.clone());
     }
-    if api.matches(&label) {
+    if props.projected || api.matches(&item) {
         api.listing.join(Row {
             key: key.clone(),
             value: props.value.clone(),
@@ -476,6 +496,48 @@ pub(super) fn item() -> SlotDefinition<SelectApi, SelectItemProps, SelectItemSta
         attrs.active_descendant =
             part.instance.is_virtual() && state.highlighted.as_ref() == Some(part.handle.key());
     }))
+    .selects(crate::kernel::Selects::reader(
+        SelectKey::Listing,
+        "listing",
+        |part| vec![part.handle.key().clone()],
+        |before: &SelectState, after, moved| {
+            for (key, value) in before.listing.iter() {
+                if after.listing.get(key) != Some(value) {
+                    moved(key);
+                }
+            }
+            for key in after.listing.keys() {
+                if !before.listing.contains_key(key) {
+                    moved(key);
+                }
+            }
+            false
+        },
+    ))
+    .selects(selects(
+        SelectKey::Labels,
+        "labels",
+        |_| Vec::new(),
+        |_| serde_json::Value::Null,
+    ))
+    .selects(selects(
+        SelectKey::Query,
+        "query",
+        |_| Vec::new(),
+        |_| serde_json::Value::Null,
+    ))
+    .selects(selects(
+        SelectKey::Value,
+        "value",
+        |_| Vec::new(),
+        |_| serde_json::Value::Null,
+    ))
+    .selects(selects(
+        SelectKey::Open,
+        "open",
+        |_| Vec::new(),
+        |_| serde_json::Value::Null,
+    ))
     .selects(selects::<SelectApi, SelectItemProps>(
         SelectKey::Highlighted,
         "highlighted",

@@ -158,20 +158,16 @@ fn keyboard_focus_transitions_preserve_the_uncovered_measurement() {
         editing: false,
         ..typing
     };
-    assert_eq!(
-        viewport
-            .update(between, ViewportEvent::Focus)
-            .unwrap()
-            .keyboard,
-        px(0.)
-    );
-    assert_eq!(
-        viewport
-            .update(typing, ViewportEvent::Focus)
-            .unwrap()
-            .keyboard,
-        px(300.)
-    );
+    let blurred = viewport.update(between, ViewportEvent::Focus).unwrap();
+    assert_eq!(blurred.keyboard, px(0.));
+    assert_eq!(blurred.keyboard_inset, px(300.));
+    // A host binding that attaches during the focus transfer reads the
+    // current state without replacing the uncovered measurement.
+    assert_eq!(viewport.state(), Some(blurred));
+    let refocused = viewport.update(typing, ViewportEvent::Focus).unwrap();
+    assert_eq!(refocused.keyboard, px(300.));
+    assert_eq!(refocused.keyboard_inset, px(300.));
+    assert_eq!(viewport.state(), Some(refocused));
     let blurred = viewport.update(between, ViewportEvent::Focus).unwrap();
     assert!(blurred.keyboard_open());
     let uncovered = VisualViewportSample {
@@ -196,6 +192,47 @@ fn keyboard_focus_transitions_preserve_the_uncovered_measurement() {
             .keyboard,
         px(350.)
     );
+}
+
+#[test]
+fn a_focus_change_on_closed_keyboard_does_not_publish_an_update() {
+    let mut viewport = VisualViewport::default();
+    let sample = phone();
+    let initial = viewport.update(sample, ViewportEvent::Geometry).unwrap();
+    let editing = VisualViewportSample {
+        editing: true,
+        ..sample
+    };
+    assert_eq!(viewport.update(editing, ViewportEvent::Focus), None);
+    assert_eq!(viewport.update(sample, ViewportEvent::Focus), None);
+    assert_eq!(viewport.state(), Some(initial));
+    assert_eq!(initial.visible(), sample.visible);
+    assert!(!initial.keyboard_open());
+}
+
+#[test]
+fn a_fresh_host_measurement_clears_a_false_early_keyboard_inset() {
+    let mut viewport = VisualViewport::default();
+    let early = VisualViewportSample {
+        visible: rect(0., 0., 400., 664.),
+        layout_height: px(773.),
+        outer_height: px(773.),
+        ..phone()
+    };
+    let partial = viewport.update(early, ViewportEvent::Geometry).unwrap();
+    assert_eq!(partial.keyboard, px(0.));
+    assert_eq!(partial.keyboard_inset, px(109.));
+
+    let settled = VisualViewportSample {
+        layout_height: px(664.),
+        ..early
+    };
+    let state = viewport.update(settled, ViewportEvent::Geometry).unwrap();
+    assert_eq!(state.keyboard, px(0.));
+    assert_eq!(state.keyboard_inset, px(0.));
+    assert!(!state.keyboard_open());
+    assert_eq!(viewport.state(), Some(state));
+    assert_eq!(viewport.update(settled, ViewportEvent::Geometry), None);
 }
 
 #[test]

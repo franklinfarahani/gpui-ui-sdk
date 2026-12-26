@@ -3,9 +3,6 @@
 //! title and description. GPUI parts supply native focus and accessibility.
 //! Layout uses typed indices and counts in place of CSS custom properties.
 
-mod editor;
-pub use editor::*;
-
 use std::{collections::HashMap, rc::Rc};
 
 use gpui::{

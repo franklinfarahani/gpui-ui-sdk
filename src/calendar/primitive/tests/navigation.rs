@@ -182,6 +182,40 @@ fn calendar_renders_its_month_weekday_and_day_labels(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn calendar_shows_edge_dates_by_default_and_can_hide_them_live(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|_, _| {
+        calendar(CalendarOptions {
+            months: Some(2),
+            fixed_weeks: true,
+            week_starts_on: Some(0),
+            ..opts()
+        })
+    });
+    repaint(cx);
+    view.read_with(cx, |view, _| {
+        let parts = view.parts.borrow();
+        let grid = parts.grid.as_ref().unwrap();
+        assert_eq!(grid.weeks[0][0].date, "2026-09-27");
+        assert!(!grid.weeks[0][0].hidden);
+        assert!(
+            grid.weeks
+                .iter()
+                .flatten()
+                .any(|day| day.date == "2026-11-01" && day.hidden)
+        );
+    });
+    view.update(cx, |view, cx| {
+        view.options.show_outside_days = false;
+        cx.notify();
+    });
+    repaint(cx);
+    view.read_with(cx, |view, _| {
+        let parts = view.parts.borrow();
+        assert!(parts.grid.as_ref().unwrap().weeks[0][0].hidden);
+    });
+}
+
+#[gpui::test]
 fn calendar_locale_updates_heading_and_home_navigation(cx: &mut TestAppContext) {
     let controller = create_calendar_controller();
     let (view, cx) = cx.add_window_view(|_, _| {
@@ -472,4 +506,54 @@ fn keyboard_pages_and_clamps_single_selection(cx: &mut TestAppContext) {
         controller.get_value(),
         Some(CalendarValue::Single(Some("2025-02-26".into())))
     );
+}
+
+#[gpui::test]
+fn calendar_keeps_extreme_month_counts_within_iso_boundaries(cx: &mut TestAppContext) {
+    struct Page {
+        options: CalendarOptions,
+        grid: Rc<RefCell<Option<CalendarGridState>>>,
+        offset: usize,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let grid = self.grid.clone();
+            Calendar::with_options(self.options.clone()).child(
+                CalendarGrid::new(self.offset).with_state(move |part, state| {
+                    grid.replace(Some(state.clone()));
+                    part
+                }),
+            )
+        }
+    }
+
+    let controller = create_calendar_controller();
+    let grid = Rc::new(RefCell::new(None));
+    let (page, cx) = cx.add_window_view(|_, _| Page {
+        options: CalendarOptions {
+            default_month: Some("2026-10".into()),
+            months: Some(0),
+            page_by: CalendarPageBy::Page,
+            controller: Some(controller.clone()),
+            ..opts()
+        },
+        grid: grid.clone(),
+        offset: 0,
+    });
+    repaint(cx);
+    assert_eq!(grid.borrow().as_ref().unwrap().month, "2026-10");
+    cx.update(|_, cx| assert!(controller.next(Default::default(), cx)));
+    assert_eq!(controller.get_month().as_deref(), Some("2026-11"));
+
+    page.update(cx, |page, cx| {
+        page.options.months = Some(usize::MAX);
+        page.offset = usize::MAX;
+        cx.notify();
+    });
+    repaint(cx);
+    assert_eq!(grid.borrow().as_ref().unwrap().month, "9999-12");
+    cx.update(|_, cx| assert!(controller.next(Default::default(), cx)));
+    assert_eq!(controller.get_month().as_deref(), Some("9999-12"));
+    cx.update(|_, cx| assert!(!controller.next(Default::default(), cx)));
 }

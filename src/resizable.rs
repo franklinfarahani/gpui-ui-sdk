@@ -319,15 +319,29 @@ struct PendingCommit {
     _deadline: gpui::Task<()>,
 }
 
+#[derive(Debug, PartialEq)]
+struct MountGeometry {
+    panels: Vec<Rc<ResizablePanelProps>>,
+    locks: Vec<bool>,
+    space: Pixels,
+    rem: Pixels,
+}
+
 /// Operations of a resizable primitive.
 #[derive(Debug)]
 pub struct ResizableApi {
     ctx: PrimitiveContext<Self>,
     owner: Rc<RefCell<Weak<PrimitiveInstance<Self>>>>,
-    props: RefCell<BTreeMap<SharedString, ResizablePanelProps>>,
     handles: RefCell<BTreeMap<SharedString, bool>>,
     panel_ids: RefCell<Vec<SharedString>>,
     started: RefCell<Vec<f32>>,
+    mount_geometry: RefCell<Option<MountGeometry>>,
+    #[cfg(test)]
+    constraint_solves: Cell<usize>,
+    #[cfg(test)]
+    press_boundary_lookups: Cell<usize>,
+    #[cfg(test)]
+    lock_reads: Cell<usize>,
     limits: RefCell<Vec<Constraints>>,
     restored: RefCell<BTreeMap<SharedString, f32>>,
     space: Cell<Pixels>,
@@ -363,6 +377,10 @@ impl Primitive for ResizableApi {
             .as_ref()
             .map(|controller| controller.0.clone())
     }
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("layout", o.layout.is_some(), o.default_layout.is_some());
+    }
+
     fn state(options: &ResizableOptions) -> ResizableStore {
         ResizableStore {
             state: ResizableState {
@@ -403,10 +421,16 @@ impl Primitive for ResizableApi {
         Self {
             ctx: ctx.clone(),
             owner,
-            props: RefCell::default(),
             handles: RefCell::default(),
             panel_ids: RefCell::default(),
             started: RefCell::default(),
+            mount_geometry: RefCell::default(),
+            #[cfg(test)]
+            constraint_solves: Cell::default(),
+            #[cfg(test)]
+            press_boundary_lookups: Cell::default(),
+            #[cfg(test)]
+            lock_reads: Cell::default(),
             limits: RefCell::default(),
             restored: RefCell::default(),
             space: Cell::new(px(0.)),
@@ -762,15 +786,14 @@ impl ResizableApi {
     fn sync_mount(&self, rem: Pixels, cx: &mut App) {
         let options = self.ctx.options();
         let parts = self.ctx.parts();
-        let ids = parts
-            .all("panel")
+        let panels = parts.all("panel");
+        let ids = panels
             .iter()
             .map(|panel| panel.key().clone())
             .collect::<Vec<_>>();
-        let panels = self.props.borrow();
-        let Some(props) = ids
+        let Some(props) = panels
             .iter()
-            .map(|id| panels.get(id))
+            .map(|panel| panel.props::<ResizablePanelProps>())
             .collect::<Option<Vec<_>>>()
         else {
             return;
@@ -780,20 +803,46 @@ impl ResizableApi {
             .first()
             .and_then(|part| part.bounds())
             .map_or(px(0.), |bounds| options.orientation.extent(bounds));
-        let handles = parts
-            .all("handle")
+        let handles = parts.all("handle");
+        let thickness = handles
             .iter()
             .filter_map(|handle| handle.bounds())
             .map(|bounds| options.orientation.extent(bounds))
             .fold(px(0.), |a, b| a + b);
-        let space = (extent - handles).max(px(0.));
+        let space = (extent - thickness).max(px(0.));
+        let locks = handles
+            .iter()
+            .map(|handle| {
+                handle
+                    .props::<ResizableHandleProps>()
+                    .is_some_and(|props| props.disabled)
+            })
+            .collect();
+        let geometry = MountGeometry {
+            panels: props,
+            locks,
+            space,
+            rem,
+        };
+        let prev = self.ctx.store().get();
+        let options_changed = prev.state.orientation != options.orientation
+            || prev.state.disabled != options.disabled;
+        if !options_changed
+            && *self.owner_layout.borrow() == options.layout
+            && self.mount_geometry.borrow().as_ref() == Some(&geometry)
+        {
+            return;
+        }
         self.space.set(space);
         self.rem.set(rem);
-        let limits = props
+        #[cfg(test)]
+        self.constraint_solves.set(self.constraint_solves.get() + 1);
+        let limits = geometry
+            .panels
             .iter()
             .map(|props| Constraints::of(props, space, rem))
             .collect::<Vec<_>>();
-        drop(panels);
+        self.mount_geometry.replace(Some(geometry));
         let old = self.get_layout();
         let old_ids = self.panel_ids.replace(ids.clone());
         let initial = old_ids != ids;
@@ -830,9 +879,7 @@ impl ResizableApi {
         if initial {
             self.started.replace(next.clone());
         }
-        let prev = self.ctx.store().get();
-        if prev.state.orientation != options.orientation || prev.state.disabled != options.disabled
-        {
+        if options_changed {
             self.ctx.store().update(vec!["options"], false, |store| {
                 store.state.orientation = options.orientation;
                 store.state.disabled = options.disabled;
@@ -910,6 +957,8 @@ impl ResizableApi {
             .take(locked.len())
             .enumerate()
         {
+            #[cfg(test)]
+            self.lock_reads.set(self.lock_reads.get() + 1);
             locked[index] = handle
                 .props::<ResizableHandleProps>()
                 .is_some_and(|props| props.disabled);
@@ -946,6 +995,9 @@ impl ResizableApi {
         {
             return false;
         }
+        #[cfg(test)]
+        self.press_boundary_lookups
+            .set(self.press_boundary_lookups.get() + 1);
         let Some(boundary) = self.boundary(key) else {
             return false;
         };
@@ -1336,17 +1388,6 @@ impl PartSpec for ResizablePanelPart {
 
     fn key(props: &Self::Props, _: &Scope) -> SharedString {
         props.id.clone()
-    }
-    fn bind(
-        part: &PartContext<ResizableApi, Self::Props>,
-        _: SharedString,
-        _: &mut Window,
-        _: &mut App,
-    ) {
-        part.instance
-            .props
-            .borrow_mut()
-            .insert(part.handle.key().clone(), (*part.props).clone());
     }
     fn slot() -> SlotDefinition<ResizableApi, Self::Props, Self::State> {
         SlotDefinition::<ResizableApi, Self::Props, _>::new("panel", |store, part| {

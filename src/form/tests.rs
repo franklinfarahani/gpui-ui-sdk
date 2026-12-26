@@ -1,3 +1,5 @@
+mod submit;
+
 use super::*;
 use crate::{
     button::{Button, ButtonType},
@@ -364,6 +366,33 @@ fn a_field_set_disables_its_fields_and_a_group_clears_its_input(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn editor_adapter_submits_through_its_current_composed_owner(cx: &mut TestAppContext) {
+    use crate::text::{TextEditorAdapter, text_field_adapter};
+    let input = crate::input::create_input_controller();
+    let control = input.clone();
+    let (cx, log) = mount(cx, move |log| {
+        Form::new().on_submit(submitted(log)).child(
+            Input::new()
+                .controller(&control)
+                .name("title")
+                .default_value("Draft")
+                .required(true),
+        )
+    });
+    let editor = text_field_adapter(&input.editor().unwrap());
+    cx.update(|window, cx| editor.submit(window, cx));
+    assert_eq!(*log.borrow(), ["submitted title=Draft"]);
+    cx.update(|window, cx| assert!(input.clear(Default::default(), window, cx)));
+    cx.update(|window, cx| editor.submit(window, cx));
+    assert_eq!(
+        log.borrow().len(),
+        1,
+        "empty required field vetoes the next submit"
+    );
+    cx.update(|window, cx| assert!(input.is_focused(window, cx)));
+}
+
+#[gpui::test]
 fn password_parts_restore_masking_and_report_submission_and_reset(cx: &mut TestAppContext) {
     use crate::password_input::*;
     let handle = create_password_input_controller();
@@ -440,7 +469,7 @@ fn password_controlled_visibility_and_canceled_proposals_do_not_leak(cx: &mut Te
     click(cx, "password-input-toggle");
     assert_eq!(*log.borrow(), ["TogglePress"]);
     assert!(handle.is_visible());
-    cx.update(|w, c| assert!(!handle.clear(w, c)));
+    cx.update(|w, c| assert!(!handle.clear(Default::default(), w, c)));
     assert_eq!(handle.get_value().as_ref(), "private");
     assert!(!format!("{handle:?}").contains("private"));
 }
@@ -465,14 +494,14 @@ fn textarea_controller_and_submit_shortcut_share_the_current_editor(cx: &mut Tes
     });
     cx.update(|w, c| {
         assert_eq!(handle.get_value().as_ref(), "original");
-        assert!(handle.set_value("edited", w, c));
+        assert!(handle.set_value("edited", Default::default(), w, c));
         handle.focus(w, c);
     });
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(*log.borrow(), ["enter edited"]);
-    cx.update(|w, c| assert!(handle.clear(w, c)));
+    cx.update(|w, c| assert!(handle.clear(Default::default(), w, c)));
     assert!(handle.get_value().is_empty());
 }
 
@@ -539,8 +568,8 @@ fn input_controller_observes_cancellation_and_controlled_values(cx: &mut TestApp
             })
     });
     cx.update(|w, c| {
-        assert!(!handle.clear(w, c));
-        assert!(handle.set_value("next", w, c));
+        assert!(!handle.clear(Default::default(), w, c));
+        assert!(handle.set_value("next", Default::default(), w, c));
         assert_eq!(handle.get_value().as_ref(), "held");
     });
     assert_eq!(*log.borrow(), ["imperative ", "imperative next"]);
@@ -994,4 +1023,441 @@ fn fieldset_changes_reach_checkbox_and_radio_groups(cx: &mut TestAppContext) {
             );
         }
     }
+}
+
+#[gpui::test]
+fn text_controller_writes_share_typed_options_and_keep_the_originating_event(
+    cx: &mut TestAppContext,
+) {
+    use crate::{
+        forms::InputValueChangeReason,
+        input::{InputChangeOptions, InputDetails, Textarea, TextareaController},
+        kernel::{ChangeSource, InputEvent},
+        password_input::{PasswordInput, PasswordInputControl, create_password_input_controller},
+    };
+    let input = crate::input::create_input_controller();
+    let area = TextareaController::default();
+    let password = create_password_input_controller();
+    let (input_handle, area_handle, password_handle) =
+        (input.clone(), area.clone(), password.clone());
+    let (cx, log) = mount(cx, move |log| {
+        let observe = |field| {
+            let log = log.clone();
+            move |value: &gpui::SharedString,
+                  details: &mut InputDetails,
+                  _: &mut gpui::Window,
+                  _: &mut gpui::App| {
+                assert_eq!(
+                    details.source,
+                    if details.reason == InputValueChangeReason::Imperative {
+                        ChangeSource::Programmatic
+                    } else {
+                        ChangeSource::Keyboard
+                    },
+                );
+                let Some(InputEvent::Key(event)) = &details.event else {
+                    panic!("missing originating key event");
+                };
+                assert_eq!(event.keystroke.key, "escape");
+                log.borrow_mut()
+                    .push(format!("{field} {}", details.reason.as_str()));
+                if value.is_empty() {
+                    details.cancel();
+                }
+            }
+        };
+        div()
+            .child(
+                Input::new()
+                    .controller(&input_handle)
+                    .on_value_change(observe("input")),
+            )
+            .child(
+                Textarea::new()
+                    .controller(&area_handle)
+                    .on_value_change(observe("textarea")),
+            )
+            .child(
+                PasswordInput::new()
+                    .controller(&password_handle)
+                    .on_value_change(observe("password"))
+                    .child(PasswordInputControl::new()),
+            )
+    });
+    let options = |reason| InputChangeOptions {
+        reason: Some(reason),
+        event: Some(InputEvent::Key(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        })),
+    };
+    cx.update(|window, cx| {
+        let set = options(InputValueChangeReason::Imperative);
+        let clear = options(InputValueChangeReason::ClearPress);
+        assert!(input.set_value("input", set.clone(), window, cx));
+        assert!(area.set_value("area", set.clone(), window, cx));
+        assert!(password.set_value("secret", set.clone(), window, cx));
+        assert!(!input.set_value("input", set.clone(), window, cx));
+        assert!(!area.set_value("area", set.clone(), window, cx));
+        assert!(!password.set_value("secret", set, window, cx));
+        assert!(!input.clear(clear.clone(), window, cx));
+        assert!(!area.clear(clear.clone(), window, cx));
+        assert!(!password.clear(clear, window, cx));
+    });
+    assert_eq!(input.get_value().as_ref(), "input");
+    assert_eq!(area.get_value().as_ref(), "area");
+    assert_eq!(password.get_value().as_ref(), "secret");
+    assert_eq!(
+        *log.borrow(),
+        [
+            "input imperative",
+            "textarea imperative",
+            "password imperative",
+            "input clear-press",
+            "textarea clear-press",
+            "password clear-press",
+        ],
+    );
+}
+
+struct ExplicitOwner {
+    form: FormController,
+    name: &'static str,
+    value: &'static str,
+    log: Log,
+}
+
+impl Render for ExplicitOwner {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .child(
+                Input::new()
+                    .name("original")
+                    .form("shared-owner")
+                    .default_value(self.value),
+            )
+            .child(
+                Input::new()
+                    .name("replacement")
+                    .form("renamed-owner")
+                    .default_value(self.value),
+            )
+            .child(
+                Form::new()
+                    .id(self.name)
+                    .controller(&self.form)
+                    .on_submit(submitted(&self.log)),
+            )
+    }
+}
+
+#[gpui::test]
+fn explicit_form_ids_resolve_in_the_controls_own_window(cx: &mut TestAppContext) {
+    let first_log = Log::default();
+    let second_log = Log::default();
+    let first_controller = FormController::new();
+    let second_controller = FormController::new();
+    let mut first = crate::testing::mount(cx, |_, _| ExplicitOwner {
+        form: first_controller.clone(),
+        name: "shared-owner",
+        value: "first",
+        log: first_log.clone(),
+    });
+    let mut second = crate::testing::mount(cx, |_, _| ExplicitOwner {
+        form: second_controller.clone(),
+        name: "shared-owner",
+        value: "second",
+        log: second_log.clone(),
+    });
+    // Both explicit controls appear before their forms, and the other window
+    // has already registered the same ID before the first redraws.
+    first.settle();
+    second.settle();
+    first
+        .context()
+        .update(|window, cx| first_controller.submit(window, cx));
+    second
+        .context()
+        .update(|window, cx| second_controller.submit(window, cx));
+    assert_eq!(*first_log.borrow(), ["submitted original=first"]);
+    assert_eq!(*second_log.borrow(), ["submitted original=second"]);
+}
+
+#[gpui::test]
+fn renaming_a_form_releases_old_explicit_controls_and_associates_new_ones(cx: &mut TestAppContext) {
+    let form = FormController::new();
+    let log = Log::default();
+    let mut view = crate::testing::mount(cx, |_, _| ExplicitOwner {
+        form: form.clone(),
+        name: "shared-owner",
+        value: "Ada",
+        log: log.clone(),
+    });
+    view.settle();
+    view.context().update(|window, cx| form.submit(window, cx));
+    let root = view.root().clone();
+    root.update(view.context(), |view, cx| {
+        view.name = "renamed-owner";
+        cx.notify();
+    });
+    view.settle();
+    view.context().update(|window, cx| {
+        form.submit(window, cx);
+        let scope = Scope::for_window(window);
+        assert!(form_of(Some(&"shared-owner".into()), &scope).is_none());
+    });
+    assert_eq!(
+        *log.borrow(),
+        ["submitted original=Ada", "submitted replacement=Ada"]
+    );
+}
+
+#[gpui::test]
+fn disabled_select_and_listbox_reset_in_form_order_without_submitting_hidden_values(
+    cx: &mut TestAppContext,
+) {
+    use crate::listbox::{
+        Listbox, ListboxChangeOptions, ListboxItem, ListboxOptions, ListboxValue,
+        ListboxValueChangeReason, create_listbox_controller,
+    };
+    use crate::select::{SelectChangeOptions, SelectValueChangeReason};
+    use std::cell::Cell;
+
+    for explicit in [false, true] {
+        let form = FormController::new();
+        let select_api: SelectController = SelectController::new();
+        let list_api = create_listbox_controller();
+        let disabled = Rc::new(Cell::new(false));
+        let observed = disabled.clone();
+        let submit = form.clone();
+        let select_control = select_api.clone();
+        let list_control = list_api.clone();
+        let (cx, log) = mount(cx, move |log| {
+            let disabled_here = observed.get() && explicit;
+            let reset_log = log.clone();
+            let select_on_reset = select_control.clone();
+            let list_on_reset = list_control.clone();
+            let mut list_options = ListboxOptions::default();
+            list_options.default_value = Some(ListboxValue::Single(Some("b".into())));
+            Form::new()
+                .controller(&submit)
+                .on_submit(submitted(log))
+                .on_reset(move |_, _| {
+                    assert_eq!(select_on_reset.get_value().as_deref(), Some("c"));
+                    assert_eq!(
+                        list_on_reset.get_value(),
+                        Some(ListboxValue::Single(Some("c".into())))
+                    );
+                    reset_log.borrow_mut().push("before reset".into());
+                })
+                .child(
+                    FieldSet::new()
+                        .disabled(observed.get() && !explicit)
+                        .child(
+                            select("select", &["a", "b", "c"])
+                                .controller(&select_control)
+                                .default_value("b")
+                                .required(true)
+                                .disabled(disabled_here),
+                        )
+                        .child(
+                            Listbox::with_options(list_options)
+                                .name("list")
+                                .required(true)
+                                .controller(list_control.clone())
+                                .disabled(disabled_here)
+                                .children(["a", "b", "c"].map(ListboxItem::new)),
+                        ),
+                )
+        });
+        cx.update(|window, cx| {
+            assert!(select_api.set_value(Some("c".into()), Default::default(), window, cx));
+            assert!(list_api.set_value(
+                ListboxValue::Single(Some("c".into())),
+                Default::default(),
+                cx
+            ));
+        });
+        disabled.set(true);
+        cx.update(|window, _| window.refresh());
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            assert!(!select_api.set_value(
+                Some("a".into()),
+                SelectChangeOptions {
+                    reason: Some(SelectValueChangeReason::Restore),
+                    event: None,
+                },
+                window,
+                cx,
+            ));
+            assert!(!list_api.set_value(
+                ListboxValue::Single(Some("a".into())),
+                ListboxChangeOptions {
+                    reason: Some(ListboxValueChangeReason::Restore),
+                    event: None,
+                },
+                cx
+            ));
+            for value in ["a", "c"] {
+                assert!(list_api.set_value(
+                    ListboxValue::Single(Some(value.into())),
+                    ListboxChangeOptions {
+                        reason: Some(ListboxValueChangeReason::Reset),
+                        event: None,
+                    },
+                    cx,
+                ));
+            }
+            form.submit(window, cx);
+            form.reset(window, cx);
+        });
+        assert_eq!(select_api.get_value().as_deref(), Some("b"));
+        assert_eq!(
+            list_api.get_value(),
+            Some(ListboxValue::Single(Some("b".into())))
+        );
+
+        disabled.set(false);
+        cx.update(|window, _| window.refresh());
+        crate::testing::settle(cx);
+        cx.update(|window, cx| form.submit(window, cx));
+        assert_eq!(
+            *log.borrow(),
+            ["submitted ", "before reset", "submitted select=b&list=b"]
+        );
+    }
+}
+
+#[gpui::test]
+fn required_choice_groups_validate_once_and_unnamed_radios_do_not_submit(cx: &mut TestAppContext) {
+    use crate::radio::{Radio, RadioGroup, create_radio_group_controller};
+
+    let form = FormController::new();
+    let submit = form.clone();
+    let radio = create_radio_group_controller();
+    let radio_part = radio.clone();
+    let checkboxes = crate::checkbox::CheckboxGroupController::new();
+    let checks_part = checkboxes.clone();
+    let (cx, log) = mount(cx, move |log| {
+        Form::new()
+            .controller(&submit)
+            .on_submit(submitted(log))
+            .child(
+                RadioGroup::new()
+                    .required(true)
+                    .controller(&radio_part)
+                    .child(Radio::new("r1").disabled(true))
+                    .child(Radio::new("r2")),
+            )
+            .child(
+                CheckboxGroup::new()
+                    .required(true)
+                    .name("letters")
+                    .controller(&checks_part)
+                    .child(Checkbox::new().value("a"))
+                    .child(Checkbox::new().value("b")),
+            )
+    });
+
+    let submit_with_invalid_count = |window: &mut Window, cx: &mut App, expected| {
+        let owner = form.0.instance().unwrap();
+        let invalid = owner
+            .controls
+            .live()
+            .into_iter()
+            .filter(|control| {
+                control.validates() && control.validity().has(ValidityKey::ValueMissing)
+            })
+            .count();
+        assert_eq!(invalid, expected);
+        form.submit(window, cx);
+    };
+
+    cx.update(|window, cx| submit_with_invalid_count(window, cx, 2));
+    assert!(log.borrow().is_empty());
+    press_space(cx);
+    assert_eq!(radio.get_value().as_deref(), Some("r2"));
+    cx.update(|window, cx| submit_with_invalid_count(window, cx, 1));
+    assert!(log.borrow().is_empty());
+    press_space(cx);
+    assert_eq!(checkboxes.get_value(), [SharedString::from("a")]);
+    cx.update(|window, cx| submit_with_invalid_count(window, cx, 0));
+    assert_eq!(*log.borrow(), ["submitted letters=a"]);
+}
+
+fn press_space(cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn form_submission_retains_native_file_paths_and_in_memory_bytes(cx: &mut TestAppContext) {
+    use crate::{
+        file_input::{FileInput, FileInputDropzone, FileInputPasteTarget, FileInputTrigger},
+        forms::{FormValue, SelectedFile},
+    };
+    use std::path::PathBuf;
+
+    let disk = SelectedFile {
+        path: PathBuf::from("native-project/report.txt"),
+        relative_path: Some(PathBuf::from("reports/report.txt")),
+        mime_type: "text/plain".into(),
+        size: 4,
+    };
+    let selected = disk.clone();
+    let form = FormController::new();
+    let captured = Rc::new(RefCell::new(None));
+    let mut page = crate::testing::mount(cx, |_, _| {
+        let target = form.clone();
+        let received = captured.clone();
+        let selected = selected.clone();
+        Page(
+            Box::new(move |_| {
+                let received = received.clone();
+                Form::new()
+                    .controller(&target)
+                    .on_submit(move |data, _, _| {
+                        received.replace(Some(data.clone()));
+                    })
+                    .child(
+                        FileInput::new()
+                            .name("docs")
+                            .default_value(vec![selected.clone()])
+                            .multiple(true)
+                            .child(
+                                FileInputDropzone::new()
+                                    .paste_target(FileInputPasteTarget::Document),
+                            )
+                            .child(FileInputTrigger::new().child("Files")),
+                    )
+                    .into_any_element()
+            }),
+            Log::default(),
+        )
+    });
+    page.keys("tab");
+    page.context().update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::Image(gpui::Image::from_bytes(
+                gpui::ImageFormat::Png,
+                vec![4, 5, 6],
+            ))],
+        });
+    });
+    page.keys("ctrl-v");
+    page.context().update(|window, cx| form.submit(window, cx));
+    let data = captured.borrow();
+    let entries = data.as_ref().unwrap().get_all("docs");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0], &FormValue::File(disk));
+    let FormValue::FileBytes(image) = entries[1] else {
+        panic!("clipboard capture lost its in-memory payload");
+    };
+    assert_eq!(image.mime_type.as_ref(), "image/png");
+    assert_eq!(image.bytes.as_ref(), &[4, 5, 6]);
 }

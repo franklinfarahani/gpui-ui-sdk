@@ -18,6 +18,18 @@ pub enum NumberStyle {
     UnitLong(String),
 }
 
+/// How the exponent is chosen for a displayed value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NumberNotation {
+    /// Render the number without a separate exponent.
+    #[default]
+    Standard,
+    /// One digit before the decimal point.
+    Scientific,
+    /// Use an exponent divisible by three.
+    Engineering,
+}
+
 /// The role of a segment in a formatted number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NumberPartKind {
@@ -29,6 +41,12 @@ pub enum NumberPartKind {
     Decimal,
     /// The digits after the decimal separator.
     Fraction,
+    /// The separator before a power of ten.
+    ExponentSeparator,
+    /// A negative power of ten.
+    ExponentMinusSign,
+    /// Absolute exponent digits.
+    ExponentInteger,
     /// The localized minus sign.
     MinusSign,
     /// A currency symbol or name.
@@ -66,6 +84,8 @@ pub struct NumberFormatOptions {
     pub locale: String,
     /// Number style.
     pub style: NumberStyle,
+    /// Decimal, scientific or engineering display.
+    pub notation: NumberNotation,
     /// Optional minimum fraction digits.
     pub minimum_fraction_digits: Option<usize>,
     /// Optional maximum fraction digits.
@@ -81,6 +101,7 @@ impl Default for NumberFormatOptions {
         Self {
             locale: "en-US".into(),
             style: NumberStyle::Decimal,
+            notation: NumberNotation::Standard,
             minimum_fraction_digits: None,
             maximum_fraction_digits: None,
             grouping: true,
@@ -108,7 +129,7 @@ impl NumberFormatOptions {
     /// Constructs a decimal formatter for a language tag.
     pub fn new(locale: impl Into<String>) -> Self {
         Self {
-            locale: locale.into(),
+            locale: crate::text::to_locale(&locale.into()).unwrap_or_else(|| "en-US".into()),
             ..Self::default()
         }
     }
@@ -120,7 +141,15 @@ impl NumberFormatOptions {
             language,
             "fr" | "de" | "ru" | "pl" | "lt" | "sv" | "fi" | "nb" | "uk" | "cs" | "tr"
         );
-        let (decimal, group) = if locale.starts_with("de-ch") || locale.starts_with("it-ch") {
+        let (decimal, group) = if language == "es"
+            && locale.split('-').any(|region| {
+                matches!(
+                    region,
+                    "mx" | "us" | "pe" | "do" | "gt" | "pa" | "pr" | "sv" | "hn" | "ni"
+                )
+            }) {
+            ('.', ',')
+        } else if locale.starts_with("de-ch") || locale.starts_with("it-ch") {
             ('.', '’')
         } else {
             match language {
@@ -235,15 +264,35 @@ impl NumberFormatOptions {
             return Vec::new();
         };
         let symbols = self.symbols();
-        let scaled = if self.style == NumberStyle::Percent {
-            value.abs() * 100.0
+        let percent = self.style == NumberStyle::Percent;
+        let mut exponent = 0_i32;
+        let scaled = if self.notation == NumberNotation::Standard {
+            value.abs() * if percent { 100. } else { 1. }
+        } else if value == 0. {
+            0.
         } else {
-            value.abs()
+            // Decimal decomposition also works at subnormal magnitudes, where
+            // computing 10^exponent in f64 can underflow.
+            let decimal = format!("{:e}", value.abs());
+            let Some((digits, power)) = decimal.split_once('e') else {
+                return Vec::new();
+            };
+            let (Ok(digits), Ok(power)) = (digits.parse::<f64>(), power.parse::<i32>()) else {
+                return Vec::new();
+            };
+            exponent = power + if percent { 2 } else { 0 };
+            let shift = if self.notation == NumberNotation::Engineering {
+                exponent.rem_euclid(3)
+            } else {
+                0
+            };
+            exponent -= shift;
+            digits * 10_f64.powi(shift)
         };
         let (min, max) = self.digits();
         let multiplier = 10_f64.powi(max as i32);
         let shifted = scaled * multiplier;
-        let rounded = if max <= 15 && shifted.is_finite() {
+        let mut rounded = if max <= 15 && shifted.is_finite() {
             let half = shifted.floor() + 0.5;
             let adjusted = if (shifted - half).abs() <= (shifted * f64::EPSILON).min(0.125) {
                 half
@@ -254,6 +303,17 @@ impl NumberFormatOptions {
         } else {
             scaled
         };
+        match self.notation {
+            NumberNotation::Scientific if rounded >= 10. => {
+                rounded = 1.;
+                exponent += 1;
+            }
+            NumberNotation::Engineering if rounded >= 1000. => {
+                rounded = 1.;
+                exponent += 3;
+            }
+            _ => {}
+        }
         let raw = format!("{rounded:.max$}");
         let (integer, fraction) = raw.split_once('.').unwrap_or((&raw, ""));
         let fraction = &fraction[..fraction
@@ -315,7 +375,8 @@ impl NumberFormatOptions {
             }
         }
 
-        if let NumberStyle::UnitLong(unit) = &self.style
+        if self.notation == NumberNotation::Standard
+            && let NumberStyle::UnitLong(unit) = &self.style
             && let Some((word, _)) = standalone_units(language, unit)
                 .iter()
                 .find(|(_, number)| f64::from(*number) == rounded && fraction.is_empty())
@@ -347,6 +408,16 @@ impl NumberFormatOptions {
         if !fraction.is_empty() {
             parts.push(NumberPart::new(Decimal, symbols.decimal));
             parts.push(NumberPart::new(Fraction, localize(fraction)));
+        }
+        if self.notation != NumberNotation::Standard {
+            parts.push(NumberPart::new(ExponentSeparator, "E"));
+            if exponent < 0 {
+                parts.push(NumberPart::new(ExponentMinusSign, symbols.minus));
+            }
+            parts.push(NumberPart::new(
+                ExponentInteger,
+                localize(&exponent.abs().to_string()),
+            ));
         }
         match &self.style {
             NumberStyle::Decimal => {}
@@ -635,6 +706,12 @@ impl NumberFormatOptions {
 
 fn currency_names<'a>(language: &str, code: &'a str) -> [&'a str; 4] {
     match (language, code) {
+        ("fr", "CAD") => [
+            "dollar canadien",
+            "dollars canadiens",
+            "dollars canadiens",
+            "dollars canadiens",
+        ],
         ("ru", "JPY") => [
             "японская иена",
             "японские иены",
@@ -657,6 +734,7 @@ fn currency_names<'a>(language: &str, code: &'a str) -> [&'a str; 4] {
 
 fn currency_plural(language: &str, value: f64) -> usize {
     match language {
+        "fr" => usize::from(value >= 2.),
         "ru" => unit_plural(language, value, value.fract() != 0.0),
         "lt" if value.fract() != 0.0 => 3,
         "lt" if (11.0..=19.0).contains(&(value % 100.0)) || value % 10.0 == 0.0 => 2,
@@ -747,6 +825,44 @@ mod tests {
     use super::*;
 
     use crate::number::{NumberFormat, format_number, format_number_range, format_number_to_parts};
+
+    #[test]
+    fn regional_number_symbols_and_currency_names_round_trip() {
+        let mx = NumberFormatOptions::new("es-MX");
+        assert_eq!(mx.format(Some(1234.5)), "1,234.5");
+        assert_eq!(mx.parse("1,234.5"), Some(1234.5));
+        let mut fr = NumberFormatOptions::new("fr-FR");
+        fr.style = NumberStyle::CurrencyName("CAD".into());
+        assert_eq!(fr.format(Some(2.)), "2,00 dollars canadiens");
+        assert_eq!(fr.parse("2,00 dollars canadiens"), Some(2.));
+    }
+
+    #[test]
+    fn public_number_formatter_normalizes_posix_locale_and_falls_back() {
+        for locale in ["en_US", "en_US.UTF-8", "en-US@posix"] {
+            let formatter = crate::number::number_formatter(Some(locale), None);
+            assert_eq!(formatter.locale, "en-US");
+            assert_eq!(format_number(Some(1234.), Some(locale), None), "1,234");
+        }
+        assert_eq!(format_number(Some(1234.), Some("??"), None), "1,234");
+    }
+
+    #[test]
+    fn scientific_parts_preserve_negative_exponents_and_rounding_carry() {
+        let mut format = NumberFormatOptions::new("en");
+        format.notation = NumberNotation::Scientific;
+        assert_eq!(format.format(Some(2500.)), "2.5E3");
+        assert_eq!(format.format(Some(0.0000345)), "3.45E-5");
+        assert_eq!(format.format(Some(9999.9)), "1E4");
+        assert_eq!(format.format(Some(0.)), "0E0");
+        assert_eq!(format.parse("2.5E3"), None);
+        assert_eq!(
+            format.format_to_parts(Some(0.1))[2].kind,
+            NumberPartKind::ExponentMinusSign
+        );
+        format.notation = NumberNotation::Engineering;
+        assert_eq!(format.format(Some(0.000042)), "42E-6");
+    }
 
     #[test]
     fn format_number_locale_and_custom() {

@@ -2,11 +2,10 @@ use crate::shared::styles;
 use gpui::{App, Window, div, prelude::*, px};
 use gpui_ui_sdk::{autocomplete::*, combobox::ComboboxParts, lists::ListItem};
 use std::rc::Rc;
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
-    let colors = styles::colors();
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let query = Rc::new(std::cell::RefCell::new(gpui::SharedString::default()));
     let text = query.clone();
-    let field = cx.new(|cx| {
+    let field = window.use_state(cx, |_, cx| {
         let mut field = Autocomplete::new(
             AutocompleteOptions {
                 items: [
@@ -41,10 +40,11 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
         field.set_parts(
             ComboboxParts {
                 input: Rc::new(move |input| {
+                    let input = input.focus_visible(styles::search_focus);
                     div().flex().flex_col().gap_2().child("Fruit").child(
                         input
                             .border_1()
-                            .border_color(colors.line)
+                            .border_color(styles::colors().input_edge)
                             .rounded_md()
                             .px_3()
                             .py_2(),
@@ -55,8 +55,8 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                         .max_h(px(230.))
                         .p_1()
                         .border_1()
-                        .border_color(colors.line)
-                        .bg(colors.paper)
+                        .border_color(styles::colors().input_edge)
+                        .bg(styles::colors().paper)
                         .rounded_md()
                 }),
                 empty: Rc::new(|| div().p_2().child("No fruits found.")),
@@ -65,7 +65,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .when(item.highlighted, |el| el.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, item.highlighted))
                         .child(
                             div().flex().children(
                                 AutocompleteItemText::state(

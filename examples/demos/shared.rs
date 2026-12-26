@@ -87,6 +87,17 @@ impl Render for Stage {
             "dialog/inline" => 320.,
             "dialog/payload" => 310.,
             "alert-dialog/confirm" | "toast/overlay-host" => 240.,
+            id if id.starts_with("otp-input/")
+                || id.starts_with("file-input/")
+                || id.starts_with("guides/")
+                || id.starts_with("accordion/")
+                || id == "core/rating-agent"
+                || id.starts_with("behaviors/date-")
+                || id == "behaviors/month-sizes"
+                || id == "core/month-grid" =>
+            {
+                328.
+            }
             _ => 192.,
         };
         let stage = if self.id == "command/dialog"
@@ -155,26 +166,56 @@ macro_rules! demos {
     };
 }
 
+#[path = "accordion/mod.rs"]
+pub(crate) mod accordion;
 #[path = "alert_dialog/mod.rs"]
 pub(crate) mod alert_dialog;
 #[path = "autocomplete/mod.rs"]
 pub(crate) mod autocomplete;
+#[path = "avatar/mod.rs"]
+pub(crate) mod avatar;
+#[path = "behaviors/mod.rs"]
+pub(crate) mod behaviors;
+#[path = "button/mod.rs"]
+pub(crate) mod button;
+#[path = "calendar/mod.rs"]
+pub(crate) mod calendar;
+#[path = "carousel/mod.rs"]
+pub(crate) mod carousel;
+#[path = "check_controls/mod.rs"]
+mod check_controls;
+#[path = "collapsible/mod.rs"]
+pub(crate) mod collapsible;
 #[path = "color_picker/mod.rs"]
 pub(crate) mod color_picker;
 #[path = "combobox/mod.rs"]
 pub(crate) mod combobox;
 #[path = "command/mod.rs"]
 pub(crate) mod command;
+#[path = "core/mod.rs"]
+pub(crate) mod core;
+#[path = "date_input/mod.rs"]
+pub(crate) mod date_input;
 #[path = "date_picker/mod.rs"]
 pub(crate) mod date_picker;
 #[path = "dialog/mod.rs"]
 pub(crate) mod dialog;
 #[path = "drawer/mod.rs"]
 pub(crate) mod drawer;
+#[path = "field/mod.rs"]
+pub(crate) mod field;
+#[path = "file_input/mod.rs"]
+pub(crate) mod file_input;
+#[path = "gauges/mod.rs"]
+mod gauges;
+#[path = "guides/mod.rs"]
+pub(crate) mod guides;
 #[path = "hover_card/mod.rs"]
 pub(crate) mod hover_card;
 #[path = "image_cropper/mod.rs"]
 pub(crate) mod image_cropper;
+#[path = "label/mod.rs"]
+pub(crate) mod label;
 #[path = "listbox/mod.rs"]
 pub(crate) mod listbox;
 #[path = "menu/mod.rs"]
@@ -185,18 +226,44 @@ pub(crate) mod menubar;
 pub(crate) mod navigation_menu;
 #[path = "number_input/mod.rs"]
 pub(crate) mod number_input;
+#[path = "otp_input/mod.rs"]
+pub(crate) mod otp_input;
+#[path = "pagination/mod.rs"]
+pub(crate) mod pagination;
 #[path = "popover/mod.rs"]
 pub(crate) mod popover;
+#[path = "preferences/mod.rs"]
+pub(crate) mod preferences;
+#[path = "rating/mod.rs"]
+pub(crate) mod rating;
+#[path = "resizable/mod.rs"]
+pub(crate) mod resizable;
+#[path = "scroll_area/mod.rs"]
+pub(crate) mod scroll_area;
+#[path = "segmented_control/mod.rs"]
+pub(crate) mod segmented_control;
 #[path = "select/mod.rs"]
 pub(crate) mod select;
+#[path = "separator/mod.rs"]
+pub(crate) mod separator;
+#[path = "shortcuts/mod.rs"]
+pub(crate) mod shortcuts;
+#[path = "slider/mod.rs"]
+pub(crate) mod slider;
 #[path = "tabs/mod.rs"]
 pub(crate) mod tabs;
+#[path = "text_fields/mod.rs"]
+mod text_fields;
+#[path = "timeline/mod.rs"]
+pub(crate) mod timeline;
 #[path = "toast/mod.rs"]
 pub(crate) mod toast;
 #[path = "toggle/mod.rs"]
 pub(crate) mod toggle;
 #[path = "token_input/mod.rs"]
 pub(crate) mod token_input;
+#[path = "toolbar/mod.rs"]
+pub(crate) mod toolbar;
 #[path = "tooltip/mod.rs"]
 pub(crate) mod tooltip;
 #[path = "tree/mod.rs"]
@@ -209,22 +276,55 @@ pub(crate) mod waterfall;
 /// Every demo id, such as `select/search-groups`.
 pub(crate) fn ids() -> Vec<String> {
     [
+        ("accordion", accordion::names()),
+        ("avatar", avatar::names()),
+        ("button", button::names()),
+        ("collapsible", collapsible::names()),
         ("color-picker", color_picker::names()),
         ("date-picker", date_picker::names()),
         ("hover-card", hover_card::names()),
         ("image-cropper", image_cropper::names()),
+        ("label", label::names()),
         ("menubar", menubar::names()),
+        ("calendar", calendar::names()),
+        ("meter", gauges::meter::names()),
+        ("pagination", pagination::names()),
+        ("progress", gauges::progress::names()),
+        ("rating", rating::names()),
+        ("guides", guides::names()),
+        ("file-input", file_input::names()),
+        ("otp-input", otp_input::names()),
+        ("input", text_fields::input::names()),
+        ("password-input", text_fields::password_input::names()),
+        ("textarea", text_fields::textarea::names()),
+        ("checkbox", check_controls::checkbox::names()),
+        ("radio", check_controls::radio::names()),
+        ("switch", check_controls::switch::names()),
+        ("timeline", timeline::names()),
+        ("date-input", date_input::names()),
         ("number-input", number_input::names()),
         ("listbox", listbox::names()),
         ("menu", menu::names()),
         ("alert-dialog", alert_dialog::names()),
         ("dialog", dialog::names()),
+        ("behaviors", behaviors::names()),
+        ("carousel", carousel::names()),
+        ("core", core::names()),
+        ("experiments", vec!["link-preview".into()]),
+        ("preferences", preferences::names()),
+        ("shortcuts", shortcuts::names()),
         ("drawer", drawer::names()),
+        ("field", field::names()),
         ("toast", toast::names()),
         ("popover", popover::names()),
+        ("resizable", resizable::names()),
+        ("scroll-area", scroll_area::names()),
+        ("segmented-control", segmented_control::names()),
+        ("slider", slider::names()),
         ("tabs", tabs::names()),
         ("toggle", toggle::names()),
         ("tooltip", tooltip::names()),
+        ("toolbar", toolbar::names()),
         ("tree", tree::names()),
         ("waterfall", waterfall::names()),
         ("autocomplete", autocomplete::names()),
@@ -234,6 +334,7 @@ pub(crate) fn ids() -> Vec<String> {
         ("token-input", token_input::names()),
         ("navigation-menu", navigation_menu::names()),
         ("select", select::names()),
+        ("separator", separator::names()),
     ]
     .into_iter()
     .flat_map(|(component, names)| {
@@ -248,22 +349,57 @@ pub(crate) fn ids() -> Vec<String> {
 pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity<Stage>> {
     let (component, name) = id.split_once('/')?;
     let example = match component {
+        "accordion" => accordion::example(name)?,
+        "avatar" => avatar::example(name)?,
+        "button" => button::example(name)?,
+        "collapsible" => collapsible::example(name)?,
         "color-picker" => color_picker::example(name)?,
         "date-picker" => date_picker::example(name)?,
         "hover-card" => hover_card::example(name)?,
         "image-cropper" => image_cropper::example(name)?,
+        "label" => label::example(name)?,
         "menubar" => menubar::example(name)?,
+        "calendar" => calendar::example(name)?,
+        "meter" => gauges::meter::example(name)?,
+        "pagination" => pagination::example(name)?,
+        "progress" => gauges::progress::example(name)?,
+        "rating" => rating::example(name)?,
+        "guides" => guides::example(name)?,
+        "file-input" => file_input::example(name)?,
+        "otp-input" => otp_input::example(name)?,
+        "input" => text_fields::input::example(name)?,
+        "password-input" => text_fields::password_input::example(name)?,
+        "textarea" => text_fields::textarea::example(name)?,
+        "checkbox" => check_controls::checkbox::example(name)?,
+        "radio" => check_controls::radio::example(name)?,
+        "switch" => check_controls::switch::example(name)?,
+        "timeline" => timeline::example(name)?,
+        "date-input" => date_input::example(name)?,
         "number-input" => number_input::example(name)?,
         "listbox" => listbox::example(name)?,
         "menu" => menu::example(name)?,
         "alert-dialog" => alert_dialog::example(name)?,
         "dialog" => dialog::example(name)?,
+        "behaviors" => behaviors::example(name)?,
+        "carousel" => carousel::example(name)?,
+        "core" => core::example(name)?,
+        "experiments" if name == "link-preview" => |window: &mut Window, cx: &mut App| {
+            behaviors::link_preview::example(window, cx).into_any_element()
+        },
+        "preferences" => preferences::example(name)?,
+        "shortcuts" => shortcuts::example(name)?,
         "drawer" => drawer::example(name)?,
+        "field" => field::example(name)?,
         "toast" => toast::example(name)?,
         "popover" => popover::example(name)?,
+        "resizable" => resizable::example(name)?,
+        "scroll-area" => scroll_area::example(name)?,
+        "segmented-control" => segmented_control::example(name)?,
+        "slider" => slider::example(name)?,
         "tabs" => tabs::example(name)?,
         "toggle" => toggle::example(name)?,
         "tooltip" => tooltip::example(name)?,
+        "toolbar" => toolbar::example(name)?,
         "tree" => tree::example(name)?,
         "waterfall" => waterfall::example(name)?,
         "autocomplete" => autocomplete::example(name)?,
@@ -273,6 +409,7 @@ pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity
         "token-input" => token_input::example(name)?,
         "navigation-menu" => navigation_menu::example(name)?,
         "select" => select::example(name)?,
+        "separator" => separator::example(name)?,
         _ => return None,
     };
     let id = id.to_owned();
@@ -292,4 +429,24 @@ pub(crate) fn open(id: &str, window: &mut Window, cx: &mut App) -> Option<Entity
             ends,
         }
     }))
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[gpui::test]
+fn desktop_select_tab_wraps_on_the_trigger_after_escape(cx: &mut gpui::TestAppContext) {
+    use crate::tests::{focused, mount, nodes, press};
+
+    let cx = mount("select/demo", cx);
+    press("tab enter", cx);
+    assert!(!nodes("ListBox", cx).is_empty());
+    press("escape", cx);
+    assert!(nodes("ListBox", cx).is_empty());
+    let trigger = focused(cx);
+    assert_eq!(trigger["label"], "Role");
+    assert_eq!(trigger["role"], "ComboBox");
+
+    for key in ["tab", "shift-tab"] {
+        press(key, cx);
+        assert_eq!(focused(cx), trigger, "{key} after Escape");
+    }
 }

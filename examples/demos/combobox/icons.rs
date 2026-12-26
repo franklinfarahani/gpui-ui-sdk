@@ -33,22 +33,23 @@ impl Render for StatusPicker {
     }
 }
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
-    let controller = create_combobox_controller();
-    let items = STATUSES
-        .into_iter()
-        .map(|(name, _)| ListItem::new(name, name).into())
-        .collect::<Vec<_>>()
-        .into();
-    let mut options = ComboboxOptions::default().items(items);
-    options.controller = Some(controller.clone());
-    options.label = Some("Status".into());
-    let mut setup = parts("Status", controller);
-    setup.item = Rc::new(|state| {
-        let decoration = icon(&state.label);
-        row(&state).children(decoration).child(state.label)
-    });
-    cx.new(|cx| {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    window.use_state(cx, |_, cx| {
+        let controller = create_combobox_controller();
+        let items = STATUSES
+            .into_iter()
+            .map(|(name, _)| ListItem::new(name, name).into())
+            .collect::<Vec<_>>()
+            .into();
+        let mut options = ComboboxOptions::default().items(items);
+        options.controller = Some(controller.clone());
+        options.label = Some("Status".into());
+        let mut setup = parts("Status", controller);
+        setup.item = Rc::new(|state| {
+            let decoration = icon(&state.label);
+            row(&state).children(decoration).child(state.label)
+        });
+
         let combo = cx.new(|cx| {
             let mut combo = Combobox::new(options, cx);
             combo.set_parts(setup, cx);

@@ -11,7 +11,6 @@ pub struct SelectBinding {
     label: SharedString,
     window: AnyWindowHandle,
     payload: Option<ItemPayload>,
-    text_values: bool,
     numeric_values: bool,
 }
 type ItemPayload = Box<dyn Fn(&Value) -> Option<Json>>;
@@ -39,7 +38,6 @@ impl SelectBinding {
             controller: controller.0.clone(),
             window: window.window_handle(),
             payload: None,
-            text_values: ty == TypeId::of::<SharedString>(),
             numeric_values: [
                 TypeId::of::<i8>(),
                 TypeId::of::<i16>(),
@@ -164,7 +162,7 @@ impl SelectBinding {
     }
 }
 impl SelectApi {
-    fn agent_rows(&self) -> Vec<crate::lists::Row> {
+    pub(super) fn agent_rows(&self) -> Vec<crate::lists::Row> {
         self.options()
             .items
             .as_ref()
@@ -361,12 +359,10 @@ impl Control for SelectBinding {
                     return Err("Cannot restore a disabled option".into());
                 }
                 row.value.clone()
-            } else if self.text_values
-                && let Some(key) = key.as_str()
-            {
-                // A saved text key may precede an asynchronous page. A typed
-                // payload, on the other hand, must come from its owner.
+            } else if let Some(key) = key.as_str() {
                 Value::restored(SharedString::new(key))
+            } else if self.numeric_values && key.is_number() {
+                Value::restored(key.to_string().into())
             } else {
                 return Err("The saved option is not available".into());
             };

@@ -6,7 +6,7 @@ use gpui_ui_sdk::menu::{
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
-    cx.new(|cx| {
+    window.use_state(cx, |window, cx| {
         Menu::from_options(
             "Share",
             MenuOptions {

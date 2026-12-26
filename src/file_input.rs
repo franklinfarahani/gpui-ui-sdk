@@ -282,6 +282,7 @@ pub struct FileInputApi {
     memory: RefCell<HashMap<PathBuf, InMemoryFile>>,
     pending_memory: RefCell<Vec<PathBuf>>,
     field: RefCell<FieldProps>,
+    window: Cell<Option<gpui::AnyWindowHandle>>,
 }
 
 /// Core file input definition.
@@ -493,7 +494,7 @@ impl FileInputApi {
             let result = match prompt.await {
                 Ok(Ok(Some(paths))) => Some(
                     cx.background_executor()
-                        .spawn(async move { crate::forms::collect_paths(paths, directory) })
+                        .spawn(async move { crate::forms::collect_paths(paths, directory, false) })
                         .await,
                 ),
                 _ => None,
@@ -558,17 +559,6 @@ impl FileInputApi {
         let options = self.context.options();
         let multiple = options.multiple || options.directory;
         let current = self.get_value();
-        let mut seen = current
-            .iter()
-            .map(|file| file.path.clone())
-            .collect::<std::collections::HashSet<_>>();
-        let files = files.into_iter().filter(|file| {
-            !multiple
-                || file
-                    .as_ref()
-                    .map_or(true, |file| seen.insert(file.path.clone()))
-        });
-        let (files, errors): (Vec<_>, Vec<_>) = files.partition(Result::is_ok);
         let validator = options.validate.clone();
         let rules = FileRules {
             accept: options.accept.clone(),
@@ -588,8 +578,14 @@ impl FileInputApi {
                 }) as _
             }),
         };
-        let (accepted, mut rejected) = rules.validate_files(files.into_iter().flatten());
-        rejected.extend(errors.into_iter().filter_map(Result::err));
+        let (mut accepted, rejected) = rules.validate_candidates(files);
+        if multiple {
+            let mut seen = current
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<std::collections::HashSet<_>>();
+            accepted.retain(|file| seen.insert(file.path.clone()));
+        }
         let mut value = if multiple || accepted.is_empty() {
             current
         } else {
@@ -626,16 +622,8 @@ impl FileInputApi {
         let options = self.context.options();
         let change = FileInputChange {
             reason,
-            added: value
-                .iter()
-                .filter(|file| !old.contains(file))
-                .cloned()
-                .collect(),
-            removed: old
-                .iter()
-                .filter(|file| !value.contains(file))
-                .cloned()
-                .collect(),
+            added: file_difference(&value, &old),
+            removed: file_difference(&old, &value),
             rejected,
         };
         let changed = old != value;
@@ -686,7 +674,14 @@ impl FileInputApi {
             None => summarize(&change),
         };
         if let Some(message) = message {
-            crate::platform::announce(message, crate::platform::AnnounceOptions::default(), cx);
+            crate::platform::announce(
+                message,
+                crate::platform::AnnounceOptions {
+                    window: self.window.get(),
+                    ..Default::default()
+                },
+                cx,
+            );
         }
         accepted
     }
@@ -746,10 +741,11 @@ impl FileInputApi {
         let directory = self.context.options().directory;
         let generation = self.begin_load();
         let weak = self.own.borrow().clone();
+        let dropped = reason == FileInputValueChangeReason::Drop;
         cx.spawn(async move |cx| {
             let batch = cx
                 .background_executor()
-                .spawn(async move { crate::forms::collect_paths(paths, directory) })
+                .spawn(async move { crate::forms::collect_paths(paths, directory, dropped) })
                 .await;
             cx.update(|cx| {
                 if let Some(i) = weak.upgrade()
@@ -768,16 +764,31 @@ impl FileInputApi {
         reason: FileInputValueChangeReason,
         cx: &mut App,
     ) {
-        let pairs = images
-            .into_iter()
-            .map(crate::forms::in_memory_image)
-            .collect::<Vec<_>>();
-        self.memory.borrow_mut().extend(
-            pairs
-                .iter()
-                .map(|(file, bytes)| (file.path.clone(), bytes.clone())),
+        self.receive_with_memory(
+            images.into_iter().map(|image| {
+                let (file, bytes) = crate::forms::in_memory_image(image);
+                Ok((file, Some(bytes)))
+            }),
+            reason,
+            cx,
         );
-        self.receive(pairs.into_iter().map(|(file, _)| Ok(file)), why(reason), cx);
+    }
+
+    fn receive_with_memory(
+        &self,
+        files: impl IntoIterator<Item = FileCandidate>,
+        reason: FileInputValueChangeReason,
+        cx: &mut App,
+    ) {
+        let files = files.into_iter().map(|result| {
+            result.map(|(file, bytes)| {
+                if let Some(bytes) = bytes {
+                    self.memory.borrow_mut().insert(file.path.clone(), bytes);
+                }
+                file
+            })
+        });
+        self.receive(files, why(reason), cx);
         self.prune_memory();
     }
 
@@ -788,25 +799,115 @@ impl FileInputApi {
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
-        if item.entries.iter().any(|entry| matches!(entry, gpui::ClipboardEntry::String(text) if !text.text.trim().is_empty())) { return false; }
-        let mut paths = Vec::new();
-        let mut images = Vec::new();
-        for entry in item.entries {
-            match entry {
-                gpui::ClipboardEntry::ExternalPaths(file) => paths.extend_from_slice(file.paths()),
-                gpui::ClipboardEntry::Image(image) => images.push(image),
-                _ => {}
+        use gpui::ClipboardEntry::{ExternalPaths, Image, String as Text};
+        // GPUI supplies typed file/image data and plain text without browser HTML
+        // wrappers. Preserve ordinary text as text, but allow the source URL a
+        // copied image can carry alongside its bytes.
+        let image_is_file = item.entries.iter().all(|entry| match entry {
+            Text(text) => {
+                let text = text.text.trim();
+                text.is_empty() || clipboard_image_url(text)
             }
-        }
-        if !paths.is_empty() {
-            self.load_paths(paths, FileInputValueChangeReason::Paste, cx);
-        } else if !images.is_empty() {
-            self.receive_images(images, FileInputValueChangeReason::Paste, cx);
-        } else {
+            _ => true,
+        });
+        let entries: Vec<_> = item
+            .entries
+            .into_iter()
+            .filter(|entry| match entry {
+                ExternalPaths(paths) => !paths.paths().is_empty(),
+                Image(_) => image_is_file,
+                Text(_) => false,
+            })
+            .collect();
+        if entries.is_empty() {
             return false;
         }
+        if entries.iter().all(|entry| matches!(entry, Image(_))) {
+            self.receive_images(
+                entries
+                    .into_iter()
+                    .filter_map(|entry| match entry {
+                        Image(image) => Some(image),
+                        _ => None,
+                    })
+                    .collect(),
+                FileInputValueChangeReason::Paste,
+                cx,
+            );
+            return true;
+        }
+
+        let directory = self.context.options().directory;
+        let generation = self.begin_load();
+        let weak = self.own.borrow().clone();
+        cx.spawn(async move |cx| {
+            let files = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut files = Vec::new();
+                    for entry in entries {
+                        match entry {
+                            ExternalPaths(paths) => files.extend(
+                                crate::forms::collect_paths(
+                                    paths.paths().to_vec(),
+                                    directory,
+                                    false,
+                                )
+                                .into_iter()
+                                .map(|file| file.map(|file| (file, None))),
+                            ),
+                            Image(image) => {
+                                let (file, bytes) = crate::forms::in_memory_image(image);
+                                files.push(Ok((file, Some(bytes))));
+                            }
+                            Text(_) => {}
+                        }
+                    }
+                    files
+                })
+                .await;
+            cx.update(|cx| {
+                if let Some(instance) = weak.upgrade()
+                    && instance.load_generation.get() == generation
+                {
+                    instance.receive_with_memory(files, FileInputValueChangeReason::Paste, cx);
+                }
+            });
+        })
+        .detach();
         true
     }
+}
+
+type FileCandidate = Result<(SelectedFile, Option<InMemoryFile>), FileRejection>;
+
+fn clipboard_image_url(text: &str) -> bool {
+    text.split_once(':').is_some_and(|(scheme, value)| {
+        scheme
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && scheme
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-'))
+            && !value.is_empty()
+            && !value.chars().any(char::is_whitespace)
+    })
+}
+
+fn file_difference(files: &[SelectedFile], excluded: &[SelectedFile]) -> Vec<SelectedFile> {
+    let mut remaining: Vec<_> = excluded.iter().collect();
+    files
+        .iter()
+        .filter(|file| {
+            let Some(index) = remaining.iter().position(|other| other == file) else {
+                return true;
+            };
+            remaining.swap_remove(index);
+            false
+        })
+        .cloned()
+        .collect()
 }
 
 fn summarize(change: &FileInputChange) -> Option<SharedString> {
@@ -852,6 +953,10 @@ impl Primitive for FileInputApi {
     fn controller(o: &FileInputOptions) -> Option<Controller<Self>> {
         o.controller.as_ref().map(|c| c.0.clone())
     }
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+    }
+
     fn state(o: &FileInputOptions) -> FileInputStore {
         let value = o
             .value
@@ -907,11 +1012,15 @@ impl Primitive for FileInputApi {
             memory: RefCell::default(),
             pending_memory: RefCell::default(),
             field: RefCell::default(),
+            window: Cell::default(),
         }
     }
     fn sync(&self, previous: &FileInputOptions, c: &PrimitiveContext<Self>) {
         let options = c.options();
         self.value.sync(options.value.clone());
+        if options.disabled && !previous.disabled {
+            self.invalidate_loads();
+        }
         if previous.value != options.value {
             self.reconcile_active();
             self.pending_memory.borrow_mut().clear();
@@ -936,12 +1045,18 @@ impl RootPart for FileInputApi {
     fn rendered(
         instance: &Rc<PrimitiveInstance<Self>>,
         scope: &Scope,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) {
         instance.own.replace(Rc::downgrade(instance));
+        instance.window.set(Some(window.window_handle()));
         let around = Around::find(scope, instance.options().form.as_ref(), None);
-        instance.field.replace(around.props());
+        let field = around.props();
+        let disabled = field.disabled;
+        let previous = instance.field.replace(field);
+        if disabled && !previous.disabled {
+            instance.invalidate_loads();
+        }
         if !cx.has_active_drag() {
             instance.document_paths.borrow_mut().clear();
             instance
@@ -977,7 +1092,8 @@ impl Control for PrimitiveInstance<FileInputApi> {
             .or_else(|| self.field.borrow().name.clone())
         {
             for file in self.api().get_value() {
-                data.append(name.clone(), file.path.to_string_lossy().into_owned());
+                let memory = self.api().in_memory_file(&file);
+                data.append_file(name.clone(), file, memory);
             }
         }
     }

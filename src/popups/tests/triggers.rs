@@ -5,6 +5,7 @@ use std::cell::Cell;
 
 struct Page {
     popup: PopupController,
+    authored_link: bool,
     before: FocusHandle,
     trigger: FocusHandle,
     content: FocusHandle,
@@ -16,8 +17,10 @@ struct Page {
 
 impl Page {
     fn new(popup: PopupController, cx: &mut Context<Self>) -> Self {
+        let authored_link = !popup.0.borrow().preset.press;
         Self {
             popup,
+            authored_link,
             before: cx.focus_handle().tab_index(0).tab_stop(true),
             trigger: cx.focus_handle().tab_index(1).tab_stop(true),
             content: cx.focus_handle(),
@@ -44,12 +47,17 @@ impl Render for Page {
             window,
             cx,
             |_| {
-                div()
-                    .id("project-link")
-                    .role(Role::Link)
+                let trigger = div()
+                    .id("project-trigger")
+                    .debug_selector(|| "preview-project-trigger".into())
                     .w(px(80.))
                     .h(px(32.))
-                    .child("Projects")
+                    .child("Projects");
+                if self.authored_link {
+                    trigger.role(Role::Link)
+                } else {
+                    trigger
+                }
             },
         );
         let panel = self.panel.clone();
@@ -77,7 +85,7 @@ impl Render for Page {
             .size_full()
             .child(bind_layer(
                 div().size(px(1.)),
-                BindLayerOptions::new(move |_, _, _| {
+                BindLayerOptions::new(move |_, _, _, _| {
                     beneath.set(beneath.get() + 1);
                 }),
             ))
@@ -256,4 +264,178 @@ fn accesskit_exposes_disabled_triggers_and_only_full_modality() {
             );
         }
     }
+}
+
+#[gpui::test]
+fn popup_link_preserves_its_role_and_leaves_enter_to_the_author(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut page = Page::new(popup.clone(), cx);
+        page.authored_link = true;
+        page
+    });
+    cx.simulate_accessibility_activation();
+    redraw(cx);
+    cx.update(|window, cx| view.read(cx).trigger.clone().focus(window, cx));
+    cx.simulate_keystrokes("enter");
+    redraw(cx);
+    assert!(!popup.is_open());
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    assert!(
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|node| { node["aria"]["role"] == "Link" && node["aria"]["label"] == "Projects" })
+    );
+
+    view.update(cx, |page, cx| {
+        page.authored_link = false;
+        cx.notify();
+    });
+    redraw(cx);
+    cx.simulate_keystrokes("enter");
+    redraw(cx);
+    assert!(popup.is_open());
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+        node["aria"]["role"] == "Button"
+            && node["aria"]["label"] == "Projects"
+            && node["aria"]["expanded"] == true
+    }));
+}
+
+#[gpui::test]
+fn mounted_popover_stays_open_when_focus_leaves_until_dismissal_is_enabled(
+    cx: &mut TestAppContext,
+) {
+    let popup = create_popup(POPOVER_PRESET, None, Some(true));
+    let attempts = Rc::new(Cell::new(0));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let attempts = attempts.clone();
+        popup.configure(
+            PopupOptions {
+                dismissible: Some(false),
+                on_dismiss_attempt: Some(Rc::new(move |_| attempts.set(attempts.get() + 1))),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        Page::new(popup.clone(), cx)
+    });
+    cx.update(|window, _| window.activate_window());
+    redraw(cx);
+    for dismissible in [false, true] {
+        cx.update(|window, cx| {
+            if dismissible {
+                popup.configure(PopupOptions::default(), window, cx);
+            }
+            let inside = view.read(cx).inside.clone();
+            inside.focus(window, cx);
+        });
+        redraw(cx);
+        cx.update(|window, cx| view.read(cx).after.clone().focus(window, cx));
+        redraw(cx);
+        assert_eq!(popup.is_open(), !dismissible);
+        assert_eq!(attempts.get(), 0);
+    }
+}
+
+#[gpui::test]
+fn hover_card_disabled_during_pointer_or_focus_delay_stays_closed(cx: &mut TestAppContext) {
+    let clock = cx.background_executor.clone();
+    let delay = std::time::Duration::from_millis(200);
+    for keyboard in [false, true] {
+        let popup = create_popup(HOVER_CARD_PRESET, None, None);
+        let (view, visual) = cx.add_window_view(|window, cx| {
+            popup.configure(
+                PopupOptions {
+                    delay: Some(delay),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            Page::new(popup.clone(), cx)
+        });
+        visual.update(|window, _| window.activate_window());
+        redraw(visual);
+        if keyboard {
+            visual.update(|window, cx| view.read(cx).before.clone().focus(window, cx));
+            visual.simulate_keystrokes("tab");
+            redraw(visual);
+        } else {
+            let trigger = visual
+                .debug_bounds("preview-project-trigger")
+                .unwrap()
+                .center();
+            visual.simulate_mouse_move(trigger, None, Default::default());
+        }
+        assert!(!popup.is_open());
+        visual.update(|window, cx| {
+            if keyboard {
+                assert!(view.read(cx).trigger.is_focused(window));
+            }
+            popup.configure(
+                PopupOptions {
+                    disabled: true,
+                    delay: Some(delay),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+        });
+        clock.advance_clock(delay + std::time::Duration::from_millis(100));
+        visual.run_until_parked();
+        assert!(!popup.is_open());
+    }
+}
+
+#[gpui::test]
+fn trigger_opening_distinguishes_enter_and_mouse_press(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let sources = Rc::new(RefCell::new(Vec::new()));
+    let heard = sources.clone();
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        popup.configure(
+            PopupOptions {
+                on_open_change: Some(Rc::new(move |open, details| {
+                    if open {
+                        heard.borrow_mut().push((details.reason, details.source));
+                    }
+                })),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        Page::new(popup.clone(), cx)
+    });
+    redraw(cx);
+    cx.update(|w, cx| view.read(cx).trigger.clone().focus(w, cx));
+    cx.simulate_keystrokes("enter");
+    crate::testing::settle(cx);
+    assert!(popup.is_open());
+    assert_eq!(
+        *sources.borrow(),
+        [(ChangeReason::TriggerPress, ChangeSource::Keyboard)]
+    );
+    cx.simulate_keystrokes("escape");
+    crate::testing::settle(cx);
+    assert!(!popup.is_open());
+    let trigger = cx.debug_bounds("preview-project-trigger").unwrap();
+    cx.simulate_click(trigger.center(), Default::default());
+    crate::testing::settle(cx);
+    assert!(popup.is_open());
+    assert_eq!(
+        *sources.borrow(),
+        [
+            (ChangeReason::TriggerPress, ChangeSource::Keyboard),
+            (ChangeReason::TriggerPress, ChangeSource::Mouse)
+        ]
+    );
 }

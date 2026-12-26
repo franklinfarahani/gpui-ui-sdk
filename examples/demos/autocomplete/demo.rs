@@ -25,23 +25,24 @@ const FRUITS: [&str; 15] = [
     "Strawberry",
 ];
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
-    let colors = styles::colors();
-    let options = AutocompleteOptions {
-        items: FRUITS
-            .into_iter()
-            .map(|fruit| ListItem::new(fruit, fruit).into())
-            .collect::<Vec<_>>()
-            .into(),
-        label: Some("Favorite fruit".into()),
-        placeholder: Some("e.g. Mango".into()),
-        ..Default::default()
-    };
-    cx.new(|cx| {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    window.use_state(cx, |_, cx| {
+        let options = AutocompleteOptions {
+            items: FRUITS
+                .into_iter()
+                .map(|fruit| ListItem::new(fruit, fruit).into())
+                .collect::<Vec<_>>()
+                .into(),
+            label: Some("Favorite fruit".into()),
+            placeholder: Some("e.g. Mango".into()),
+            ..Default::default()
+        };
+
         let mut input = Autocomplete::new(options, cx);
         input.set_parts(
             ComboboxParts {
                 input: Rc::new(move |input| {
+                    let input = input.focus_visible(styles::search_focus);
                     div()
                         .flex()
                         .flex_col()
@@ -50,7 +51,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                         .child(
                             input
                                 .border_1()
-                                .border_color(colors.line)
+                                .border_color(styles::colors().input_edge)
                                 .rounded_md()
                                 .px_3()
                                 .py_2(),
@@ -61,8 +62,8 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                         .max_h(px(230.))
                         .p_1()
                         .border_1()
-                        .border_color(colors.line)
-                        .bg(colors.paper)
+                        .border_color(styles::colors().input_edge)
+                        .bg(styles::colors().paper)
                         .rounded_md()
                 }),
                 empty: Rc::new(|| div().p_2().child("No fruits found.")),
@@ -71,7 +72,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                         .px_3()
                         .py_2()
                         .rounded_md()
-                        .when(item.highlighted, |item| item.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, item.highlighted))
                         .child(item.label)
                 }),
                 ..Default::default()

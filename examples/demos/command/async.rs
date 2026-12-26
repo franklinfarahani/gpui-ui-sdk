@@ -1,5 +1,5 @@
 use crate::shared::styles;
-use gpui::{App, Task, WeakEntity, Window, div, prelude::*, px};
+use gpui::{App, Task, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     command::{Command, CommandData, CommandInput, CommandOptions, CommandStatus},
     lists::AsyncOptionsStatus,
@@ -20,20 +20,17 @@ const ISSUES: [&str; 8] = [
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
-    let owner = Rc::new(RefCell::new(None::<WeakEntity<Command>>));
-    let weak = owner.clone();
-    let outstanding = Rc::new(RefCell::new(None::<Task<()>>));
-    let asynchronous = window.to_async(cx);
-    let executor = cx.background_executor().clone();
-    let root = cx.new(|cx| {
+    let root = window.use_state(cx, |window, cx| {
+        let weak: gpui::WeakEntity<Command> = cx.weak_entity();
+        let outstanding = Rc::new(RefCell::new(None::<Task<()>>));
+        let asynchronous = window.to_async(cx);
+        let executor = cx.background_executor().clone();
         Command::new(
             "Search issues…",
             CommandOptions {
                 filter: Some(MatchMode::Unfiltered),
                 on_query_change: Some(Rc::new(move |query, _| {
-                    let Some(command) = weak.borrow().clone() else {
-                        return;
-                    };
+                    let command = weak.clone();
                     let query = query.to_lowercase();
                     let timer = executor.timer(Duration::from_millis(360));
                     outstanding.replace(Some(asynchronous.spawn(async move |cx| {
@@ -80,7 +77,6 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             div().px_2().py_1().text_sm().child(text)
         }))
     });
-    owner.replace(Some(root.downgrade()));
     div()
         .w(px(370.))
         .max_w_full()

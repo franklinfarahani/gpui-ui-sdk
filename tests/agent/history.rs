@@ -1,6 +1,6 @@
 use super::*;
 use gpui::{Context, Entity, IntoElement, Render, VisualTestContext, Window, div, prelude::*};
-use gpui_ui_sdk::{agent::Change, checks::AgentSwitch, number_input::NumberInputChanged};
+use gpui_ui_sdk::{agent::AgentSwitch, agent::Change, number_input::NumberInputChanged};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 struct Form {

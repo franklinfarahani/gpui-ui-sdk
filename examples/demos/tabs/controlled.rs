@@ -89,6 +89,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 TabsPanel::with_props(TabsPanelProps {
                     value: value.into(),
                     keep_mounted: false,
+                    ..Default::default()
                 })
                 .p_3()
                 .text_color(colors.muted)

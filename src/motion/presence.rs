@@ -274,7 +274,7 @@ pub struct PanelOptions {
     pub trigger: Option<FocusHandle>,
     /// Called after an open or close settles.
     pub on_settled: Option<Settled>,
-    /// Called after exit when content can be removed.
+    /// Called after an animated exit request settles and content can be removed.
     pub on_exited: Option<PanelCallback>,
     /// Called when an application search asks to reveal this panel.
     pub on_reveal: Option<PanelCallback>,
@@ -321,6 +321,10 @@ impl Focusable for PanelBinding {
 }
 
 impl PanelBinding {
+    pub(crate) fn set_motion(&mut self, motion: PresenceMotion) {
+        self.options.motion = motion;
+    }
+
     /// Current visibility phase.
     pub fn phase(&self, cx: &App) -> PresencePhase {
         self.presence.read(cx).phase()
@@ -396,6 +400,7 @@ impl PanelBinding {
         if current.target_visible == open && how != PanelOpening::Mount {
             return;
         }
+        let revision = current.revision + 1;
         if open {
             self.opening = how;
         }
@@ -410,13 +415,20 @@ impl PanelBinding {
             motion.duration = Duration::ZERO;
         }
         let settled = self.settled().cloned();
-        let exited = self.exited().cloned();
+        let exited = (!open && how == PanelOpening::Animate)
+            .then(|| self.exited().cloned())
+            .flatten();
+        let active = self.presence.downgrade();
         let done: Option<Completion> = (how != PanelOpening::Mount).then(|| {
             Box::new(move |window: &mut Window, cx: &mut App| {
-                if !open && let Some(exited) = &exited {
+                if let Some(exited) = &exited {
                     exited(window, cx);
                 }
-                if let Some(settled) = &settled {
+                if let Some(settled) = &settled
+                    && active
+                        .upgrade()
+                        .is_some_and(|presence| presence.read(cx).revision == revision)
+                {
                     settled(open, window, cx);
                 }
             }) as Completion

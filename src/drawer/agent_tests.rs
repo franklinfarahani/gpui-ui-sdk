@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
+    agent::AgentSwitch,
     agent::{Access, Agent},
-    checks::AgentSwitch,
     kernel::ChangeSource,
     testing::{Mounted, mount},
 };

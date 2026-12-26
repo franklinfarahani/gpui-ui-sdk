@@ -2,7 +2,11 @@
 //! Compose `Toolbar::new()` with button, link, input, group and separator parts.
 //! Native text fields are attached by entity so their own caret behavior stays in use.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    rc::{Rc, Weak},
+};
 
 mod agent;
 pub use agent::ToolbarAgent;
@@ -117,7 +121,7 @@ pub struct ToolbarButtonProps {
     /// Whether a disabled button keeps its place in navigation. Defaults to true.
     #[doc(alias = "focusableWhenDisabled")]
     pub focusable_when_disabled: Option<bool>,
-    input: Option<Entity<crate::text::Input>>,
+    input: Option<Entity<crate::text::TextInput>>,
     activate: Option<Activate>,
     key: SharedString,
 }
@@ -160,6 +164,7 @@ pub struct ToolbarStore {
 #[derive(Debug)]
 pub struct ToolbarApi {
     roving: RovingFocus<ToolbarButtonProps>,
+    member_owners: Rc<RefCell<HashMap<SharedString, Weak<crate::kernel::PartHandle>>>>,
 }
 
 /// Definition of the toolbar primitive.
@@ -226,19 +231,46 @@ pub(crate) fn bind_segment(
     cx: &mut App,
 ) -> crate::kernel::Subscription {
     let member = toolbar.roving.bind_as(
-        handle,
+        handle.clone(),
         key.clone(),
         Rc::new(ToolbarButtonProps::default()),
         window,
         cx,
     );
-    let store = toolbar.store().clone();
-    crate::kernel::Subscription::new(move || {
-        drop(member);
-        store.update(vec!["members"], false, |state| {
-            state.members.remove(&key);
-        });
-    })
+    let cleanup = member_cleanup(toolbar, key, &handle, window, cx);
+    crate::kernel::Subscription::new(move || drop((member, cleanup)))
+}
+
+pub(crate) fn follow_segment(
+    toolbar: &Rc<PrimitiveInstance<ToolbarApi>>,
+    key: SharedString,
+    window: &Window,
+    cx: &App,
+    redraw: impl Fn(&mut App) + 'static,
+) -> crate::kernel::Subscription {
+    use futures_util::StreamExt as _;
+
+    let (notify, mut changes) = futures_channel::mpsc::unbounded();
+    let owner = Rc::downgrade(toolbar);
+    let subscription = toolbar.store().subscribe(move |update| {
+        let Some(owner) = owner.upgrade() else {
+            return;
+        };
+        let current = owner.store().get();
+        let held = update.previous.stop.as_ref() == Some(&key);
+        let holds = current.stop.as_ref() == Some(&key);
+        if held != holds || update.previous.root.disabled != current.root.disabled {
+            let _ = notify.unbounded_send(());
+        }
+    });
+    let delivery = window.spawn(cx, async move |cx| {
+        while changes.next().await.is_some() {
+            if cx.update(|_, cx| redraw(cx)).is_err() {
+                return;
+            }
+        }
+    });
+    crate::kernel::Subscription::new(move || drop((subscription, delivery)))
 }
 
 pub(crate) fn update_segment(
@@ -270,6 +302,18 @@ pub(crate) fn segment_tab_stop(
         props: Rc::new(ToolbarButtonProps::default()),
         el: handle,
     }) == 0
+}
+
+pub(crate) fn remember_segment(toolbar: &PrimitiveInstance<ToolbarApi>, key: SharedString) {
+    if toolbar
+        .store()
+        .get()
+        .members
+        .get(&key)
+        .is_some_and(|member| member.focusable)
+    {
+        toolbar.roving.remember(key);
+    }
 }
 
 pub(crate) fn segment_keydown(
@@ -356,6 +400,7 @@ impl Primitive for ToolbarApi {
         }));
         Self {
             roving: create_roving_focus(roving),
+            member_owners: Rc::default(),
         }
     }
 }
@@ -446,7 +491,7 @@ fn rules(s: &ToolbarStore, p: &PartContext<ToolbarApi, ToolbarButtonProps>) -> R
     }
 }
 
-fn editor_keeps(event: &KeyDownEvent, input: &crate::text::Input, rtl: bool) -> bool {
+fn editor_keeps(event: &KeyDownEvent, input: &crate::text::TextInput, rtl: bool) -> bool {
     input.is_composing()
         || match event.keystroke.key.as_str() {
             "left" if !rtl => !input.caret_at_start(),
@@ -538,29 +583,10 @@ fn item_slot(
             Focusable::Programmatic
         }
     })
-    .bind_native(|p, window, cx| {
-        let group = p.instance.roving.clone();
-        let member = group.bind(p.handle.clone(), window, cx);
-        let store = p.instance.store().clone();
-        let key = p.handle.key().clone();
-        let input = p.props.input.as_ref().map(|input| {
-            let input = input.downgrade();
-            let own = p.handle.focus().clone();
-            window.on_focus_in(&own.clone(), cx, move |window, cx| {
-                if own.is_focused(window)
-                    && let Some(input) = input.upgrade()
-                {
-                    input.read(cx).focus_handle(cx).focus(window, cx);
-                }
-            })
-        });
-        crate::kernel::Subscription::new(move || {
-            drop((input, member));
-            store.update(vec!["members"], false, |s| {
-                s.members.remove(&key);
-                s.button_labels.remove(&key);
-            });
-        })
+    .bind_native(if name == "input" {
+        |p, window, cx| bind_toolbar_member(p, true, window, cx)
+    } else {
+        |p, window, cx| bind_toolbar_member(p, false, window, cx)
     })
     .on_key_down(move_focus)
     .capture_key_down(|p, e, window, cx| {
@@ -606,6 +632,101 @@ fn item_slot(
     })
 }
 
+fn bind_toolbar_member(
+    p: &PartContext<ToolbarApi, ToolbarButtonProps>,
+    is_input: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> crate::kernel::Subscription {
+    let group = p.instance.roving.clone();
+    let member = group.bind(p.handle.clone(), window, cx);
+    let cleanup = member_cleanup(&p.instance, p.handle.key().clone(), &p.handle, window, cx);
+    let input = is_input.then(|| {
+        let part = Rc::downgrade(&p.handle);
+        let own = p.handle.focus().clone();
+        window.on_focus_in(&own.clone(), cx, move |window, cx| {
+            if own.is_focused(window)
+                && let Some(input) = part
+                    .upgrade()
+                    .and_then(|part| part.props::<ToolbarInputProps>())
+                    .and_then(|props| props.input.clone())
+            {
+                input.read(cx).focus_handle(cx).focus(window, cx);
+            }
+        })
+    });
+    crate::kernel::Subscription::new(move || drop((input, member, cleanup)))
+}
+
+fn member_cleanup(
+    toolbar: &PrimitiveInstance<ToolbarApi>,
+    key: SharedString,
+    handle: &Rc<crate::kernel::PartHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) -> crate::kernel::Subscription {
+    let owner = Rc::downgrade(handle);
+    let previous = toolbar
+        .member_owners
+        .borrow_mut()
+        .insert(key.clone(), owner.clone());
+    if let Some(previous) = previous.and_then(|previous| previous.upgrade())
+        && !Rc::ptr_eq(&previous, handle)
+        && previous.focus().contains_focused(window, cx)
+        && toolbar
+            .store()
+            .get()
+            .members
+            .get(&key)
+            .is_none_or(|rules| rules.focusable)
+    {
+        handle.focus().focus(window, cx);
+    }
+    let owners = Rc::downgrade(&toolbar.member_owners);
+    let store = toolbar.store().clone();
+    crate::kernel::Subscription::new(move || {
+        let Some(owners) = owners.upgrade() else {
+            return;
+        };
+        let mut owners = owners.borrow_mut();
+        if owners
+            .get(&key)
+            .is_some_and(|current| current.ptr_eq(&owner))
+        {
+            owners.remove(&key);
+            drop(owners);
+            store.update(vec!["members"], false, |state| {
+                state.members.remove(&key);
+                state.button_labels.remove(&key);
+            });
+        }
+    })
+}
+
+fn bind_editor(
+    part: &PartContext<ToolbarApi, ToolbarInputProps>,
+    input: &Entity<crate::text::TextInput>,
+    rules: Rules,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let key: SharedString = format!("toolbar-input:{:p}", Rc::as_ptr(&part.handle)).into();
+    let current = input.downgrade();
+    let attachment = window.use_keyed_state(key, cx, |_, _| current.clone());
+    let previous = attachment.update(cx, |previous, _| std::mem::replace(previous, current));
+    let restore_focus = previous.upgrade().is_some_and(|previous| {
+        previous != *input && previous.read(cx).focus_handle(cx).is_focused(window)
+    });
+    input.update(cx, |input, cx| {
+        input.set_disabled(rules.disabled && !rules.focusable, cx);
+        input.set_read_only(rules.disabled && rules.focusable, cx);
+        input.set_tab_stop(false, cx);
+        if restore_focus && rules.focusable {
+            input.focus_handle(cx).focus(window, cx);
+        }
+    });
+}
+
 type ItemAttrs = fn(&ToolbarStore, &PartContext<ToolbarApi, ToolbarButtonProps>) -> Attrs;
 
 fn move_attrs(role: Option<Role>) -> ItemAttrs {
@@ -642,7 +763,7 @@ macro_rules! member_part {
             fn bind(
                 p: &PartContext<ToolbarApi, ToolbarButtonProps>,
                 text: SharedString,
-                _: &mut Window,
+                window: &mut Window,
                 cx: &mut App,
             ) {
                 let key = p.handle.key().clone();
@@ -650,17 +771,15 @@ macro_rules! member_part {
                 if p.instance.store().update(vec!["members"], false, |s| {
                     if $slot == "button" {
                         s.button_labels.insert(key.clone(), text);
+                    } else {
+                        s.button_labels.remove(&key);
                     }
                     s.members.insert(key, r);
                 }) {
                     p.instance.roving.check();
                 }
                 if let Some(input) = &p.props.input {
-                    input.update(cx, |input, cx| {
-                        input.set_disabled(r.disabled && !r.focusable, cx);
-                        input.set_read_only(r.disabled && r.focusable, cx);
-                        input.set_tab_stop(false, cx);
-                    });
+                    bind_editor(p, input, r, window, cx);
                 }
             }
         }
@@ -740,7 +859,7 @@ impl ToolbarLink {
 impl ToolbarInput {
     /// Renders a native editor in this toolbar slot.
     #[must_use]
-    pub fn editor(self, input: Entity<crate::text::Input>) -> Self {
+    pub fn editor(self, input: Entity<crate::text::TextInput>) -> Self {
         use gpui::ParentElement as _;
         self.map_props(|p| p.input = Some(input.clone()))
             .child(input)

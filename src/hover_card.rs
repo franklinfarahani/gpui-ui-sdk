@@ -240,7 +240,7 @@ impl<P: Clone + PartialEq + 'static> HoverCard<P> {
     pub fn configure(&self, options: HoverCardOptions<P>, window: &mut Window, cx: &mut App) {
         let on_open_change = options.on_open_change.map(|callback| {
             Rc::new(
-                move |open: bool, details: &mut ChangeDetails<ChangeReason, InputEvent>| {
+                move |open: bool, details: &mut crate::popups::PopupOpenChangeDetails<'_>| {
                     if dispatch(
                         &open,
                         EventDetails {

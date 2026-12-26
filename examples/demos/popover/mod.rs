@@ -5,6 +5,8 @@ demos!(
     form,
     draft,
     placement,
+    align,
+    rtl,
     offsets,
     arrow,
     anchor,

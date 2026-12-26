@@ -87,8 +87,8 @@ impl<S> UndoStack<S> {
     /// the system clock.
     pub fn record(&mut self, state: S, group: Option<&str>, time: Option<Duration>) {
         let time = time.unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
                 .unwrap_or_default()
         });
         let group = group.filter(|group| !group.is_empty());

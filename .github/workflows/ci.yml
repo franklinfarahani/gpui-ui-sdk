@@ -50,16 +50,16 @@ jobs:
           cargo test --locked --doc
           RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
 
-      - name: Open the gallery on X11 with Mesa software Vulkan
+      - name: Open the Select demo on X11 with Mesa software Vulkan
         shell: bash
         run: |
-          cargo build --locked --example gallery
+          cargo build --locked --example demos
           drivers=(/usr/share/vulkan/icd.d/lvp_icd*.json)
           test -f "${drivers[0]}"
           export VK_DRIVER_FILES="${drivers[0]}"
           unset WAYLAND_DISPLAY WAYLAND_SOCKET
           timeout 90s dbus-run-session -- xvfb-run -a \
-            target/debug/examples/gallery --smoke-test | grep -Fx 'Gallery reached its second frame'
+            target/debug/examples/demos --smoke-test | grep -Fx 'Select demo reached its second frame'
 
       - name: Verify the source package
         run: cargo package --locked

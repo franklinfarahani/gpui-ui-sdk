@@ -1,5 +1,75 @@
 use super::*;
 
+fn pages(
+    items: &[(SharedString, f32, f32)],
+    extent: f32,
+    max: f32,
+    options: &CarouselOptions,
+) -> Vec<Page> {
+    measured_pages(
+        items,
+        LoopView {
+            extent,
+            max,
+            padding_start: 0.,
+            align: options.align,
+            per_page: options.slides_per_page,
+            rtl: options.horizontal_rtl(),
+        },
+    )
+}
+
+#[gpui::test]
+fn scroll_padding_offsets_mounted_pages_but_keeps_the_scroll_limits(cx: &mut TestAppContext) {
+    struct Padded(CarouselController, f32);
+    impl Render for Padded {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            Carousel::new(CarouselOptions {
+                controller: Some(self.0.clone()),
+                slides_per_page: CarouselSlidesPerPage::Fixed(1),
+                ..Default::default()
+            })
+            .child(
+                CarouselViewport::new()
+                    .scroll_padding(px(self.1), px(self.1))
+                    .w(px(300.))
+                    .h(px(60.))
+                    .child(
+                        CarouselContent::new()
+                            .flex()
+                            .flex_none()
+                            .w(px(800.))
+                            .children(["one", "two", "three", "four"].map(|key| {
+                                CarouselItem::new(key).w(px(200.)).flex_none().child(key)
+                            })),
+                    ),
+            )
+        }
+    }
+    let controller = create_carousel_controller();
+    let (view, visual) = cx.add_window_view(|_, _| Padded(controller.clone(), 0.));
+    let positions = || {
+        controller
+            .0
+            .instance()
+            .unwrap()
+            .geometry
+            .borrow()
+            .pages
+            .iter()
+            .map(|p| p.1)
+            .collect::<Vec<_>>()
+    };
+    visual.run_until_parked();
+    assert_eq!(positions(), [0., 200., 400., 500.]);
+    view.update(visual, |view, cx| {
+        view.1 = 20.;
+        cx.notify();
+    });
+    visual.run_until_parked();
+    assert_eq!(positions(), [0., 180., 380., 500.]);
+}
+
 #[test]
 fn auto_groups_measured_width_and_controls_align_pages() {
     let items = [
@@ -467,6 +537,137 @@ fn vertical_wheel_scrolls_to_the_nearest_page_after_settling(cx: &mut TestAppCon
     );
 }
 
+#[gpui::test]
+fn carousel_subscribe_guards_stop_api_and_controller_notifications(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let controller_heard = Rc::new(Cell::new(0));
+    let controller_subscription = controller.subscribe({
+        let heard = controller_heard.clone();
+        move || heard.set(heard.get() + 1)
+    });
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: Rc::default(),
+            reject: false,
+            looping: false,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    crate::testing::settle(visual);
+    assert!(controller_heard.get() > 0);
+    let api = controller.0.instance().unwrap();
+    let api_heard = Rc::new(Cell::new(0));
+    let api_subscription = api.subscribe({
+        let heard = api_heard.clone();
+        move || heard.set(heard.get() + 1)
+    });
+
+    let before = controller_heard.get();
+    visual.update(|_, cx| assert!(controller.set_page(2, Default::default(), cx)));
+    assert!(controller_heard.get() > before);
+    assert!(api_heard.get() > 0);
+    let controller_count = controller_heard.get();
+    let api_count = api_heard.get();
+    drop(controller_subscription);
+
+    visual.update(|_, cx| assert!(controller.set_page(1, Default::default(), cx)));
+    assert_eq!(controller_heard.get(), controller_count);
+    assert!(api_heard.get() > api_count);
+    let api_count = api_heard.get();
+    drop(api_subscription);
+    visual.update(|_, cx| assert!(controller.set_page(2, Default::default(), cx)));
+    assert_eq!(controller_heard.get(), controller_count);
+    assert_eq!(api_heard.get(), api_count);
+}
+
+#[gpui::test]
+fn carousel_wheel_momentum_keeps_rest_pending_until_the_latest_scroll(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(true);
+        Gallery {
+            controller: controller.clone(),
+            reasons: reasons.clone(),
+            reject: false,
+            looping: false,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    visual.update(|window, app| window.draw(app).clear(app));
+    let mut wheel = gpui::ScrollEvent {
+        position: gpui::point(px(40.), px(40.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-15.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    };
+    let api = controller.0.instance().unwrap();
+    visual.simulate_event(wheel.clone());
+    assert_eq!(api.position(), 15.);
+    visual.executor().advance_clock(Duration::from_millis(100));
+    visual.simulate_event(wheel.clone());
+    assert_eq!(api.position(), 30.);
+    wheel.delta = gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(0.)));
+    wheel.touch_phase = gpui::TouchPhase::Ended;
+    visual.simulate_event(wheel);
+    visual.executor().advance_clock(Duration::from_millis(119));
+    visual.run_until_parked();
+    assert_eq!(controller.get_page(), 1);
+    assert!(reasons.borrow().is_empty());
+    visual.executor().advance_clock(Duration::from_millis(1));
+    visual.run_until_parked();
+    assert_eq!(controller.get_page(), 2);
+    assert_eq!(api.position(), 50.);
+    assert_eq!(&*reasons.borrow(), &[CarouselPageChangeReason::Scroll]);
+}
+
+#[gpui::test]
+fn carousel_wheel_at_the_edge_catches_the_spring_then_rests(cx: &mut TestAppContext) {
+    let controller = create_carousel_controller();
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let (_, visual) = cx.add_window_view(|_, cx| {
+        cx.set_reduce_motion(false);
+        Gallery {
+            controller: controller.clone(),
+            reasons: reasons.clone(),
+            reject: false,
+            looping: false,
+            slides_per_page: CarouselSlidesPerPage::Fixed(2),
+        }
+    });
+    visual.update(|window, app| window.draw(app).clear(app));
+    let wheel = gpui::ScrollEvent {
+        position: gpui::point(px(40.), px(40.)),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(20.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    };
+    let api = controller.0.instance().unwrap();
+    visual.update(|window, cx| {
+        assert!(controller.set_page(2, Default::default(), cx));
+        assert!(api.motion.get().is_some());
+        assert_eq!(api.position(), 0.);
+        reasons.borrow_mut().clear();
+        window.dispatch_event(gpui::PlatformInput::Scroll(wheel), cx);
+    });
+    assert!(api.motion.get().is_none());
+    assert_eq!(api.position(), 0.);
+    visual.executor().advance_clock(Duration::from_millis(119));
+    visual.run_until_parked();
+    assert_eq!(controller.get_page(), 2);
+    assert!(reasons.borrow().is_empty());
+    visual.executor().advance_clock(Duration::from_millis(1));
+    visual.run_until_parked();
+    assert_eq!(controller.get_page(), 1);
+    assert_eq!(api.position(), 0.);
+    assert!(api.motion.get().is_none());
+    assert_eq!(&*reasons.borrow(), &[CarouselPageChangeReason::Scroll]);
+}
+
 fn row(count: usize, width: f32) -> Vec<(SharedString, f32, f32)> {
     (0..count)
         .map(|i| {
@@ -582,10 +783,12 @@ fn changing_slides_per_page_rebuilds_native_snap_targets(cx: &mut TestAppContext
 
 fn loop_view(extent: f32, max: f32) -> LoopView {
     LoopView {
+        padding_start: 0.,
         extent,
         max,
         align: CarouselAlign::Start,
         per_page: CarouselSlidesPerPage::Fixed(1),
+        rtl: false,
     }
 }
 
@@ -853,4 +1056,24 @@ fn pressing_a_peeking_slide_pages_without_activating_its_button(cx: &mut TestApp
     visual.update(|w, cx| w.draw(cx).clear(cx));
     visual.simulate_click(gpui::point(px(110.), px(8.)), Default::default());
     assert_eq!(clicks.get(), 1);
+}
+
+#[test]
+fn horizontal_rtl_groups_from_the_right_even_with_an_incomplete_page() {
+    let view = LoopView {
+        extent: 200.,
+        per_page: CarouselSlidesPerPage::Fixed(2),
+        rtl: true,
+        ..loop_view(200., 300.)
+    };
+    let items: Vec<_> = (0..5)
+        .map(|index| {
+            let start = index as f32 * 100.;
+            (SharedString::from(index.to_string()), start, start + 100.)
+        })
+        .collect();
+    assert_eq!(
+        physical_groups(&measured_slides(&items), view),
+        vec![0..1, 1..3, 3..5]
+    );
 }

@@ -253,7 +253,7 @@ fn each_moved(before: &Value, after: &Value, mut notify: impl FnMut(&str)) {
             .iter()
             .chain(&after[..after.len() - end])
             .for_each(emit);
-    } else {
+    } else if before != after {
         emit(before);
         emit(after);
     }

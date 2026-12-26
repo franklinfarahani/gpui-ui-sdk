@@ -1,6 +1,6 @@
 use crate::shared::{log, styles};
 use gpui::{App, Window, div, prelude::*};
-use gpui_ui_sdk::{inputs::TokenSegment, text::Token, token_input::*};
+use gpui_ui_sdk::{text::Token, token_input::*};
 use std::rc::Rc;
 
 fn parse(text: &str) -> TokenInputValue {
@@ -39,7 +39,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         parse,
         escape: None,
     };
-    let editor = cx.new(|cx| {
+    let editor = window.use_state(cx, |window, cx| {
         TokenInput::bind(
             "Message",
             TokenInputOptions {
@@ -47,7 +47,6 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 default_value: from_text("Ping <@hollis> and <@ines> about the launch", chat),
                 on_value_change: Some(Rc::new(move |value, _| {
                     log(to_text(value, chat));
-                    true
                 })),
                 ..Default::default()
             },

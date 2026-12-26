@@ -1103,7 +1103,7 @@ fn host_dialog_and_platform_layer_dismiss_in_open_order(cx: &mut TestAppContext)
             let events = self.0.clone();
             bind_layer(
                 div().size_4(),
-                BindLayerOptions::new(move |reason, _, _| events.borrow_mut().push(reason)),
+                BindLayerOptions::new(move |reason, _, _, _| events.borrow_mut().push(reason)),
             )
         }
     }

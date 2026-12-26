@@ -8,9 +8,10 @@ use gpui::{App, Div, SharedString, WeakEntity};
 use std::{cell::RefCell, rc::Rc};
 
 pub use crate::menus::{
-    TriggerAfter, TriggerArgument, TriggerBoundary, TriggerDefinition, TriggerMatch, TriggerMenu,
-    TriggerMenuSelectDetails, TriggerSelected, TriggerSuggestion as TriggerMenuDataItem,
-    TriggerSuggestionGroup as TriggerMenuDataGroup,
+    TriggerAfter, TriggerArgument, TriggerArgumentEdit, TriggerBoundary, TriggerCommandSelected,
+    TriggerDefinition, TriggerHighlightChanged, TriggerMatch, TriggerMenu,
+    TriggerMenuSelectDetails, TriggerOpenRequested, TriggerQueryChanged, TriggerSelected,
+    TriggerSuggestion as TriggerMenuDataItem, TriggerSuggestionGroup as TriggerMenuDataGroup,
 };
 
 /// Creates a controller for use outside the menu.
@@ -48,11 +49,12 @@ impl TriggerMenuController {
     }
 
     /// Dismisses the open menu.
-    pub fn close(&self, cx: &mut App) {
+    pub fn close(&self, options: TriggerMenuChangeOptions, cx: &mut App) -> bool {
         let menu = self.0.borrow().clone();
-        if let Some(menu) = menu {
-            _ = menu.update(cx, |menu, cx| menu.dismiss(cx));
-        }
+        menu.is_some_and(|menu| {
+            menu.update(cx, |menu, cx| menu.dismiss_with_options(options, cx))
+                .unwrap_or(false)
+        })
     }
 
     /// Returns the matched text range and trigger.
@@ -162,6 +164,56 @@ pub enum TriggerMenuOpenChangeReason {
     WindowBlur,
 }
 
+impl From<TriggerMenuOpenChangeReason> for crate::kernel::ChangeReason {
+    fn from(value: TriggerMenuOpenChangeReason) -> Self {
+        match value {
+            TriggerMenuOpenChangeReason::AnchorHidden => Self::AnchorHidden,
+            TriggerMenuOpenChangeReason::CaretMove => Self::CaretMove,
+            TriggerMenuOpenChangeReason::ClosePress => Self::ClosePress,
+            TriggerMenuOpenChangeReason::EscapeKey => Self::EscapeKey,
+            TriggerMenuOpenChangeReason::FocusOut => Self::FocusOut,
+            TriggerMenuOpenChangeReason::Imperative => Self::Imperative,
+            TriggerMenuOpenChangeReason::InputChange => Self::InputChange,
+            TriggerMenuOpenChangeReason::ItemPress => Self::ItemPress,
+            TriggerMenuOpenChangeReason::OutsidePress => Self::OutsidePress,
+            TriggerMenuOpenChangeReason::Shortcut => Self::Shortcut,
+            TriggerMenuOpenChangeReason::WindowBlur => Self::WindowBlur,
+        }
+    }
+}
+
+/// Options for opening at the caret and waiting for the menu to close.
+#[derive(Debug, Default)]
+pub struct TriggerMenuOpenOptions {
+    /// Marker to insert when it is absent. Defaults to the first rule.
+    pub trigger: Option<SharedString>,
+    /// Override the imperative reason.
+    pub reason: Option<TriggerMenuOpenChangeReason>,
+    /// Native input initiating the request.
+    pub event: Option<crate::kernel::InputEvent>,
+    /// Sending requests dismissal. Dropping the sender leaves the menu alone.
+    pub signal: Option<futures_channel::oneshot::Receiver<()>>,
+}
+
+impl TriggerMenuChangeOptions {
+    pub(crate) fn result(
+        &self,
+    ) -> crate::popups::PopupResult<(), crate::popups::PopupResultReason<TriggerMenuOpenChangeReason>>
+    {
+        let reason = self
+            .reason
+            .unwrap_or(TriggerMenuOpenChangeReason::Imperative);
+        crate::popups::PopupResult {
+            reason: crate::popups::PopupResultReason::Closed(reason),
+            source: crate::kernel::ChangeReason::from(reason).source(
+                self.event.as_ref().map(crate::kernel::InputEvent::source),
+                Default::default(),
+            ),
+            return_value: None,
+        }
+    }
+}
+
 /// Why the active match's query changed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TriggerMenuQueryChangeReason {
@@ -191,8 +243,19 @@ pub type OnTriggerMenuOpenChange = dyn Fn(
     Option<&str>,
     &mut crate::kernel::ChangeDetails<TriggerMenuOpenChangeReason, crate::kernel::InputEvent>,
 );
-/// Receives a query, trigger name, optional argument name, and initiator.
-pub type OnTriggerMenuQueryChange = dyn Fn(&str, &str, Option<&str>, TriggerMenuQueryChangeReason);
+/// Metadata for a query read back from the editor.
+#[derive(Debug)]
+pub struct TriggerMenuQueryChangeDetails<'a> {
+    /// The active trigger marker.
+    pub trigger: &'a str,
+    /// The argument being entered, if any.
+    pub argument: Option<&'a str>,
+    /// Why the editor query was reported. Cancellation cannot change the editor's text.
+    pub change: &'a mut crate::kernel::ChangeDetails<TriggerMenuQueryChangeReason>,
+}
+
+/// Receives the changed query from the editor.
+pub type OnTriggerMenuQueryChange = dyn Fn(&str, TriggerMenuQueryChangeDetails<'_>);
 /// Receives the highlighted value and its visible index.
 pub type OnTriggerMenuHighlight = dyn Fn(Option<&SharedString>, crate::lists::ListHighlightDetails);
 /// Receives a selected item before its default edit is applied.
@@ -297,19 +360,48 @@ impl Default for TriggerMenuParts {
 }
 
 impl TriggerMenuController {
-    /// Reopens the matching trigger at the editor caret.
-    pub fn open(&self, cx: &mut App) -> bool {
-        let menu = self.0.borrow().clone();
-        menu.is_some_and(|menu| menu.update(cx, TriggerMenu::reopen).unwrap_or(false))
+    /// Types the requested marker if necessary and resolves on close or unmount.
+    pub fn open(
+        &self,
+        options: TriggerMenuOpenOptions,
+        window: &mut gpui::Window,
+        cx: &mut App,
+    ) -> impl Future<
+        Output = crate::popups::PopupResult<
+            (),
+            crate::popups::PopupResultReason<TriggerMenuOpenChangeReason>,
+        >,
+    > + crate::kernel::ActionResult
+    + use<> {
+        let (send, receive) = futures_channel::oneshot::channel();
+        let menu = self.0.borrow().as_ref().and_then(WeakEntity::upgrade);
+        if let Some(menu) = menu {
+            menu.update(cx, |menu, cx| {
+                menu.open_for_result(options, send, window, cx)
+            });
+        } else {
+            _ = send.send(
+                TriggerMenuChangeOptions {
+                    reason: options.reason,
+                    event: options.event,
+                }
+                .result(),
+            );
+        }
+        crate::menu::MenuClosed(receive)
     }
 
     /// Requests the specified state.
     #[doc(alias = "setOpen")]
-    pub fn set_open(&self, open: bool, cx: &mut App) {
+    pub fn set_open(&self, open: bool, options: TriggerMenuChangeOptions, cx: &mut App) -> bool {
         if open {
-            self.open(cx);
+            let menu = self.0.borrow().clone();
+            menu.is_some_and(|menu| {
+                menu.update(cx, |menu, cx| menu.reopen_with_options(options, cx))
+                    .unwrap_or(false)
+            })
         } else {
-            self.close(cx);
+            self.close(options, cx)
         }
     }
 

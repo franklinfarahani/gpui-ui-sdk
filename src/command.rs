@@ -2,9 +2,22 @@
 //! Use `create_command_controller()` to control a native command palette.
 //! A GPUI entity retains the search editor, scroll handle and pending actions.
 //! Render callbacks replace DOM children and provide owned match segments.
+//!
+//! The insertion policy belongs to Trigger Menu suggestions.
+//!
+//! ```compile_fail,E0560
+//! use gpui_ui_sdk::{command::CommandDataItem, trigger_menu::TriggerAfter};
+//! let copy = CommandDataItem {
+//!     after: TriggerAfter::Submit,
+//!     ..CommandDataItem::new("Copy")
+//! };
+//! ```
 
 use crate::{
-    kernel::{ChangeSource, InputEvent, PropKind, PropSchema},
+    kernel::{
+        ChangeDetails, ChangeReason, ChangeSource, EventDetails, InputEvent, PropKind, PropSchema,
+        TextChangeDetails, dispatch, with_source,
+    },
     lists::{AsyncOptionsStatus, ListAnnouncement, describe_list},
     platform::{ShortcutPlatform, format_shortcut},
     search::{self, SearchEvent, SearchItem},
@@ -188,6 +201,22 @@ pub struct CommandValueChangeDetails {
     pub reason: CommandValueChangeReason,
     /// Original event.
     pub event: Option<InputEvent>,
+    /// What initiated the highlight proposal.
+    pub source: ChangeSource,
+    canceled: bool,
+}
+
+impl CommandValueChangeDetails {
+    /// Refuse this highlight.
+    pub fn cancel(&mut self) {
+        self.canceled = true;
+    }
+
+    /// Whether the highlight was refused.
+    #[must_use]
+    pub fn canceled(&self) -> bool {
+        self.canceled
+    }
 }
 /// Why the stack of pages changed: a command opened one, or Backspace or Escape went back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,14 +290,86 @@ pub enum CommandValueChangeReason {
     #[doc(alias = "shortcut")]
     Shortcut,
 }
+impl CommandValueChangeReason {
+    fn query_reason(self) -> CommandQueryChangeReason {
+        use CommandQueryChangeReason as Query;
+        match self {
+            Self::Back => Query::Back,
+            Self::EscapeKey => Query::EscapeKey,
+            Self::Imperative => Query::Imperative,
+            Self::ItemPress => Query::ItemPress,
+            Self::Shortcut => Query::Shortcut,
+            _ => Query::InputChange,
+        }
+    }
+
+    fn pages_reason(self) -> CommandPagesChangeReason {
+        use CommandPagesChangeReason as Pages;
+        match self {
+            Self::Back => Pages::Back,
+            Self::EscapeKey => Pages::EscapeKey,
+            Self::Imperative => Pages::Imperative,
+            Self::Shortcut => Pages::Shortcut,
+            _ => Pages::ItemPress,
+        }
+    }
+}
+
+impl From<CommandQueryChangeReason> for CommandValueChangeReason {
+    fn from(reason: CommandQueryChangeReason) -> Self {
+        use CommandQueryChangeReason as Query;
+        match reason {
+            Query::Back => Self::Back,
+            Query::EscapeKey => Self::EscapeKey,
+            Query::Imperative => Self::Imperative,
+            Query::InputChange => Self::InputChange,
+            Query::ItemPress => Self::ItemPress,
+            Query::Shortcut => Self::Shortcut,
+        }
+    }
+}
+
+impl From<CommandPagesChangeReason> for CommandValueChangeReason {
+    fn from(reason: CommandPagesChangeReason) -> Self {
+        use CommandPagesChangeReason as Pages;
+        match reason {
+            Pages::Back => Self::Back,
+            Pages::EscapeKey => Self::EscapeKey,
+            Pages::Imperative => Self::Imperative,
+            Pages::ItemPress => Self::ItemPress,
+            Pages::Shortcut => Self::Shortcut,
+        }
+    }
+}
+
 /// Result of an asynchronous command. Failure is exposed on the row.
 pub type CommandTask = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
 type Action = Rc<dyn Fn(&str, &CommandActionDetails) -> CommandTask>;
-type OnValue = Rc<dyn Fn(Option<&str>, &CommandValueChangeDetails)>;
-type OnQuery = Rc<dyn Fn(&str, &CommandChangeOptions<CommandQueryChangeReason>)>;
-type OnPages = Rc<dyn Fn(&[String], &CommandChangeOptions<CommandPagesChangeReason>)>;
+type OnValue = Rc<dyn Fn(Option<&str>, &mut CommandValueChangeDetails)>;
+type OnQuery = Rc<dyn Fn(&str, &mut TextChangeDetails<CommandQueryChangeReason>)>;
+type OnPages = Rc<dyn Fn(&[String], &mut ChangeDetails<CommandPagesChangeReason, InputEvent>)>;
 type Announce = Rc<dyn Fn(&ListAnnouncement) -> Option<SharedString>>;
-type Select = Rc<dyn Fn(&CommandActionDetails) -> bool>;
+type Select = Rc<dyn Fn(&mut CommandSelectEvent, &CommandActionDetails) -> Option<CommandTask>>;
+
+/// Cancelable selection passed to an item's `on_select` callback.
+/// The initiating input, when available, is in [`CommandActionDetails`].
+#[derive(Debug)]
+pub struct CommandSelectEvent {
+    prevented: bool,
+}
+
+impl CommandSelectEvent {
+    /// Skip the page change or root action. Returned work still runs.
+    pub fn prevent_default(&mut self) {
+        self.prevented = true;
+    }
+
+    /// Whether the default action has been canceled.
+    #[must_use]
+    pub fn default_prevented(&self) -> bool {
+        self.prevented
+    }
+}
 
 /// Command configuration. Omitted policies use the upstream defaults.
 #[derive(Default, Clone)]
@@ -393,7 +494,7 @@ pub struct CommandItemProps {
     pub index: Option<usize>,
     /// Original command data.
     pub data: Option<CommandDataItem>,
-    /// Runs before the default action. False cancels it.
+    /// Runs before the default action. Return a task to keep this item pending.
     #[doc(alias = "onSelect")]
     pub on_select: Option<Select>,
 }
@@ -609,7 +710,9 @@ pub struct Command {
     status: CommandStatus,
     item: Option<RowSlot>,
     details: Rc<RefCell<CommandActionDetails>>,
-    cause: std::cell::Cell<CommandValueChangeReason>,
+    cause: Rc<std::cell::Cell<CommandValueChangeReason>>,
+    modality: Option<ChangeSource>,
+    pointer_position: Option<Point<Pixels>>,
     requested_more: bool,
     virtual_height: Option<Pixels>,
     virtual_scroll: UniformListScrollHandle,
@@ -637,6 +740,7 @@ impl Command {
             event: None,
             source: ChangeSource::Programmatic,
         }));
+        let cause = Rc::new(std::cell::Cell::new(CommandValueChangeReason::InputChange));
         let engine = cx.new(|cx| {
             let mut engine = Engine::new(
                 label.clone(),
@@ -646,10 +750,7 @@ impl Command {
                         .query
                         .clone()
                         .unwrap_or_else(|| options.default_query.clone()),
-                    pages: options
-                        .pages
-                        .clone()
-                        .unwrap_or_else(|| options.default_pages.clone()),
+                    pages: Vec::new(),
                     search: search::SearchOptions {
                         filter: options.filter,
                         auto_highlight: Some(if options.auto_highlight.unwrap_or(true) {
@@ -668,6 +769,10 @@ impl Command {
                 window,
                 cx,
             );
+            engine.sync_pages(
+                options.pages.as_deref().unwrap_or(&options.default_pages),
+                cx,
+            );
             engine.controlled_pages = options.pages.is_some();
             engine.set_status(options.status, options.on_load_more.is_some(), cx);
             if let Some(query) = options.query.clone() {
@@ -682,95 +787,114 @@ impl Command {
                 let details = details.clone();
                 engine.set_action(move |key| action(&key, &details.borrow()));
             }
+            engine.set_proposals(search::CommandProposals {
+                query: Box::new({
+                    let cause = cause.clone();
+                    let details = details.clone();
+                    let notify = options.on_query_change.clone();
+                    move |query, composing, from_editor| {
+                        let Some(notify) = &notify else { return true };
+                        let current = details.borrow().clone();
+                        let reason = if from_editor {
+                            CommandQueryChangeReason::InputChange
+                        } else {
+                            cause.get().query_reason()
+                        };
+                        !TextChangeDetails::dispatch(
+                            EventDetails {
+                                reason,
+                                event: current.event,
+                                source: current.source,
+                            },
+                            composing,
+                            |details| notify(query, details),
+                        )
+                    }
+                }),
+                pages: Box::new({
+                    let cause = cause.clone();
+                    let details = details.clone();
+                    let notify = options.on_pages_change.clone();
+                    move |pages| {
+                        let Some(notify) = &notify else { return true };
+                        let current = details.borrow().clone();
+                        !dispatch(
+                            pages,
+                            EventDetails {
+                                reason: cause.get().pages_reason(),
+                                event: current.event,
+                                source: current.source,
+                            },
+                            |pages, details| notify(pages, details),
+                        )
+                    }
+                }),
+                highlight: Box::new({
+                    let cause = cause.clone();
+                    let details = details.clone();
+                    let notify = options.on_value_change.clone();
+                    move |key, index| {
+                        let Some(notify) = &notify else { return true };
+                        let current = details.borrow().clone();
+                        let mut details = CommandValueChangeDetails {
+                            index,
+                            reason: cause.get(),
+                            event: current.event,
+                            source: current.source,
+                            canceled: false,
+                        };
+                        with_source(current.source, || {
+                            notify(key.map(String::as_str), &mut details)
+                        });
+                        !details.canceled()
+                    }
+                }),
+            });
             engine
         });
         let observe = cx.observe(&engine, |this, engine, cx| {
             this.sync_agent(engine.read(cx));
             cx.notify();
         });
-        let listen = cx.subscribe(&engine, |this, e, event: &SearchEvent<String>, cx| {
-            let details = this.details.borrow().clone();
-            let cause = this.cause.get();
-            match event {
-                SearchEvent::QueryChanged(text) => {
-                    if let Some(handler) = &this.options.on_query_change {
-                        handler(
-                            text,
-                            &CommandChangeOptions {
-                                reason: Some(match cause {
-                                    CommandValueChangeReason::Imperative => {
-                                        CommandQueryChangeReason::Imperative
-                                    }
-                                    CommandValueChangeReason::Back => {
-                                        CommandQueryChangeReason::Back
-                                    }
-                                    CommandValueChangeReason::EscapeKey => {
-                                        CommandQueryChangeReason::EscapeKey
-                                    }
-                                    CommandValueChangeReason::ItemPress => {
-                                        CommandQueryChangeReason::ItemPress
-                                    }
-                                    CommandValueChangeReason::Shortcut => {
-                                        CommandQueryChangeReason::Shortcut
-                                    }
-                                    _ => CommandQueryChangeReason::InputChange,
-                                }),
-                                event: details.event,
-                            },
-                        );
-                    }
+        let listen = cx.subscribe(
+            &engine,
+            |this, e, event: &SearchEvent<String>, cx| match event {
+                SearchEvent::QueryChanged(query) if query == e.read(cx).query() => {
+                    this.agent_query.clone_from(query);
                 }
-                SearchEvent::PagesChanged(pages) => {
-                    if let Some(handler) = &this.options.on_pages_change {
-                        handler(
-                            pages,
-                            &CommandChangeOptions {
-                                reason: Some(match cause {
-                                    CommandValueChangeReason::Imperative => {
-                                        CommandPagesChangeReason::Imperative
-                                    }
-                                    CommandValueChangeReason::Back => {
-                                        CommandPagesChangeReason::Back
-                                    }
-                                    CommandValueChangeReason::EscapeKey => {
-                                        CommandPagesChangeReason::EscapeKey
-                                    }
-                                    CommandValueChangeReason::Shortcut => {
-                                        CommandPagesChangeReason::Shortcut
-                                    }
-                                    _ => CommandPagesChangeReason::ItemPress,
-                                }),
-                                event: details.event,
-                            },
-                        );
-                    }
+                SearchEvent::PagesChanged(pages) if pages == e.read(cx).pages() => {
+                    this.agent_pages.clone_from(pages);
                 }
                 SearchEvent::HighlightChanged(key) => {
-                    let rows = e.read(cx).visible();
-                    let index = key
-                        .as_ref()
-                        .and_then(|key| rows.iter().position(|row| &row.key == key));
-                    if let Some(handler) = &this.options.on_value_change {
-                        handler(
-                            key.as_deref(),
-                            &CommandValueChangeDetails {
-                                index,
-                                reason: cause,
-                                event: details.event,
-                            },
-                        );
-                    }
-                    if index.is_some_and(|i| i + 1 == rows.len()) {
+                    if key.as_ref().is_some_and(|key| {
+                        e.read(cx)
+                            .visible()
+                            .last()
+                            .is_some_and(|row| &row.key == key)
+                    }) {
                         this.request_more();
                     }
                 }
                 SearchEvent::LoadMore => this.request_more(),
                 _ => {}
-            }
-        });
+            },
+        );
         if let Some(controller) = &options.controller {
             controller.0.replace(Some(cx.weak_entity()));
         }
+        let focus = engine.read(cx).focus.clone();
+        let enter = cx.on_focus_in(&focus, window, |command, window, _| {
+            let source = crate::kernel::source_of(None, window);
+            command.modality = Some(if source == ChangeSource::Keyboard {
+                ChangeSource::Keyboard
+            } else {
+                ChangeSource::Mouse
+            });
+        });
+        let leave = cx.on_focus_out(&focus, window, |command, _, _, _| {
+            command.modality = None;
+            command.pointer_position = None;
+        });
         Self {
             label,
             agent_query: engine.read(cx).query().to_owned(),
@@ -784,12 +908,14 @@ impl Command {
             status: CommandStatus::default(),
             item: None,
             details,
-            cause: std::cell::Cell::new(CommandValueChangeReason::InputChange),
+            cause,
+            modality: None,
+            pointer_position: None,
             requested_more: false,
             virtual_height: None,
             virtual_scroll: UniformListScrollHandle::new(),
             revealed: None,
-            _subscriptions: vec![observe, listen],
+            _subscriptions: vec![observe, listen, enter, leave],
         }
     }
     /// Choose the editor host.
@@ -863,15 +989,17 @@ impl Command {
         self.engine.update(cx, |e, cx| {
             e.set_items(rows, cx);
             e.set_select_listener(move |event| {
-                if let Some(select) = pages
+                let select = pages
                     .iter()
                     .flat_map(|p| &p.1)
                     .find(|item| item.0.value == *event.key())
-                    .and_then(|i| i.0.on_select.as_ref())
-                    && !select(&details.borrow())
-                {
+                    .and_then(|i| i.0.on_select.as_ref())?;
+                let mut selection = CommandSelectEvent { prevented: false };
+                let work = select(&mut selection, &details.borrow());
+                if selection.default_prevented() {
                     event.prevent_default();
                 }
+                work
             });
         });
         self
@@ -1118,17 +1246,16 @@ impl Render for Command {
                     .aria_selected(state.highlighted)
                     .when(state.highlighted, |d| d.aria_active_descendant())
                     .when(!state.disabled, |d| {
-                        d.on_hover(move |hovered, _, cx| {
+                        d.on_mouse_move(move |event, _, cx| {
                             let _ = owner.update(cx, |this, cx| {
-                                if *hovered {
-                                    this.details.replace(CommandActionDetails {
-                                        source: ChangeSource::Mouse,
-                                        event: None,
-                                    });
-                                    this.cause.set(CommandValueChangeReason::ItemHover);
-                                    this.engine
-                                        .update(cx, |e, cx| e.highlight(Some(hover.clone()), cx));
-                                }
+                                this.details.replace(CommandActionDetails {
+                                    source: ChangeSource::Mouse,
+                                    event: Some(InputEvent::MouseMove(event.clone())),
+                                });
+                                this.cause.set(CommandValueChangeReason::ItemHover);
+                                this.engine.update(cx, |engine, cx| {
+                                    engine.highlight(Some(hover.clone()), cx)
+                                });
                             });
                         })
                         .on_click(move |event: &ClickEvent, w, cx| {
@@ -1211,7 +1338,32 @@ impl Render for Command {
         div()
             .id("command")
             .track_focus(&engine.focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                if this.modality.is_some() {
+                    this.modality = Some(ChangeSource::Mouse);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, _| {
+                if this.modality.is_some() {
+                    let previous = this.pointer_position.replace(event.position);
+                    if let Some(previous) = previous {
+                        let dx = f32::from(event.position.x - previous.x);
+                        let dy = f32::from(event.position.y - previous.y);
+                        if dx.hypot(dy) > 2. {
+                            this.modality = Some(ChangeSource::Mouse);
+                        }
+                    }
+                }
+            }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
+                let stroke = &event.keystroke;
+                if this.modality.is_some()
+                    && !stroke.modifiers.control
+                    && !stroke.modifiers.platform
+                    && !matches!(stroke.key.as_str(), "meta" | "control" | "alt" | "shift")
+                {
+                    this.modality = Some(ChangeSource::Keyboard);
+                }
                 this.input_event(Some(InputEvent::Key(event.clone())));
                 if event.keystroke.key == "backspace" {
                     this.cause.set(if this.engine.read(cx).query().is_empty() {
@@ -1267,10 +1419,26 @@ macro_rules! methods {
                 let root = self.root()?;
                 Some(root.read(cx).engine.clone())
             }
-            fn write_target(&self, cx: &App) -> Option<Entity<Engine>> {
+            fn write_target(
+                &self,
+                reason: CommandValueChangeReason,
+                event: Option<InputEvent>,
+                cx: &App,
+            ) -> Option<Entity<Engine>> {
                 let root = self.root()?;
-                root.read(cx).input_event(None);
-                Some(root.read(cx).engine.clone())
+                let command = root.read(cx);
+                command.cause.set(reason);
+                let change = if reason == CommandValueChangeReason::Imperative {
+                    ChangeReason::Imperative
+                } else {
+                    ChangeReason::InputChange
+                };
+                let source =
+                    change.source(event.as_ref().map(InputEvent::source), Default::default());
+                command
+                    .details
+                    .replace(CommandActionDetails { event, source });
+                Some(command.engine.clone())
             }
             /// Read the highlighted value.
             #[must_use]
@@ -1280,16 +1448,17 @@ macro_rules! methods {
             }
             /// Highlight a command or clear the highlight.
             #[doc(alias = "setValue")]
-            pub fn set_value(&self, key: Option<String>, cx: &mut App) -> bool {
-                self.write_target(cx).is_some_and(|e| {
-                    e.update(cx, |e, cx| {
-                        if e.highlighted() == key.as_ref() {
-                            return false;
-                        }
-                        e.highlight(key, cx);
-                        true
-                    })
-                })
+            pub fn set_value(
+                &self,
+                key: Option<String>,
+                options: CommandChangeOptions<CommandValueChangeReason>,
+                cx: &mut App,
+            ) -> bool {
+                let reason = options
+                    .reason
+                    .unwrap_or(CommandValueChangeReason::Imperative);
+                self.write_target(reason, options.event, cx)
+                    .is_some_and(|e| e.update(cx, |e, cx| e.highlight(key, cx)))
             }
             /// Read the current search text.
             #[must_use]
@@ -1301,17 +1470,17 @@ macro_rules! methods {
             }
             /// Update the search and reconcile the highlight.
             #[doc(alias = "setQuery")]
-            pub fn set_query(&self, text: impl Into<String>, cx: &mut App) -> bool {
-                let text = text.into();
-                self.write_target(cx).is_some_and(|e| {
-                    e.update(cx, |e, cx| {
-                        if e.query() == text {
-                            return false;
-                        }
-                        e.request_query(text, cx);
-                        true
-                    })
-                })
+            pub fn set_query(
+                &self,
+                text: impl Into<String>,
+                options: CommandChangeOptions<CommandQueryChangeReason>,
+                cx: &mut App,
+            ) -> bool {
+                let reason = options
+                    .reason
+                    .unwrap_or(CommandQueryChangeReason::Imperative);
+                self.write_target(reason.into(), options.event, cx)
+                    .is_some_and(|e| e.update(cx, |e, cx| e.request_query(text.into(), cx)))
             }
             /// Read the stack of page keys.
             #[must_use]
@@ -1321,41 +1490,54 @@ macro_rules! methods {
                     .map(|e| e.read(cx).pages().to_vec())
                     .unwrap_or_default()
             }
-            /// Set the current path after validating it.
+            /// Replace the page path, allowing the application to supply its data later.
             #[doc(alias = "setPages")]
-            pub fn set_pages(&self, pages: &[String], cx: &mut App) -> bool {
-                let Some(root) = self.root() else {
-                    return false;
-                };
-                if self.get_pages(cx) == pages
-                    || page_items(Some(&root.read(cx).options.items), pages).is_none()
-                {
-                    return false;
-                }
-                root.read(cx).input_event(None);
-                root.read(cx)
-                    .engine
-                    .clone()
-                    .update(cx, |e, cx| e.replace_pages(pages, cx));
-                true
+            pub fn set_pages(
+                &self,
+                pages: &[String],
+                options: CommandChangeOptions<CommandPagesChangeReason>,
+                cx: &mut App,
+            ) -> bool {
+                let reason = options
+                    .reason
+                    .unwrap_or(CommandPagesChangeReason::Imperative);
+                self.write_target(reason.into(), options.event, cx)
+                    .is_some_and(|e| e.update(cx, |e, cx| e.replace_pages(pages, cx)))
             }
             /// Open a child page.
-            pub fn push(&self, page: impl Into<String>, cx: &mut App) -> bool {
-                self.write_target(cx)
+            pub fn push(
+                &self,
+                page: impl Into<String>,
+                options: CommandChangeOptions<CommandPagesChangeReason>,
+                cx: &mut App,
+            ) -> bool {
+                let reason = options
+                    .reason
+                    .unwrap_or(CommandPagesChangeReason::Imperative);
+                self.write_target(reason.into(), options.event, cx)
                     .is_some_and(|e| e.update(cx, |e, cx| e.push_page(page.into(), cx)))
             }
             /// Return to the previous page.
-            pub fn pop(&self, cx: &mut App) -> bool {
-                self.write_target(cx)
+            pub fn pop(
+                &self,
+                options: CommandChangeOptions<CommandPagesChangeReason>,
+                cx: &mut App,
+            ) -> bool {
+                let reason = options
+                    .reason
+                    .unwrap_or(CommandPagesChangeReason::Imperative);
+                self.write_target(reason.into(), options.event, cx)
                     .is_some_and(|e| e.update(cx, Engine::pop_page))
             }
-            /// Run a command even when filtered out.
-            pub fn run(&self, key: &str, cx: &mut App) -> bool {
-                if let Some(root) = self.root() {
-                    root.read(cx).input_event(None);
-                }
-                self.engine(cx)
-                    .is_some_and(|e| e.update(cx, |e, cx| e.run(&key.to_owned(), cx)))
+            /// Run a command even when filtered out. With no key, run the highlight.
+            pub fn run(&self, key: Option<&str>, cx: &mut App) -> bool {
+                self.write_target(CommandValueChangeReason::ItemPress, None, cx)
+                    .is_some_and(|e| {
+                        e.update(cx, |e, cx| {
+                            let key = key.map(str::to_owned).or_else(|| e.highlighted().cloned());
+                            key.is_some_and(|key| e.run(&key, cx))
+                        })
+                    })
             }
             /// Move focus to the editor.
             pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -1478,10 +1660,9 @@ impl crate::agent::Control for Command {
         self.sync_agent(engine.read(cx));
         self.input_event(None);
         let accepted = match (action, args) {
-            ("setValue" | "setQuery", [Value::String(query)]) => engine.update(cx, |engine, cx| {
-                engine.request_query(query.clone(), cx);
-                true
-            }),
+            ("setValue" | "setQuery", [Value::String(query)]) => {
+                engine.update(cx, |engine, cx| engine.request_query(query.clone(), cx))
+            }
             ("back", []) => engine.update(cx, Engine::pop_page),
             ("run", []) => {
                 let key = engine
@@ -1521,6 +1702,240 @@ impl crate::agent::Control for Command {
 mod tests {
     use super::*;
     use ::core::prelude::v1::test;
+    #[gpui::test]
+    fn composed_command_tracks_selection_work_even_when_it_cancels_the_default(
+        cx: &mut TestAppContext,
+    ) {
+        for cancel in [true, false] {
+            let control = create_command_controller();
+            let actions = Rc::new(std::cell::Cell::new(0));
+            let (finish, selection) = futures_channel::oneshot::channel();
+            let selection = RefCell::new(Some(selection));
+            let (finish_action, action) = futures_channel::oneshot::channel();
+            let action = RefCell::new(Some(action));
+            let (_, cx) = cx.add_window_view(|window, cx| {
+                let calls = actions.clone();
+                Command::new(
+                    "Run",
+                    CommandOptions {
+                        controller: Some(control.clone()),
+                        on_action: Some(Rc::new(move |key, _| {
+                            assert_eq!(key, "profile");
+                            calls.set(calls.get() + 1);
+                            let action = action.borrow_mut().take().unwrap();
+                            Box::pin(async move { action.await.unwrap() })
+                        })),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+                .compose(
+                    vec![CommandPage(
+                        Default::default(),
+                        vec![CommandItem(CommandItemProps {
+                            value: "profile".into(),
+                            label: "Profile".into(),
+                            on_select: Some(Rc::new(move |event, details| {
+                                assert_eq!(details.source, ChangeSource::Programmatic);
+                                assert!(details.event.is_none());
+                                assert!(!event.default_prevented());
+                                if cancel {
+                                    event.prevent_default();
+                                    assert!(event.default_prevented());
+                                }
+                                let task = selection.borrow_mut().take().unwrap();
+                                Some(Box::pin(async move { task.await.unwrap() }))
+                            })),
+                            ..Default::default()
+                        })],
+                    )],
+                    cx,
+                )
+            });
+            let key = "profile".to_string();
+            let engine = cx.update(|_, cx| {
+                assert_eq!(control.run(Some(&key), cx), !cancel);
+                assert!(!control.run(Some(&key), cx));
+                control.engine(cx).unwrap()
+            });
+            assert_eq!(actions.get(), usize::from(!cancel));
+            if !cancel {
+                finish_action.send(Ok(())).unwrap();
+                crate::testing::settle(cx);
+            }
+            cx.update(|_, cx| assert!(engine.read(cx).is_pending(&key)));
+            finish.send(Err("offline".into())).unwrap();
+            crate::testing::settle(cx);
+            cx.update(|_, cx| {
+                assert!(!engine.read(cx).is_pending(&key));
+                assert_eq!(engine.read(cx).action_error(), Some((&key, "offline")));
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn command_tracks_focused_keyboard_and_pointer_modality(cx: &mut TestAppContext) {
+        let controller = create_command_controller();
+        let actions = Rc::new(RefCell::new(Vec::new()));
+        let called = actions.clone();
+        let mut page = crate::testing::mount(cx, |window, cx| {
+            Command::new(
+                "Search",
+                CommandOptions {
+                    controller: Some(controller.clone()),
+                    items: ["Calendar", "Emoji"]
+                        .into_iter()
+                        .map(|label| {
+                            CommandEntry::Item(CommandDataItem {
+                                value: label.to_ascii_lowercase(),
+                                label: label.into(),
+                                ..Default::default()
+                            })
+                        })
+                        .collect(),
+                    on_action: Some(Rc::new(move |key, details| {
+                        called.borrow_mut().push((key.to_owned(), details.source));
+                        Box::pin(async { Ok(()) })
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+            .item(|props, _| {
+                let selector = props.value.clone();
+                div()
+                    .h(px(28.))
+                    .debug_selector(move || selector.clone())
+                    .child(props.label.clone())
+            })
+        });
+        page.context().update(|window, _| window.activate_window());
+        page.settle();
+        page.read(|_, window, _| assert!(window.is_window_active()));
+        assert_eq!(page.read(|command, _, _| command.modality), None);
+        page.keys("tab");
+        page.read(|command, window, cx| {
+            assert!(command.focus_handle(cx).contains_focused(window, cx));
+            assert_eq!(command.modality, Some(ChangeSource::Keyboard));
+        });
+        let emoji = page.context().debug_bounds("emoji").unwrap().center();
+        page.context()
+            .simulate_mouse_move(emoji, None, Modifiers::default());
+        page.read(|command, _, _| assert_eq!(command.modality, Some(ChangeSource::Keyboard)));
+        page.context().simulate_mouse_move(
+            point(emoji.x + px(4.), emoji.y),
+            None,
+            Modifiers::default(),
+        );
+        page.read(|command, _, cx| {
+            assert_eq!(command.modality, Some(ChangeSource::Mouse));
+            assert_eq!(controller.get_value(cx).as_deref(), Some("emoji"));
+        });
+        page.keys("up");
+        page.read(|command, _, cx| {
+            assert_eq!(command.modality, Some(ChangeSource::Keyboard));
+            assert_eq!(controller.get_value(cx).as_deref(), Some("calendar"));
+        });
+        page.click(emoji, Modifiers::default());
+        page.read(|command, window, cx| {
+            assert!(command.focus_handle(cx).contains_focused(window, cx));
+            assert_eq!(command.modality, Some(ChangeSource::Mouse));
+        });
+        assert_eq!(*actions.borrow(), [("emoji".into(), ChangeSource::Mouse)]);
+
+        page.context().update(|window, cx| window.blur(cx));
+        page.settle();
+        assert_eq!(page.read(|command, _, _| command.modality), None);
+    }
+
+    #[gpui::test]
+    fn enter_in_empty_command_search_does_not_submit_its_enclosing_form(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::form::{Form, FormController};
+        use std::cell::Cell;
+
+        struct Host {
+            command: Entity<Command>,
+            form: FormController,
+            submissions: Rc<Cell<usize>>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let form = self.form.clone();
+                let submissions = self.submissions.clone();
+                Form::new()
+                    .controller(&self.form)
+                    .on_submit(move |_, _, _| submissions.set(submissions.get() + 1))
+                    .child(
+                        div()
+                            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                                if event.keystroke.key == "enter" {
+                                    form.submit(window, cx);
+                                }
+                            })
+                            .child(self.command.clone()),
+                    )
+            }
+        }
+
+        let controller = create_command_controller();
+        let actions = Rc::new(std::cell::Cell::new(0));
+        let calls = actions.clone();
+        let mut page = crate::testing::mount(cx, |window, cx| Host {
+            command: cx.new(|cx| {
+                Command::new(
+                    "Search",
+                    CommandOptions {
+                        controller: Some(controller.clone()),
+                        items: vec![CommandEntry::Item(CommandDataItem {
+                            value: "open".into(),
+                            label: "Open".into(),
+                            ..Default::default()
+                        })],
+                        on_action: Some(Rc::new(move |_, _| {
+                            calls.set(calls.get() + 1);
+                            Box::pin(async { Ok(()) })
+                        })),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            }),
+            form: FormController::default(),
+            submissions: Rc::default(),
+        });
+        let (form, submissions) =
+            page.read(|host, _, _| (host.form.clone(), host.submissions.clone()));
+        page.context()
+            .update(|window, cx| controller.focus(window, cx));
+        page.context().simulate_input("missing");
+        page.settle();
+        page.context().update(|_, cx| {
+            assert_eq!(controller.get_query(cx), "missing");
+            assert_eq!(controller.get_value(cx), None);
+        });
+
+        page.keys("enter");
+        page.context().simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        page.settle();
+        assert_eq!(actions.get(), 0);
+        assert_eq!(submissions.get(), 0);
+
+        page.context().update(|window, cx| form.submit(window, cx));
+        page.settle();
+        assert_eq!(submissions.get(), 1);
+    }
+
     #[gpui::test]
     fn agent_runs_a_command_by_label_or_uses_the_highlighted_key(cx: &mut gpui::TestAppContext) {
         use crate::agent::Control;
@@ -1650,7 +2065,7 @@ mod tests {
                 cx,
             )
         });
-        cx.update(|_, cx| assert!(controller.set_query("nf", cx)));
+        cx.update(|_, cx| assert!(controller.set_query("nf", Default::default(), cx)));
         let visible = |root: &Command, cx: &App| {
             root.engine
                 .read(cx)
@@ -1700,12 +2115,12 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| {
             assert_eq!(controller.get_query(cx), "acc");
-            assert!(controller.run("Account", cx));
+            assert!(controller.run(Some("Account"), cx));
             assert_eq!(controller.get_pages(cx), ["Account"]);
             assert_eq!(controller.get_query(cx), "");
-            assert!(controller.pop(cx));
+            assert!(controller.pop(Default::default(), cx));
             assert_eq!(controller.get_query(cx), "acc");
-            assert!(!controller.set_pages(&["missing".into()], cx));
+            assert!(controller.set_pages(&["missing".into()], Default::default(), cx));
             assert_eq!(CommandApi::new(&command).get_query(cx), "acc");
         });
     }
@@ -1753,14 +2168,14 @@ mod tests {
             )
         });
         cx.update(|window, cx| controller.focus(window, cx));
-        cx.update(|_, cx| assert!(controller.set_query("the", cx)));
+        cx.update(|_, cx| assert!(controller.set_query("the", Default::default(), cx)));
         cx.simulate_keystrokes("end");
         cx.run_until_parked();
         assert_eq!(calls.get(), 1);
         view.update(cx, |command, cx| {
             command.set_items(page("the", 22), AsyncOptionsStatus::Idle, cx);
         });
-        cx.update(|_, cx| assert!(controller.set_query("for", cx)));
+        cx.update(|_, cx| assert!(controller.set_query("for", Default::default(), cx)));
         view.update(cx, |command, cx| {
             command.set_items(page("for", 12), AsyncOptionsStatus::Idle, cx);
         });
@@ -1799,7 +2214,7 @@ mod tests {
         assert!(drawn.borrow().len() < 300);
         assert!(drawn.borrow().iter().any(|key| key == "Command 9999"));
         drawn.borrow_mut().clear();
-        cx.update(|_, cx| assert!(control.set_query("9999", cx)));
+        cx.update(|_, cx| assert!(control.set_query("9999", Default::default(), cx)));
         cx.run_until_parked();
         assert!(drawn.borrow().iter().any(|key| key == "Command 9999"));
     }
@@ -1827,14 +2242,14 @@ mod tests {
             )
         });
         cx.update(|_, cx| {
-            assert!(control.set_query("acc", cx));
+            assert!(control.set_query("acc", Default::default(), cx));
             assert_eq!(control.get_query(cx), "");
-            assert!(control.push("Account", cx));
+            assert!(control.push("Account", Default::default(), cx));
             assert!(control.get_pages(cx).is_empty());
         });
         assert_eq!(
             causes.borrow()[0],
-            ("acc".into(), Some(CommandQueryChangeReason::Imperative))
+            ("acc".into(), CommandQueryChangeReason::Imperative)
         );
         view.update(cx, |cmd, cx| {
             cmd.sync(None, "bill".into(), vec!["Account".into()], cx)
@@ -1842,6 +2257,192 @@ mod tests {
         cx.update(|_, cx| {
             assert_eq!(control.get_query(cx), "bill");
             assert_eq!(control.get_pages(cx), ["Account"]);
+        });
+    }
+
+    #[gpui::test]
+    fn command_controller_proposals_preserve_events_veto_and_unloaded_paths(
+        cx: &mut TestAppContext,
+    ) {
+        let control = create_command_controller();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let query_changes = changes.clone();
+            let page_changes = changes.clone();
+            let value_changes = changes.clone();
+            Command::new(
+                "Command",
+                CommandOptions {
+                    controller: Some(control.clone()),
+                    on_query_change: Some(Rc::new(move |query, details| {
+                        if query == "blocked" {
+                            details.cancel();
+                        }
+                        if query == "needle" && details.event.is_some() {
+                            assert_eq!(details.reason, CommandQueryChangeReason::InputChange);
+                            assert_eq!(details.source, ChangeSource::Keyboard);
+                            assert!(matches!(&details.event, Some(InputEvent::Key(event)) if event.keystroke.key == "enter"));
+                        }
+                        query_changes.borrow_mut().push(format!("query {query}"));
+                    })),
+                    on_pages_change: Some(Rc::new(move |pages, details| {
+                        if pages.last().is_some_and(|page| page == "blocked") {
+                            details.cancel();
+                        }
+                        if pages == ["settings"] {
+                            assert_eq!(details.reason, CommandPagesChangeReason::ItemPress);
+                            assert!(matches!(&details.event, Some(InputEvent::Key(event)) if event.keystroke.key == "enter"));
+                        }
+                        page_changes.borrow_mut().push(format!("pages {}", pages.join("/")));
+                    })),
+                    on_value_change: Some(Rc::new(move |value, details| {
+                        if value == Some("blocked") {
+                            assert_eq!(details.reason, CommandValueChangeReason::ListNavigation);
+                            assert!(matches!(&details.event, Some(InputEvent::Key(event)) if event.keystroke.key == "enter"));
+                            value_changes.borrow_mut().push("value blocked".into());
+                            details.cancel();
+                        }
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        let event = InputEvent::Key(gpui::KeyDownEvent {
+            keystroke: Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.update(|_, cx| {
+            let query = CommandChangeOptions {
+                reason: Some(CommandQueryChangeReason::InputChange),
+                event: Some(event.clone()),
+            };
+            assert!(!control.set_query("blocked", query.clone(), cx));
+            assert_eq!(control.get_query(cx), "");
+            assert!(control.set_query("needle", query.clone(), cx));
+            assert!(!control.set_query("needle", query, cx));
+            let page = CommandChangeOptions {
+                reason: Some(CommandPagesChangeReason::ItemPress),
+                event: Some(event.clone()),
+            };
+            assert!(!control.push("blocked", page.clone(), cx));
+            assert_eq!(control.get_query(cx), "needle");
+            assert!(control.push("settings", page, cx));
+            assert_eq!(control.get_pages(cx), ["settings"]);
+            assert_eq!(control.get_query(cx), "");
+            assert!(control.pop(Default::default(), cx));
+            assert_eq!(control.get_query(cx), "needle");
+            assert!(!control.pop(Default::default(), cx));
+            assert!(control.set_pages(&["a".into()], Default::default(), cx));
+            assert!(!control.set_pages(&["a".into()], Default::default(), cx));
+            assert!(!control.set_value(
+                Some("blocked".into()),
+                CommandChangeOptions {
+                    reason: Some(CommandValueChangeReason::ListNavigation),
+                    event: Some(event)
+                },
+                cx,
+            ));
+            assert!(control.get_value(cx).is_none());
+        });
+        assert_eq!(
+            *changes.borrow(),
+            [
+                "query blocked",
+                "query needle",
+                "pages blocked",
+                "pages settings",
+                "query ",
+                "pages ",
+                "query needle",
+                "pages a",
+                "value blocked",
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn command_run_uses_the_highlight_and_refuses_a_pending_repeat(cx: &mut TestAppContext) {
+        let control = create_command_controller();
+        let action_count = Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let calls = action_count.clone();
+            Command::new(
+                "Command",
+                CommandOptions {
+                    controller: Some(control.clone()),
+                    items: vec!["Run".into()],
+                    on_action: Some(Rc::new(move |key, details| {
+                        assert_eq!(key, "Run");
+                        assert_eq!(details.source, ChangeSource::Programmatic);
+                        calls.set(calls.get() + 1);
+                        Box::pin(std::future::pending())
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.update(|_, cx| {
+            assert_eq!(control.get_value(cx).as_deref(), Some("Run"));
+            assert!(control.run(None, cx));
+            assert!(!control.run(Some("Run"), cx));
+        });
+        assert_eq!(action_count.get(), 1);
+    }
+
+    #[gpui::test]
+    fn command_controlled_ime_reports_the_draft_but_holds_filtering_until_commit(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::EntityInputHandler as _;
+
+        let control = create_command_controller();
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let heard = reports.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Command::new(
+                "Command",
+                CommandOptions {
+                    controller: Some(control.clone()),
+                    items: vec!["東京".into(), "大阪".into()],
+                    query: Some(String::new()),
+                    on_query_change: Some(Rc::new(move |query, details| {
+                        heard
+                            .borrow_mut()
+                            .push((query.to_owned(), details.composing));
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.update(|window, cx| control.focus(window, cx));
+        let editor = view.read_with(cx, |view, cx| view.engine.read(cx).input.clone());
+        editor.update_in(cx, |editor, window, cx| {
+            editor.replace_and_mark_text_in_range(None, "東", None, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*reports.borrow(), [("東".into(), true)]);
+        view.update(cx, |command, cx| {
+            command.sync(None, "東".into(), Vec::new(), cx);
+            assert_eq!(command.engine.read(cx).visible().len(), 2);
+        });
+        editor.update_in(cx, |editor, window, cx| editor.unmark_text(window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            *reports.borrow(),
+            [("東".into(), true), ("東".into(), false)]
+        );
+        view.read_with(cx, |command, cx| {
+            let engine = command.engine.read(cx);
+            assert_eq!(engine.query(), "東");
+            assert_eq!(engine.visible()[0].label.as_ref(), "東京");
+            assert_eq!(engine.visible().len(), 1);
         });
     }
 }

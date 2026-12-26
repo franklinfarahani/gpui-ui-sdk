@@ -35,6 +35,9 @@ const PANEL_TRANSITION: Duration = Duration::from_millis(150);
 /// Why the open panel changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavigationMenuValueChangeReason {
+    /// An application search revealed a retained panel.
+    #[doc(alias = "find-in-page")]
+    FindInPage,
     /// The pointer entered another trigger.
     #[doc(alias = "trigger-hover")]
     TriggerHover,
@@ -261,6 +264,14 @@ impl Primitive for NavigationMenuApi {
             .controller
             .as_ref()
             .map(|controller| controller.0.clone())
+    }
+
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
     }
 
     fn state(options: &Self::Options) -> Self::State {
@@ -895,6 +906,10 @@ impl PartSpec for NavigationMenuTriggerPart {
         let weak = Rc::downgrade(&part.instance);
         let key = part.handle.key().clone();
         let disabled = part.props.disabled;
+        if disabled && part.instance.hover.borrow().as_ref() == Some(&key) {
+            part.instance.hover.take();
+            part.instance.timer.take();
+        }
         div()
             .id(SharedString::from(format!("nav-trigger-hover-{key}")))
             .child(mount.build(window, cx))
@@ -961,35 +976,69 @@ impl PartSpec for NavigationMenuTriggerPart {
         })
         .bind_native(watch_focus)
         .on_key_down(|part, event, window, cx| {
+            if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                if !part.props.disabled && !window.default_prevented() && !event.is_held {
+                    window.prevent_default();
+                    Self::activate(
+                        part,
+                        Some(InputEvent::Key(event.clone())),
+                        crate::kernel::ChangeSource::Keyboard,
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
             part.instance
                 .trigger_key(&part.handle, true, event, window, cx)
         })
         .press(|part, press, window, cx| {
-            if part.props.disabled {
+            if part.props.disabled
+                || matches!(press.event, Some(gpui::ClickEvent::Keyboard(click))
+                    if click.button == gpui::KeyboardButton::Enter)
+            {
                 return;
             }
-            part.instance.timer.take();
-            let key = part.handle.key();
-            let pointer = matches!(
+            Self::activate(
+                part,
+                press.event.cloned().map(InputEvent::Click),
                 press.source,
-                crate::kernel::ChangeSource::Mouse | crate::kernel::ChangeSource::Touch
-            );
-            if pointer && part.instance.open(key) && part.instance.opened_by_hover.replace(false) {
-                part.handle.focus().focus(window, cx);
-                return;
-            }
-            let value = (!part.instance.open(key)).then(|| key.clone());
-            part.instance.set_value(
-                value,
-                EventDetails {
-                    reason: NavigationMenuValueChangeReason::TriggerPress,
-                    event: press.event.cloned().map(InputEvent::Click),
-                    source: press.source,
-                },
                 window,
                 cx,
             );
         })
+    }
+}
+
+impl NavigationMenuTriggerPart {
+    fn activate(
+        part: &Part<NavigationMenuTriggerProps>,
+        event: Option<InputEvent>,
+        source: crate::kernel::ChangeSource,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        part.instance.timer.take();
+        let key = part.handle.key();
+        let pointer = matches!(
+            source,
+            crate::kernel::ChangeSource::Mouse | crate::kernel::ChangeSource::Touch
+        );
+        if pointer && part.instance.open(key) && part.instance.opened_by_hover.replace(false) {
+            part.handle.focus().focus(window, cx);
+            return;
+        }
+        let value = (!part.instance.open(key)).then(|| key.clone());
+        part.instance.set_value(
+            value,
+            EventDetails {
+                reason: NavigationMenuValueChangeReason::TriggerPress,
+                event,
+                source,
+            },
+            window,
+            cx,
+        );
     }
 }
 
@@ -1174,6 +1223,9 @@ pub struct NavigationMenuContentProps {
     /// Keeps closed content mounted and hidden.
     #[doc(alias = "keepMounted")]
     pub keep_mounted: bool,
+    /// Retain descendants while hidden for application search.
+    #[doc(alias = "hiddenUntilFound")]
+    pub hidden_until_found: bool,
     /// Preferred side.
     pub side: Option<Side>,
     /// Alignment along the trigger.
@@ -1234,7 +1286,7 @@ impl PartSpec for NavigationMenuContentPart {
                 frame.exits.borrow_mut().push(mount);
                 return Empty.into_any_element();
             }
-            if part.props.keep_mounted {
+            if part.props.keep_mounted || part.props.hidden_until_found {
                 return mount.hidden();
             }
             return mount.build(window, cx);
@@ -1805,6 +1857,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn search_reveals_a_retained_navigation_panel_without_bypassing_veto(cx: &mut TestAppContext) {
+        struct SearchMenu(NavigationMenuOptions);
+        impl gpui::Render for SearchMenu {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                NavigationMenu::with_options(self.0.clone()).child(
+                    NavigationMenuItem::with_props(NavigationMenuItemProps {
+                        value: Some("docs".into()),
+                    })
+                    .child(NavigationMenuTrigger::with_props(Default::default()).child("Docs"))
+                    .child(
+                        NavigationMenuContent::with_props(NavigationMenuContentProps {
+                            hidden_until_found: true,
+                            ..Default::default()
+                        })
+                        .child(NavigationMenuLink::with_props(Default::default()).child("Read")),
+                    ),
+                )
+            }
+        }
+        let controller = create_navigation_menu_controller();
+        let attempts = Rc::new(Cell::new(0));
+        let calls = attempts.clone();
+        let (_, cx) = cx.add_window_view(|_, _| {
+            SearchMenu(NavigationMenuOptions {
+                open_on_hover: false,
+                controller: Some(controller.clone()),
+                on_value_change: Some(Rc::new(move |_, details, _, _| {
+                    assert_eq!(details.reason, NavigationMenuValueChangeReason::FindInPage);
+                    if calls.replace(calls.get() + 1) == 0 {
+                        details.cancel();
+                    }
+                })),
+                ..Default::default()
+            })
+        });
+        crate::testing::settle(cx);
+        let api = controller.0.instance().unwrap();
+        assert!(api.context.parts().first("link").is_some());
+        for accept in [false, true] {
+            cx.update(|window, cx| {
+                assert_eq!(
+                    controller.set_value(
+                        Some("docs".into()),
+                        NavigationMenuChangeOptions {
+                            reason: Some(NavigationMenuValueChangeReason::FindInPage),
+                            event: None
+                        },
+                        window,
+                        cx
+                    ),
+                    accept
+                )
+            });
+            crate::testing::settle(cx);
+            assert_eq!(controller.get_value().is_some(), accept);
+        }
+        assert_eq!(attempts.get(), 2);
+    }
+
+    #[gpui::test]
     fn controlled_keyboard_entry_keeps_the_original_focus_intent(cx: &mut TestAppContext) {
         for focus_left in [false, true] {
             let controller = create_navigation_menu_controller();
@@ -1987,6 +2099,87 @@ mod tests {
     }
 
     #[gpui::test]
+    fn navigation_trigger_activates_on_enter_down_and_space_up(cx: &mut TestAppContext) {
+        let controller = create_navigation_menu_controller();
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let options = NavigationMenuOptions {
+            controller: Some(controller.clone()),
+            open_on_hover: false,
+            on_value_change: Some(Rc::new({
+                let proposals = proposals.clone();
+                move |value, details, _, _| {
+                    proposals
+                        .borrow_mut()
+                        .push((value.clone(), details.interaction.reason));
+                }
+            })),
+            ..Default::default()
+        };
+        let (_, cx) = cx.add_window_view(|_, _| Example::from(options));
+        crate::testing::settle(cx);
+
+        #[cfg(debug_assertions)]
+        {
+            cx.simulate_accessibility_activation();
+            crate::testing::settle(cx);
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button" && node["aria"]["label"] == "Products"
+                }));
+            });
+        }
+
+        cx.update(|window, cx| controller.focus(Some("products"), window, cx));
+        crate::testing::settle(cx);
+        cx.update(|window, _| {
+            assert!(
+                controller
+                    .0
+                    .instance()
+                    .unwrap()
+                    .context
+                    .parts()
+                    .get("trigger", "products")
+                    .unwrap()
+                    .focus()
+                    .is_focused(window)
+            );
+        });
+        let enter = gpui::Keystroke::parse("enter").unwrap();
+        cx.simulate_keystrokes("enter");
+        crate::testing::settle(cx);
+        assert_eq!(
+            &*proposals.borrow(),
+            &[(
+                Some("products".into()),
+                NavigationMenuValueChangeReason::TriggerPress
+            )],
+        );
+        assert_eq!(controller.get_value().as_deref(), Some("products"));
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: enter.clone(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        assert_eq!(controller.get_value().as_deref(), Some("products"));
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
+        assert_eq!(controller.get_value().as_deref(), Some("products"));
+
+        let space = gpui::Keystroke::parse("space").unwrap();
+        cx.simulate_event(gpui::KeyDownEvent {
+            keystroke: space.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        assert_eq!(controller.get_value().as_deref(), Some("products"));
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: space });
+        crate::testing::settle(cx);
+        assert_eq!(controller.get_value(), None);
+    }
+
+    #[gpui::test]
     fn native_navigation_direct_link_is_an_action_without_a_panel_value(cx: &mut TestAppContext) {
         struct DirectLink {
             controller: NavigationMenuController,
@@ -2026,6 +2219,7 @@ mod tests {
                             })
                             .child(
                                 NavigationMenuLink::with_props(Default::default())
+                                    .aria_label("Pricing")
                                     .on_click(move |_, _, _| visits.set(visits.get() + 1))
                                     .child("Pricing"),
                             ),
@@ -2072,6 +2266,18 @@ mod tests {
             });
             cx.simulate_event(gpui::KeyUpEvent { keystroke: key });
         };
+        #[cfg(debug_assertions)]
+        {
+            cx.simulate_accessibility_activation();
+            crate::testing::settle(cx);
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Link" && node["aria"]["label"] == "Pricing"
+                }));
+            });
+        }
         key("space", cx);
         assert_eq!(visits.get(), 0);
         key("enter", cx);
@@ -2166,6 +2372,80 @@ mod tests {
         assert_eq!(controller.get_value(), Some("products".into()));
         cx.simulate_keystrokes("down escape");
         assert_eq!(controller.get_value(), None);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn navigation_hover_cancels_when_its_mounted_trigger_is_disabled(cx: &mut TestAppContext) {
+        struct Fixture(NavigationMenuOptions, bool);
+        impl gpui::Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                NavigationMenu::with_options(self.0.clone()).child(
+                    NavigationMenuItem::with_props(NavigationMenuItemProps {
+                        value: Some("products".into()),
+                    })
+                    .child(
+                        NavigationMenuTrigger::with_props(NavigationMenuTriggerProps {
+                            disabled: self.1,
+                            ..Default::default()
+                        })
+                        .child("Products"),
+                    )
+                    .child(
+                        NavigationMenuContent::with_props(Default::default()).child(
+                            NavigationMenuLink::with_props(Default::default())
+                                .child("All products"),
+                        ),
+                    ),
+                )
+            }
+        }
+        for (initially_disabled, reenable_early) in [(false, false), (false, true), (true, false)] {
+            let controller = create_navigation_menu_controller();
+            let (fixture, cx) = cx.add_window_view(|_, _| {
+                Fixture(
+                    NavigationMenuOptions {
+                        delay: Duration::from_millis(200),
+                        controller: Some(controller.clone()),
+                        ..Default::default()
+                    },
+                    initially_disabled,
+                )
+            });
+            crate::testing::settle(cx);
+            let trigger = cx
+                .debug_bounds("navigation-menu-trigger-products")
+                .unwrap()
+                .center();
+            let mods = gpui::Modifiers::default();
+            let clock = cx.executor();
+            cx.simulate_mouse_move(trigger, None, mods);
+            cx.run_until_parked();
+            clock.advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            fixture.update(cx, |fixture, cx| {
+                fixture.1 = true;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            if reenable_early {
+                fixture.update(cx, |fixture, cx| {
+                    fixture.1 = false;
+                    cx.notify();
+                });
+                crate::testing::settle(cx);
+            }
+            clock.advance_clock(Duration::from_millis(200));
+            crate::testing::settle(cx);
+            assert_eq!(controller.get_value(), None);
+            fixture.update(cx, |fixture, cx| {
+                fixture.1 = false;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            cx.simulate_click(trigger, mods);
+            assert_eq!(controller.get_value(), Some("products".into()));
+        }
     }
 
     #[cfg(debug_assertions)]

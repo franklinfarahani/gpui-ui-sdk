@@ -1,4 +1,5 @@
 use super::*;
+use crate::kernel::DismissAttemptReason;
 use gpui::{Context, Render, TestAppContext, div};
 
 struct Empty;
@@ -276,6 +277,54 @@ impl Render for MountedPopup {
 }
 
 #[gpui::test]
+fn headless_reopen_completes_after_the_last_popup_part_unmounts(cx: &mut TestAppContext) {
+    let controller = create_popup(POPOVER_PRESET, None, None);
+    let completed = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, cx| MountedPopup {
+        controller: controller.clone(),
+        trigger: cx.focus_handle(),
+        content: cx.focus_handle(),
+        outside: cx.focus_handle(),
+        show: true,
+        title: false,
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, cx| {
+        controller.configure(
+            PopupOptions {
+                on_open_change_complete: Some({
+                    let completed = completed.clone();
+                    Rc::new(move |open| completed.borrow_mut().push(open))
+                }),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(controller.set_open(true, Default::default(), window, cx));
+    });
+    crate::testing::settle(cx);
+    assert_eq!(*completed.borrow(), [true]);
+    assert!(controller.0.borrow().content_focus.is_some());
+
+    view.update(cx, |view, cx| {
+        view.show = false;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_eq!(controller.0.borrow().mounts, 0);
+    assert!(!controller.is_open());
+    completed.borrow_mut().clear();
+
+    cx.update(|window, cx| {
+        assert!(controller.set_open(true, Default::default(), window, cx));
+    });
+    crate::testing::settle(cx);
+    assert!(controller.is_open());
+    assert_eq!(*completed.borrow(), [true]);
+}
+
+#[gpui::test]
 fn native_trigger_mounts_named_content_and_escape_dismisses_it(cx: &mut TestAppContext) {
     let controller = create_popup(DIALOG_PRESET, None, None);
     let (_, cx) = cx.add_window_view(|_, cx| MountedPopup {
@@ -296,6 +345,8 @@ fn native_trigger_mounts_named_content_and_escape_dismisses_it(cx: &mut TestAppC
     assert_eq!(controller.state().titled, Some(true));
     cx.simulate_keystrokes("escape");
     assert!(!controller.is_open());
+    crate::testing::settle(cx);
+    assert_eq!(controller.state().titled, Some(false));
 }
 
 #[gpui::test]
@@ -504,6 +555,75 @@ fn modal_content_keeps_tab_inside_and_live_options_can_release_focus(cx: &mut Te
     assert_eq!(controller.state().modal, Modal::None);
     assert!(controller.is_open());
     cx.update(|window, _| assert!(outside.is_focused(window)));
+}
+
+#[gpui::test]
+fn popup_label_flags_follow_hidden_retention_and_unmount(cx: &mut TestAppContext) {
+    struct Panel {
+        api: PopupController,
+        focus: gpui::FocusHandle,
+        keep: bool,
+        labeled: bool,
+    }
+    impl Render for Panel {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::prelude::*;
+            let api = self.api.clone();
+            let labeled = self.labeled;
+            let content = popup_content(
+                &self.api,
+                self.focus.clone(),
+                PopupContentProps {
+                    keep_mounted: self.keep,
+                    ..Default::default()
+                },
+                window,
+                cx,
+                move |_| {
+                    div().when(labeled, |panel| {
+                        panel
+                            .child(popup_title(&api, "Details", div().child("Details")))
+                            .child(popup_description(
+                                &api,
+                                "For this row",
+                                div().child("For this row"),
+                            ))
+                    })
+                },
+            );
+            // Binding and release must be visible before deferred focus work.
+            if self.keep || self.api.state().titled.is_some() {
+                assert_eq!(self.api.state().titled, Some(self.keep && labeled));
+                assert_eq!(self.api.state().described, self.keep && labeled);
+            }
+            div().children(content)
+        }
+    }
+    let api = create_popup(POPOVER_PRESET, None, None);
+    let (panel, cx) = cx.add_window_view(|_, cx| Panel {
+        api: api.clone(),
+        focus: cx.focus_handle(),
+        keep: false,
+        labeled: true,
+    });
+    crate::testing::settle(cx);
+    assert_eq!(api.state().titled, None);
+    for (keep, labeled) in [(true, true), (true, false), (true, true), (false, true)] {
+        panel.update(cx, |view, cx| {
+            view.keep = keep;
+            view.labeled = labeled;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        let state = api.state();
+        assert_eq!(state.titled, Some(keep && labeled));
+        assert_eq!(state.described, keep && labeled);
+        assert_eq!(state.named, Some(keep && labeled));
+    }
 }
 
 #[gpui::test]
@@ -1128,6 +1248,7 @@ fn controlled_touch_open_focuses_the_panel_instead_of_the_first_field(cx: &mut T
     });
 }
 
+mod pinned_cases;
 mod triggers;
 
 #[gpui::test]
@@ -1194,4 +1315,574 @@ fn nested_tooltips_restore_only_live_owners_and_preserve_keyboard_focus(cx: &mut
         change(&inner, false, TriggerHover, window, cx);
         assert!(!outer.is_open() && !inner.is_open());
     });
+}
+
+#[gpui::test]
+fn nondismissible_popup_refuses_focus_and_blur_without_reporting_an_attempt(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let controller = create_popup::<(), String>(POPOVER_PRESET, None, Some(true));
+    cx.update(|window, cx| {
+        let attempts = Rc::new(RefCell::new(Vec::new()));
+        let observed = attempts.clone();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let proposals = changes.clone();
+        controller.configure(
+            PopupOptions {
+                dismissible: Some(false),
+                on_dismiss_attempt: Some(Rc::new(move |details| {
+                    observed.borrow_mut().push(details.reason);
+                })),
+                on_open_change: Some(Rc::new(move |open, details| {
+                    proposals.borrow_mut().push((open, details.reason));
+                })),
+                ..PopupOptions::default()
+            },
+            window,
+            cx,
+        );
+        for reason in [
+            ChangeReason::EscapeKey,
+            ChangeReason::OutsidePress,
+            ChangeReason::Back,
+            ChangeReason::Swipe,
+            ChangeReason::FocusOut,
+            ChangeReason::WindowBlur,
+        ] {
+            assert!(!controller.close(
+                PopupChangeOptions {
+                    reason: Some(reason),
+                    event: None,
+                },
+                None,
+                window,
+                cx,
+            ));
+            assert!(controller.is_open());
+        }
+        assert_eq!(
+            *attempts.borrow(),
+            [
+                DismissAttemptReason::EscapeKey,
+                DismissAttemptReason::OutsidePress,
+                DismissAttemptReason::Back,
+                DismissAttemptReason::Swipe,
+            ],
+        );
+        assert!(changes.borrow().is_empty());
+        assert!(controller.close(
+            PopupChangeOptions {
+                reason: Some(ChangeReason::ClosePress),
+                event: None,
+            },
+            None,
+            window,
+            cx,
+        ));
+        assert_eq!(*changes.borrow(), [(false, ChangeReason::ClosePress)]);
+    });
+}
+
+#[gpui::test]
+async fn popover_close_value_can_veto_a_close_before_any_waiter_resolves(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let values = Rc::new(RefCell::new(Vec::new()));
+    let observed = values.clone();
+    let (first, second) = cx.update(|window, cx| {
+        let popover = crate::popover::Popover::<(), u8>::new(
+            crate::popover::PopoverOptions {
+                on_open_change: Some(Rc::new(move |open, details| {
+                    observed
+                        .borrow_mut()
+                        .push((open, details.return_value.copied()));
+                    if details.return_value == Some(&1) {
+                        details.cancel();
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        let controller = popover.api();
+        let first = controller.open(PopupOpenOptions::default(), window, cx);
+        let second = controller.open(PopupOpenOptions::default(), window, cx);
+        assert!(!controller.close(PopupChangeOptions::default(), Some(1), window, cx));
+        assert!(controller.is_open());
+        assert!(controller.close(PopupChangeOptions::default(), Some(2), window, cx));
+        assert!(!controller.is_open());
+        (first, second)
+    });
+    for result in [first.await, second.await] {
+        assert_eq!(result.return_value, Some(2));
+        assert_eq!(result.reason, ChangeReason::Imperative);
+    }
+    assert_eq!(
+        *values.borrow(),
+        [(true, None), (false, Some(1)), (false, Some(2))]
+    );
+}
+
+#[gpui::test]
+async fn abort_requests_can_be_vetoed_and_an_old_signal_cannot_close_a_reopened_popup(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let controller = create_popup::<(), u8>(POPOVER_PRESET, None, None);
+    let attempts = Rc::new(Cell::new(0));
+    let observed = attempts.clone();
+    let (abort, signal) = oneshot::channel();
+    let (stale, second_signal) = oneshot::channel();
+    let (first, second) = cx.update(|window, cx| {
+        controller.configure(
+            PopupOptions {
+                on_open_change: Some(Rc::new(move |open, details| {
+                    if !open && details.reason == ChangeReason::Imperative {
+                        observed.set(observed.get() + 1);
+                        details.cancel();
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        (
+            controller.open(
+                PopupOpenOptions {
+                    signal: Some(signal),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ),
+            controller.open(
+                PopupOpenOptions {
+                    signal: Some(second_signal),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ),
+        )
+    });
+    abort.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(attempts.get(), 1);
+    assert!(controller.is_open());
+    let latest = cx.update(|window, cx| {
+        let close = PopupChangeOptions {
+            reason: Some(ChangeReason::ClosePress),
+            event: None,
+        };
+        assert!(controller.close(close, Some(3), window, cx));
+        controller.open(PopupOpenOptions::default(), window, cx)
+    });
+    let _ = stale.send(());
+    cx.run_until_parked();
+    assert_eq!(attempts.get(), 1);
+    assert!(controller.is_open());
+    cx.update(|window, cx| {
+        assert!(controller.close(
+            PopupChangeOptions {
+                reason: Some(ChangeReason::ClosePress),
+                event: None
+            },
+            Some(4),
+            window,
+            cx,
+        ));
+    });
+    assert_eq!(first.await.return_value, Some(3));
+    assert_eq!(second.await.return_value, Some(3));
+    assert_eq!(latest.await.return_value, Some(4));
+}
+
+#[gpui::test]
+async fn refused_open_reports_its_initiating_reason(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let controller = create_popup::<(), u8>(POPOVER_PRESET, None, None);
+    let result = cx.update(|window, cx| {
+        controller.configure(
+            PopupOptions {
+                on_open_change: Some(Rc::new(|_, details| details.cancel())),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        controller.open(
+            PopupOpenOptions {
+                reason: Some(ChangeReason::TriggerFocus),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    assert!(!controller.is_open());
+    assert_eq!(result.await.reason, ChangeReason::TriggerFocus);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn development_observes_popup_lifetime_and_filters_changes_by_instance(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    crate::kernel::dev::events::take("popover");
+    cx.update(|window, cx| {
+        let popup = create_popup::<(), ()>(POPOVER_PRESET, None, None);
+        drop(popup.open(PopupOpenOptions::default(), window, cx));
+        assert!(popup.close(
+            PopupChangeOptions {
+                reason: Some(ChangeReason::ClosePress),
+                event: None
+            },
+            None,
+            window,
+            cx
+        ));
+    });
+    let events = crate::kernel::dev::events::take("popover");
+    assert_eq!(events.len(), 4, "{events:?}");
+    let id = &events[0]["id"];
+    assert!(id.is_string());
+    assert_eq!(events[0]["action"], "create");
+    assert_eq!(
+        events[1],
+        serde_json::json!({"type":"change","component":"popover","id":id,"key":"open","value":true,"reason":"imperative","source":"programmatic","canceled":false,"controlled":false})
+    );
+    assert_eq!(events[2]["id"], *id);
+    assert_eq!(events[2]["reason"], "close-press");
+    assert_eq!(events[2]["value"], false);
+    assert_eq!(events[3]["id"], *id);
+    assert_eq!(events[3]["action"], "destroy");
+}
+
+struct TriggerRow {
+    disabled: bool,
+    controller: PopupController,
+    buttons: Vec<(&'static str, gpui::FocusHandle)>,
+    panel: gpui::FocusHandle,
+}
+
+impl Render for TriggerRow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        use gpui::prelude::*;
+        let mut root = div().size_full();
+        for &(name, ref focus) in &self.buttons {
+            let button = div().w(gpui::px(80.)).h(gpui::px(30.)).child(name);
+            if matches!(name, "Before" | "After") {
+                root = root.child(button.id(name).track_focus(focus));
+            } else {
+                root = root.child(popup_trigger(
+                    &self.controller,
+                    name.into(),
+                    focus.clone(),
+                    None,
+                    PopupTriggerProps {
+                        disabled: self.disabled,
+                        label: Some(name.into()),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                    |_| button,
+                ));
+            }
+        }
+        if let Some(panel) = popup_content(
+            &self.controller,
+            self.panel.clone(),
+            Default::default(),
+            window,
+            cx,
+            |_| div().size(gpui::px(60.)).child("Inside"),
+        ) {
+            root = root.child(panel);
+        }
+        root
+    }
+}
+
+#[gpui::test]
+fn escape_after_trigger_removal_preserves_the_original_tab_order(cx: &mut TestAppContext) {
+    use crate::testing::settle;
+    #[derive(Clone, Copy, Debug)]
+    enum Update {
+        Remove,
+        Append,
+        RebindPanel,
+        RebindTriggers,
+        FocusSibling,
+    }
+    for update in [
+        Update::Remove,
+        Update::Append,
+        Update::RebindPanel,
+        Update::RebindTriggers,
+        Update::FocusSibling,
+    ] {
+        let controller = create_popup(POPOVER_PRESET, None, None);
+        let (view, cx) = cx.add_window_view(|_, cx| TriggerRow {
+            disabled: false,
+            controller: controller.clone(),
+            buttons: ["Ada", "Grace", "After"]
+                .map(|name| (name, cx.focus_handle().tab_stop(true)))
+                .into(),
+            panel: cx.focus_handle(),
+        });
+        settle(cx);
+        cx.update(|w, app| view.read(app).buttons[1].1.clone().focus(w, app));
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+        assert!(controller.is_open());
+        assert_eq!(controller.state().trigger.as_deref(), Some("Grace"));
+        cx.update(|_, app| {
+            view.update(app, |v, cx| {
+                if matches!(update, Update::RebindTriggers) {
+                    for (_, focus) in &mut v.buttons[..2] {
+                        *focus = cx.focus_handle().tab_stop(true);
+                    }
+                } else {
+                    v.buttons.remove(1);
+                    if matches!(update, Update::Append) {
+                        v.buttons.push(("Linus", cx.focus_handle().tab_stop(true)));
+                    }
+                    if matches!(update, Update::RebindPanel) {
+                        v.panel = cx.focus_handle();
+                    }
+                }
+                cx.notify();
+            })
+        });
+        settle(cx);
+        cx.update(|w, app| {
+            let row = view.read(app);
+            let focus = if matches!(update, Update::FocusSibling) {
+                row.buttons[0].1.clone()
+            } else {
+                row.panel.clone()
+            };
+            focus.focus(w, app);
+        });
+        assert_eq!(controller.state().trigger.as_deref(), Some("Grace"));
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!controller.is_open(), "{update:?}");
+        cx.update(|w, app| {
+            let row = view.read(app);
+            let expected = if matches!(update, Update::FocusSibling) {
+                0
+            } else {
+                1
+            };
+            assert!(
+                row.buttons[expected].1.is_focused(w),
+                "{update:?} expected {}",
+                row.buttons[expected].0
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn initially_open_popover_returns_to_the_replacement_trigger(cx: &mut TestAppContext) {
+    use crate::testing::settle;
+    for controlled in [false, true] {
+        let controller = create_popup(
+            POPOVER_PRESET,
+            controlled.then_some(true),
+            (!controlled).then_some(true),
+        );
+        let (view, cx) = cx.add_window_view(|_, cx| TriggerRow {
+            disabled: false,
+            controller: controller.clone(),
+            buttons: ["Open", "After"]
+                .map(|name| (name, cx.focus_handle().tab_stop(true)))
+                .into(),
+            panel: cx.focus_handle(),
+        });
+        settle(cx);
+        cx.update(|w, app| {
+            view.read(app).panel.clone().focus(w, app);
+            view.update(app, |v, cx| {
+                v.buttons[0] = ("Close", cx.focus_handle().tab_stop(true));
+                cx.notify();
+            });
+        });
+        settle(cx);
+        cx.update(|w, app| {
+            assert!(view.read(app).panel.is_focused(w));
+            controller.close(Default::default(), None, w, app);
+            if controlled {
+                controller.configure(
+                    PopupOptions {
+                        open: Some(false),
+                        ..Default::default()
+                    },
+                    w,
+                    app,
+                );
+            }
+        });
+        settle(cx);
+        assert!(!controller.is_open());
+        cx.update(|w, app| assert!(view.read(app).buttons[0].1.is_focused(w)));
+    }
+}
+
+#[gpui::test]
+fn disabled_dialog_and_popover_openers_yield_to_the_next_control(cx: &mut TestAppContext) {
+    use crate::testing::settle;
+    for preset in [DIALOG_PRESET, POPOVER_PRESET] {
+        for by_owner in [false, true] {
+            let controller = create_popup(preset, None, None);
+            let (view, cx) = cx.add_window_view(|_, cx| TriggerRow {
+                disabled: false,
+                controller: controller.clone(),
+                buttons: ["Before", "Open", "After"]
+                    .map(|name| (name, cx.focus_handle().tab_stop(true)))
+                    .into(),
+                panel: cx.focus_handle(),
+            });
+            settle(cx);
+            cx.update(|w, app| view.read(app).buttons[1].1.clone().focus(w, app));
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            assert!(controller.is_open());
+            cx.update(|w, app| {
+                view.read(app).panel.clone().focus(w, app);
+                view.update(app, |row, cx| {
+                    row.disabled = true;
+                    cx.notify();
+                });
+            });
+            settle(cx);
+            if by_owner {
+                cx.update(|w, app| {
+                    controller.configure(
+                        PopupOptions {
+                            open: Some(false),
+                            ..Default::default()
+                        },
+                        w,
+                        app,
+                    )
+                });
+            } else {
+                cx.simulate_keystrokes("escape");
+            }
+            settle(cx);
+            assert!(!controller.is_open());
+            cx.update(|w, app| {
+                assert!(
+                    view.read(app).buttons[2].1.is_focused(w),
+                    "{:?}, owner close={by_owner}",
+                    preset.behavior
+                );
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn controller_open_and_toggle_preserve_the_supplied_event_and_imperative_reason(
+    cx: &mut TestAppContext,
+) {
+    let popup = create_popup::<(), ()>(POPOVER_PRESET, None, None);
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let heard = changes.clone();
+    cx.update(|window, app| {
+        popup.configure(
+            PopupOptions {
+                on_open_change: Some(Rc::new(move |open, details| {
+                    let Some(InputEvent::Key(key)) = &details.event else {
+                        panic!("missing input event")
+                    };
+                    heard
+                        .borrow_mut()
+                        .push((open, details.reason, key.keystroke.key.clone()));
+                })),
+                ..Default::default()
+            },
+            window,
+            app,
+        );
+        let event = Some(InputEvent::Key(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        }));
+        let _result = popup.open(
+            PopupOpenOptions {
+                event: event.clone(),
+                ..Default::default()
+            },
+            window,
+            app,
+        );
+        assert!(popup.is_open());
+        assert!(popup.toggle(
+            PopupChangeOptions {
+                event,
+                ..Default::default()
+            },
+            window,
+            app
+        ));
+        assert!(!popup.is_open());
+        assert_eq!(
+            *changes.borrow(),
+            [
+                (true, ChangeReason::Imperative, "enter".to_owned()),
+                (false, ChangeReason::Imperative, "enter".to_owned())
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn owner_reopened_popover_returns_to_surviving_trigger(cx: &mut TestAppContext) {
+    use crate::testing::settle;
+    let controller = create_popup(POPOVER_PRESET, Some(false), None);
+    let (view, cx) = cx.add_window_view(|_, cx| TriggerRow {
+        disabled: false,
+        controller: controller.clone(),
+        buttons: ["Ada", "Grace"]
+            .map(|name| (name, cx.focus_handle().tab_stop(true)))
+            .into(),
+        panel: cx.focus_handle(),
+    });
+    let deliver = |open, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            controller.configure(
+                PopupOptions {
+                    open: Some(open),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        settle(cx);
+        assert_eq!(controller.is_open(), open);
+    };
+    settle(cx);
+    cx.update(|window, cx| view.read(cx).buttons[1].1.clone().focus(window, cx));
+    cx.simulate_keystrokes("enter");
+    deliver(true, cx);
+    assert_eq!(controller.state().trigger.as_deref(), Some("Grace"));
+    cx.update(|window, cx| view.read(cx).panel.clone().focus(window, cx));
+    view.update(cx, |row, cx| {
+        row.buttons.pop();
+        cx.notify();
+    });
+    settle(cx);
+    deliver(false, cx);
+    deliver(true, cx);
+    cx.update(|window, cx| view.read(cx).panel.clone().focus(window, cx));
+    deliver(false, cx);
+    cx.update(|window, cx| assert!(view.read(cx).buttons[0].1.is_focused(window)));
 }

@@ -63,7 +63,7 @@ use web_time::Instant;
 
 /// Converts a content coordinate into a fractional index among sorted centers.
 #[must_use]
-pub fn picker_position(centers: &[f64], at: f64) -> f64 {
+fn picker_position(centers: &[f64], at: f64) -> f64 {
     if centers.len() < 2 {
         return 0.0;
     }
@@ -80,11 +80,7 @@ pub fn picker_position(centers: &[f64], at: f64) -> f64 {
 }
 
 /// Finds the enabled option nearest a fractional index.
-pub fn nearest_enabled(
-    position: f64,
-    count: usize,
-    disabled: impl Fn(usize) -> bool,
-) -> Option<usize> {
+fn nearest_enabled(position: f64, count: usize, disabled: impl Fn(usize) -> bool) -> Option<usize> {
     if count == 0 {
         return None;
     }
@@ -347,15 +343,15 @@ impl ScrollPicker {
         {
             let projected_center =
                 self.offset - drag.projection() + self.viewport / 2.0 - self.inset(true);
-            self.select_near(picker_position(&self.centers, projected_center), cx);
+            self.select_near(picker_position(&self.centers, projected_center), None, cx);
         }
     }
 
-    fn select_near(&mut self, position: f64, cx: &mut Context<Self>) {
+    fn select_near(&mut self, position: f64, event: Option<InputEvent>, cx: &mut Context<Self>) {
         if let Some(index) =
             nearest_enabled(position, self.options.len(), |index| !self.enabled(index))
         {
-            self.choose(index, cx);
+            self.choose_with(index, event, cx);
         }
     }
 }
@@ -418,6 +414,9 @@ impl Render for ScrollPicker {
             .tab_stop(true)
             .track_scroll(&self.scroll)
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if window.default_prevented() {
+                    return;
+                }
                 let spacing = this
                     .centers
                     .last()
@@ -440,7 +439,7 @@ impl Render for ScrollPicker {
                         let target = from
                             .saturating_add_signed(delta)
                             .min(this.options.len() - 1);
-                        this.select_near(target as f64, cx);
+                        this.select_near(target as f64, Some(InputEvent::Key(event.clone())), cx);
                         window.prevent_default();
                         cx.stop_propagation();
                         return;
@@ -482,7 +481,9 @@ impl Render for ScrollPicker {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(100))
                         .await;
-                    let _ = this.update(cx, |picker, cx| picker.select_near(picker.position(), cx));
+                    let _ = this.update(cx, |picker, cx| {
+                        picker.select_near(picker.position(), None, cx)
+                    });
                 }));
                 cx.notify();
                 cx.stop_propagation();
@@ -646,6 +647,69 @@ mod tests {
         picker.read_with(visual, |picker, _| {
             assert_eq!(picker.selected(), Some(2));
             assert_eq!(picker.option_offset(2), 0.0);
+        });
+    }
+
+    #[gpui::test]
+    fn page_keys_respect_prevention_and_report_the_origination_once(cx: &mut gpui::TestAppContext) {
+        use std::cell::{Cell, RefCell};
+
+        struct View {
+            picker: gpui::Entity<ScrollPicker>,
+            prevent: Rc<Cell<bool>>,
+        }
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let prevent = self.prevent.clone();
+                div()
+                    .h(px(90.))
+                    .capture_key_down(move |event, window, _| {
+                        if prevent.get() && event.keystroke.key == "pagedown" {
+                            window.prevent_default();
+                        }
+                    })
+                    .child(self.picker.clone())
+            }
+        }
+        let prevent = Rc::new(Cell::new(true));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let observed = events.clone();
+        let (view, visual) = cx.add_window_view(|_, cx| View {
+            picker: bind_scroll_picker(
+                ScrollPickerOptions {
+                    on_select: Some(Rc::new(move |index, details| {
+                        let Some(InputEvent::Key(event)) = details.event else {
+                            panic!("missing Page key");
+                        };
+                        observed.borrow_mut().push((index, event.keystroke.key));
+                    })),
+                    ..Default::default()
+                },
+                (0..3)
+                    .map(|index| ScrollPickerOption {
+                        label: index.to_string().into(),
+                        disabled: false,
+                    })
+                    .collect(),
+                Some(1),
+                30.,
+                cx,
+            ),
+            prevent: prevent.clone(),
+        });
+        let picker = view.read_with(visual, |view, _| view.picker.clone());
+        visual.focus(&picker);
+        visual.simulate_keystrokes("pagedown");
+        visual.run_until_parked();
+        assert!(events.borrow().is_empty());
+        picker.read_with(visual, |picker, _| assert_eq!(picker.selected(), Some(1)));
+        prevent.set(false);
+        visual.simulate_keystrokes("pagedown pagedown");
+        visual.run_until_parked();
+        assert_eq!(events.borrow().as_slice(), [(2, "pagedown".to_owned())]);
+        picker.read_with(visual, |picker, _| {
+            assert_eq!(picker.selected(), Some(2));
+            assert_eq!(picker.option_offset(2), 0.);
         });
     }
 

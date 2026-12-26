@@ -4,7 +4,8 @@
 //! change. Native panels use the motion binding. GPUI has no browser
 //! find-in-page or HTML hidden attributes.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use gpui::{App, FocusHandle, Window};
 
@@ -37,6 +38,47 @@ impl<Reason: Clone> PendingReason<Reason> {
             .filter(|(_, asked_at)| asked_at.elapsed() < Duration::from_millis(100))
             .map_or_else(|| self.none.clone(), |(reason, _)| reason)
     }
+}
+
+/// A native panel has no computed CSS duration. The owner can opt in to
+/// measuring and animating the child. Retained content stays hidden after exit.
+pub(crate) fn render_panel<S: crate::parts::PartSpec>(
+    mount: crate::parts::Mount<S>,
+    panel: &gpui::Entity<PanelBinding>,
+    retain: bool,
+    animated: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::AnyElement {
+    use crate::motion::PresencePhase;
+    use gpui::{InteractiveElement, IntoElement, ParentElement, Styled};
+    let id = ("disclosure-panel", panel.entity_id());
+    let phase = panel.read(cx).phase(cx);
+    if phase == PresencePhase::Hidden {
+        return if retain && animated {
+            gpui::div()
+                .id(id)
+                .hidden()
+                .absolute()
+                .child(mount.hidden())
+                .into_any_element()
+        } else if retain {
+            mount.hidden()
+        } else {
+            gpui::Empty.into_any_element()
+        };
+    }
+    if !animated && phase == PresencePhase::Shown {
+        return mount.build(window, cx);
+    }
+    if phase != PresencePhase::Shown {
+        window.request_animation_frame();
+    }
+    let content = mount.build(window, cx);
+    panel
+        .read(cx)
+        .element(id, content, cx)
+        .unwrap_or_else(|| gpui::Empty.into_any_element())
 }
 
 /// Focuses a pressed trigger if it does not already hold native focus.

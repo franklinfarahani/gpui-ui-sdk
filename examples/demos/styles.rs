@@ -2,8 +2,9 @@
 //! `select.css`. The SDK's parts have no style, so a demo passes each one
 //! through a function here: `SelectTrigger::new().map(styles::trigger)`.
 
+use crate::theme::Palette;
 use gpui::{
-    App, BoxShadow, Div, Entity, Rgba, SharedString, Window, div, hsla,
+    App, BoxShadow, Div, Entity, Rgba, SharedString, StyleRefinement, Window, div, hsla,
     prelude::{FluentBuilder, *},
     px, rgb, svg,
 };
@@ -13,7 +14,6 @@ use gpui_ui_sdk::{
     field::{Field, FieldDescription, FieldError, FieldLabel},
     label::Label,
     select::*,
-    theme::Palette,
 };
 use std::cell::Cell;
 
@@ -25,6 +25,9 @@ pub(crate) struct Colors {
     surface_1: Rgba,
     pub surface_2: Rgba,
     pub line: Rgba,
+    pub input_edge: Rgba,
+    focus_ring: Rgba,
+    option_fill: Rgba,
     line_faint: Rgba,
     line_disabled: Rgba,
     pub danger: Rgba,
@@ -41,13 +44,20 @@ pub(crate) fn begin_frame(cx: &App) {
 }
 
 pub(crate) fn colors() -> Colors {
-    let pick = |light, dark| rgb(if DARK.get() { dark } else { light });
+    colors_for(DARK.get())
+}
+
+fn colors_for(dark: bool) -> Colors {
+    let pick = |light, night| rgb(if dark { night } else { light });
     Colors {
         ink: pick(0x171717, 0xdedcd7),
         paper: pick(0xffffff, 0x141413),
         surface_1: pick(0xffffff, 0x1a1a19),
         surface_2: pick(0xffffff, 0x212120),
         line: pick(0xa2a2a0, 0x6f6e6b),
+        input_edge: pick(0x777774, 0x82827f),
+        focus_ring: pick(0x545452, 0xdddcd7),
+        option_fill: pick(0xe9e9e6, 0x30302d),
         line_faint: pick(0xe2e2e0, 0x3a3937),
         line_disabled: pick(0xa8a8a6, 0x5f5e5b),
         danger: pick(0xd60020, 0xec7a72),
@@ -210,21 +220,21 @@ pub(crate) fn trigger(trigger: SelectTrigger) -> SelectTrigger {
         .rounded(px(8.))
         .border_1()
         .bg(c.surface_1)
-        .focus_visible(|style| {
-            let halo =
-                BoxShadow::new(px(0.), px(0.), c.ink.opacity(0.22).into()).spread_radius(px(3.));
-            style.shadow(vec![halo])
-        })
+        .focus_visible(search_focus)
         .with_state(move |trigger, state| {
             if state.disabled {
                 trigger
                     .border_color(c.line_faint)
                     .text_color(c.line_disabled)
             } else if state.read_only {
-                trigger.border_color(c.line)
+                trigger.border_color(c.input_edge)
             } else {
                 trigger
-                    .border_color(if state.invalid { c.danger } else { c.ink })
+                    .border_color(if state.invalid {
+                        c.danger
+                    } else {
+                        c.input_edge
+                    })
                     .shadow(vec![shadow(2., 3., -1., 0.16)])
                     .hover(|style| style.bg(c.tint))
             }
@@ -300,28 +310,43 @@ pub(crate) fn input(input: SelectInput) -> SelectInput {
         .bg(c.surface_1)
 }
 
+/// Gives a focused search editor an opaque ring with two pixels of spread.
+pub(crate) fn search_focus(style: StyleRefinement) -> StyleRefinement {
+    let ring = colors().focus_ring;
+    style.shadow(vec![
+        BoxShadow::new(px(0.), px(0.), ring.into()).spread_radius(px(2.)),
+    ])
+}
+
+/// Reserves the same border space for regular and highlighted search options.
+pub(crate) fn search_option<P: Styled + FluentBuilder>(row: P, highlighted: bool) -> P {
+    let c = colors();
+    row.border_1()
+        .border_color(if highlighted {
+            c.focus_ring.into()
+        } else {
+            gpui::transparent_black()
+        })
+        .when(highlighted, |row| row.bg(c.option_fill).text_color(c.ink))
+}
+
 fn option<P: Styled + FluentBuilder>(option: P, highlighted: bool, disabled: bool) -> P {
     let c = colors();
-    let option = option
-        .relative()
-        .flex_none()
-        .min_h(px(32.))
-        .flex()
-        .items_center()
-        .gap_2()
-        .py(px(5.))
-        .pl(px(9.))
-        .pr(px(29.))
-        .rounded(px(7.))
-        .border_1();
-    match (highlighted, disabled) {
-        (false, _) => option.border_color(gpui::transparent_black()),
-        (true, true) => option.border_color(c.line),
-        (true, false) => option.border_color(c.ink).bg(c.tint),
-    }
-    .when_some(disabled.then_some(c.line_disabled), |option, color| {
-        option.text_color(color)
-    })
+    search_option(
+        option
+            .relative()
+            .flex_none()
+            .min_h(px(32.))
+            .flex()
+            .items_center()
+            .gap_2()
+            .py(px(5.))
+            .pl(px(9.))
+            .pr(px(29.))
+            .rounded(px(7.)),
+        highlighted,
+    )
+    .when(disabled, |option| option.text_color(c.line_disabled))
 }
 
 pub(crate) fn item(item: SelectItem) -> SelectItem {
@@ -471,4 +496,53 @@ pub(crate) fn select_control(
                     )
                 })),
         )
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+
+    fn luminance(color: Rgba) -> f64 {
+        let linear = |component: f32| {
+            let component = f64::from(component);
+            if component <= 0.04045 {
+                component / 12.92
+            } else {
+                ((component + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    }
+
+    fn contrast(left: Rgba, right: Rgba) -> f64 {
+        let left = luminance(left);
+        let right = luminance(right);
+        (left.max(right) + 0.05) / (left.min(right) + 0.05)
+    }
+
+    #[test]
+    fn search_edges_and_focus_rings_reach_three_to_one_in_both_palettes() {
+        for (dark, palette) in [(false, Palette::LIGHT), (true, Palette::DARK)] {
+            let c = colors_for(dark);
+            for edge in [c.input_edge, c.focus_ring] {
+                for background in [rgb(palette.background), c.paper, c.surface_1, c.surface_2] {
+                    assert!(
+                        contrast(edge, background) >= 3.,
+                        "dark={dark}: {edge:?} on {background:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn highlighted_option_ring_and_text_contrast_with_their_fill_in_both_palettes() {
+        for dark in [false, true] {
+            let c = colors_for(dark);
+            assert_ne!(c.paper, c.option_fill);
+            assert_ne!(c.surface_2, c.option_fill);
+            assert!(contrast(c.focus_ring, c.option_fill) >= 3., "dark={dark}");
+            assert!(contrast(c.ink, c.option_fill) >= 4.5, "dark={dark}");
+        }
+    }
 }

@@ -1,3 +1,5 @@
+#[cfg(test)]
+use crate::forms::{FormValue, Violation};
 use std::{rc::Rc, time::Duration};
 
 use gpui::{
@@ -23,7 +25,7 @@ use crate::{
     direct_manipulation::{
         BindRepeatOptions, HoldEnd, HoldInput, PressBinding, PressEvent, bind_repeat,
     },
-    forms::{FormControl, FormValue, Violation},
+    forms::FormControl,
     number::{NumberKey, NumberOrientation, StepRange},
     text::{TextChanged, TextInput},
 };
@@ -70,11 +72,11 @@ pub struct NumberInputChanged(pub Option<f64>);
 
 /// Final value when an editing or stepping interaction completes.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NumberInputCommitted(pub Option<f64>);
+struct NumberInputCommitted(pub Option<f64>);
 
 /// A change or commit with the action that produced it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NumberInputUpdate {
+struct NumberInputUpdate {
     /// The new numeric value.
     pub value: Option<f64>,
     /// The action behind the update.
@@ -1187,6 +1189,7 @@ impl FormControl for NumberInputBinding {
         }
     }
 
+    #[cfg(test)]
     fn form_values(&self) -> Vec<FormValue> {
         if self.is_disabled() {
             return Vec::new();
@@ -1198,6 +1201,7 @@ impl FormControl for NumberInputBinding {
         )]
     }
 
+    #[cfg(test)]
     fn violations(&self) -> Vec<Violation> {
         Vec::new()
     }

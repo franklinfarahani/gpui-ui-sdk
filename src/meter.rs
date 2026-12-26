@@ -1,11 +1,12 @@
 //! Upstream `components/meter/meter.ts`. Use `Meter::new(42.).child(MeterValue::new())`.
 //! GPUI uses numeric accessibility properties, measured label text and relative widths.
 
+use crate::gauge::GaugeLabelDetails;
 use crate::gauge::{
     GaugeAria, GaugeOptions, GaugeSettings, finite, format_gauge_value, gauge_aria, gauge_settings,
     indicator_style, percent_between,
 };
-pub use crate::gauge::{GaugeLabelDetails, NumberFormat};
+use crate::number::NumberFormat;
 type ValueLabel = dyn Fn(f64, GaugeLabelDetails<f64>) -> String;
 
 /// A meter always has a numeric value and percentage.
@@ -151,6 +152,7 @@ mod tests {
         cx.update(|cx| {
             let mut opts = MeterOptions {
                 value: 40.,
+                locale: Some("en-US".into()),
                 ..Default::default()
             };
             let instance = define_primitive::<MeterPrimitive>().create("m", opts.clone());
@@ -228,6 +230,43 @@ mod tests {
             .find(|n| n["aria"]["role"] == "Meter")
             .unwrap();
         assert_eq!(meter["aria"]["label"], "Disk");
+    }
+
+    #[gpui::test]
+    fn meter_indicator_uses_the_available_track_width(cx: &mut TestAppContext) {
+        struct Width {
+            track: gpui::Pixels,
+            measured: Rc<std::cell::Cell<gpui::Pixels>>,
+        }
+        impl Render for Width {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let measured = self.measured.clone();
+                Meter::new(35.).min(20.).max(80.).child(
+                    MeterTrack::new().w(self.track).h(gpui::px(8.)).child(
+                        MeterIndicator::new().h_full().child(
+                            gpui::canvas(
+                                move |bounds, _, _| measured.set(bounds.size.width),
+                                |_, (), _, _| {},
+                            )
+                            .size_full(),
+                        ),
+                    ),
+                )
+            }
+        }
+        let measured = Rc::new(std::cell::Cell::new(gpui::px(0.)));
+        let (width, cx) = cx.add_window_view(|_, _| Width {
+            track: gpui::px(200.),
+            measured: measured.clone(),
+        });
+        crate::testing::settle(cx);
+        assert_eq!(measured.get(), gpui::px(50.));
+        width.update(cx, |width, cx| {
+            width.track = gpui::px(120.);
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        assert_eq!(measured.get(), gpui::px(30.));
     }
 
     #[gpui::test]

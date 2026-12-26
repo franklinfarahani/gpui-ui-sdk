@@ -5,6 +5,8 @@ use crate::kernel::{PartHandle, Subscription};
 use gpui::{App, Bounds, MouseDownEvent, Pixels, Point, Window};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
+    hash::Hash,
     rc::Rc,
 };
 
@@ -39,7 +41,7 @@ impl<K> Default for Targets<K> {
         Self(Rc::default())
     }
 }
-impl<K: Clone + Eq + 'static> Targets<K> {
+impl<K: Clone + Eq + Hash + 'static> Targets<K> {
     pub(crate) fn bind(&self, key: K, part: Rc<PartHandle>) -> Subscription {
         let entries = self.0.clone();
         entries.borrow_mut().push((key.clone(), part.clone()));
@@ -54,11 +56,16 @@ impl<K: Clone + Eq + 'static> Targets<K> {
         })
     }
     pub(crate) fn measured(&self) -> Vec<(K, Bounds<Pixels>)> {
-        self.0
-            .borrow()
+        let entries = self.0.borrow();
+        let mut seen = HashSet::new();
+        let mut measured: Vec<_> = entries
             .iter()
-            .filter_map(|(k, p)| Some((k.clone(), p.bounds()?)))
-            .collect()
+            .rev()
+            .filter(|&entry| seen.insert(&entry.0))
+            .filter_map(|(key, part)| Some((key.clone(), part.bounds()?)))
+            .collect();
+        measured.reverse();
+        measured
     }
     pub(crate) fn get(&self, key: &K) -> Option<Rc<PartHandle>> {
         self.0
@@ -69,9 +76,17 @@ impl<K: Clone + Eq + 'static> Targets<K> {
             .map(|(_, p)| p.clone())
     }
     pub(crate) fn scrollports(&self) -> Vec<ScrollTarget> {
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut targets = Vec::new();
-        for (_, part) in self.0.borrow().iter() {
+        let entries = self.0.borrow();
+        let mut keys = HashSet::new();
+        let parts: Vec<_> = entries
+            .iter()
+            .rev()
+            .filter(|&entry| keys.insert(&entry.0))
+            .map(|(_, part)| part)
+            .collect();
+        for part in parts.into_iter().rev() {
             let path = part.scroll_path.borrow();
             let fallback = [(Rc::as_ptr(part) as usize, part.scroll().clone())];
             let ports = path
@@ -233,4 +248,52 @@ pub(crate) fn begin<T: 'static>(
         }
     }));
     binding.press(event).then_some(binding)
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "drag_and_drop")))]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, point, px, size};
+
+    #[gpui::test]
+    fn a_rebound_drag_key_uses_only_the_latest_measured_part_and_scrollport(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let parts = crate::kernel::Parts::default();
+            let original = parts.ensure("item", &"original".into(), cx);
+            let neighbor = parts.ensure("item", &"neighbor".into(), cx);
+            let replacement = parts.ensure("item", &"replacement".into(), cx);
+            let bounds = |y| Bounds::new(point(px(0.), px(y)), size(px(50.), px(40.)));
+            original.measure(bounds(0.));
+            neighbor.measure(bounds(40.));
+            replacement.measure(bounds(80.));
+            let targets = Targets::default();
+            let before = targets.bind("card", original.clone());
+            let _neighbor = targets.bind("neighbor", neighbor.clone());
+            assert_eq!(
+                targets.measured(),
+                [("card", bounds(0.)), ("neighbor", bounds(40.))]
+            );
+            let _after = targets.bind("card", replacement.clone());
+            assert_eq!(
+                targets.measured(),
+                [("neighbor", bounds(40.)), ("card", bounds(80.))]
+            );
+            assert!(Rc::ptr_eq(&targets.get(&"card").unwrap(), &replacement));
+            let ids: Vec<_> = targets.scrollports().iter().map(|port| port.id).collect();
+            assert_eq!(
+                ids,
+                [
+                    Rc::as_ptr(&neighbor) as usize,
+                    Rc::as_ptr(&replacement) as usize
+                ]
+            );
+            drop(before);
+            assert_eq!(
+                targets.measured(),
+                [("neighbor", bounds(40.)), ("card", bounds(80.))]
+            );
+        });
+    }
 }

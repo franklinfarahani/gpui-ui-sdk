@@ -40,6 +40,24 @@ fn grid_rounding_and_unbounded_steps_follow_number_tests() {
 }
 
 #[test]
+fn public_grid_uses_the_pinned_fifteen_digit_tie_rounding_and_invalid_steps() {
+    let unbounded = range(f64::NEG_INFINITY, f64::INFINITY, 1.);
+    assert_eq!(
+        step_value(1_234_567_890_123_445., 1., unbounded),
+        1_234_567_890_123_451.
+    );
+    assert_eq!(
+        step_value(-1_234_567_890_123_445., -1., unbounded),
+        -1_234_567_890_123_451.
+    );
+    for step in [0., -1., f64::NAN] {
+        let invalid = range(0., 10., step);
+        assert_eq!(max_on_grid(invalid), 10.);
+        assert_eq!(step_value(1.4, 1., invalid), 2.4);
+    }
+}
+
+#[test]
 fn values_and_fractions_follow_linear_logarithmic_and_custom_scales() {
     let linear = NumberScale::Linear;
     assert_eq!(fraction_of(50., range(0., 200., 0.), linear), 0.25);

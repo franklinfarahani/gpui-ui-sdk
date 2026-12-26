@@ -109,6 +109,7 @@ fn button(
 
 #[cfg(test)]
 mod tests {
+    use crate::shared::LOGGED;
     use crate::tests::{mount, nodes, press};
     use gpui::TestAppContext;
 
@@ -142,5 +143,19 @@ mod tests {
                 .iter()
                 .any(|aria| aria["numeric_value"] == 5.)
         );
+    }
+
+    #[gpui::test]
+    fn formatted_number_and_external_field_submit_canonical_values(cx: &mut TestAppContext) {
+        let cx = mount("number-input/form", cx);
+        press("tab tab up tab up tab tab enter", cx);
+        let logs = LOGGED.take();
+        let values = logs
+            .last()
+            .and_then(|entry| entry.strip_prefix("Submitted "))
+            .expect("order submission");
+        assert!(values.split('&').any(|entry| entry == "quantity=2"));
+        assert!(values.split('&').any(|entry| entry == "tip=5"));
+        assert!(values.split('&').any(|entry| entry == "gift-cards=1"));
     }
 }

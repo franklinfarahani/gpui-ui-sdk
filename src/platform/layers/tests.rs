@@ -34,7 +34,7 @@ fn layer(name: &'static str, heard: &Heard, at: f32, options: &Page) -> AnyEleme
             modal: options.modal,
             close_on_blur: options.blur,
             top_layer: options.top,
-            ..BindLayerOptions::new(move |reason, _, _| heard.borrow_mut().push((name, reason)))
+            ..BindLayerOptions::new(move |reason, _, _, _| heard.borrow_mut().push((name, reason)))
         },
     )
 }
@@ -107,6 +107,55 @@ fn escape_goes_to_the_topmost_layer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn bind_layer_reports_the_dismissal_input(cx: &mut TestAppContext) {
+    type Dismissal = (LayerDismissReason, Option<InputEvent>);
+    struct InputLayer(Rc<RefCell<Vec<Dismissal>>>);
+
+    impl Render for InputLayer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let heard = self.0.clone();
+            let options = BindLayerOptions {
+                close_on_blur: true,
+                ..BindLayerOptions::new(move |reason, event, _, _| {
+                    heard.borrow_mut().push((reason, event));
+                })
+            };
+            div()
+                .size_full()
+                .child(bind_layer(div().size(px(100.)), options))
+        }
+    }
+
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view(|_, _| InputLayer(heard.clone()));
+    cx.simulate_resize(size(px(400.), px(400.)));
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_down(
+        point(px(200.), px(250.)),
+        MouseButton::Left,
+        Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        },
+    );
+    cx.deactivate_window();
+    cx.run_until_parked();
+    assert!(matches!(
+        heard.borrow().as_slice(),
+        [
+            (LayerDismissReason::EscapeKey, Some(InputEvent::Key(key))),
+            (LayerDismissReason::OutsidePress, Some(InputEvent::MouseDown(press))),
+            (LayerDismissReason::WindowBlur, None),
+        ] if key.keystroke.key == "escape"
+            && press.position == point(px(200.), px(250.))
+            && press.button == MouseButton::Left
+            && press.modifiers.shift
+    ));
+}
+
+#[gpui::test]
 fn a_press_inside_a_layer_above_closes_nothing_below(cx: &mut TestAppContext) {
     let (heard, cx) = page(cx, true);
     press(cx, 200., 200.);
@@ -127,9 +176,13 @@ fn a_press_inside_a_layer_closes_only_those_above_it(cx: &mut TestAppContext) {
 fn a_press_outside_every_layer_closes_them_all(cx: &mut TestAppContext) {
     let (heard, cx) = page(cx, true);
     press(cx, 350., 350.);
-    let mut names: Vec<_> = heard.borrow().iter().map(|(name, _)| *name).collect();
-    names.sort_unstable();
-    assert_eq!(names, ["inner", "outer"]);
+    assert_eq!(
+        *heard.borrow(),
+        [
+            ("inner", LayerDismissReason::OutsidePress),
+            ("outer", LayerDismissReason::OutsidePress),
+        ]
+    );
 }
 
 #[gpui::test]
@@ -191,6 +244,64 @@ fn a_press_inside_a_persistent_layer_closes_nothing(cx: &mut TestAppContext) {
         *heard.borrow(),
         [("outer", LayerDismissReason::OutsidePress)]
     );
+}
+
+#[gpui::test]
+fn a_persistent_layer_stays_above_a_later_top_layer(cx: &mut TestAppContext) {
+    #[derive(Default)]
+    struct PersistentPage {
+        popup: bool,
+        pressed: Rc<Cell<usize>>,
+        dismissed: Rc<RefCell<Vec<LayerDismissReason>>>,
+    }
+
+    impl Render for PersistentPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let pressed = self.pressed.clone();
+            let dismissed = self.dismissed.clone();
+            div()
+                .size_full()
+                .child(bind_persistent_layer(
+                    div()
+                        .absolute()
+                        .top(px(25.))
+                        .left(px(25.))
+                        .size(px(100.))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                            pressed.set(pressed.get() + 1);
+                        }),
+                ))
+                .children(self.popup.then(|| {
+                    bind_layer(
+                        div().absolute().size(px(150.)),
+                        BindLayerOptions {
+                            modal: true,
+                            top_layer: true,
+                            ..BindLayerOptions::new(move |reason, _, _, _| {
+                                dismissed.borrow_mut().push(reason);
+                            })
+                        },
+                    )
+                }))
+        }
+    }
+
+    let (view, cx) = cx.add_window_view(|_, _| PersistentPage::default());
+    cx.simulate_resize(size(px(400.), px(400.)));
+    cx.run_until_parked();
+    let (pressed, dismissed) = view.update(cx, |view, cx| {
+        view.popup = true;
+        cx.notify();
+        (view.pressed.clone(), view.dismissed.clone())
+    });
+    cx.run_until_parked();
+
+    press(cx, 50., 50.);
+    assert_eq!(pressed.get(), 1);
+    assert!(dismissed.borrow().is_empty());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(*dismissed.borrow(), [LayerDismissReason::EscapeKey]);
 }
 
 #[gpui::test]

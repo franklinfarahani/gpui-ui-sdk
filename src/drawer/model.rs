@@ -332,7 +332,7 @@ impl Model {
             .get(self.index().unwrap_or(0))
             .map(|p| p.id.clone());
         self.points.replace(points);
-        if self.gesture.borrow().is_none() {
+        if self.open.get() && self.gesture.borrow().is_none() {
             let enter = self.entering.replace(false);
             // Coincident points share a measured extent. When a resize removes
             // the previous destination, report the surviving authored value.

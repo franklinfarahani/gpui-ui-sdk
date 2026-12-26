@@ -315,6 +315,7 @@ fn command_controller_selection_event_can_cancel_the_action(cx: &mut TestAppCont
                 assert!(event.default_prevented());
             }
             received.borrow_mut().push(*event.key());
+            None
         });
         let actions = actions.clone();
         command.set_action(move |key| {
@@ -778,6 +779,7 @@ fn command_run_guard_cancels_the_action(cx: &mut TestAppContext) {
             if *event.key() == 1 {
                 event.prevent_default();
             }
+            None
         });
         let invoked = invoked.clone();
         command.set_action(move |key| {

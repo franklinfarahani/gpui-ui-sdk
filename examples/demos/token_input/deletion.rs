@@ -2,9 +2,8 @@ use crate::shared::styles;
 use gpui::{App, Context, Entity, Render, Window, div, prelude::*};
 use gpui_ui_sdk::{
     button::Button,
-    inputs::TokenSegment,
     text::Token,
-    token_input::{TokenDeletion, TokenInput, TokenInputEditor, TokenInputOptions},
+    token_input::{TokenDeletion, TokenInput, TokenInputEditor, TokenInputOptions, TokenSegment},
 };
 
 struct Deletion(Entity<TokenInput>);
@@ -77,6 +76,7 @@ impl Render for Deletion {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let root = editor(TokenDeletion::Whole, window, cx);
-    cx.new(|_| Deletion(root))
+    window.use_state(cx, |window, cx| {
+        Deletion(editor(TokenDeletion::Whole, window, cx))
+    })
 }

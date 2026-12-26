@@ -20,7 +20,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
             let toppings: Vec<&str> = data
                 .get_all("toppings")
                 .into_iter()
-                .map(AsRef::as_ref)
+                .filter_map(gpui_ui_sdk::forms::FormValue::as_text).map(AsRef::as_ref)
                 .collect();
             log(format!("Ordered {}", toppings.join(", ")));
         })

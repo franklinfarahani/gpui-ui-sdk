@@ -14,13 +14,13 @@ fn entry(value: &'static str, label: &'static str, checked: bool) -> MenuEntry {
         disabled: false,
         close_on_select: false,
         on_checked_change: Some(Rc::new(move |checked, _| {
-            log(format!("{label} {}", if checked { "on" } else { "off" }))
+            log(format!("{value} {}", if checked { "on" } else { "off" }))
         })),
     })
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| {
+    window.use_state(cx, |window, cx| {
         super::menu(
             "View",
             MenuOptions {

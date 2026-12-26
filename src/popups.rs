@@ -6,8 +6,8 @@
 //! dispatches dismissals and deferred placement replaces a DOM portal.
 
 use crate::kernel::{
-    Cause, ChangeDetails, ChangeReason, ChangeSource, DismissAttemptDetails, DismissAttemptReason,
-    EventDetails, InputEvent, dispatch,
+    Cause, ChangeDetails, ChangeReason, ChangeSource, DismissAttemptDetails, EventDetails,
+    InputEvent, dispatch,
 };
 use crate::platform::{Anchor, LayerDismissReason, Side};
 use futures_channel::oneshot;
@@ -17,12 +17,14 @@ use std::{
     rc::Rc,
 };
 
+pub(crate) mod dismissal;
 mod presets;
 mod sheet;
 pub(crate) use sheet::bind_surface as bind_sheet_surface;
 mod slots;
 pub(crate) use slots::{
-    TriggerInteraction, dialog_surface, popup_content_with_options, popup_trigger_with_options,
+    TriggerInteraction, dialog_surface, popup_content_with_focus, popup_content_with_options,
+    popup_trigger_with_options,
 };
 mod warm;
 
@@ -188,11 +190,30 @@ impl<P> Default for PopupOpenOptions<P> {
     }
 }
 
+/// A controller can resolve when the component disappears even without a close request.
+/// The unmount outcome is unavailable as an input to the component's close method.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PopupResultReason<T> {
+    /// The component reported a reason from its own vocabulary.
+    Closed(T),
+    /// The component left the window before reporting a result.
+    Unmount,
+}
+
+impl<T: Into<ChangeReason>> From<PopupResultReason<T>> for ChangeReason {
+    fn from(reason: PopupResultReason<T>) -> Self {
+        match reason {
+            PopupResultReason::Closed(reason) => reason.into(),
+            PopupResultReason::Unmount => Self::Unmount,
+        }
+    }
+}
+
 /// How a popup closed and any result reported by it.
 #[derive(Clone, Debug)]
-pub struct PopupResult<R = String> {
+pub struct PopupResult<R = String, Reason = ChangeReason> {
     /// Why the popup closed.
-    pub reason: ChangeReason,
+    pub reason: Reason,
     /// Input source that closed the popup.
     pub source: ChangeSource,
     /// Value reported by the close action.
@@ -202,7 +223,7 @@ pub struct PopupResult<R = String> {
 
 /// Options that can change while a popup is mounted.
 #[derive(Clone)]
-pub struct PopupOptions<P = ()> {
+pub struct PopupOptions<P = (), R = String> {
     /// The owner's value for a controlled popup.
     pub open: Option<bool>,
     /// Override the preset's modality.
@@ -221,10 +242,10 @@ pub struct PopupOptions<P = ()> {
     pub exit_duration: std::time::Duration,
     /// Suppress interaction-driven opening.
     pub disabled: bool,
-    /// Whether Escape or an outside press can close the popup.
+    /// Whether dismissal gestures, focus leaving, or window deactivation can close the popup.
     pub dismissible: Option<bool>,
     /// Reports a proposed open state and can cancel the proposal.
-    pub on_open_change: Option<Rc<OnOpenChange>>,
+    pub on_open_change: Option<Rc<OnOpenChange<R>>>,
     /// Reports a payload proposal and can cancel it.
     pub on_payload_change: Option<Rc<OnPayloadChange<P>>>,
     /// Reports a state once mounted or closed.
@@ -233,13 +254,48 @@ pub struct PopupOptions<P = ()> {
     pub on_dismiss_attempt: Option<Rc<dyn Fn(DismissAttemptDetails)>>,
 }
 
+/// A proposed popup change, including any result supplied by the close request.
+#[derive(Debug)]
+pub struct PopupOpenChangeDetails<'a, R = String, Reason = ChangeReason> {
+    /// The value reported by this close request.
+    #[doc(alias = "returnValue")]
+    pub return_value: Option<&'a R>,
+    change: &'a mut ChangeDetails<Reason, InputEvent>,
+}
+
+impl<'a, R, Reason> PopupOpenChangeDetails<'a, R, Reason> {
+    pub(crate) fn new(
+        change: &'a mut ChangeDetails<Reason, InputEvent>,
+        return_value: Option<&'a R>,
+    ) -> Self {
+        Self {
+            return_value,
+            change,
+        }
+    }
+}
+
+impl<R, Reason> std::ops::Deref for PopupOpenChangeDetails<'_, R, Reason> {
+    type Target = ChangeDetails<Reason, InputEvent>;
+
+    fn deref(&self) -> &Self::Target {
+        self.change
+    }
+}
+
+impl<R, Reason> std::ops::DerefMut for PopupOpenChangeDetails<'_, R, Reason> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.change
+    }
+}
+
 /// Cancelable popup open-change callback.
-pub type OnOpenChange = dyn Fn(bool, &mut ChangeDetails<ChangeReason, InputEvent>);
+pub type OnOpenChange<R = String> = dyn Fn(bool, &mut PopupOpenChangeDetails<'_, R>);
 
 /// Cancelable payload-change callback.
 pub type OnPayloadChange<P> = dyn Fn(Option<&P>, &mut ChangeDetails<ChangeReason, InputEvent>);
 
-impl<P> Default for PopupOptions<P> {
+impl<P, R> Default for PopupOptions<P, R> {
     fn default() -> Self {
         Self {
             open: None,
@@ -260,7 +316,7 @@ impl<P> Default for PopupOptions<P> {
     }
 }
 
-impl<P> std::fmt::Debug for PopupOptions<P> {
+impl<P, R> std::fmt::Debug for PopupOptions<P, R> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("PopupOptions")
@@ -281,7 +337,7 @@ type AppliedChange = dyn Fn(bool, &mut Window, &mut gpui::App);
 // Component rules run outside the popup borrow so a callback can inspect its controller.
 pub(crate) struct PopupRules<R> {
     pub enter_duration: std::time::Duration,
-    pub accept: Rc<AcceptChange<R>>,
+    pub accept: Option<Rc<AcceptChange<R>>>,
     pub changed: Rc<AppliedChange>,
     pub child_active: Rc<dyn Fn() -> bool>,
 }
@@ -339,10 +395,14 @@ fn return_path(
 }
 
 struct Popup<P, R> {
+    #[cfg(debug_assertions)]
+    diagnostic: (&'static str, String),
     drawer: Option<Rc<crate::drawer::Model>>,
     rules: Option<Rc<PopupRules<R>>>,
     state: PopupState<P>,
-    options: PopupOptions<P>,
+    options: PopupOptions<P, R>,
+    enter_duration: std::time::Duration,
+    pending_enter: Option<std::time::Duration>,
     pending_change: Option<PopupResult<R>>,
     preset: PopupPreset,
     anchor: Option<Anchor>,
@@ -376,6 +436,17 @@ struct Popup<P, R> {
 
 impl<P, R> Drop for Popup<P, R> {
     fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        crate::kernel::dev::events::instance(
+            self.diagnostic.0,
+            &self.diagnostic.1,
+            "destroy",
+            if self.options.open.is_some() {
+                &["open"]
+            } else {
+                &[]
+            },
+        );
         for waiter in self.waiters.drain(..) {
             let _ = waiter.send(result(ChangeReason::Unmount, None, None));
         }
@@ -392,6 +463,23 @@ fn result<R>(
         reason,
         source,
         return_value,
+    }
+}
+
+impl<P, R> Popup<P, R> {
+    fn unbind_labels(&mut self) {
+        self.title = None;
+        self.description = None;
+        // Keep the unknown state until the panel has actually been built.
+        self.state.named = self.state.named.map(|_| false);
+        self.state.titled = self.state.titled.map(|_| false);
+        self.state.described = false;
+    }
+
+    fn bind_labels(&mut self, named: bool, described: bool) {
+        self.state.named = Some(named);
+        self.state.titled = Some(self.title.is_some());
+        self.state.described = described;
     }
 }
 
@@ -417,11 +505,11 @@ impl<P, R> Drop for PopupLease<P, R> {
                     popup.state.trigger = None;
                     popup.trigger_label = None;
                     popup.triggers.clear();
-                    popup.title = None;
-                    popup.description = None;
                 }
+                popup.unbind_labels();
                 popup.exit.take();
                 popup.pending_change.take();
+                popup.pending_enter = None;
                 popup.initial_focus_pending = None;
                 popup.content_bounds.set(None);
                 popup.open_anchor = None;
@@ -429,6 +517,7 @@ impl<P, R> Drop for PopupLease<P, R> {
                 popup.state.mounted = false;
                 popup.route = None;
                 popup.trigger_focus = None;
+                popup.content_focus = None;
                 popup.abort.clear();
                 popup.next_hover.take();
                 popup.next_focus.take();
@@ -492,7 +581,30 @@ pub fn create_popup<P, R>(
     } else {
         Presentation::Popover
     };
+    #[cfg(debug_assertions)]
+    let diagnostic = {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let component = match preset.behavior {
+            PopupBehavior::Popover => "popover",
+            PopupBehavior::Dialog => "dialog",
+            PopupBehavior::HoverCard => "hover-card",
+            PopupBehavior::Tooltip => "tooltip",
+        };
+        let id = format!(
+            "{component}-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        crate::kernel::dev::events::instance(
+            component,
+            &id,
+            "create",
+            if open.is_some() { &["open"] } else { &[] },
+        );
+        (component, id)
+    };
     PopupController(Rc::new(RefCell::new(Popup {
+        #[cfg(debug_assertions)]
+        diagnostic,
         drawer: None,
         rules: None,
         initial_focus_pending: (state.open && preset.behavior == PopupBehavior::Dialog)
@@ -507,6 +619,8 @@ pub fn create_popup<P, R>(
             open,
             ..PopupOptions::default()
         },
+        enter_duration: std::time::Duration::ZERO,
+        pending_enter: None,
         pending_change: None,
         preset,
         anchor: None,
@@ -592,6 +706,10 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         self.0.borrow_mut().preset = preset;
     }
 
+    pub(crate) fn set_enter_duration(&self, duration: std::time::Duration) {
+        self.0.borrow_mut().enter_duration = duration;
+    }
+
     pub(crate) fn rules(&self, rules: Rc<PopupRules<R>>) {
         self.0.borrow_mut().rules = Some(rules);
     }
@@ -645,6 +763,10 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         self.0.borrow().state.open
     }
 
+    pub(crate) fn session(&self) -> u64 {
+        self.0.borrow().session
+    }
+
     pub(crate) fn geometry(&self) -> Option<crate::platform::PopupGeometry> {
         let popup = self.0.borrow();
         popup.geometry.filter(|_| popup.state.open)
@@ -679,7 +801,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
     }
 
     /// Refreshes live options and reconciles the owner's controlled value.
-    pub fn configure(&self, options: PopupOptions<P>, window: &mut Window, cx: &mut gpui::App) {
+    pub fn configure(&self, options: PopupOptions<P, R>, window: &mut Window, cx: &mut gpui::App) {
         let mut popup = self.0.borrow_mut();
         let previous = (popup.state.presentation, popup.state.modal);
         if !popup.state.mounted || popup.options.presentation != options.presentation {
@@ -815,6 +937,11 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                 window.refresh();
             } else {
                 self.restore_payload(previous, &options_change);
+                let _ = send.send(result(
+                    options_change.reason.unwrap_or(ChangeReason::Imperative),
+                    options_change.event.as_ref(),
+                    None,
+                ));
             }
         }
         async move {
@@ -985,35 +1112,48 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         {
             return false;
         }
-        if let Some(rules) = rules {
-            return (rules.accept)(open, options, value);
+        if let Some(accept) = rules.as_ref().and_then(|rules| rules.accept.as_ref()) {
+            return accept(open, options, value);
         }
         if !open
-            && !dismissible
-            && let Ok(reason) = DismissAttemptReason::try_from(reason)
+            && !dismissal::allows(reason, dismissible, None, |reason| {
+                if let Some(callback) = &callbacks.on_dismiss_attempt {
+                    callback(DismissAttemptDetails {
+                        reason,
+                        event: options.event.clone(),
+                    });
+                }
+            })
         {
-            if let Some(callback) = callbacks.on_dismiss_attempt {
-                callback(DismissAttemptDetails {
-                    reason,
-                    event: options.event.clone(),
-                });
-            }
             return false;
         }
-        if let Some(callback) = callbacks.on_open_change {
+        let source = reason.source(
+            options.event.as_ref().map(InputEvent::source),
+            Cause::default(),
+        );
+        let canceled = callbacks.on_open_change.is_some_and(|callback| {
             let details = EventDetails {
                 reason,
                 event: options.event.clone(),
-                source: reason.source(
-                    options.event.as_ref().map(InputEvent::source),
-                    Cause::default(),
-                ),
+                source,
             };
-            if dispatch(&open, details, |open, change| callback(*open, change)) {
-                return false;
+            dispatch(&open, details, |open, change| {
+                callback(*open, &mut PopupOpenChangeDetails::new(change, value));
+            })
+        });
+        #[cfg(debug_assertions)]
+        {
+            let (component, id) = self.0.borrow().diagnostic.clone();
+            crate::kernel::dev::events::Write {
+                component,
+                id: &id,
+                key: "open",
+                reason,
+                source,
             }
+            .change(open.into(), canceled, callbacks.open.is_some());
         }
-        true
+        !canceled
     }
 
     fn apply(&self, open: bool, outcome: PopupResult<R>, window: &mut Window, cx: &mut gpui::App) {
@@ -1036,8 +1176,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             popup
                 .rules
                 .as_ref()
-                .map(|rules| rules.enter_duration)
-                .unwrap_or_default()
+                .map_or(popup.enter_duration, |rules| rules.enter_duration)
         } else {
             popup.options.exit_duration
         };
@@ -1077,7 +1216,17 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             sheet.visibility(open, exiting, window, cx);
             popup.state.modal = sheet.modal();
         }
-        let on_complete = popup.options.on_open_change_complete.clone();
+        // An attached trigger can open before lazy content is available.
+        // Headless controllers have no mounting pass to wait for.
+        let await_content = open
+            && popup.options.on_open_change_complete.is_some()
+            && (popup
+                .triggers
+                .iter()
+                .any(|trigger| trigger.strong_count() != 0)
+                || popup.content_focus.is_some());
+        popup.pending_enter = await_content.then_some(duration);
+        let session = popup.session;
         let reason = outcome.reason;
         if !open {
             popup.open_anchor = None;
@@ -1156,7 +1305,46 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             }
         }
         warm::change(self, open, reason, true, window, cx);
-        if exiting || (open && !duration.is_zero()) {
+        if !await_content && self.0.borrow().session == session {
+            self.complete_transition(
+                open,
+                if exiting || open {
+                    duration
+                } else {
+                    std::time::Duration::ZERO
+                },
+                window,
+                cx,
+            );
+        }
+        window.refresh();
+    }
+
+    fn content_bound(&self, window: &Window, cx: &mut gpui::App) {
+        let mut popup = self.0.borrow_mut();
+        let Some(duration) = popup.pending_enter.take() else {
+            return;
+        };
+        let session = popup.session;
+        let weak = Rc::downgrade(&self.0);
+        window.defer(cx, move |window, cx| {
+            if let Some(popup) = weak.upgrade()
+                && popup.borrow().session == session
+                && popup.borrow().state.open
+            {
+                Self(popup).complete_transition(true, duration, window, cx);
+            }
+        });
+    }
+
+    fn complete_transition(
+        &self,
+        open: bool,
+        duration: std::time::Duration,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) {
+        if !duration.is_zero() {
             let weak = Rc::downgrade(&self.0);
             let executor = cx.background_executor().clone();
             self.0.borrow_mut().exit = Some(window.spawn(cx, async move |cx| {
@@ -1181,10 +1369,12 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                     });
                 }
             }));
-        } else if let Some(complete) = on_complete {
-            complete(open);
+        } else {
+            let on_complete = self.0.borrow().options.on_open_change_complete.clone();
+            if let Some(complete) = on_complete {
+                complete(open);
+            }
         }
-        window.refresh();
     }
 }
 

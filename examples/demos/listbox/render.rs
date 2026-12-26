@@ -42,3 +42,16 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                 .child(ListboxItemIndicator::new(false).child("↗"))
         }))
 }
+
+#[cfg(test)]
+#[gpui::test]
+fn activating_remix_selects_the_option_and_follows_the_fragment(cx: &mut gpui::TestAppContext) {
+    let view = crate::tests::mount("listbox/render", cx);
+    crate::tests::press("tab down enter", view);
+    assert!(
+        crate::tests::nodes("ListBoxOption", view)
+            .iter()
+            .any(|item| item["label"] == "Remix" && item["selected"] == true)
+    );
+    assert_eq!(crate::shared::LOGGED.take(), ["#remix"]);
+}

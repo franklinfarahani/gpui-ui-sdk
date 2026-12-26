@@ -68,8 +68,13 @@ fn how(reason: SwitchCheckedChangeReason, event: Option<InputEvent>) -> Interact
     }
 }
 
-fn imperative() -> Interaction {
-    how(SwitchCheckedChangeReason::Imperative, None)
+fn switch_interaction(options: SwitchChangeOptions) -> Interaction {
+    how(
+        options
+            .reason
+            .unwrap_or(SwitchCheckedChangeReason::Imperative),
+        options.event,
+    )
 }
 
 /// The switch's options.
@@ -156,6 +161,14 @@ impl Primitive for SwitchApi {
             .controller
             .as_ref()
             .map(|controller| controller.0.clone())
+    }
+
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("checked", o.checked.is_some(), o.default_checked.is_some());
     }
 
     fn state(options: &SwitchOptions) -> SwitchStore {
@@ -263,6 +276,16 @@ impl SwitchApi {
     pub fn set_checked(
         &self,
         checked: bool,
+        options: SwitchChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.set_checked_with(checked, switch_interaction(options), window, cx)
+    }
+
+    fn set_checked_with(
+        &self,
+        checked: bool,
         how: Interaction,
         window: &mut Window,
         cx: &mut App,
@@ -287,9 +310,13 @@ impl SwitchApi {
     }
 
     /// Changes the switch to its opposite state.
-    pub fn toggle(&self, how: Interaction, window: &mut Window, cx: &mut App) -> bool {
+    pub fn toggle(&self, options: SwitchChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+        self.toggle_with(switch_interaction(options), window, cx)
+    }
+
+    fn toggle_with(&self, how: Interaction, window: &mut Window, cx: &mut App) -> bool {
         let next = !self.checked.get();
-        self.set_checked(next, how, window, cx)
+        self.set_checked_with(next, how, window, cx)
     }
 
     /// Moves native focus to the root.
@@ -362,7 +389,7 @@ impl Control for PrimitiveInstance<SwitchApi> {
     // A label focuses and toggles it.
     fn activate(&self, window: &mut Window, cx: &mut App) {
         self.focus(window, cx);
-        self.toggle(how(SwitchCheckedChangeReason::Press, None), window, cx);
+        self.toggle_with(how(SwitchCheckedChangeReason::Press, None), window, cx);
     }
 
     fn reset(&self, window: &mut Window, cx: &mut App) {
@@ -445,7 +472,7 @@ impl PartSpec for SwitchPart {
                     press.event.cloned().map(InputEvent::Click),
                 );
                 how.source = press.source;
-                part.instance.toggle(how, window, cx);
+                part.instance.toggle_with(how, window, cx);
             })
     }
 }
@@ -628,9 +655,9 @@ impl SwitchController {
     }
 
     /// Changes the switch to its opposite state.
-    pub fn toggle(&self, window: &mut Window, cx: &mut App) -> bool {
+    pub fn toggle(&self, options: SwitchChangeOptions, window: &mut Window, cx: &mut App) -> bool {
         let switch = self.0.instance();
-        switch.is_some_and(|switch| switch.toggle(imperative(), window, cx))
+        switch.is_some_and(|switch| switch.toggle(options, window, cx))
     }
 
     /// Whether it's checked.
@@ -642,10 +669,28 @@ impl SwitchController {
     }
 
     /// Sets whether it's on, as a user would.
+    ///
+    /// A popup dismissal reason cannot be passed to a switch writer.
+    ///
+    /// ```compile_fail
+    /// use gpui_ui_sdk::{checkbox::CheckboxGroupValueChangeReason, kernel::ChangeOptions, switch::SwitchController};
+    /// fn wrong_reason(controller: &SwitchController, window: &mut gpui::Window, cx: &mut gpui::App) {
+    ///     controller.set_checked(true, ChangeOptions {
+    ///         reason: Some(CheckboxGroupValueChangeReason::ItemPress),
+    ///         event: None,
+    ///     }, window, cx);
+    /// }
+    /// ```
     #[doc(alias = "setChecked")]
-    pub fn set_checked(&self, checked: bool, window: &mut Window, cx: &mut App) -> bool {
+    pub fn set_checked(
+        &self,
+        checked: bool,
+        options: SwitchChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
         let switch = self.0.instance();
-        switch.is_some_and(|switch| switch.set_checked(checked, imperative(), window, cx))
+        switch.is_some_and(|switch| switch.set_checked(checked, options, window, cx))
     }
 
     /// Moves focus to it.
@@ -671,6 +716,64 @@ mod tests {
         ) -> impl gpui::IntoElement {
             gpui::div()
         }
+    }
+
+    #[gpui::test]
+    fn checkbox_and_switch_custom_parts_each_have_one_enabled_native_tab_stop(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{button::Button, checkbox::Checkbox};
+        use gpui::ParentElement as _;
+
+        struct Fixture {
+            disabled: bool,
+        }
+        impl gpui::Render for Fixture {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div()
+                    .child(
+                        Checkbox::new()
+                            .disabled(self.disabled)
+                            .aria_label("Terms")
+                            .render(|props, _, _, _| props.apply(gpui::div().child("Terms"))),
+                    )
+                    .child(
+                        Switch::new()
+                            .disabled(self.disabled)
+                            .aria_label("Wi-Fi")
+                            .render(|props, _, _, _| props.apply(gpui::div().child("Wi-Fi"))),
+                    )
+                    .child(Button::new().aria_label("Next").child("Next"))
+            }
+        }
+        let mut view = crate::testing::mount(cx, |_, _| Fixture { disabled: false });
+        let tree = view.accessibility_tree().unwrap();
+        assert_eq!(tree["frame"]["tab_stop_count"], 3);
+        for (label, role) in [
+            ("Terms", "CheckBox"),
+            ("Wi-Fi", "Switch"),
+            ("Next", "Button"),
+        ] {
+            view.context().update(|window, cx| window.focus_next(cx));
+            let tree = view.accessibility_tree().unwrap();
+            let focus = tree["gpui_focus"].as_str().unwrap();
+            assert_eq!(tree["nodes"][focus]["aria"]["label"], label);
+            assert_eq!(tree["nodes"][focus]["aria"]["role"], role);
+        }
+        let root = view.root().clone();
+        root.update(view.context(), |fixture, cx| {
+            fixture.disabled = true;
+            cx.notify();
+        });
+        view.settle();
+        assert_eq!(
+            view.accessibility_tree().unwrap()["frame"]["tab_stop_count"],
+            1
+        );
     }
 
     #[gpui::test]
@@ -716,8 +819,108 @@ mod tests {
             );
             let (_, cx) = cx.add_window_view(|_, _| View);
             cx.update(|window, cx| {
-                assert!(!controller.set_checked(true, window, cx));
+                assert!(!controller.set_checked(true, Default::default(), window, cx));
                 assert!(!instance.get_checked());
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn public_switch_restore_respects_guards_and_form_reset_keeps_its_own_path(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{
+            field::FieldSet,
+            form::{Form, FormController},
+        };
+        use gpui::ParentElement as _;
+
+        struct GuardedSwitch {
+            switch: SwitchController,
+            form: FormController,
+            guard: &'static str,
+            locked: bool,
+            reasons: Rc<RefCell<Vec<SwitchCheckedChangeReason>>>,
+        }
+
+        impl gpui::Render for GuardedSwitch {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let reasons = self.reasons.clone();
+                Form::new()
+                    .id("switch-restore")
+                    .controller(&self.form)
+                    .child(
+                        FieldSet::new()
+                            .disabled(self.locked && self.guard == "fieldset")
+                            .child(
+                                Switch::new()
+                                    .controller(&self.switch)
+                                    .default_checked(true)
+                                    .disabled(self.locked && self.guard == "disabled")
+                                    .read_only(self.locked && self.guard == "read-only")
+                                    .on_checked_change(move |_, details, _, _| {
+                                        reasons.borrow_mut().push(details.reason)
+                                    }),
+                            ),
+                    )
+            }
+        }
+
+        for guard in ["disabled", "read-only", "fieldset"] {
+            let switch = SwitchController::new();
+            let form = FormController::new();
+            let reasons = Rc::new(RefCell::new(Vec::new()));
+            let (view, cx) = cx.add_window_view(|_, _| GuardedSwitch {
+                switch: switch.clone(),
+                form: form.clone(),
+                guard,
+                locked: false,
+                reasons: reasons.clone(),
+            });
+            let restore = SwitchChangeOptions {
+                reason: Some(SwitchCheckedChangeReason::Restore),
+                ..Default::default()
+            };
+
+            cx.update(|window, cx| {
+                assert!(switch.get_checked(), "{guard}");
+                assert!(
+                    switch.set_checked(false, restore.clone(), window, cx),
+                    "{guard}"
+                );
+            });
+            view.update(cx, |view, cx| {
+                view.locked = true;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+
+            cx.update(|window, cx| {
+                let instance = switch.0.instance().expect("the public switch is mounted");
+                assert_eq!(instance.is_disabled(), guard != "read-only", "{guard}");
+                assert_eq!(instance.is_read_only(), guard == "read-only", "{guard}");
+                assert!(instance.form().is_some(), "{guard}");
+                assert!(!switch.set_checked(true, restore, window, cx), "{guard}");
+                assert!(!switch.get_checked(), "{guard}");
+                assert_eq!(
+                    reasons.borrow().as_slice(),
+                    &[SwitchCheckedChangeReason::Restore]
+                );
+
+                form.reset(window, cx);
+                assert!(switch.get_checked(), "{guard}");
+                assert_eq!(
+                    reasons.borrow().as_slice(),
+                    &[
+                        SwitchCheckedChangeReason::Restore,
+                        SwitchCheckedChangeReason::Reset
+                    ],
+                    "{guard}",
+                );
             });
         }
     }
@@ -739,11 +942,49 @@ mod tests {
         );
         let (_, cx) = cx.add_window_view(|_, _| View);
         cx.update(|window, cx| {
-            assert!(!instance.toggle(how(SwitchCheckedChangeReason::Press, None), window, cx));
+            assert!(!instance.toggle_with(how(SwitchCheckedChangeReason::Press, None), window, cx));
             assert!(!instance.get_checked());
-            assert!(controller.set_checked(true, window, cx));
+            assert!(controller.set_checked(true, Default::default(), window, cx));
             assert!(instance.get_checked());
         });
+    }
+
+    #[gpui::test]
+    fn switch_controller_preserves_initiating_key_for_set_and_toggle(cx: &mut TestAppContext) {
+        let controller = create_switch_controller();
+        let calls = Rc::new(std::cell::Cell::new(0));
+        let _instance = define_primitive::<SwitchApi>().create(
+            "s",
+            SwitchOptions {
+                controller: Some(controller.clone()),
+                on_checked_change: Some(Rc::new({
+                    let calls = calls.clone();
+                    move |_, details, _, _| {
+                        assert_eq!(details.reason, SwitchCheckedChangeReason::Press);
+                        assert!(matches!(&details.event, Some(InputEvent::Key(key)) if key.keystroke.key == "space"));
+                        assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                        calls.set(calls.get() + 1);
+                    }
+                })),
+                ..Default::default()
+            },
+        );
+        let (_, cx) = cx.add_window_view(|_, _| View);
+        cx.update(|window, cx| {
+            let options = SwitchChangeOptions {
+                reason: Some(SwitchCheckedChangeReason::Press),
+                event: Some(InputEvent::Key(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("space").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                })),
+            };
+            assert!(controller.set_checked(true, options.clone(), window, cx));
+            assert!(controller.get_checked());
+            assert!(controller.toggle(options, window, cx));
+            assert!(!controller.get_checked());
+        });
+        assert_eq!(calls.get(), 2);
     }
 
     #[gpui::test]
@@ -764,7 +1005,7 @@ mod tests {
         );
         let (_, cx) = cx.add_window_view(|_, _| View);
         cx.update(|window, cx| {
-            assert!(controller.set_checked(false, window, cx));
+            assert!(controller.set_checked(false, Default::default(), window, cx));
             instance.reset(window, cx);
             assert!(instance.get_checked());
             assert_eq!(

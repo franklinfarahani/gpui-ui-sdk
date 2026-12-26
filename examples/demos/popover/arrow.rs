@@ -134,7 +134,7 @@ impl Render for Help {
     }
 }
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| {
+    window.use_state(cx, |window, cx| {
         let controls = Rc::new(Cell::new(Bounds::default()));
         let bounds = controls.clone();
         let card = Popover::new(

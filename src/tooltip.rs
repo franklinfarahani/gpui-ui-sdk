@@ -142,6 +142,9 @@ pub struct TooltipOptions<P = ()> {
     /// The time before leaving the trigger and card closes it.
     #[doc(alias = "closeDelay")]
     pub close_delay: Option<Duration>,
+    /// Duration of the app's native tooltip transition after the open state changes.
+    /// The closing content remains mounted until this interval ends.
+    pub transition_duration: Duration,
     /// Prevents preview opening while keeping the trigger usable.
     pub disabled: bool,
     /// Receives a cancelable open state proposal.
@@ -175,6 +178,7 @@ impl<P> Default for TooltipOptions<P> {
             default_open: false,
             delay: None,
             close_delay: None,
+            transition_duration: Duration::ZERO,
             disabled: false,
             on_open_change: None,
             on_open_change_complete: None,
@@ -268,6 +272,11 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
 
     /// Reconciles the options and controlled open state on a subsequent render.
     pub fn configure(&self, options: TooltipOptions<P>, window: &mut Window, cx: &mut App) {
+        self.api
+            .reconcile_trigger_policy(options.disabled, false, window);
+        if *self.shortcut.borrow() != options.shortcut {
+            window.refresh();
+        }
         self.api.set_tooltip_interaction(TriggerInteraction {
             toggleable: options.toggleable,
             close_on_press: options.close_on_press,
@@ -278,7 +287,7 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
         self.shortcut.replace(options.shortcut);
         let on_open_change = options.on_open_change.map(|callback| {
             Rc::new(
-                move |open: bool, details: &mut ChangeDetails<ChangeReason, InputEvent>| {
+                move |open: bool, details: &mut crate::popups::PopupOpenChangeDetails<'_>| {
                     if dispatch(
                         &open,
                         EventDetails {
@@ -311,12 +320,19 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
                 },
             ) as Rc<crate::popups::OnPayloadChange<P>>
         });
+        self.api.rules(Rc::new(crate::popups::PopupRules {
+            enter_duration: options.transition_duration,
+            accept: None,
+            changed: Rc::new(|_, _, _| {}),
+            child_active: Rc::new(|| false),
+        }));
         self.api.configure(
             PopupOptions {
                 open: options.open,
                 disabled: options.disabled,
                 delay: options.delay,
                 close_delay: options.close_delay,
+                exit_duration: options.transition_duration,
                 on_open_change,
                 on_payload_change,
                 on_open_change_complete: options.on_open_change_complete,
@@ -337,7 +353,8 @@ impl<P: Clone + PartialEq + 'static> Tooltip<P> {
 /// Options for a trigger.
 #[derive(Clone, Debug)]
 pub struct TooltipTriggerProps<P = ()> {
-    /// The accessible name the trigger already has.
+    /// The accessible name the trigger already has. If omitted, the
+    /// trigger's authored accessibility label is used when available.
     pub label: Option<SharedString>,
     /// Text to expose as its name or description. GPUI elements cannot
     /// recover arbitrary descendant text from another render closure.
@@ -391,13 +408,21 @@ impl TooltipTrigger {
             return render(TooltipTriggerState { open: false }).into_any();
         };
         let mut interaction = controller.tooltip_interaction();
-        let mut label = props.label;
-        if interaction
-            .tooltip_labels_trigger
-            .unwrap_or(label.is_none())
-        {
+        let popup = controller.state();
+        let active = popup.trigger.as_ref().is_none_or(|trigger| trigger == &id);
+        let element = render(TooltipTriggerState {
+            open: popup.open && active,
+        });
+        let mut authored = gpui::accesskit::Node::new(gpui::Role::Unknown);
+        element.write_a11y_info(&mut authored);
+        let mut label = props.label.filter(|label| !label.trim().is_empty());
+        let has_name = label.is_some()
+            || authored
+                .label()
+                .is_some_and(|label| !label.trim().is_empty());
+        if interaction.tooltip_labels_trigger.unwrap_or(!has_name) {
             label = props.text.or(label);
-        } else {
+        } else if active {
             interaction.description = props.text;
         }
         popup_trigger_with_options(
@@ -414,7 +439,7 @@ impl TooltipTrigger {
             interaction,
             window,
             cx,
-            move |state| render(TooltipTriggerState { open: state.open }),
+            move |_| element,
         )
     }
 }

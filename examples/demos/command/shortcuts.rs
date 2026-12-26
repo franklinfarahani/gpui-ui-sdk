@@ -3,29 +3,29 @@ use gpui::{App, Window, div, prelude::*, px};
 use gpui_ui_sdk::command::*;
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
-    use gpui_ui_sdk::platform::{ShortcutPlatform, is_apple};
-    let platform = if is_apple(cx) {
-        ShortcutPlatform::Apple
-    } else {
-        ShortcutPlatform::Other
-    };
-    let items = [
-        ("profile", "Profile", "mod+p"),
-        ("billing", "Billing", "mod+b"),
-        ("settings", "Settings", "mod+s"),
-    ]
-    .into_iter()
-    .map(|(key, label, shortcut)| {
-        CommandDataItem {
-            value: key.into(),
-            label: label.into(),
-            shortcut: Some(shortcut.into()),
-            ..Default::default()
-        }
-        .into()
-    })
-    .collect();
-    let command = cx.new(|cx| {
+    let command = window.use_state(cx, |window, cx| {
+        use gpui_ui_sdk::platform::{ShortcutPlatform, is_apple};
+        let platform = if is_apple(cx) {
+            ShortcutPlatform::Apple
+        } else {
+            ShortcutPlatform::Other
+        };
+        let items = [
+            ("profile", "Profile", "mod+p"),
+            ("billing", "Billing", "mod+b"),
+            ("settings", "Settings", "mod+s"),
+        ]
+        .into_iter()
+        .map(|(key, label, shortcut)| {
+            CommandDataItem {
+                value: key.into(),
+                label: label.into(),
+                shortcut: Some(shortcut.into()),
+                ..Default::default()
+            }
+            .into()
+        })
+        .collect();
         Command::new(
             "Search settings…",
             CommandOptions {

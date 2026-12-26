@@ -68,6 +68,7 @@ impl Primitive for List {
                 )
                 .key(|props| props.0.to_string().into())
                 .role(Role::ListBoxOption)
+                .focusable(|_, _| Focusable::No)
                 .selects(selects::<List, Item>(
                     0,
                     "count",
@@ -290,6 +291,90 @@ fn feature_slots_extend_only_the_using_instance_once(cx: &mut TestAppContext) {
                 .is_none()
         );
         assert_eq!(attrs(&item(&used, 1, "Item", cx)).label.unwrap(), "Item");
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn an_unused_feature_slot_warns_and_does_not_create_a_part(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create("unextended", Options::default());
+    cx.update(|cx| {
+        dev::WARNINGS.take();
+        assert!(
+            instance
+                .part::<(), u32>("badge", BaseSlotProps::default(), Rc::new(()), cx)
+                .is_none()
+        );
+        assert!(instance.context().parts().lookup("badge", "").is_none());
+        let warnings = dev::WARNINGS.take();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(r#"the "badge" part isn't defined"#));
+    });
+}
+
+#[gpui::test]
+fn live_attributes_project_from_state_on_each_read(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create(
+        "filtered",
+        Options {
+            count: Some(2),
+            ..Options::default()
+        },
+    );
+    instance.r#use(Rc::new(Feature {
+        slots: SlotFactory::default().slot(
+            SlotDefinition::new("option", |_, _: &PartContext<List, Item>| ())
+                .key(|props| props.0.to_string().into())
+                .role(Role::ListBoxOption)
+                .live(live::<List, Item>(|state, part, attrs| {
+                    attrs.hidden = part.props.0 != state.0;
+                })),
+        ),
+        extend: None,
+    }));
+    cx.update(|cx| {
+        let make = |value, label, cx: &mut App| {
+            instance
+                .part::<Item, ()>(
+                    "option",
+                    BaseSlotProps::default(),
+                    Rc::new(Item(value, label)),
+                    cx,
+                )
+                .unwrap()
+        };
+        let apple = make(1, "Apple", cx);
+        let banana = make(2, "Banana", cx);
+        assert!(attrs(&apple).hidden);
+        assert!(!attrs(&banana).hidden);
+        assert_eq!(attrs(&banana).role, Some(Role::ListBoxOption));
+
+        instance.set_options(Options {
+            count: Some(1),
+            ..Options::default()
+        });
+        assert!(!attrs(&apple).hidden);
+        assert!(attrs(&banana).hidden);
+        assert_eq!(attrs(&banana).role, Some(Role::ListBoxOption));
+    });
+}
+
+#[gpui::test]
+fn part_props_require_a_matching_concrete_type(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create("typed", Options::default());
+    cx.update(|cx| {
+        let part = item(&instance, 1, "Apple", cx);
+        let _bound = bind(&part);
+        let context = instance.context();
+        let props: Rc<Item> = context.props("item", "1").unwrap();
+        assert_eq!(props.1, "Apple");
+        assert!(context.props::<String>("item", "1").is_none());
+
+        let handles = elements(context, "item");
+        assert_eq!(handles.len(), 1);
+        let props: Rc<Item> = handles[0].props().unwrap();
+        assert_eq!(props.1, "Apple");
+        assert!(handles[0].props::<String>().is_none());
     });
 }
 
@@ -639,6 +724,70 @@ fn selected_keys_follow_committed_props_and_reach_only_moved_items(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_keyed_write_reaches_the_matching_item_and_indicator_only(cx: &mut TestAppContext) {
+    for count in [10, 500, 2000] {
+        let instance = define_primitive::<List>().create("list", Options::default());
+        instance.r#use(Rc::new(Feature {
+            slots: SlotFactory::default().slot(
+                SlotDefinition::new("indicator", |_, _: &PartContext<List, Item>| ()).selects(
+                    Selects::<List, Item>::reader(
+                        0,
+                        "checked",
+                        |part| vec![part.props.0.to_string().into()],
+                        |_, state, notify| {
+                            notify(&state.0.to_string());
+                            false
+                        },
+                    ),
+                ),
+            ),
+            extend: None,
+        }));
+        cx.update(|cx| {
+            instance.store().update(vec![0], false, |state| state.0 = 0);
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let indicator = |value, cx: &mut App| {
+                instance
+                    .part::<Item, ()>(
+                        "indicator",
+                        BaseSlotProps {
+                            id: Some(format!("indicator-{value}").into()),
+                        },
+                        Rc::new(Item(value, "")),
+                        cx,
+                    )
+                    .unwrap()
+            };
+            let checked_item = item(&instance, 1, "Checked item", cx);
+            let unchecked_item = item(&instance, 2, "Unchecked item", cx);
+            let _guards: Vec<_> = (3..count + 3)
+                .map(|value| {
+                    let part = indicator(value, cx);
+                    subscribe(&part, |_| panic!("unrelated indicator was notified"))
+                })
+                .collect();
+            let matching = indicator(1, cx);
+            let other = indicator(2, cx);
+            let _matching = subscribe(&matching, {
+                let log = log.clone();
+                move |_| log.borrow_mut().push("indicator")
+            });
+            let _other = subscribe(&other, |_| panic!("other indicator was notified"));
+
+            let _checked = subscribe(&checked_item, {
+                let log = log.clone();
+                move |_| log.borrow_mut().push("item")
+            });
+            let _unchecked = subscribe(&unchecked_item, |_| panic!("other item was notified"));
+            instance.store().update(vec![0], false, |state| state.0 = 1);
+            let mut actual = log.take();
+            actual.sort_unstable();
+            assert_eq!(actual, ["indicator", "item"]);
+        });
+    }
+}
+
+#[gpui::test]
 fn connected_elements_follow_current_tree_order(cx: &mut TestAppContext) {
     let instance = define_primitive::<List>().create("list", Options::default());
     let (view, cx) = cx.add_window_view(|_, _| TestView);
@@ -946,5 +1095,251 @@ fn a_watcher_can_release_or_destroy_during_keep() {
         assert_eq!(stops.get(), 1);
         instance.destroy();
         assert_eq!(stops.get(), 1);
+    }
+}
+
+#[test]
+fn replacing_a_keep_inside_a_late_watcher_retains_only_the_new_observation() {
+    let factory = define_primitive::<List>();
+    let instance = factory.create("earlier", Options::default());
+    let visits = Rc::new(Cell::new(0));
+    let stopped = Rc::new(RefCell::new(Vec::new()));
+    let _watch = factory.watch({
+        let stopped = stopped.clone();
+        let visits = visits.clone();
+        move |instance| {
+            let visit = visits.get() + 1;
+            visits.set(visit);
+            if visit == 1 {
+                release(instance);
+                keep(instance);
+            }
+            let stopped = stopped.clone();
+            Subscription::new(move || stopped.borrow_mut().push(visit))
+        }
+    });
+    assert_eq!(visits.get(), 2);
+    assert_eq!(*stopped.borrow(), [1]);
+    release(&instance);
+    assert_eq!(*stopped.borrow(), [1, 2]);
+}
+
+#[test]
+fn watcher_replay_follows_mount_order_and_skips_replaced_keeps() {
+    let factory = define_primitive::<List>();
+    let a = factory.create("a", Options::default());
+    let b = factory.create("b", Options::default());
+    let visits = Rc::new(RefCell::new(Vec::new()));
+    let _watch = factory.watch({
+        let visits = visits.clone();
+        move |instance| {
+            visits.borrow_mut().push(instance.id().clone());
+            if instance.id() == "a" {
+                release(&b);
+                keep(&b);
+            }
+            Subscription::new(|| {})
+        }
+    });
+    assert_eq!(*visits.borrow(), ["a", "b"]);
+    drop(a);
+}
+
+#[test]
+fn rebinding_from_cleanup_or_start_supersedes_the_interrupted_binding() {
+    use super::part::Lease;
+    for during_start in [false, true] {
+        let lease = Rc::new(Lease::default());
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let slot = || {
+            Rc::new(SlotDefinition::new(
+                "test",
+                |_, _: &PartContext<List, ()>| (),
+            ))
+        };
+        let replacement = slot();
+        let install = {
+            let log = log.clone();
+            let lease = Rc::downgrade(&lease);
+            let replacement = replacement.clone();
+            move || {
+                let log = log.clone();
+                lease
+                    .upgrade()
+                    .unwrap()
+                    .bind(Some(replacement.clone()), || {
+                        log.borrow_mut().push("start latest");
+                        Subscription::new(move || log.borrow_mut().push("stop latest"))
+                    });
+            }
+        };
+        lease.bind(Some(slot()), || {
+            let install = install.clone();
+            Subscription::new(move || {
+                if !during_start {
+                    install()
+                }
+            })
+        });
+        lease.bind(Some(slot()), || {
+            log.borrow_mut().push("start interrupted");
+            if during_start {
+                install();
+            }
+            let log = log.clone();
+            Subscription::new(move || log.borrow_mut().push("stop interrupted"))
+        });
+        lease.bind(Some(replacement), || panic!("already bound"));
+        if during_start {
+            assert_eq!(
+                *log.borrow(),
+                ["start interrupted", "start latest", "stop interrupted"]
+            );
+        } else {
+            assert_eq!(*log.borrow(), ["start latest"]);
+        }
+        drop(lease);
+        assert_eq!(log.borrow().last(), Some(&"stop latest"));
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn controlled_warnings_distinguish_initial_defaults_release_and_late_values() {
+    #[derive(Default)]
+    struct Props {
+        value: Option<u32>,
+        default_value: Option<u32>,
+        open: Option<bool>,
+        default_open: Option<bool>,
+    }
+    struct Field;
+    impl Primitive for Field {
+        const NAME: &'static str = "field-thing";
+        type State = ();
+        type Options = Props;
+        type Key = ();
+        fn options() -> PropSchema {
+            PropSchema::default().with("form", PropKind::String)
+        }
+        fn controlled(o: &Props, mut visit: impl FnMut(&'static str, bool, bool)) {
+            visit("value", o.value.is_some(), o.default_value.is_some());
+            visit("open", o.open.is_some(), o.default_open.is_some());
+        }
+        fn state(_: &Props) {}
+        fn setup(_: &PrimitiveContext<Self>) -> Self {
+            Self
+        }
+    }
+    let warnings = || dev::WARNINGS.take();
+    warnings();
+    let factory = define_primitive::<Field>();
+    let both = || Props {
+        value: Some(1),
+        default_value: Some(2),
+        open: Some(true),
+        default_open: Some(false),
+    };
+    let instance = factory.create("initial", both());
+    instance.set_options(both());
+    assert_eq!(
+        warnings(),
+        ["field-thing#initial: got `open` and `defaultOpen`. Pass one."]
+    );
+    let late = factory.create("late", Props::default());
+    late.set_options(both());
+    late.set_options(Props {
+        value: Some(3),
+        ..both()
+    });
+    assert!(warnings().is_empty());
+    for _ in 0..2 {
+        late.set_options(Props {
+            value: None,
+            ..both()
+        });
+        late.set_options(both());
+    }
+    let log = warnings();
+    assert_eq!(log.len(), 1);
+    assert!(log[0].contains("field-thing#late: stopped controlling `value`"));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn slot_roles_check_the_declaration_then_validate_each_live_result_once(cx: &mut TestAppContext) {
+    dev::WARNINGS.take();
+    let slot = |name| SlotDefinition::new(name, |_, _: &PartContext<List, ()>| ());
+    let slots = SlotFactory::default()
+        .slot(slot("list").role(Role::ListBox).keys(&["ArrowDown"]))
+        .slot(slot("group").role(Role::Group).keys(&["Enter"]))
+        .slot(slot("bare").role(Role::ListBoxOption))
+        .slot(
+            slot("box")
+                .role(Role::CheckBox)
+                .focusable(|_, _| Focusable::Programmatic)
+                .press(|_, _, _, _| {}),
+        )
+        .slot(
+            slot("unset")
+                .role(Role::ListBoxOption)
+                .focusable(|_, _| Focusable::No)
+                .press(|_, _, _, _| {}),
+        )
+        .slot(
+            slot("written")
+                .role(Role::ListBoxOption)
+                .focusable(|_, _| Focusable::Programmatic)
+                .press(|_, _, _, _| {})
+                .live(live(|_, _, attrs| attrs.selected = Some(false))),
+        )
+        .slot(slot("picked").roles(&[Role::Group]).attrs(|_, _| Attrs {
+            role: Some(Role::Status),
+            ..Default::default()
+        }))
+        .slot(slot("orientation").role(Role::Group).attrs(|_, _| Attrs {
+            role: Some(Role::Slider),
+            orientation: Some(gpui::Orientation::Vertical),
+            ..Default::default()
+        }));
+    let messages = dev::WARNINGS.take();
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    for (message, expected) in messages.iter().zip([
+        "no keydown handler",
+        "no keydown handler",
+        "focus policy",
+        "press handler",
+    ]) {
+        assert!(message.contains(expected), "{message}");
+    }
+    let instance = define_primitive::<List>().create("p", Options::default());
+    instance.r#use(Rc::new(Feature {
+        slots,
+        extend: None,
+    }));
+    cx.update(|cx| {
+        for name in ["box", "unset", "written", "picked", "orientation"] {
+            let part: Part<List, (), ()> = instance
+                .part(name, BaseSlotProps::default(), Rc::new(()), cx)
+                .unwrap();
+            for _ in 0..2 {
+                let actual = part_attrs(&part);
+                match name {
+                    "written" => assert_eq!(actual.selected, Some(false)),
+                    "orientation" => assert_eq!(actual.role, Some(Role::Group)),
+                    _ => {}
+                }
+            }
+        }
+    });
+    let messages = dev::WARNINGS.take();
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    for (message, expected) in messages.iter().zip([
+        "aria-checked",
+        "aria-selected",
+        "declared roles",
+        "aria-orientation",
+    ]) {
+        assert!(message.contains(expected), "{message}");
     }
 }

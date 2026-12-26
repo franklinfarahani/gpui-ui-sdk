@@ -18,6 +18,7 @@ struct Page {
     panel: Rc<Cell<Bounds<Pixels>>>,
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
     payload: Rc<Cell<Option<u32>>>,
+    visits: Rc<Cell<usize>>,
 }
 
 impl Page {
@@ -40,6 +41,7 @@ impl Page {
             panel: Rc::default(),
             trigger_bounds: Rc::default(),
             payload: Rc::default(),
+            visits: Rc::default(),
         }
     }
 }
@@ -48,6 +50,7 @@ impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.card.configure(self.options.clone(), window, cx);
         let measured = self.trigger_bounds.clone();
+        let visits = self.visits.clone();
         let trigger = HoverCardTrigger::bind(
             Some(&self.card),
             self.id.into(),
@@ -67,6 +70,7 @@ impl Render for Page {
                     .w(self.width)
                     .h(px(40.))
                     .aria_label("Profile")
+                    .on_click(move |_, _, _| visits.set(visits.get() + 1))
                     .children(self.child.clone())
                     .child(
                         canvas(move |bounds, _, _| measured.set(bounds), |_, (), _, _| {})
@@ -127,6 +131,29 @@ fn redraw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|w, cx| w.draw(cx).clear(cx));
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn disabling_hover_card_preview_keeps_the_authored_link_operable(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        Page::new(
+            "profile",
+            HoverCardOptions {
+                delay: Some(Duration::ZERO),
+                disabled: true,
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    redraw(cx);
+    let trigger = view.read_with(cx, |page, _| page.trigger_bounds.get().center());
+    pointer(cx, trigger);
+    cx.simulate_click(trigger, Modifiers::default());
+    redraw(cx);
+    assert!(!is_open(&view, cx));
+    view.read_with(cx, |page, _| assert_eq!(page.visits.get(), 1));
 }
 
 fn pointer(cx: &mut VisualTestContext, point: Point<Pixels>) {
@@ -254,6 +281,51 @@ fn unmounted_hover_card_drops_its_pending_open(cx: &mut TestAppContext) {
     clock.advance_clock(Duration::from_secs(1));
     redraw(cx);
     assert!(!is_open(&card, cx));
+}
+
+#[gpui::test]
+fn replaced_hover_card_trigger_leaves_its_delayed_open_with_the_old_registration(
+    cx: &mut TestAppContext,
+) {
+    let executor = cx.executor();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        Page::new(
+            "old-profile",
+            HoverCardOptions {
+                delay: Some(Duration::from_millis(100)),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    redraw(cx);
+    let trigger = view.read_with(cx, |page, _| page.trigger_bounds.get().center());
+    pointer(cx, trigger);
+    executor.advance_clock(Duration::from_millis(40));
+    view.update(cx, |page, cx| {
+        page.id = "new-profile";
+        cx.notify();
+    });
+    redraw(cx);
+    executor.advance_clock(Duration::from_millis(61));
+    redraw(cx);
+    assert!(!is_open(&view, cx));
+
+    pointer(cx, point(px(250.), px(100.)));
+    pointer(cx, trigger);
+    executor.advance_clock(Duration::from_millis(99));
+    redraw(cx);
+    assert!(!is_open(&view, cx));
+    executor.advance_clock(Duration::from_millis(1));
+    redraw(cx);
+    assert!(is_open(&view, cx));
+    view.read_with(cx, |page, _| {
+        assert_eq!(
+            page.card.api().state().trigger.as_deref(),
+            Some("new-profile")
+        );
+    });
 }
 
 #[gpui::test]

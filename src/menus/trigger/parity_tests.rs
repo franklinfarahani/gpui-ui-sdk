@@ -117,6 +117,47 @@ fn trigger_menu_prevent_default_leaves_editor_text_untouched(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn trigger_menu_replacing_grouped_rows_removes_only_group_labels(cx: &mut TestAppContext) {
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle()).with_groups(
+            "@",
+            vec![
+                TriggerSuggestionGroup {
+                    r#type: crate::lists::GroupType::Group,
+                    label: "Team".into(),
+                    items: vec![TriggerSuggestion::new("alice", "Alice")],
+                },
+                TriggerSuggestionGroup {
+                    r#type: crate::lists::GroupType::Group,
+                    label: "Guests".into(),
+                    items: vec![TriggerSuggestion::new("bob", "Bob")],
+                },
+            ],
+        )
+    });
+    cx.simulate_accessibility_activation();
+    menu.update(cx, |menu, cx| type_at_end(menu, "@", cx));
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    for expected in ["Team", "Guests"] {
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Group" && node["aria"]["label"] == expected
+            }),
+            "{tree}"
+        );
+    }
+    menu.update(cx, |menu, cx| {
+        assert!(menu.set_parts("@", people("@").items, false, cx));
+    });
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(!tree.contains("\"label\": \"Team\""), "{tree}");
+    assert!(!tree.contains("\"label\": \"Guests\""), "{tree}");
+    assert!(tree.contains("\"label\": \"Alice\""), "{tree}");
+    assert!(tree.contains("\"label\": \"Bob\""), "{tree}");
+}
+
+#[gpui::test]
 fn trigger_menu_caps_items_across_group_boundaries(cx: &mut TestAppContext) {
     let menu = cx.new(|cx| {
         let mut rule = people("@");
@@ -440,7 +481,7 @@ fn configured_trigger_menu_filters_keywords_and_preserves_refused_escape(cx: &mu
         attempts.borrow()[0].event,
         Some(crate::kernel::InputEvent::Key(_))
     ));
-    cx.update(|_, cx| controller.close(cx));
+    cx.update(|_, cx| assert!(controller.close(Default::default(), cx)));
     menu.read_with(cx, |menu, _| assert!(!menu.is_open()));
 }
 
@@ -561,4 +602,97 @@ fn trigger_menu_agent_checks_each_named_argument_before_choosing(cx: &mut TestAp
         agent.act(&[choose("fast")], cx).unwrap();
         assert_eq!(*chosen.borrow(), ["fast"]);
     });
+}
+
+#[gpui::test]
+async fn trigger_open_writes_one_marker_and_settles_only_its_session(cx: &mut TestAppContext) {
+    use crate::{
+        popups::PopupResultReason::Closed,
+        trigger_menu::{TriggerMenuOpenOptions, create_trigger_menu_controller},
+    };
+    let (editor, cx) =
+        cx.add_window_view(|window, cx| TokenInput::new("Message", vec![], window, cx));
+    let controller = create_trigger_menu_controller();
+    let menu = cx.new(|cx| {
+        TriggerMenu::new("People", vec![people("@"), people("/")], cx.focus_handle())
+            .controller(controller.clone(), cx)
+    });
+    menu.update(cx, |menu, cx| menu.follow_token_editor(Some(&editor), cx));
+    let (send, signal) = futures_channel::oneshot::channel();
+    send.send(()).unwrap();
+    let skipped = cx.update(|window, cx| {
+        controller.open(
+            TriggerMenuOpenOptions {
+                signal: Some(signal),
+                reason: Some(TriggerMenuOpenChangeReason::Shortcut),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    assert_eq!(
+        skipped.await.reason,
+        Closed(TriggerMenuOpenChangeReason::Shortcut)
+    );
+    assert_eq!(editor.read_with(cx, |editor, _| editor.offset_text()), "");
+    let (stale, signal) = futures_channel::oneshot::channel();
+    let (first, other) = cx.update(|window, cx| {
+        let first = controller.open(
+            TriggerMenuOpenOptions {
+                trigger: Some("/".into()),
+                signal: Some(signal),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert!(controller.is_open(cx));
+        let other = controller.open(
+            TriggerMenuOpenOptions {
+                trigger: Some("/".into()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        assert_eq!(editor.read(cx).offset_text(), "/");
+        assert!(controller.close(
+            TriggerMenuChangeOptions {
+                reason: Some(TriggerMenuOpenChangeReason::ClosePress),
+                event: None
+            },
+            cx
+        ));
+        (first, other)
+    });
+    for result in [first.await, other.await] {
+        assert_eq!(
+            result.reason,
+            Closed(TriggerMenuOpenChangeReason::ClosePress)
+        );
+        assert!(result.return_value.is_none());
+    }
+    let (send, signal) = futures_channel::oneshot::channel();
+    let reopened = cx.update(|window, cx| {
+        controller.open(
+            TriggerMenuOpenOptions {
+                trigger: Some("/".into()),
+                signal: Some(signal),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    _ = stale.send(());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(controller.is_open(cx)));
+    send.send(()).unwrap();
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(!controller.is_open(cx)));
+    assert_eq!(
+        reopened.await.reason,
+        Closed(TriggerMenuOpenChangeReason::Imperative)
+    );
 }

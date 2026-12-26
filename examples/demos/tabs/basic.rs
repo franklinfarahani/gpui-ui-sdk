@@ -37,7 +37,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         ("account", "Update your name, email address and profile photo. Your team sees changes right away."),
         ("password", "Choose a new password for hollis@example.com. You stay signed in on this device."),
     ].map(|(value, text)| {
-        TabsPanel::with_props(TabsPanelProps { value: value.into(), keep_mounted: false })
+        TabsPanel::with_props(TabsPanelProps { value: value.into(), keep_mounted: false, ..Default::default() })
             .p_3().max_w(px(320.)).text_color(colors.muted).child(text)
     }))
 }

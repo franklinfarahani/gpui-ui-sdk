@@ -1,7 +1,7 @@
 use super::*;
 use crate::drag_and_drop::{BindDragOptions, bind_drag};
 use crate::kernel::{On, PartContext};
-use gpui::{Bounds, KeyDownEvent, Orientation, Role};
+use gpui::{Bounds, KeyDownEvent, Orientation, Role, ScrollEvent};
 
 fn axis_of(orientation: Orientation) -> &'static str {
     match orientation {
@@ -44,6 +44,7 @@ pub(super) fn thumb_geometry(
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ThumbDrag {
+    owner: usize,
     pub(super) orientation: Orientation,
     pub(super) offset: Pixels,
 }
@@ -63,6 +64,15 @@ impl ScrollAreaApi {
         ))
     }
 
+    fn finish_thumb_drag(&self, owner: usize) -> bool {
+        if self.drag.get().is_some_and(|drag| drag.owner == owner) {
+            self.drag.set(None);
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn set_axis_offset(
         &self,
         axis: Orientation,
@@ -71,7 +81,7 @@ impl ScrollAreaApi {
         cx: &mut App,
     ) {
         if let Some(handle) = self.handle() {
-            self.animation.set(self.animation.get().wrapping_add(1));
+            self.interrupt_animation(&handle, cx);
             let value = offset.clamp(-along(axis, handle.max_offset()), px(0.));
             let mut current = handle.offset();
             if axis == Orientation::Horizontal {
@@ -152,6 +162,10 @@ impl PartSpec for ViewportPart {
         let part = mount.context();
         let api = Rc::downgrade(&part.instance);
         part.instance.instance.replace(api.clone());
+        let handle = part.handle.scroll().clone();
+        let before_scroll = Rc::new(Cell::new(None));
+        let capture_offset = before_scroll.clone();
+        let capture_handle = handle.clone();
         let observe = canvas(
             move |_, window, _| {
                 let api = api.clone();
@@ -161,11 +175,46 @@ impl PartSpec for ViewportPart {
                     }
                 });
             },
-            |_, (), _, _| {},
+            move |_, (), window, _| {
+                window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
+                    if phase.capture() {
+                        capture_offset.set(Some(capture_handle.offset()));
+                    }
+                });
+            },
         )
         .absolute()
         .inset_0();
-        mount.child(observe).build(window, cx)
+        let owner = Rc::downgrade(&part.instance);
+        mount
+            .style(move |viewport| {
+                viewport.on_scroll(move |event, window, cx| {
+                    let Some(before) = before_scroll.take() else {
+                        return;
+                    };
+                    // GPUI's own wheel listener runs first in bubble order. Keep its
+                    // axis handling but consume the event only when the native offset
+                    // can move, so an ancestor can scroll when this viewport is at its edge.
+                    let max = handle.max_offset();
+                    let moved = handle.offset();
+                    let next = if event.modifiers.control || window.default_prevented() {
+                        before
+                    } else {
+                        point(moved.x.clamp(-max.x, px(0.)), moved.y.clamp(-max.y, px(0.)))
+                    };
+                    handle.set_offset(next);
+                    if next != before {
+                        if let Some(api) = owner.upgrade() {
+                            api.interrupt_animation(&handle, cx);
+                            api.measure(window, cx);
+                        }
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
+                })
+            })
+            .child(observe)
+            .build(window, cx)
     }
 }
 
@@ -187,7 +236,9 @@ fn viewport_key(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if window.default_prevented() {
+    // Descendants own their keyboard navigation and text entry. The
+    // viewport scrolls by keyboard when it holds the native tab stop.
+    if window.default_prevented() || !part.handle.focus().is_focused(window) {
         return;
     }
     let api = &part.instance;
@@ -208,6 +259,8 @@ fn viewport_key(
         "down" => (Orientation::Vertical, px(-40.)),
         "pageup" => (main, length(main, bounds)),
         "pagedown" => (main, -length(main, bounds)),
+        "space" if event.keystroke.modifiers.shift => (main, length(main, bounds)),
+        "space" => (main, -length(main, bounds)),
         "home" | "end" => {
             if along(main, max) >= px(1.) {
                 api.scroll_edge(
@@ -268,6 +321,10 @@ impl PartSpec for ScrollToEndPart {
             }
         })
         .role(Role::Button)
+        .attrs(|state: &ScrollAreaState, _| crate::kernel::Attrs {
+            hidden: state.at_end || state.sticking,
+            ..Default::default()
+        })
         .focusable(|s: &ScrollAreaState, _| {
             if !s.at_end && !s.sticking {
                 Focusable::Tab
@@ -276,6 +333,10 @@ impl PartSpec for ScrollToEndPart {
             }
         })
         .press(|part, _, window, cx| {
+            let state = part.instance.get();
+            if state.at_end || state.sticking {
+                return;
+            }
             if part.handle.focus().is_focused(window)
                 && let Some(viewport) = part.instance.context.parts().first("viewport")
             {
@@ -409,6 +470,7 @@ impl PartSpec for ScrollbarPart {
                     );
                     if next != offset {
                         handle.set_offset(next);
+                        api.interrupt_animation(&handle, cx);
                         api.measure(window, cx);
                         window.prevent_default();
                         cx.stop_propagation();
@@ -630,10 +692,28 @@ impl PartSpec for ThumbPart {
                         .instance
                         .drag
                         .get()
-                        .is_some_and(|drag| drag.orientation == axis),
+                        .is_some_and(|drag| drag.owner == Rc::as_ptr(&part.handle) as usize),
                 }
             },
         )
+        .bind_native(|part, window, cx| {
+            let handle = part.handle.clone();
+            let owner = Rc::downgrade(&part.instance);
+            let async_window = window.to_async(cx);
+            crate::kernel::Subscription::new(move || {
+                let Some(api) = owner.upgrade() else { return };
+                if api.finish_thumb_drag(Rc::as_ptr(&handle) as usize) {
+                    async_window
+                        .spawn(async move |window| {
+                            let _ = window.update(|window, cx| {
+                                api.context.notify(cx);
+                                window.refresh();
+                            });
+                        })
+                        .detach();
+                }
+            })
+        })
     }
 
     fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -644,7 +724,8 @@ impl PartSpec for ThumbPart {
             .context
             .element("scrollbar", Some(axis_of(axis)))
             .and_then(|part| api.geometry(axis, part.bounds()?));
-        let key = SharedString::from(format!("scroll-thumb-{:p}", Rc::as_ptr(&part.handle)));
+        let drag_owner = Rc::as_ptr(&part.handle) as usize;
+        let key = SharedString::from(format!("scroll-thumb-{drag_owner:x}"));
         let owner = Rc::downgrade(api);
         let binding = window
             .use_keyed_state(key, cx, |_, _| {
@@ -655,7 +736,7 @@ impl PartSpec for ThumbPart {
                         let Some(api) = movement.upgrade() else {
                             return;
                         };
-                        let Some(drag) = api.drag.get().filter(|drag| drag.orientation == axis)
+                        let Some(drag) = api.drag.get().filter(|drag| drag.owner == drag_owner)
                         else {
                             return;
                         };
@@ -683,8 +764,9 @@ impl PartSpec for ThumbPart {
                         }
                     })),
                     on_end: Some(Box::new(move |_, window, cx| {
-                        if let Some(api) = release.upgrade() {
-                            api.drag.set(None);
+                        if let Some(api) = release.upgrade()
+                            && api.finish_thumb_drag(drag_owner)
+                        {
                             api.context.notify(cx);
                             window.refresh();
                         }
@@ -701,7 +783,9 @@ impl PartSpec for ThumbPart {
             let Some(handle) = api.handle() else {
                 return false;
             };
+            api.interrupt_animation(&handle, cx);
             api.drag.set(Some(ThumbDrag {
+                owner: drag_owner,
                 orientation: axis,
                 offset: along(axis, handle.offset()),
             }));

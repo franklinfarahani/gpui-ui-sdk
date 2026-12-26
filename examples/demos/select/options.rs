@@ -3,6 +3,7 @@ use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
     lists::ListEntry,
+    lists::{ListItem},
     select::*,
 };
 
@@ -15,7 +16,10 @@ fn size_groups() -> Vec<ListEntry> {
     SIZE_GROUPS
         .map(|(label, items)| ListEntry::Group {
             label: label.into(),
-            items: items.iter().map(|size| ListItem::new(*size, *size)).collect(),
+            items: items
+                .iter()
+                .map(|size| ListItem::new(*size, *size))
+                .collect(),
         })
         .into()
 }
@@ -35,21 +39,25 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                         .child(SelectValue::new().map(styles::value))
                         .child(trigger_icon()),
                 )
-                .child(SelectContent::new().map(styles::content).children(
-                    SIZE_GROUPS.map(|(_, items)| {
-                        SelectGroup::new()
-                            .map(styles::group)
-                            .children(items.iter().map(|size| {
-                                SelectItem::new(*size)
-                                    .map(styles::item)
-                                    .child(*size)
-                                    .child(
+                .child(
+                    SelectContent::new()
+                        .map(styles::content)
+                        .children(SIZE_GROUPS.map(|(label, items)| {
+                            SelectGroup::new()
+                                .map(styles::group)
+                                .child(
+                                    SelectGroupLabel::new()
+                                        .map(styles::group_label)
+                                        .child(label),
+                                )
+                                .children(items.iter().map(|size| {
+                                    SelectItem::new(*size).map(styles::item).child(*size).child(
                                         SelectItemIndicator::new()
                                             .map(styles::item_indicator)
                                             .child(check_icon()),
                                     )
-                            }))
-                    }),
-                )),
+                                }))
+                        })),
+                ),
         )
 }

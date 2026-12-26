@@ -1,3 +1,5 @@
+mod editor;
+use editor::*;
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
@@ -14,6 +16,7 @@ struct TimelineFixture {
     second: bool,
     current: bool,
     described: bool,
+    untitled: bool,
     third: bool,
     nested: Option<gpui::FocusHandle>,
 }
@@ -26,6 +29,7 @@ impl TimelineFixture {
             second: false,
             current: false,
             described: false,
+            untitled: false,
             third: false,
             nested: None,
         }
@@ -38,10 +42,12 @@ impl Render for TimelineFixture {
             TimelineItem::new()
                 .value("a")
                 .size(px(50.))
-                .child(TimelineTitle::new().child(if self.described {
-                    "Build finished"
-                } else {
-                    "First"
+                .children((!self.untitled).then(|| {
+                    TimelineTitle::new().child(if self.described {
+                        "Build finished"
+                    } else {
+                        "First"
+                    })
                 }));
         if self.described {
             first = first
@@ -397,6 +403,9 @@ fn native_pointer_draws_previews_cancels_and_commits(cx: &mut TestAppContext) {
             }],
             cx,
         )
+        .with_renderer(Rc::new(|span, _, _| {
+            div().child(span.id.clone()).into_any_element()
+        }))
         .with_track_size(px(100.), px(100.))
     });
     let track = cx.debug_bounds("span-track-0").unwrap();
@@ -944,6 +953,15 @@ fn span_editor_settles_a_pending_drop_while_a_new_drag_stays_active(cx: &mut Tes
             cx,
         )
     });
+    view.update(cx, |view, cx| {
+        view.set_tracks(
+            vec![SpanTrackItem {
+                id: "first".into(),
+                label: "First track".into(),
+            }],
+            cx,
+        )
+    });
     let tracks = tracks();
     cx.update(|_, cx| {
         view.update(cx, |view, cx| {
@@ -1086,4 +1104,89 @@ fn bound_span_uses_delayed_pickup_latest_geometry_and_releases_its_lease(cx: &mu
     assert_eq!(editor.borrow().spans()[0].start, 20.);
     drop(item_lease);
     assert!(Spans::bind_pointer(&editor, "a".into(), None, &event).is_none());
+}
+
+#[gpui::test]
+fn timeline_title_disappears_and_rebinds_without_a_stale_accessible_name(cx: &mut TestAppContext) {
+    let mut view =
+        crate::testing::mount(
+            cx,
+            |_, _| TimelineFixture::new(create_timeline_controller()),
+        );
+    let root = view.root().clone();
+    for untitled in [false, true, false] {
+        root.update(view.context(), |view, cx| {
+            view.untitled = untitled;
+            cx.notify();
+        });
+        view.settle();
+        let tree = view.accessibility_tree().unwrap();
+        let item = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["role"] == "ListItem")
+            .unwrap();
+        assert_eq!(
+            item["aria"]["label"].as_str(),
+            (!untitled).then_some("First")
+        );
+    }
+}
+
+#[gpui::test]
+fn timeline_live_insertion_and_removal_reconcile_roving_order_and_feed_positions(
+    cx: &mut TestAppContext,
+) {
+    let controller = create_timeline_controller();
+    let (view, cx) = cx.add_window_view(|_, _| {
+        let mut fixture = TimelineFixture::new(controller.clone());
+        fixture.options.feed = true;
+        fixture.third = true;
+        fixture
+    });
+    cx.update(|window, _| window.activate_window());
+    crate::testing::settle(cx);
+    cx.update(|window, cx| controller.focus(Some("c".into()), window, cx));
+    crate::testing::settle(cx);
+
+    view.update(cx, |fixture, cx| {
+        fixture.second = true;
+        fixture.current = true;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, "c").is_focused(window)));
+    cx.simulate_keystrokes("up");
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, "b").is_focused(window)));
+
+    view.update(cx, |fixture, cx| {
+        fixture.second = false;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, cx| controller.focus(None, window, cx));
+    crate::testing::settle(cx);
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, "a").is_focused(window)));
+    cx.simulate_keystrokes("down");
+    cx.update(|window, _| assert!(timeline_item_handle(&controller, "c").is_focused(window)));
+    cx.simulate_accessibility_activation();
+    crate::testing::settle(cx);
+    cx.update(|window, _| {
+        let raw = window.debug_a11y_tree_json().unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(tree["frame"]["tab_stop_count"], 1, "{raw}");
+        let nodes = tree["nodes"].as_object().unwrap();
+        assert!(
+            nodes
+                .values()
+                .all(|node| node["aria"]["label"] != "In progress")
+        );
+        let last = nodes
+            .values()
+            .find(|node| node["aria"]["label"] == "Last")
+            .unwrap();
+        assert_eq!(last["aria"]["position_in_set"], 2);
+        assert_eq!(last["aria"]["size_of_set"], 2);
+    });
 }

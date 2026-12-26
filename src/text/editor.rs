@@ -417,7 +417,7 @@ pub(crate) fn text_diff<'a>(before: &str, after: &'a str) -> (Range<usize>, &'a 
 mod tests {
     use super::*;
     use crate::text::TextInput;
-    use gpui::{EntityInputHandler, TestAppContext};
+    use gpui::{EntityInputHandler, TestAppContext, VisualContext};
     use std::{cell::RefCell, rc::Rc};
 
     #[gpui::test]
@@ -498,6 +498,40 @@ mod tests {
             assert_eq!(adapter.text_before(4, window, cx), Some(("ada ".into(), 1)));
         });
         assert_eq!(*seen.borrow(), [true, false]);
+    }
+
+    #[gpui::test]
+    fn adapter_exposes_byte_offsets_from_native_utf16_selection(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|window, cx| {
+            TextInput::new("Name", window, cx).with_default_value("a😀é")
+        });
+        let adapter = text_field_adapter(&field);
+        cx.focus(&field);
+        cx.update(|window, cx| {
+            field.update(cx, |field, cx| {
+                field.set_selected_text_range(3..3, window, cx);
+            });
+            assert_eq!(
+                adapter.selection(window, cx),
+                Some(TextRange { start: 5, end: 5 })
+            );
+            assert_eq!(adapter.text_before(4, window, cx), Some(("😀".into(), 1)));
+            assert_eq!(adapter.text_before(3, window, cx), Some(("".into(), 5)));
+            assert!(adapter.rect_at(2, cx).is_none());
+            assert!(adapter.rect_at(5, cx).is_some());
+            adapter.replace(
+                TextRange { start: 1, end: 5 },
+                EditorContent::from("猫"),
+                EditorReplaceOptions::default(),
+                window,
+                cx,
+            );
+            assert_eq!(field.read(cx).value(), "a猫é");
+            assert_eq!(
+                adapter.selection(window, cx),
+                Some(TextRange { start: 4, end: 4 })
+            );
+        });
     }
 
     #[gpui::test]

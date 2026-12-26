@@ -66,7 +66,7 @@ impl Typeahead {
     }
 
     /// Searches only enabled items, as in a native select.
-    pub fn search_enabled(
+    pub(crate) fn search_enabled(
         &mut self,
         items: &[Item],
         current: Option<usize>,

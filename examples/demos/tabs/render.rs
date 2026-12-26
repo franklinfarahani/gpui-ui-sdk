@@ -41,6 +41,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                     value: value.into(),
                     disabled: false,
                 })
+                .aria_label(label)
                 .child(label)
                 .children((count > 0).then(|| {
                     div()
@@ -68,6 +69,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         TabsPanel::with_props(TabsPanelProps {
             value: value.into(),
             keep_mounted: false,
+            ..Default::default()
         })
         .text_color(colors.muted)
         .p_3()

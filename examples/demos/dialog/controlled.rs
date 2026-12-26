@@ -2,7 +2,8 @@ use super::{actions, state};
 use crate::shared::{log, styles};
 use gpui::{App, Window, div, prelude::*};
 use gpui_ui_sdk::{
-    checkbox::{Checkbox, CheckboxIndicator, CheckedState},
+    checkbox::{Checkbox, CheckboxIndicator},
+    forms::CheckedState,
     dialog::DialogOptions,
 };
 use std::{cell::Cell, rc::Rc};

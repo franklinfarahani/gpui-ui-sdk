@@ -8,34 +8,35 @@ use gpui_ui_sdk::{
 };
 use std::rc::Rc;
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
-    let colors = styles::colors();
-    let controller = create_combobox_controller();
-    let mut options = ComboboxOptions::default()
-        .on_value_change(|selection, details| log(format!("{selection:?} ({:?})", details.reason)));
-    options.controller = Some(controller.clone());
-    options.label = Some("Labels (up to 3)".into());
-    options.placeholder = Some("Add labels…".into());
-    options.items = [
-        "Bug",
-        "Feature",
-        "Documentation",
-        "Design",
-        "Performance",
-        "Security",
-        "Testing",
-    ]
-    .into_iter()
-    .map(|label| ListItem::new(label, label).into())
-    .collect::<Vec<_>>()
-    .into();
-    options.multiple = true;
-    options.default_value = Some(ComboboxSelection::Multiple(vec![
-        "Bug".into(),
-        "Design".into(),
-    ]));
-    options.max_selected = Some(3);
-    cx.new(|cx| {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    window.use_state(cx, |_, cx| {
+        let controller = create_combobox_controller();
+        let mut options = ComboboxOptions::default().on_value_change(|selection, details| {
+            log(format!("{selection:?} ({:?})", details.reason))
+        });
+        options.controller = Some(controller.clone());
+        options.label = Some("Labels (up to 3)".into());
+        options.placeholder = Some("Add labels…".into());
+        options.items = [
+            "Bug",
+            "Feature",
+            "Documentation",
+            "Design",
+            "Performance",
+            "Security",
+            "Testing",
+        ]
+        .into_iter()
+        .map(|label| ListItem::new(label, label).into())
+        .collect::<Vec<_>>()
+        .into();
+        options.multiple = true;
+        options.default_value = Some(ComboboxSelection::Multiple(vec![
+            "Bug".into(),
+            "Design".into(),
+        ]));
+        options.max_selected = Some(3);
+
         let mut combo = Combobox::new(options, cx);
         combo.set_parts(
             ComboboxParts {
@@ -47,7 +48,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                         .gap_1()
                         .p_1()
                         .border_1()
-                        .border_color(colors.line)
+                        .border_color(styles::colors().input_edge)
                         .rounded_md()
                 }),
                 chip: Some(Rc::new(move |state, remove| {
@@ -59,11 +60,12 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                         .px_2()
                         .py_1()
                         .rounded_md()
-                        .bg(colors.surface_2)
+                        .bg(styles::colors().surface_2)
                         .child(state.label)
                         .child(remove.bind(div().child("×"), name))
                 })),
                 input: Rc::new(move |input| {
+                    let input = input.focus_visible(styles::search_focus);
                     let controller = controller.clone();
                     div()
                         .flex()
@@ -76,7 +78,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                                 .items_center()
                                 .border_1()
                                 .rounded_md()
-                                .border_color(colors.line)
+                                .border_color(styles::colors().input_edge)
                                 .child(input.flex_1().min_w(px(60.)).px_2().py_2())
                                 .child(
                                     gpui_ui_sdk::button::Button::new()
@@ -94,9 +96,9 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                     div()
                         .max_h(px(260.))
                         .p_1()
-                        .bg(colors.paper)
+                        .bg(styles::colors().paper)
                         .border_1()
-                        .border_color(colors.line)
+                        .border_color(styles::colors().input_edge)
                         .rounded_md()
                 }),
                 empty: Rc::new(|| div().px_2().child("No options found.")),
@@ -108,7 +110,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                         .justify_between()
                         .px_2()
                         .when(item.disabled, |item| item.opacity(0.5))
-                        .when(item.highlighted, |item| item.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, item.highlighted))
                         .child(item.label)
                         .when(item.selected, |item| item.child("✓"))
                 }),

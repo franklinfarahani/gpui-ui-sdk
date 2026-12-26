@@ -1,9 +1,8 @@
 use crate::shared::styles;
 use gpui::{App, Context, Entity, Focusable, KeyDownEvent, Render, Window, div, prelude::*};
 use gpui_ui_sdk::{
-    inputs::TokenSegment,
     text::Token,
-    token_input::{TokenInput, TokenInputEditor, TokenInputValue},
+    token_input::{TokenInput, TokenInputEditor, TokenInputValue, TokenSegment},
     trigger_menu::{
         OnTriggerMenuSelect, TriggerDefinition, TriggerMenu, TriggerMenuDataItem,
         TriggerMenuOptions, TriggerMenuParts,
@@ -46,7 +45,7 @@ pub(super) fn files() -> TriggerDefinition {
     rule
 }
 
-struct Composer {
+pub(super) struct Composer {
     editor: Entity<TokenInput>,
     menu: Entity<TriggerMenu>,
 }
@@ -88,7 +87,7 @@ pub(super) fn show(
     on_select: Option<Rc<OnTriggerMenuSelect>>,
     window: &mut Window,
     cx: &mut App,
-) -> impl IntoElement {
+) -> Composer {
     let colors = styles::colors();
     let focus = editor.read(cx).focus_handle(cx);
     let menu = cx.new(|cx| {
@@ -128,5 +127,5 @@ pub(super) fn show(
         menu.follow_token_editor(Some(&editor), cx);
         menu
     });
-    cx.new(|_| Composer { editor, menu })
+    Composer { editor, menu }
 }

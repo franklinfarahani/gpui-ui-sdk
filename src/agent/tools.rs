@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 /// JSON schemas for hosts that expose an in-process agent to a tool client.
 /// Labels and values in the results are application data.
 #[must_use]
-pub fn agent_tools() -> Value {
+pub(crate) fn agent_tools() -> Value {
     json!([
         {"name":"act","description":concat!(
             "Does a whole task in one call, the save included. Steps run in order and stop on the first failure. ",
@@ -401,6 +401,21 @@ impl Agent {
         window: &gpui::Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<Value> {
+        self.call_in_with_signal(name, input, (timeout, None), allow, window, cx)
+    }
+
+    pub(crate) fn call_in_with_signal<F: Future<Output = bool> + 'static>(
+        &mut self,
+        name: &str,
+        input: &Value,
+        (timeout, mut signal): (
+            std::time::Duration,
+            Option<futures_channel::oneshot::Receiver<()>>,
+        ),
+        allow: impl Fn(Component, Step) -> F + 'static,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Value> {
         if name != "act" {
             let ticket = self.calls.reserve();
             let name = name.to_owned();
@@ -416,213 +431,295 @@ impl Agent {
             Ok(steps) => steps,
             Err(_) => return gpui::Task::ready(self.act_json(input, |_, _| false, cx)),
         };
+        let cancelled = |steps: &[Step], step: usize| {
+            json!({
+                "ok": false,
+                "error": super::cancelled_step(step, &steps[step]),
+                "steps": [],
+                "appeared": [],
+                "values": {},
+            })
+        };
+        if signal
+            .as_mut()
+            .is_some_and(|signal| matches!(signal.try_recv(), Ok(Some(()))))
+        {
+            return gpui::Task::ready(cancelled(&steps, 0));
+        }
         let ticket = self.calls.reserve();
         cx.spawn_in(window, async move |agent, cx| {
-            ticket.enter().await;
+            let step_index = std::cell::Cell::new(0);
+            let signal = std::cell::RefCell::new(signal);
+            let report = std::cell::RefCell::new(None::<Batch>);
+            let mut cancellation_cx = cx.clone();
             let capture = |cx: &mut gpui::AsyncWindowContext| {
                 cx.update(|_, cx| agent.upgrade().map(|a| a.read(cx).capture(cx)))
                     .ok()
                     .flatten()
             };
-            let mut batch = Batch::new(capture(cx).unwrap_or_default());
-            let mut result = Ok(());
-            'steps: for (step, request) in steps.iter().enumerate() {
-                let mut remaining = 100;
-                let mut approved: Option<Approval> = None;
-                let mut discovery = super::Discovery::default();
-                let mut inspection = None;
-                loop {
-                    let decision = std::cell::Cell::new(None);
-                    let authorize = |key: u64, info: &Component, goal: &Step| {
-                        if let Some(prior) = &approved {
-                            if prior.matches(key, info, goal)
-                                || inspection.is_some()
-                                    && prior.matches_numeric_discovery(key, info, goal)
-                            {
-                                return true;
-                            }
-                            if inspection.is_none() {
-                                return false;
-                            }
-                        }
-                        decision.set(Some(Approval {
-                            registration: key,
-                            component: info.clone(),
-                            goal: goal.clone(),
-                        }));
-                        false
-                    };
-                    let outcome = cx
-                        .update(|window, cx| {
-                            agent.update(cx, |agent, cx| {
-                                let outcome = agent.execute(
-                                    request,
-                                    &authorize,
-                                    Some(window),
-                                    &mut batch.warning,
-                                    Some(&mut discovery),
-                                    cx,
-                                )?;
-                                let goal = std::rc::Rc::new(outcome.goal.clone());
-                                if discovery.finish.is_none()
-                                    && !agent.applied(&outcome.info, &goal, cx)?
-                                {
-                                    let key = agent.resolve(&outcome.info.id)?;
-                                    agent.awaiting_owner =
-                                        Some((key, std::rc::Rc::downgrade(&goal)));
-                                }
-                                Ok((outcome, goal))
-                            })
+            let finish = |batch: Batch, result, cx: &mut gpui::AsyncWindowContext| {
+                let (after, retired) = cx
+                    .update(|_, cx| {
+                        agent.upgrade().map(|entity| {
+                            let agent = entity.read(cx);
+                            (agent.capture(cx), agent.retired.fields.clone())
                         })
-                        .ok()
-                        .and_then(Result::ok)
-                        .unwrap_or_else(|| Err("Window or agent was removed".into()));
-                    if let Some(mut discovery) = discovery.finish.take() {
-                        let ready = discovery.ready.take();
-                        inspection = Some(ActiveDiscovery(cx.clone(), Some(discovery)));
-                        let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
-                        // A child mounted from the open callback can request another frame.
-                        for _ in 0..2 {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(1))
-                                .await;
-                            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+                    })
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                batch.finish(result, after, retired)
+            };
+            let check_signal = || {
+                signal
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|signal| matches!(signal.try_recv(), Ok(Some(()))))
+            };
+            let mut run = std::pin::pin!(async {
+                ticket.enter().await;
+                report.replace(Some(Batch::new(capture(cx).unwrap_or_default())));
+                let mut result = Ok(());
+                'steps: for (step, request) in steps.iter().enumerate() {
+                    step_index.set(step);
+                    let mut remaining = 100;
+                    let mut approved: Option<Approval> = None;
+                    let mut discovery = super::Discovery::default();
+                    let mut inspection = None;
+                    loop {
+                        if check_signal() {
+                            result = Err(super::cancelled_step(step, request));
+                            break 'steps;
                         }
-                        if let Some(ready) = ready {
-                            let mut checks = 0;
-                            while !ready() && checks < 80 {
-                                checks += 1;
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_millis(10))
-                                    .await;
+                        let decision = std::cell::Cell::new(None);
+                        let authorize = |key: u64, info: &Component, goal: &Step| {
+                            if let Some(prior) = &approved {
+                                if prior.matches(key, info, goal)
+                                    || inspection.is_some()
+                                        && prior.matches_numeric_discovery(key, info, goal)
+                                {
+                                    return true;
+                                }
+                                if inspection.is_none() {
+                                    return false;
+                                }
                             }
-                            if !ready() {
+                            decision.set(Some(Approval {
+                                registration: key,
+                                component: info.clone(),
+                                goal: goal.clone(),
+                            }));
+                            false
+                        };
+                        let outcome = cx
+                            .update(|window, cx| {
+                                agent.update(cx, |agent, cx| {
+                                    let outcome = agent.execute(
+                                        request,
+                                        &authorize,
+                                        Some(window),
+                                        &mut report.borrow_mut().as_mut().unwrap().warning,
+                                        Some(&mut discovery),
+                                        cx,
+                                    )?;
+                                    let goal = std::rc::Rc::new(outcome.goal.clone());
+                                    if discovery.finish.is_none()
+                                        && !agent.applied(&outcome.info, &goal, cx)?
+                                    {
+                                        let key = agent.resolve(&outcome.info.id)?;
+                                        agent.awaiting_owner =
+                                            Some((key, std::rc::Rc::downgrade(&goal)));
+                                    }
+                                    Ok((outcome, goal))
+                                })
+                            })
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or_else(|| Err("Window or agent was removed".into()));
+                        if let Some(mut discovery) = discovery.finish.take() {
+                            let ready = discovery.ready.take();
+                            inspection = Some(ActiveDiscovery(cx.clone(), Some(discovery)));
+                            let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+                            // A child mounted from the open callback can request another frame.
+                            for _ in 0..2 {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(1))
+                                    .await;
+                                let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+                            }
+                            if let Some(ready) = ready {
+                                let mut checks = 0;
+                                while !ready() && checks < 80 {
+                                    checks += 1;
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(10))
+                                        .await;
+                                }
+                                if !ready() {
+                                    if let Some(mut inspection) = inspection.take() {
+                                        inspection.close(cx);
+                                    }
+                                    result = Err(Failure::action(
+                                        step,
+                                        steps.len(),
+                                        "The list did not register its options".into(),
+                                    ));
+                                    break 'steps;
+                                }
+                            }
+                            continue;
+                        }
+                        if let Some(prompt) = decision.take() {
+                            let mut response = std::pin::pin!(allow(
+                                prompt.component.clone(),
+                                prompt.goal.clone()
+                            ));
+                            let mut deadline =
+                                std::pin::pin!(cx.background_executor().timer(timeout));
+                            let accepted = std::future::poll_fn(|cx| {
+                                if let std::task::Poll::Ready(answer) = response.as_mut().poll(cx) {
+                                    return std::task::Poll::Ready(Some(answer));
+                                }
+                                deadline.as_mut().poll(cx).map(|_| None)
+                            })
+                            .await;
+                            if accepted == Some(true) {
+                                approved = Some(prompt);
+                                continue;
+                            }
+                            if let Some(mut inspection) = inspection.take() {
+                                inspection.close(cx);
+                            }
+                            result = Err(Failure {
+                                step,
+                                message: if accepted.is_none() {
+                                    "Approval timed out"
+                                } else {
+                                    "Needs a person"
+                                }
+                                .into(),
+                            });
+                            break 'steps;
+                        }
+                        approved = None;
+                        let (outcome, goal) = match outcome {
+                            Ok(outcome) => outcome,
+                            Err(message) => {
                                 if let Some(mut inspection) = inspection.take() {
                                     inspection.close(cx);
                                 }
-                                result = Err(Failure::action(
-                                    step,
-                                    steps.len(),
-                                    "The list did not register its options".into(),
-                                ));
+                                result = Err(Failure::action(step, steps.len(), message));
                                 break 'steps;
                             }
-                        }
-                        continue;
-                    }
-                    if let Some(prompt) = decision.take() {
-                        let mut response =
-                            std::pin::pin!(allow(prompt.component.clone(), prompt.goal.clone()));
-                        let mut deadline = std::pin::pin!(cx.background_executor().timer(timeout));
-                        let accepted = std::future::poll_fn(|cx| {
-                            if let std::task::Poll::Ready(answer) = response.as_mut().poll(cx) {
-                                return std::task::Poll::Ready(Some(answer));
+                        };
+                        if let Some(task) = outcome.pending {
+                            match settle(task, cx).await {
+                                Some(Err(message)) => {
+                                    result = Err(Failure { step, message });
+                                    break 'steps;
+                                }
+                                None => {
+                                    let after = capture(cx).unwrap_or_default();
+                                    let mut report = report.borrow_mut();
+                                    let batch = report.as_mut().unwrap();
+                                    batch.record(&outcome.info, &goal, after);
+                                    batch.log[step]["result"] =
+                                        json!(format!("{} is still running.", request.action));
+                                    break;
+                                }
+                                Some(Ok(())) => {}
                             }
-                            deadline.as_mut().poll(cx).map(|_| None)
-                        })
-                        .await;
-                        if accepted == Some(true) {
-                            approved = Some(prompt);
+                        }
+                        loop {
+                            let applied = cx
+                                .update(|_, cx| {
+                                    let live = agent.upgrade().ok_or("Agent was removed")?;
+                                    live.read(cx).applied(&outcome.info, &goal, cx)
+                                })
+                                .unwrap_or_else(|_| Err("Window was removed".to_string()));
+                            match applied {
+                                Ok(true) => break,
+                                Ok(false) if remaining > 0 => {
+                                    remaining -= 1;
+                                    cx.background_executor()
+                                        .timer(std::time::Duration::from_millis(10))
+                                        .await;
+                                }
+                                other => {
+                                    result = Err(Failure {
+                                        step,
+                                        message: other.err().unwrap_or_else(|| {
+                                            "The owner did not apply the requested value".into()
+                                        }),
+                                    });
+                                    break 'steps;
+                                }
+                            }
+                        }
+                        if outcome.deferred {
+                            report
+                                .borrow_mut()
+                                .as_mut()
+                                .unwrap()
+                                .order
+                                .push(outcome.info.id);
+                            if remaining == 0 {
+                                result = Err(Failure {
+                                    step,
+                                    message: "Section did not open".into(),
+                                });
+                                break 'steps;
+                            }
+                            remaining -= 1;
                             continue;
                         }
                         if let Some(mut inspection) = inspection.take() {
                             inspection.close(cx);
                         }
-                        result = Err(Failure {
-                            step,
-                            message: if accepted.is_none() {
-                                "Approval timed out"
-                            } else {
-                                "Needs a person"
-                            }
-                            .into(),
-                        });
-                        break 'steps;
-                    }
-                    approved = None;
-                    let (outcome, goal) = match outcome {
-                        Ok(outcome) => outcome,
-                        Err(message) => {
-                            if let Some(mut inspection) = inspection.take() {
-                                inspection.close(cx);
-                            }
-                            result = Err(Failure::action(step, steps.len(), message));
-                            break 'steps;
-                        }
-                    };
-                    if let Some(task) = outcome.pending {
-                        match settle(task, cx).await {
-                            Some(Err(message)) => {
-                                result = Err(Failure { step, message });
-                                break 'steps;
-                            }
-                            None => {
-                                batch.record(&outcome.info, &goal, capture(cx).unwrap_or_default());
-                                batch.log[step]["result"] =
-                                    json!(format!("{} is still running.", request.action));
-                                break;
-                            }
-                            Some(Ok(())) => {}
-                        }
-                    }
-                    loop {
-                        let applied = cx
-                            .update(|_, cx| {
-                                let live = agent.upgrade().ok_or("Agent was removed")?;
-                                live.read(cx).applied(&outcome.info, &goal, cx)
-                            })
-                            .unwrap_or_else(|_| Err("Window was removed".to_string()));
-                        match applied {
-                            Ok(true) => break,
-                            Ok(false) if remaining > 0 => {
-                                remaining -= 1;
-                                cx.background_executor()
-                                    .timer(std::time::Duration::from_millis(10))
-                                    .await;
-                            }
-                            other => {
-                                result = Err(Failure {
-                                    step,
-                                    message: other.err().unwrap_or_else(|| {
-                                        "The owner did not apply the requested value".into()
-                                    }),
-                                });
-                                break 'steps;
-                            }
-                        }
-                    }
-                    if outcome.deferred {
-                        batch.order.push(outcome.info.id);
-                        if remaining == 0 {
+                        let Some(after) = capture(cx) else {
                             result = Err(Failure {
                                 step,
-                                message: "Section did not open".into(),
+                                message: "Window or agent was removed".into(),
                             });
                             break 'steps;
-                        }
-                        remaining -= 1;
-                        continue;
+                        };
+                        report
+                            .borrow_mut()
+                            .as_mut()
+                            .unwrap()
+                            .record(&outcome.info, &goal, after);
+                        break;
                     }
-                    if let Some(mut inspection) = inspection.take() {
-                        inspection.close(cx);
-                    }
-                    let Some(after) = capture(cx) else {
-                        result = Err(Failure {
-                            step,
-                            message: "Window or agent was removed".into(),
-                        });
-                        break 'steps;
-                    };
-                    batch.record(&outcome.info, &goal, after);
-                    break;
                 }
-            }
-            let retired = cx
-                .update(|_, cx| agent.upgrade().map(|a| a.read(cx).retired.fields.clone()))
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            batch.finish(result, capture(cx).unwrap_or_default(), retired)
+                finish(report.take().unwrap(), result, cx)
+            });
+            std::future::poll_fn(|context| {
+                use std::{pin::Pin, task::Poll};
+                {
+                    let mut signal = signal.borrow_mut();
+                    match signal
+                        .as_mut()
+                        .map(|receiver| Pin::new(receiver).poll(context))
+                    {
+                        Some(Poll::Ready(Ok(()))) => {
+                            let step = step_index.get();
+                            return Poll::Ready(if let Some(batch) = report.take() {
+                                finish(
+                                    batch,
+                                    Err(super::cancelled_step(step, &steps[step])),
+                                    &mut cancellation_cx,
+                                )
+                            } else {
+                                cancelled(&steps, step)
+                            });
+                        }
+                        Some(Poll::Ready(Err(_))) => *signal = None,
+                        _ => {}
+                    }
+                }
+                run.as_mut().poll(context)
+            })
+            .await
         })
     }
 }

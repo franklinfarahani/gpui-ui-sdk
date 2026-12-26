@@ -23,8 +23,9 @@ use crate::{
     form::FormApi,
     foundation::forms::{Control, ControlKind, announcement},
     kernel::{
-        ActionDetails, ActionResult, Attrs, CanceledAction, ChangeSource, Focusable, PartContext,
-        Pending, Primitive, PrimitiveContext, PrimitiveInstance, Scope, SlotDefinition,
+        ActionDetails, ActionResult, Attrs, CanceledAction, Cause, ChangeReason, ChangeSource,
+        Focusable, PartContext, Pending, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
+        SlotDefinition,
     },
     parts::{PartSpec, Root, RootPart},
 };
@@ -58,27 +59,36 @@ type Action = Rc<
 >;
 
 /// The button's options.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ButtonOptions {
     /// Enable diagnostics.
     pub debug: bool,
-    disabled: bool,
-    focusable_when_disabled: bool,
-    r#type: ButtonType,
-    pending_announcement: Option<SharedString>,
+    /// Whether activation is disabled.
+    pub disabled: bool,
+    /// Whether a disabled button stays in the tab order.
+    #[doc(alias = "focusableWhenDisabled")]
+    pub focusable_when_disabled: bool,
+    /// Default action within the associated form.
+    pub r#type: ButtonType,
+    /// Screen reader message after one second of pending action.
+    #[doc(alias = "pendingAnnouncement")]
+    pub pending_announcement: Option<SharedString>,
+}
+
+/// The native action and inherited field state supplied by the adapter.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct ButtonInternalOptions {
+    options: ButtonOptions,
     form: Option<SharedString>,
     action: Option<Action>,
     set_disabled: bool,
 }
 
-impl std::fmt::Debug for ButtonOptions {
+impl std::fmt::Debug for ButtonInternalOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ButtonOptions")
-            .field("disabled", &self.disabled)
-            .field("focusable_when_disabled", &self.focusable_when_disabled)
-            .field("type", &self.r#type)
-            .field("pending_announcement", &self.pending_announcement)
-            .field("form", &self.form)
+        f.debug_struct("ButtonInternalOptions")
+            .field("options", &self.options)
             .field("set_disabled", &self.set_disabled)
             .finish_non_exhaustive()
     }
@@ -146,11 +156,11 @@ impl Primitive for ButtonApi {
     }
 
     const NAME: &'static str = "button";
-    type Options = ButtonOptions;
+    type Options = ButtonInternalOptions;
     type State = ButtonStore;
     type Key = ();
 
-    fn state(_: &ButtonOptions) -> ButtonStore {
+    fn state(_: &ButtonInternalOptions) -> ButtonStore {
         ButtonStore::default()
     }
 
@@ -167,7 +177,7 @@ impl Primitive for ButtonApi {
 impl ButtonApi {
     fn is_disabled(&self) -> bool {
         let options = self.context.options();
-        options.disabled || options.set_disabled
+        options.options.disabled || options.set_disabled
     }
 
     fn button_state(&self) -> ButtonState {
@@ -179,12 +189,30 @@ impl ButtonApi {
         }
     }
 
-    fn write(&self, change: impl FnOnce(&mut ButtonStore), cx: &mut App) {
+    fn write(&self, source: ChangeSource, change: impl FnOnce(&mut ButtonStore), cx: &mut App) {
+        #[cfg(not(debug_assertions))]
+        let _ = source;
         let before = self.context.store().get();
         if self.context.store().update(vec![()], false, change) {
             let after = self.context.store().get();
             let id = self.context.id();
-            if self.context.options().debug {
+            #[cfg(debug_assertions)]
+            {
+                let action = |key| crate::kernel::dev::events::Write {
+                    component: "button",
+                    id,
+                    key,
+                    reason: ChangeReason::Action,
+                    source,
+                };
+                if before.pending != after.pending {
+                    action("pending").change(after.pending.into(), false, false);
+                }
+                if before.error != after.error {
+                    action("error").change(serde_json::json!(after.error.as_deref()), false, false);
+                }
+            }
+            if crate::kernel::dev::enabled() && self.context.options().options.debug {
                 if before.pending != after.pending {
                     eprintln!("[ui-sdk] button#{id} pending: {} (action)", after.pending);
                 }
@@ -194,10 +222,9 @@ impl ButtonApi {
             }
             // Action failures are data even in strict mode. Kernel warnings
             // would panic there, preventing the next press from recovering.
-            if cfg!(debug_assertions)
+            if crate::kernel::dev::enabled()
                 && before.error != after.error
                 && let Some(error) = after.error
-                && std::env::var("__UI_SDK_DEV__").as_deref() != Ok("false")
             {
                 eprintln!("[ui-sdk] button#{id} action failed: {error}");
             }
@@ -210,18 +237,19 @@ impl ButtonApi {
         if self.is_disabled() || self.context.store().get().pending {
             return;
         }
-        self.write(|store| store.error = None, cx);
+        let source = ChangeReason::Action.source(Some(source), Cause::current());
+        self.write(source, |store| store.error = None, cx);
         let options = self.context.options();
         let details = ButtonActionDetails { source };
         if let Some(action) = &options.action {
             match action(&details, window, cx) {
                 Err(_) => return,
-                Ok(Some(pending)) => self.wait(pending, cx),
+                Ok(Some(pending)) => self.wait(pending, source, cx),
                 Ok(None) => {}
             }
         }
         let form = self.form.borrow().upgrade();
-        match (options.r#type, form) {
+        match (options.options.r#type, form) {
             (ButtonType::Submit, Some(form)) => form.request_submit(window, cx),
             (ButtonType::Reset, Some(form)) => form.reset(window, cx),
             _ => {}
@@ -230,14 +258,15 @@ impl ButtonApi {
 
     // Pending until the task finishes. Screen readers hear the announcement
     // once it has taken a second, since they don't read a change of state.
-    fn wait(&self, pending: Pending, cx: &mut App) {
-        self.write(|store| store.pending = true, cx);
+    fn wait(&self, pending: Pending, source: ChangeSource, cx: &mut App) {
+        self.write(source, |store| store.pending = true, cx);
         let button = self.this.borrow().clone();
         let finished = cx.spawn(async move |cx| {
             let result = pending.await;
             cx.update(|cx| {
                 if let Some(button) = button.upgrade() {
                     button.write(
+                        source,
                         |store| {
                             store.pending = false;
                             store.announce = false;
@@ -255,7 +284,7 @@ impl ButtonApi {
                 if let Some(button) = button.upgrade()
                     && button.context.store().get().pending
                 {
-                    button.write(|store| store.announce = true, cx);
+                    button.write(source, |store| store.announce = true, cx);
                 }
             });
         });
@@ -269,7 +298,7 @@ impl Control for PrimitiveInstance<ButtonApi> {
     }
 
     fn kind(&self) -> ControlKind {
-        match self.context.options().r#type {
+        match self.context.options().options.r#type {
             ButtonType::Submit => ControlKind::Submit,
             ButtonType::Reset => ControlKind::Reset,
             ButtonType::Button => ControlKind::Button,
@@ -325,7 +354,7 @@ impl PartSpec for ButtonPart {
             .role(Role::Button)
             .focusable(|_, part| {
                 let options = part.instance.context.options();
-                if part.instance.is_disabled() && !options.focusable_when_disabled {
+                if part.instance.is_disabled() && !options.options.focusable_when_disabled {
                     Focusable::No
                 } else {
                     Focusable::Tab
@@ -340,7 +369,11 @@ impl PartSpec for ButtonPart {
             // as it comes up, which is GPUI's own.
             .on_key_down(|part, event, window, cx| {
                 let stroke = &event.keystroke;
-                if stroke.key == "enter" && !stroke.modifiers.modified() && !event.is_held {
+                if !window.default_prevented()
+                    && stroke.key == "enter"
+                    && !stroke.modifiers.modified()
+                    && !event.is_held
+                {
                     window.prevent_default();
                     part.instance.press(ChangeSource::Keyboard, window, cx);
                 }
@@ -357,7 +390,7 @@ impl PartSpec for ButtonPart {
 }
 
 impl RootPart for ButtonPart {
-    fn prepare(options: &mut ButtonOptions, scope: &Scope) {
+    fn prepare(options: &mut ButtonInternalOptions, scope: &Scope) {
         options.set_disabled = crate::field::set_disables(scope);
     }
 
@@ -381,6 +414,7 @@ impl RootPart for ButtonPart {
         let store = button.context.store().get();
         let options = button.context.options();
         let text = options
+            .options
             .pending_announcement
             .clone()
             .unwrap_or(DEFAULT_PENDING_ANNOUNCEMENT.into());
@@ -396,7 +430,7 @@ impl Button {
     /// Enables primitive diagnostics.
     #[must_use]
     pub fn debug(self, debug: bool) -> Self {
-        self.set(|o| o.debug = debug)
+        self.set(|o| o.options.debug = debug)
     }
 
     /// Makes a button.
@@ -404,14 +438,24 @@ impl Button {
     #[expect(clippy::new_without_default, reason = "the caller's place is its ID")]
     #[must_use]
     pub fn new() -> Self {
-        Self::make(ButtonOptions::default())
+        Self::with_options(ButtonOptions::default())
+    }
+
+    /// Creates a button from its public options.
+    #[must_use]
+    #[track_caller]
+    pub fn with_options(options: ButtonOptions) -> Self {
+        Self::make(ButtonInternalOptions {
+            options,
+            ..Default::default()
+        })
     }
 
     /// Stops presses. It leaves the tab order unless
     /// [`focusable_when_disabled`](Self::focusable_when_disabled) is set.
     #[must_use]
     pub fn disabled(self, disabled: bool) -> Self {
-        self.set(|options| options.disabled = disabled)
+        self.set(|options| options.options.disabled = disabled)
     }
 
     /// Keeps a disabled button in the tab order, so it can hold focus while it
@@ -419,13 +463,13 @@ impl Button {
     #[doc(alias = "focusableWhenDisabled")]
     #[must_use]
     pub fn focusable_when_disabled(self, focusable: bool) -> Self {
-        self.set(|options| options.focusable_when_disabled = focusable)
+        self.set(|options| options.options.focusable_when_disabled = focusable)
     }
 
     /// What it does in a form: submit it, reset it, or nothing.
     #[must_use]
     pub fn r#type(self, kind: ButtonType) -> Self {
-        self.set(|options| options.r#type = kind)
+        self.set(|options| options.options.r#type = kind)
     }
 
     /// The [`Form`](crate::form::Form) it submits or resets, by its id, when it
@@ -442,7 +486,7 @@ impl Button {
     #[must_use]
     pub fn pending_announcement(self, text: impl Into<SharedString>) -> Self {
         let text = text.into();
-        self.set(|options| options.pending_announcement = Some(text))
+        self.set(|options| options.options.pending_announcement = Some(text))
     }
 
     /// What a press does. Return a task to make the button pending until it
@@ -455,5 +499,334 @@ impl Button {
         let action: Action =
             Rc::new(move |details, window, cx| action(details, window, cx).into_pending());
         self.set(|options| options.action = Some(action))
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "button")))]
+mod tests {
+    use super::*;
+    use gpui::{Context, IntoElement, Render, TestAppContext, div, prelude::*};
+    use std::cell::Cell;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn development_reports_pending_settlement_and_action_failure(cx: &mut TestAppContext) {
+        let (_, view) = cx.add_window_view(|_, _| gpui::Empty);
+        let button = crate::kernel::define_primitive::<ButtonApi>().create(
+            "b1",
+            ButtonInternalOptions {
+                action: Some(Rc::new(|details, _, _| {
+                    assert_eq!(details.source, ChangeSource::Keyboard);
+                    Ok(Some(Box::pin(async { Err("Offline".into()) })))
+                })),
+                ..Default::default()
+            },
+        );
+        button.this.replace(Rc::downgrade(&button));
+        view.update(|window, cx| {
+            crate::kernel::with_source(ChangeSource::Keyboard, || {
+                button.press(ChangeSource::Programmatic, window, cx)
+            });
+        });
+        view.run_until_parked();
+        let events = crate::kernel::dev::events::take("button");
+        let changes = events
+            .iter()
+            .filter(|e| e["type"] == "change" && e["id"] == "b1")
+            .collect::<Vec<_>>();
+        assert_eq!(changes.len(), 3);
+        for (e, (key, value)) in changes.into_iter().zip([
+            ("pending", serde_json::json!(true)),
+            ("pending", serde_json::json!(false)),
+            ("error", serde_json::json!("Offline")),
+        ]) {
+            assert_eq!(e["key"], key);
+            assert_eq!(e["value"], value);
+            assert_eq!(e["reason"], "action");
+            assert_eq!(e["source"], "keyboard");
+            assert_eq!(e["canceled"], false);
+            assert_eq!(e["controlled"], false);
+        }
+    }
+
+    #[gpui::test]
+    fn custom_button_uses_the_native_pointer_enter_and_space_sources_once(cx: &mut TestAppContext) {
+        struct Fixture(Rc<RefCell<Vec<ChangeSource>>>);
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let sources = self.0.clone();
+                Button::new()
+                    .aria_label("Save")
+                    .on_click(move |details, _, _| sources.borrow_mut().push(details.source))
+                    .render(|props, _, _, _| props.apply(div().child("◇").child("Save")))
+            }
+        }
+        let sources = Rc::new(RefCell::new(Vec::new()));
+        let mut view = crate::testing::mount(cx, |_, _| Fixture(sources.clone()));
+        view.keys("tab enter space");
+        let point = gpui::point(gpui::px(10.), gpui::px(10.));
+        view.click(point, gpui::Modifiers::default());
+        assert_eq!(
+            *sources.borrow(),
+            [
+                ChangeSource::Keyboard,
+                ChangeSource::Keyboard,
+                ChangeSource::Mouse
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn native_custom_buttons_submit_and_reset_the_associated_form(cx: &mut TestAppContext) {
+        use crate::{
+            form::Form,
+            input::{Input, InputController, create_input_controller},
+        };
+
+        struct Fixture {
+            input: InputController,
+            submitted: Rc<RefCell<Vec<String>>>,
+            resets: Rc<Cell<usize>>,
+        }
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let submitted = self.submitted.clone();
+                let resets = self.resets.clone();
+                Form::new()
+                    .on_submit(move |data, _, _| {
+                        let value = data.get("name").unwrap();
+                        submitted.borrow_mut().push(value.to_string());
+                    })
+                    .on_reset(move |_, _| resets.set(resets.get() + 1))
+                    .child(
+                        Input::new()
+                            .name("name")
+                            .default_value("Ada")
+                            .controller(&self.input),
+                    )
+                    .child(
+                        Button::new()
+                            .r#type(ButtonType::Submit)
+                            .render(|props, _, _, _| props.apply(div().child("Save"))),
+                    )
+                    .child(
+                        Button::new()
+                            .r#type(ButtonType::Reset)
+                            .render(|props, _, _, _| props.apply(div().child("Reset"))),
+                    )
+            }
+        }
+        let input = create_input_controller();
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let resets = Rc::new(Cell::new(0));
+        let mut view = crate::testing::mount(cx, |_, _| Fixture {
+            input: input.clone(),
+            submitted: submitted.clone(),
+            resets: resets.clone(),
+        });
+        view.context().update(|window, cx| window.focus_next(cx));
+        view.keys("end");
+        view.type_text("!");
+        assert_eq!(input.get_value(), "Ada!");
+        view.context().update(|window, cx| window.focus_next(cx));
+        view.keys("enter");
+        view.settle();
+        assert_eq!(*submitted.borrow(), ["Ada!"]);
+        view.context().update(|window, cx| window.focus_next(cx));
+        view.keys("space");
+        view.settle();
+        assert_eq!(input.get_value(), "Ada");
+        assert_eq!(resets.get(), 1);
+        assert_eq!(*submitted.borrow(), ["Ada!"]);
+    }
+
+    #[gpui::test]
+    fn mounted_button_reports_one_second_pending_failure_and_successful_retry(
+        cx: &mut TestAppContext,
+    ) {
+        type Finish = futures_channel::oneshot::Sender<Result<(), &'static str>>;
+        struct Fixture {
+            finish: Rc<RefCell<Option<Finish>>>,
+            live_state: Rc<RefCell<ButtonState>>,
+            calls: Rc<Cell<usize>>,
+        }
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let finish = self.finish.clone();
+                let live_state = self.live_state.clone();
+                let calls = self.calls.clone();
+                Button::new()
+                    .pending_announcement("Saving changes")
+                    .on_click(move |_, window, cx| {
+                        calls.set(calls.get() + 1);
+                        let (send, receive) = futures_channel::oneshot::channel();
+                        finish.replace(Some(send));
+                        window.spawn(cx, async move |_| receive.await.unwrap())
+                    })
+                    .render(move |props, state, _, _| {
+                        live_state.replace(state.clone());
+                        props.apply(div().child("Save"))
+                    })
+            }
+        }
+        let clock = cx.executor();
+        let finish = Rc::new(RefCell::new(None));
+        let state = Rc::new(RefCell::new(ButtonState::default()));
+        let calls = Rc::new(Cell::new(0));
+        let mut view = crate::testing::mount(cx, |_, _| Fixture {
+            finish: finish.clone(),
+            live_state: state.clone(),
+            calls: calls.clone(),
+        });
+        let announces = |view: &mut crate::testing::Mounted<Fixture>| {
+            view.accessibility_tree().unwrap()["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| {
+                    node["aria"]["role"] == "Status" && node["aria"]["label"] == "Saving changes"
+                })
+        };
+        view.keys("tab enter enter space");
+        view.settle();
+        assert_eq!(calls.get(), 1);
+        assert!(state.borrow().pending);
+        assert!(!announces(&mut view));
+        clock.advance_clock(Duration::from_millis(800));
+        assert!(!announces(&mut view));
+        clock.advance_clock(Duration::from_millis(200));
+        assert!(announces(&mut view));
+
+        finish
+            .borrow_mut()
+            .take()
+            .unwrap()
+            .send(Err("Offline"))
+            .unwrap();
+        view.settle();
+        assert!(!state.borrow().pending);
+        assert_eq!(state.borrow().error.as_deref(), Some("Offline"));
+        assert!(!announces(&mut view));
+
+        view.keys("enter");
+        view.settle();
+        assert_eq!(calls.get(), 2);
+        assert!(state.borrow().pending);
+        assert!(state.borrow().error.is_none());
+        finish.borrow_mut().take().unwrap().send(Ok(())).unwrap();
+        view.settle();
+        assert!(!state.borrow().pending);
+        assert!(state.borrow().error.is_none());
+        assert!(!announces(&mut view));
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn an_accessory_button_can_press_without_stealing_the_editor_caret(cx: &mut TestAppContext) {
+        use crate::text::{TextEditorAdapter as _, TextInput, TextRange, text_field_adapter};
+        use gpui::{
+            AppContext as _, Entity, EntityInputHandler as _, InteractiveElement as _, Styled as _,
+        };
+
+        struct Fixture {
+            editor: Entity<TextInput>,
+            presses: Rc<Cell<usize>>,
+        }
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let presses = self.presses.clone();
+                div().child(self.editor.clone()).child(
+                    Button::new()
+                        .on_click(move |_, _, _| presses.set(presses.get() + 1))
+                        .render(|props, _, _, _| {
+                            props.apply(
+                                div()
+                                    .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                                    .child(
+                                        div()
+                                            .id("editor-accessory-text")
+                                            .debug_selector(|| "editor-accessory".into())
+                                            .h(gpui::px(30.))
+                                            .child("Format"),
+                                    ),
+                            )
+                        }),
+                )
+            }
+        }
+        let presses = Rc::new(Cell::new(0));
+        let mut view = crate::testing::mount(cx, |window, cx| Fixture {
+            editor: cx.new(|cx| TextInput::new("Search", window, cx).with_default_value("abc")),
+            presses: presses.clone(),
+        });
+        let editor = view.read(|fixture, _, _| fixture.editor.clone());
+        let adapter = text_field_adapter(&editor);
+        view.context().update(|window, cx| {
+            adapter.element(cx).unwrap().focus(window, cx);
+            editor.update(cx, |editor, cx| {
+                editor.set_selected_text_range(1..2, window, cx);
+            });
+        });
+        view.settle();
+        let accessory = view.part("editor-accessory").unwrap();
+        view.click(accessory, gpui::Modifiers::default());
+        assert_eq!(presses.get(), 1);
+        view.context().update(|window, cx| {
+            assert_eq!(
+                adapter.selection(window, cx),
+                Some(TextRange { start: 1, end: 2 })
+            );
+        });
+        view.type_text("X");
+        assert_eq!(
+            view.read(|fixture, _, cx| fixture.editor.read(cx).value().to_owned()),
+            "aXc"
+        );
+    }
+
+    #[gpui::test]
+    fn custom_render_keeps_link_role_and_enter_but_disabled_link_refuses_action(
+        cx: &mut TestAppContext,
+    ) {
+        struct Link {
+            disabled: bool,
+            calls: Rc<Cell<usize>>,
+        }
+        impl Render for Link {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let calls = self.calls.clone();
+                Button::with_options(ButtonOptions {
+                    disabled: self.disabled,
+                    focusable_when_disabled: true,
+                    ..Default::default()
+                })
+                .on_click(move |_, _, _| calls.set(calls.get() + 1))
+                .render(|props, _, _, _| props.apply(div().child("Reference")).role(Role::Link))
+            }
+        }
+        let calls = Rc::new(Cell::new(0));
+        let mut view = crate::testing::mount(cx, |_, _| Link {
+            disabled: true,
+            calls: calls.clone(),
+        });
+        let tree = view.accessibility_tree().unwrap();
+        assert!(
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|node| node["aria"]["role"] == "Link")
+        );
+        assert_eq!(tree["frame"]["tab_stop_count"], 1);
+        view.keys("tab enter");
+        assert_eq!(calls.get(), 0);
+        let root = view.root().clone();
+        root.update(view.context(), |link, cx| {
+            link.disabled = false;
+            cx.notify();
+        });
+        view.settle();
+        view.keys("enter");
+        assert_eq!(calls.get(), 1);
     }
 }

@@ -1,8 +1,8 @@
 use super::*;
 use gpui::{Context, Entity, IntoElement, Render, VisualTestContext, Window, div, prelude::*};
 use gpui_ui_sdk::{
+    agent::AgentSwitch,
     agent::{Change, Observation, observe},
-    checks::AgentSwitch,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -305,9 +305,8 @@ fn bare_press_does_not_choose_between_independent_controls_named_save(app: &mut 
 
 #[gpui::test]
 async fn new_section_confirmation_requires_fresh_approval(app: &mut TestAppContext) {
-    use gpui_ui_sdk::basic::Collapsible;
     let (fixture, cx) = Fixture::mount(app, Access::Interactive);
-    let section = cx.new(|cx| Collapsible::new("Billing", true, |_, _| div(), cx));
+    let section = cx.new(|_| Disclosure::new("Billing", true));
     fixture
         .agent
         .update(cx, |agent, cx| agent.place("@2", "Billing", true, cx));
@@ -327,9 +326,7 @@ async fn new_section_confirmation_requires_fresh_approval(app: &mut TestAppConte
 
 #[gpui::test]
 fn open_state_does_not_disambiguate_a_toggle(app: &mut TestAppContext) {
-    use gpui_ui_sdk::basic::Collapsible;
-    let panels =
-        [true, false].map(|open| app.new(|cx| Collapsible::new("Save", open, |_, _| div(), cx)));
+    let panels = [true, false].map(|open| app.new(|_| Disclosure::new("Save", open)));
     let agent = app.new(|cx| {
         let mut agent = Agent::new(8);
         for panel in &panels {

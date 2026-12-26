@@ -1,6 +1,5 @@
-// Mapped from upstream `test/storage.test.ts`. Not ported: "hears another tab's
-// write through the storage event" (GPUI has no such event) and the cookie
-// encoding in `document.cookie` (no cookie string to read).
+// Mapped from upstream `test/storage.test.ts`. Native local storage observes
+// changes to the backing file, and cookies store their values in JSON.
 use super::*;
 use gpui::TestAppContext;
 use std::{cell::RefCell, rc::Rc};
@@ -267,5 +266,118 @@ fn a_write_tells_listeners_what_another_process_changed(cx: &mut TestAppContext)
         assert_eq!(*heard.borrow(), [Some("light".into())]);
         assert!(create_local_storage("density").set("cozy", cx));
         assert_eq!(heard.borrow().len(), 1);
+    });
+}
+
+#[gpui::test]
+fn local_subscription_hears_an_external_file_write_and_removal(cx: &mut TestAppContext) {
+    let wanted = create_local_storage("color-scheme");
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (path, _guard, subscription, other, _session) = cx.update(|cx| {
+        let (path, guard) = file(cx);
+        let subscription = wanted.subscribe(
+            {
+                let heard = heard.clone();
+                let wanted = wanted.clone();
+                move |value, cx| {
+                    assert_eq!(wanted.get(cx), value);
+                    heard.borrow_mut().push(value);
+                }
+            },
+            cx,
+        );
+        let other =
+            create_local_storage("density").subscribe(|_, _| panic!("another key changed"), cx);
+        let session = create_session_storage("color-scheme")
+            .subscribe(|_, _| panic!("session storage heard a file write"), cx);
+        (path, guard, subscription, other, session)
+    });
+    cx.run_until_parked();
+    fs::write(
+        &path,
+        br#"{"local":{"color-scheme":"light","unwatched":"a"}}"#,
+    )
+    .unwrap();
+    cx.executor().advance_clock(STORAGE_POLL_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(*heard.borrow(), [Some("light".into())]);
+    fs::write(&path, b"invalid JSON").unwrap();
+    cx.executor().advance_clock(STORAGE_POLL_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(*heard.borrow(), [Some("light".into())]);
+
+    fs::write(&path, br#"{"local":{"unwatched":"b"}}"#).unwrap();
+    cx.executor().advance_clock(STORAGE_POLL_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(*heard.borrow(), [Some("light".into()), None]);
+
+    drop(subscription);
+    fs::write(&path, br#"{"local":{"color-scheme":"dark"}}"#).unwrap();
+    cx.executor().advance_clock(STORAGE_POLL_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(*heard.borrow(), [Some("light".into()), None]);
+    drop(other);
+    cx.update(|cx| assert!(cx.global::<Listeners>().0.borrow().watcher.is_none()));
+    fs::write(&path, br#"{"local":{"color-scheme":"light"}}"#).unwrap();
+    cx.executor().advance_clock(STORAGE_POLL_INTERVAL);
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(wanted.get(cx).as_deref(), Some("dark")));
+}
+
+#[gpui::test]
+fn a_reentrant_write_supersedes_the_external_value_for_remaining_listeners(
+    cx: &mut TestAppContext,
+) {
+    let wanted = create_local_storage("color-scheme");
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (path, _guard, _correct, _observe) = cx.update(|cx| {
+        let (path, guard) = file(cx);
+        let correct = wanted.subscribe(
+            {
+                let wanted = wanted.clone();
+                move |value, cx| {
+                    assert_eq!(value.as_deref(), Some("external"));
+                    assert!(wanted.set("corrected", cx));
+                }
+            },
+            cx,
+        );
+        let observe = wanted.subscribe(
+            {
+                let heard = heard.clone();
+                move |value, _| heard.borrow_mut().push(value)
+            },
+            cx,
+        );
+        (path, guard, correct, observe)
+    });
+    cx.run_until_parked();
+    fs::write(&path, br#"{"local":{"color-scheme":"external"}}"#).unwrap();
+    cx.executor().advance_clock(STORAGE_POLL_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(*heard.borrow(), [Some("corrected".into())]);
+    cx.executor().advance_clock(STORAGE_POLL_INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(*heard.borrow(), [Some("corrected".into())]);
+}
+
+#[gpui::test]
+fn local_storage_recovers_after_its_path_accepts_writes_again(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let (path, _guard) = file(cx);
+        let storage = create_local_storage("color-scheme");
+        assert!(storage.set("dark", cx));
+        let backup = path.with_extension("bak");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(!storage.available(cx));
+        assert!(!storage.set("light", cx));
+        assert_eq!(storage.get(cx).as_deref(), Some("dark"));
+        fs::remove_dir(&path).unwrap();
+        fs::rename(backup, &path).unwrap();
+        assert!(storage.available(cx));
+        assert!(storage.set("light", cx));
+        let same_id = create_local_storage("color-scheme");
+        assert_eq!(same_id.get(cx).as_deref(), Some("light"));
     });
 }

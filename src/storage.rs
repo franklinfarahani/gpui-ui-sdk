@@ -28,15 +28,15 @@
 //!   moves it. Rust has no per-origin store to stand in for them.
 //! - `sessionStorage` → memory that lasts while the app runs: a GPUI app has
 //!   no tabs.
-//! - The `storage` event and `cookieStore` hear other tabs → not heard: GPUI
-//!   has no event for another process writing the file. A write merges with
-//!   the file as it is on disk, so it keeps another process's values.
+//! - Native local subscriptions check the storage file for other processes'
+//!   writes. The background check runs only while the app has local subscribers.
+//!   A write also merges with the file as it is on disk.
 //! - Methods take `cx`: Rust has no mutable module state without a global, and
 //!   GPUI keeps it in the app.
 //! - `script` and `StorageScriptOptions` → waived: GPUI renders no HTML and
 //!   runs no scripts, and the first frame already reads the saved value.
 
-use gpui::{App, Global, SharedString, Subscription};
+use gpui::{App, Global, SharedString, Subscription, Task};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{OnceCell, RefCell},
@@ -47,7 +47,7 @@ use std::{
     rc::{Rc, Weak},
     sync::OnceLock,
 };
-use web_time::{SystemTime, UNIX_EPOCH};
+use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "storage")))]
 mod tests;
@@ -185,7 +185,8 @@ impl ValueStorage {
     }
 
     /// Hears the value change through another storage with the same kind and
-    /// ID in the app. Dropping the subscription stops it.
+    /// ID in the app. Local storage also hears changes to the app's file
+    /// from another process. Dropping the subscription stops it.
     pub fn subscribe(
         &self,
         listener: impl FnMut(Option<SharedString>, &mut App) + 'static,
@@ -199,9 +200,13 @@ impl ValueStorage {
         let entry: Rc<RefCell<Listener>> = Rc::new(RefCell::new(Box::new(listener)));
         registry
             .borrow_mut()
+            .entries
             .entry(key.clone())
             .or_default()
             .push(entry.clone());
+        if self.kind == StorageKind::Local {
+            start_watching(cx);
+        }
         let registry = Rc::downgrade(&registry);
         let entry = Rc::downgrade(&entry);
         Subscription::new(move || remove_listener(&registry, &key, &entry))
@@ -250,7 +255,7 @@ impl ValueStorage {
                 };
                 // The write took in what another process saved: tell its listeners too.
                 let others = before.changed(&after);
-                cx.global_mut::<StorageFile>().values = after;
+                cx.global_mut::<StorageFile>().replace_values(after);
                 notify(self.kind, &self.id, value, cx);
                 for (kind, id, value) in others {
                     if kind != self.kind || id != self.id {
@@ -268,16 +273,36 @@ impl ValueStorage {
 }
 
 fn notify(kind: StorageKind, id: &SharedString, value: Option<SharedString>, cx: &mut App) {
+    notify_while(kind, id, value, |_| true, cx);
+}
+
+fn notify_while(
+    kind: StorageKind,
+    id: &SharedString,
+    value: Option<SharedString>,
+    current: impl Fn(&App) -> bool,
+    cx: &mut App,
+) {
     let Some(registry) = cx.try_global::<Listeners>().map(|it| it.0.clone()) else {
         return;
     };
+    let key = (kind, id.clone());
     let listeners = registry
         .borrow()
-        .get(&(kind, id.clone()))
+        .entries
+        .get(&key)
         .cloned()
         .unwrap_or_default();
     for listener in listeners {
-        if let Ok(mut listener) = listener.try_borrow_mut() {
+        if !current(cx) {
+            break;
+        }
+        let subscribed = registry
+            .borrow()
+            .entries
+            .get(&key)
+            .is_some_and(|entries| entries.iter().any(|entry| Rc::ptr_eq(entry, &listener)));
+        if subscribed && let Ok(mut listener) = listener.try_borrow_mut() {
             listener(value.clone(), cx);
         }
     }
@@ -345,7 +370,8 @@ pub fn create_cookie_storage(
 pub fn set_storage_file(path: impl Into<PathBuf>, cx: &mut App) -> io::Result<()> {
     let path = std::path::absolute(path.into())?;
     let values = read_values(&path)?;
-    cx.set_global(StorageFile { path, values });
+    cx.set_global(StorageFile::new(path, values));
+    start_watching(cx);
     Ok(())
 }
 
@@ -362,15 +388,21 @@ pub(crate) fn storage(
 }
 
 type Listener = Box<dyn FnMut(Option<SharedString>, &mut App)>;
-type Registry = RefCell<HashMap<(StorageKind, SharedString), Vec<Rc<RefCell<Listener>>>>>;
+type Entries = HashMap<(StorageKind, SharedString), Vec<Rc<RefCell<Listener>>>>;
 
 #[derive(Default)]
-struct Listeners(Rc<Registry>);
+struct Registry {
+    entries: Entries,
+    watcher: Option<Task<()>>,
+}
+
+#[derive(Default)]
+struct Listeners(Rc<RefCell<Registry>>);
 
 impl Global for Listeners {}
 
 fn remove_listener(
-    registry: &Weak<Registry>,
+    registry: &Weak<RefCell<Registry>>,
     key: &(StorageKind, SharedString),
     entry: &Weak<RefCell<Listener>>,
 ) {
@@ -378,11 +410,97 @@ fn remove_listener(
         return;
     };
     let mut registry = registry.borrow_mut();
-    if let Some(listeners) = registry.get_mut(key) {
+    if let Some(listeners) = registry.entries.get_mut(key) {
         listeners.retain(|listener| !std::ptr::eq(Rc::as_ptr(listener), entry.as_ptr()));
         if listeners.is_empty() {
-            registry.remove(key);
+            registry.entries.remove(key);
         }
+    }
+    if key.0 == StorageKind::Local && !registry.has_local_listeners() {
+        registry.watcher = None;
+    }
+}
+
+impl Registry {
+    fn has_local_listeners(&self) -> bool {
+        self.entries
+            .keys()
+            .any(|(kind, _)| *kind == StorageKind::Local)
+    }
+}
+
+const STORAGE_POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+fn start_watching(cx: &mut App) {
+    let Some(registry) = cx
+        .try_global::<Listeners>()
+        .map(|listeners| listeners.0.clone())
+    else {
+        return;
+    };
+    if cx.try_global::<StorageFile>().is_none() {
+        return;
+    }
+    let mut registry = registry.borrow_mut();
+    if registry.watcher.is_some() || !registry.has_local_listeners() {
+        return;
+    }
+    registry.watcher = Some(cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
+        loop {
+            executor.timer(STORAGE_POLL_INTERVAL).await;
+            let Some((path, revision)) = cx.update(|cx| {
+                cx.try_global::<StorageFile>()
+                    .map(|file| (file.path.clone(), file.revision.clone()))
+            }) else {
+                break;
+            };
+            let values = executor.spawn(async move { read_values(&path) }).await;
+            if let Ok(values) = values {
+                cx.update(|cx| apply_external_values(&revision, values, cx));
+            }
+        }
+    }));
+}
+
+fn apply_external_values(revision: &Rc<()>, values: SavedValues, cx: &mut App) {
+    let Some(file) = cx.try_global::<StorageFile>() else {
+        return;
+    };
+    // Discard reads that raced a local write or a change of storage file.
+    if !Rc::ptr_eq(revision, &file.revision) || file.values.local == values.local {
+        return;
+    }
+    let Some(registry) = cx.try_global::<Listeners>() else {
+        return;
+    };
+    let changes: Vec<_> = registry
+        .0
+        .borrow()
+        .entries
+        .keys()
+        .filter(|(kind, _)| *kind == StorageKind::Local)
+        .filter_map(|(_, id)| {
+            let value = values.lookup(StorageKind::Local, id);
+            (file.values.lookup(StorageKind::Local, id) != value).then(|| (id.clone(), value))
+        })
+        .collect();
+    let path = file.path.clone();
+    let file = cx.global_mut::<StorageFile>();
+    file.values.local = values.local;
+    file.revision = Rc::new(());
+    for (id, value) in changes {
+        notify_while(
+            StorageKind::Local,
+            &id,
+            value.clone(),
+            |cx| {
+                cx.try_global::<StorageFile>().is_some_and(|file| {
+                    file.path == path && file.values.lookup(StorageKind::Local, &id) == value
+                })
+            },
+            cx,
+        );
     }
 }
 
@@ -394,6 +512,7 @@ impl Global for SessionArea {}
 struct StorageFile {
     path: PathBuf,
     values: SavedValues,
+    revision: Rc<()>,
 }
 
 impl Global for StorageFile {}
@@ -420,7 +539,8 @@ fn open_storage_file(cx: &mut App) -> Option<&StorageFile> {
     if cx.try_global::<StorageFile>().is_none() {
         let path = default_storage_file()?.clone();
         let values = read_values(&path).ok()?;
-        cx.set_global(StorageFile { path, values });
+        cx.set_global(StorageFile::new(path, values));
+        start_watching(cx);
     }
     cx.try_global::<StorageFile>()
 }
@@ -496,6 +616,19 @@ impl SavedValues {
 }
 
 impl StorageFile {
+    fn new(path: PathBuf, values: SavedValues) -> Self {
+        Self {
+            path,
+            values,
+            revision: Rc::new(()),
+        }
+    }
+
+    fn replace_values(&mut self, values: SavedValues) {
+        self.values = values;
+        self.revision = Rc::new(());
+    }
+
     // Applies `change` to the file as it is on disk, so another process's
     // values stay, and returns what it wrote.
     fn write(&self, change: impl FnOnce(&mut SavedValues)) -> Option<SavedValues> {

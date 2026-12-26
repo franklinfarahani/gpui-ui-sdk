@@ -178,9 +178,16 @@ pub fn create_swipe_actions(
     cx: &mut App,
 ) -> Entity<SwipeActions> {
     cx.new(|cx| {
+        cx.on_release(|this: &mut SwipeActions, _| this.publish(None))
+            .detach();
         let activation =
             cx.observe_window_activation(window, |this: &mut SwipeActions, window, cx| {
-                if !window.is_window_active() && this.drag.take().is_some() {
+                if !window.is_window_active() {
+                    this.pending_touch = None;
+                    this.suppress_momentum = None;
+                    if this.drag.take().is_none() {
+                        return;
+                    }
                     this.publish(None);
                     cx.notify();
                 }
@@ -282,6 +289,7 @@ impl SwipeActions {
 
     fn set_open(&mut self, open: Option<SwipeOpen>, cx: &mut Context<Self>) {
         self.drag = None;
+        self.pending_touch = None;
         self.publish(None);
         if let Some(field) = &self.options.key {
             field.replace(open.clone());
@@ -457,6 +465,9 @@ impl SwipeActions {
             return false;
         };
         if event.touch_phase == TouchPhase::Started {
+            if self.drag.is_some() || self.pending_touch.is_some() {
+                return false;
+            }
             self.suppress_momentum = None;
             if window.default_prevented() {
                 return false;
@@ -475,6 +486,7 @@ impl SwipeActions {
         }
         if let Some((key, start, origin)) = self.pending_touch.as_ref()
             && key == &row.key
+            && event.position == *origin
             && (delta != Point::default()
                 || matches!(event.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled))
         {
@@ -493,7 +505,11 @@ impl SwipeActions {
                 }
             }
         }
-        let Some(drag) = self.drag.as_mut().filter(|drag| drag.row.key == row.key) else {
+        let Some(drag) = self
+            .drag
+            .as_mut()
+            .filter(|drag| drag.row.key == row.key && event.position == drag.origin)
+        else {
             return self.suppress_momentum.as_ref() == Some(&row.key);
         };
         let Some(position) = &mut drag.touch_x else {
@@ -677,7 +693,7 @@ impl SwipeActions {
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture && !bounds.contains(&event.position) {
                         let _ = outside.update(cx, |this, cx| {
-                            if this.shown_side(&outside_row).is_some() {
+                            if this.drag.is_none() && this.shown_side(&outside_row).is_some() {
                                 this.close(cx);
                             }
                         });

@@ -203,6 +203,10 @@ impl Primitive for RatingApi {
             .map(|controller| controller.0.clone())
     }
 
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+    }
+
     fn state(options: &Self::Options) -> Self::State {
         let value = options.value.unwrap_or(options.default_value.flatten());
         RatingStore {
@@ -975,6 +979,8 @@ fn score_key(score: f64) -> SharedString {
 }
 
 /// Lists the radio scores inside star `index`, lowest first.
+///
+/// Scores use four decimal places, with at most 10,000 distinct radios per star.
 #[must_use]
 #[doc(alias = "ratingItemValues")]
 pub fn rating_item_values(index: usize, step: f64) -> Vec<f64> {

@@ -176,6 +176,118 @@ fn picker_trigger_toggles_and_calendar_selection_honors_close_on_select(cx: &mut
 }
 
 #[gpui::test]
+#[cfg(debug_assertions)]
+fn date_picker_popup_preset_leaves_opening_to_the_component(cx: &mut TestAppContext) {
+    struct RawPopup(crate::popups::PopupController, FocusHandle);
+
+    impl Render for RawPopup {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            crate::popups::popup_trigger(
+                &self.0,
+                "raw-datepicker-trigger".into(),
+                self.1.clone(),
+                None,
+                Default::default(),
+                window,
+                cx,
+                |_| {
+                    div()
+                        .debug_selector(|| "raw-picker-trigger".into())
+                        .size(px(32.))
+                },
+            )
+        }
+    }
+
+    let popup = create_popup(DATE_PICKER_PRESET, None, None);
+    let (_, cx) = cx.add_window_view(|_, cx| RawPopup(popup.clone(), cx.focus_handle()));
+    redraw(cx);
+    let trigger = cx.debug_bounds("raw-picker-trigger").unwrap().center();
+    cx.simulate_click(trigger, Modifiers::default());
+    redraw(cx);
+    assert!(!popup.is_open());
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn selecting_the_held_date_closes_without_a_second_value_proposal(cx: &mut TestAppContext) {
+    let api = create_date_picker_controller();
+    let proposals = Rc::new(Cell::new(0));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let proposals = proposals.clone();
+        Page::new(
+            DatePickerOptions {
+                controller: Some(api.clone()),
+                default_value: single("2026-10-17"),
+                default_month: Some("2026-10".into()),
+                on_value_change: Some(Rc::new(move |_, _| proposals.set(proposals.get() + 1))),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    redraw(cx);
+    let trigger = cx.debug_bounds("date-picker-trigger").unwrap().center();
+    cx.simulate_click(trigger, Modifiers::default());
+    redraw(cx);
+    assert!(api.is_open());
+
+    let held_day = cx.debug_bounds("picker-day-2026-10-17").unwrap().center();
+    cx.simulate_click(held_day, Modifiers::default());
+    redraw(cx);
+    assert!(!api.is_open());
+    assert_eq!(api.get_value(), single("2026-10-17"));
+    assert_eq!(proposals.get(), 0);
+}
+
+#[gpui::test]
+fn picker_calendar_operations_keep_input_and_preset_month_reasons(cx: &mut TestAppContext) {
+    let api = create_date_picker_controller();
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let changes = changes.clone();
+        Page::new(
+            DatePickerOptions {
+                controller: Some(api.clone()),
+                default_month: Some("2026-10".into()),
+                on_month_change: Some(Rc::new(move |month, details| {
+                    changes.borrow_mut().push((month, details.reason));
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    cx.update(|window, cx| {
+        assert!(api.previous(
+            ChangeOptions {
+                reason: Some(DatePickerMonthChangeReason::InputCommit),
+                event: None
+            },
+            window,
+            cx,
+        ));
+        assert!(api.next(
+            ChangeOptions {
+                reason: Some(DatePickerMonthChangeReason::PresetPress),
+                event: None
+            },
+            window,
+            cx,
+        ));
+    });
+    assert_eq!(
+        *changes.borrow(),
+        [
+            ("2026-09".into(), DatePickerMonthChangeReason::InputCommit),
+            ("2026-10".into(), DatePickerMonthChangeReason::PresetPress),
+        ]
+    );
+}
+
+#[gpui::test]
 fn controlled_picker_follows_owner_value(cx: &mut TestAppContext) {
     let api = create_date_picker_controller();
     let (view, cx) = cx.add_window_view(|w, cx| {
@@ -291,11 +403,86 @@ fn date_picker_submits_iso_value_once_under_field_name(cx: &mut TestAppContext) 
         entries
             .get_all("arrival")
             .iter()
-            .map(|date| date.as_str())
+            .map(|date| date.as_text().unwrap().as_str())
             .collect::<Vec<_>>(),
         ["2026-10-16"]
     );
     assert_eq!(entries.iter().count(), 1);
+}
+
+#[gpui::test]
+fn date_picker_form_refuses_reversed_drafts_then_commits_each_valid_endpoint_once(
+    cx: &mut TestAppContext,
+) {
+    use crate::form::{Form, FormController, FormData};
+
+    struct Host {
+        picker: gpui::Entity<Page>,
+        form: FormController,
+        submissions: Rc<RefCell<Vec<FormData>>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let submissions = self.submissions.clone();
+            Form::new()
+                .controller(&self.form)
+                .on_submit(move |data, _, _| submissions.borrow_mut().push(data.clone()))
+                .child(self.picker.clone())
+        }
+    }
+
+    let form = FormController::new();
+    let picker = create_date_picker_controller();
+    let submissions = Rc::new(RefCell::new(Vec::new()));
+    let initial = range("2026-10-10", "2026-10-20");
+    let (_, cx) = cx.add_window_view(|window, cx| Host {
+        picker: cx.new(|cx| {
+            Page::new(
+                DatePickerOptions {
+                    controller: Some(picker.clone()),
+                    mode: DatePickerMode::Range,
+                    default_value: initial.clone(),
+                    start_name: Some("arrival".into()),
+                    end_name: Some("departure".into()),
+                    required: true,
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        }),
+        form: form.clone(),
+        submissions: submissions.clone(),
+    });
+    redraw(cx);
+    cx.update(|window, cx| {
+        picker.input(false, "2026-10-24".into(), window);
+        form.submit(window, cx);
+        assert!(submissions.borrow().is_empty());
+        assert_eq!(picker.get_value(), initial);
+        assert_eq!(picker.display(false), "2026-10-24");
+
+        picker.input(false, "2026-10-11".into(), window);
+        form.submit(window, cx);
+        assert_eq!(picker.get_value(), range("2026-10-11", "2026-10-20"));
+
+        form.reset(window, cx);
+        assert_eq!(picker.get_value(), initial);
+        form.submit(window, cx);
+    });
+    let submitted = submissions.borrow();
+    assert_eq!(submitted.len(), 2);
+    for (date, data) in ["2026-10-11", "2026-10-10"]
+        .into_iter()
+        .zip(submitted.iter())
+    {
+        let entries: Vec<_> = data
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_text().unwrap().as_str()))
+            .collect();
+        assert_eq!(entries, [("arrival", date), ("departure", "2026-10-20")]);
+    }
 }
 
 fn single(date: &str) -> DatePickerValue {
@@ -386,7 +573,7 @@ fn named_date_commits_on_blur_and_moves_calendar(cx: &mut TestAppContext) {
     cx.update(|w, cx| {
         w.activate_window();
         input.focus(w, cx);
-        assert!(input.set_value("Dec 3", w, cx));
+        assert!(input.set_value("Dec 3", Default::default(), w, cx));
     });
     redraw(cx);
     assert_eq!(api.get_value(), DatePickerValue::None);
@@ -517,7 +704,7 @@ fn picker_locale_updates_and_keyboard_commits_and_opens(cx: &mut TestAppContext)
     cx.update(|w, cx| {
         w.activate_window();
         input.focus(w, cx);
-        assert!(input.set_value("16.10.2026", w, cx));
+        assert!(input.set_value("16.10.2026", Default::default(), w, cx));
     });
     cx.simulate_keystrokes("enter alt-down");
     redraw(cx);
@@ -1128,4 +1315,28 @@ fn revealing_a_date_already_on_the_second_month_keeps_the_first_month(cx: &mut T
     });
     assert_eq!(api.get_month().as_deref(), Some("2026-10"));
     assert_eq!(api.get_value(), single("2026-11-16"));
+}
+
+#[gpui::test]
+fn sheet_picker_stays_nonmodal_on_open(cx: &mut TestAppContext) {
+    let controller = create_date_picker_controller();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        Page::new(
+            DatePickerOptions {
+                controller: Some(controller.clone()),
+                presentation: Some(Presentation::Sheet),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    redraw(cx);
+    let trigger = cx.debug_bounds("date-picker-trigger").unwrap();
+    cx.simulate_click(trigger.center(), Modifiers::default());
+    redraw(cx);
+    assert!(controller.is_open());
+    let state = controller.popup.state();
+    assert_eq!(state.presentation, Presentation::Sheet);
+    assert_eq!(state.modal, Modal::None);
 }

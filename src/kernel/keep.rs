@@ -2,7 +2,9 @@
 //! The GPUI adapter defers external work until it attaches a view.
 
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     rc::Rc,
 };
 
@@ -10,6 +12,31 @@ use super::{Primitive, PrimitiveInstance};
 
 type Stop = Box<dyn FnOnce()>;
 type Start = Box<dyn FnMut() -> Option<Stop>>;
+
+#[derive(Default)]
+pub(super) struct CleanupFailures(Option<Box<dyn Any + Send>>);
+
+impl CleanupFailures {
+    pub(super) fn run<T>(&mut self, callback: impl FnOnce() -> T) -> Option<T> {
+        match catch_unwind(AssertUnwindSafe(callback)) {
+            Ok(value) => Some(value),
+            Err(panic) => {
+                if self.0.is_none() {
+                    self.0 = Some(panic);
+                }
+                None
+            }
+        }
+    }
+
+    pub(super) fn finish(self) {
+        if let Some(panic) = self.0
+            && !std::thread::panicking()
+        {
+            resume_unwind(panic);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 enum Phase {
@@ -54,42 +81,52 @@ impl Lifecycle {
             return;
         }
         let mut starts = self.starts.take();
+        let mut failures = CleanupFailures::default();
         while self.phase.get() == Phase::Kept && self.next.get() < starts.len() {
             let index = self.next.get();
             self.next.set(index + 1);
-            if let Some(stop) = starts[index]() {
+            if let Some(stop) = failures.run(|| starts[index]()).flatten() {
                 // Release resets the cursor, even if a new keep was requested.
                 if self.next.get() == 0 {
-                    stop();
+                    let _ = failures.run(stop);
                 } else {
                     self.stops.borrow_mut().push(stop);
                 }
             }
             starts.append(&mut self.starts.borrow_mut());
         }
-        if !self.destroyed() {
+        if self.destroyed() {
+            for start in starts {
+                let _ = failures.run(|| drop(start));
+            }
+        } else {
             self.starts.replace(starts);
         }
         self.running.set(false);
+        failures.finish();
     }
 
     pub(super) fn release(&self) {
         if self.phase.get() == Phase::Kept {
             self.phase.set(Phase::Released);
-            self.stop();
+            let mut failures = CleanupFailures::default();
+            self.stop(&mut failures);
+            failures.finish();
         }
     }
 
-    pub(super) fn destroy(&self) {
+    pub(super) fn destroy(&self, failures: &mut CleanupFailures) {
         self.phase.set(Phase::Destroyed);
-        self.stop();
-        self.starts.take();
+        self.stop(failures);
+        for start in self.starts.take() {
+            let _ = failures.run(|| drop(start));
+        }
     }
 
-    fn stop(&self) {
+    fn stop(&self, failures: &mut CleanupFailures) {
         self.next.set(0);
         for stop in self.stops.take() {
-            stop();
+            let _ = failures.run(stop);
         }
     }
 }

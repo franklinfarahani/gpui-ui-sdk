@@ -43,6 +43,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         TabsPanel::with_props(TabsPanelProps {
             value: "reply".into(),
             keep_mounted: true,
+            ..Default::default()
         })
         .p_3()
         .child(
@@ -66,6 +67,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         TabsPanel::with_props(TabsPanelProps {
             value: "formatting".into(),
             keep_mounted: false,
+            ..Default::default()
         })
         .p_3()
         .flex()

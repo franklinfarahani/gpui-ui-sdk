@@ -267,10 +267,12 @@ impl<P: 'static> RovingFocus<P> {
             if let Some(pending) = members.pending.as_ref().filter(|pending| !pending.late) {
                 return Some(pending.key.clone());
             }
-            members
-                .holder
-                .clone()
-                .or_else(|| members.remembered.clone())
+            if self.options.remember {
+                &members.remembered
+            } else {
+                &members.holder
+            }
+            .clone()
         };
         let chosen = held
             .as_ref()
@@ -771,10 +773,19 @@ mod tests {
         items: Vec<Rc<PartHandle>>,
         other: FocusHandle,
         reveal: Rc<RefCell<Vec<SharedString>>>,
+        rtl: bool,
+        last_move: Option<RovingFocusMove>,
     }
 
     impl ExampleRoving {
         fn new(cx: &mut Context<Self>) -> Self {
+            Self::with_options(cx, |_| {})
+        }
+
+        fn with_options(
+            cx: &mut Context<Self>,
+            configure: impl FnOnce(&mut RovingFocusOptions<(bool, bool)>),
+        ) -> Self {
             let key = Rc::new(RefCell::new(None));
             let mut options = RovingFocusOptions::<(bool, bool)>::new(
                 "item",
@@ -793,6 +804,7 @@ mod tests {
             let reveal = Rc::new(RefCell::new(Vec::new()));
             let revealed = reveal.clone();
             options.reveal = Some(Rc::new(move |key| revealed.borrow_mut().push(key)));
+            configure(&mut options);
             Self {
                 parts: Parts::default(),
                 group: create_roving_focus(options),
@@ -800,6 +812,8 @@ mod tests {
                 bindings: Vec::new(),
                 other: cx.focus_handle(),
                 reveal,
+                rtl: false,
+                last_move: None,
             }
         }
 
@@ -852,7 +866,8 @@ mod tests {
                     let focus = part.focus().clone();
                     div().track_focus(&focus).on_key_down(cx.listener(
                         move |view, event, window, cx| {
-                            view.group.keydown(event, &focus, false, window, cx);
+                            view.last_move =
+                                view.group.keydown(event, &focus, view.rtl, window, cx);
                         },
                     ))
                 }))
@@ -876,6 +891,213 @@ mod tests {
             commit(&items[2].el, Rc::new((true, true)));
             group.check();
             assert_eq!(group.tab_index(&items[0]), 0);
+        });
+    }
+
+    #[gpui::test]
+    fn a_reused_focus_handle_tracks_its_new_key_unless_a_move_is_pending(cx: &mut TestAppContext) {
+        for pending in [false, true] {
+            let (view, cx) = cx.add_window_view(|_, cx| ExampleRoving::new(cx));
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                view.read(cx)
+                    .group
+                    .clone()
+                    .focus(Some("two".into()), window, cx);
+            });
+            cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    if pending {
+                        view.group.focus(Some("late".into()), window, cx);
+                    }
+                    drop(view.bindings.remove(1));
+                    let guard = view.group.bind_as(
+                        view.items[1].clone(),
+                        "new".into(),
+                        Rc::new((false, false)),
+                        window,
+                        cx,
+                    );
+                    view.bindings.insert(1, guard);
+                    if pending {
+                        view.add("late", window, cx);
+                    }
+                });
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+                let view = view.read(cx);
+                let expected = if pending { "late" } else { "new" };
+                assert_eq!((view.group.options.key.get)().as_deref(), Some(expected));
+                let items = view.group.items();
+                assert_eq!(
+                    items
+                        .iter()
+                        .filter(|item| view.group.tab_index(item) == 0)
+                        .count(),
+                    1
+                );
+                let target = items.iter().find(|item| item.key == expected).unwrap();
+                assert!(target.el.focus().is_focused(window));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn remembered_stop_survives_reconciliation_while_focus_is_elsewhere(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| ExampleRoving::new(cx));
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            let group = view.read(cx).group.clone();
+            group.focus(Some("one".into()), window, cx);
+            group.remember("three".into());
+            group.check();
+            let items = group.items();
+            assert!(items[0].el.focus().is_focused(window));
+            assert_eq!(
+                items
+                    .iter()
+                    .filter(|item| group.tab_index(item) == 0)
+                    .map(|item| item.key.as_ref())
+                    .collect::<Vec<_>>(),
+                ["three"]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn roving_rtl_dispatch_respects_horizontal_and_both_orientations(cx: &mut TestAppContext) {
+        let horizontal = [("left", "two"), ("down", "two"), ("right", "one")];
+        let both = [
+            ("down", "two"),
+            ("left", "three"),
+            ("up", "two"),
+            ("right", "one"),
+            ("end", "three"),
+            ("home", "one"),
+        ];
+        for (orientation, steps) in [
+            (Orientation::Horizontal, horizontal.as_slice()),
+            (Orientation::Both, both.as_slice()),
+        ] {
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                let mut view = ExampleRoving::with_options(cx, |options| {
+                    options.orientation = Some(Rc::new(move || orientation));
+                });
+                view.rtl = true;
+                view
+            });
+            crate::testing::settle(cx);
+            cx.update(|window, cx| {
+                view.read(cx)
+                    .group
+                    .clone()
+                    .focus(Some("one".into()), window, cx);
+            });
+            for &(keys, expected) in steps {
+                cx.simulate_keystrokes(keys);
+                cx.update(|window, cx| {
+                    let group = &view.read(cx).group;
+                    let items = group.items();
+                    let target = items.iter().find(|item| item.key == expected).unwrap();
+                    assert!(target.el.focus().is_focused(window), "{keys}");
+                    assert_eq!(group.tab_index(target), 0);
+                    assert_eq!(
+                        items
+                            .iter()
+                            .filter(|item| group.tab_index(item) == 0)
+                            .count(),
+                        1
+                    );
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn roving_skips_non_focusable_members_and_batches_membership_changes(cx: &mut TestAppContext) {
+        let changes = Rc::new(std::cell::Cell::new(0));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            ExampleRoving::with_options(cx, |options| {
+                options.focusable = Some(Rc::new(|item| item.key != "two"));
+                options.on_items_change = Some(Rc::new({
+                    let changes = changes.clone();
+                    move || changes.set(changes.get() + 1)
+                }));
+            })
+        });
+        crate::testing::settle(cx);
+        assert_eq!(changes.get(), 1);
+        cx.update(|window, cx| {
+            view.read(cx)
+                .group
+                .clone()
+                .focus(Some("one".into()), window, cx);
+        });
+        cx.simulate_keystrokes("shift-down");
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert!(view.items[2].focus().is_focused(window));
+            let moved = view.last_move.as_ref().unwrap();
+            assert_eq!(moved.from.as_ref(), "one");
+            assert_eq!(moved.key.as_ref(), "three");
+            assert!(moved.shift);
+        });
+        assert_eq!(changes.get(), 1);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.replace_second("new", window, cx);
+            });
+        });
+        crate::testing::settle(cx);
+        assert_eq!(changes.get(), 2);
+    }
+
+    #[gpui::test]
+    fn roving_custom_move_reveals_a_mounted_item_until_it_can_focus(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            ExampleRoving::with_options(cx, |options| {
+                options.focusable = Some(Rc::new(|item| item.key != "late" || item.props.1));
+                options.r#move = Some(Rc::new(|event, context| {
+                    assert!(!context.rtl);
+                    match (event.keystroke.key.as_str(), context.from.key.as_ref()) {
+                        ("down", "one") => {
+                            assert_eq!(context.items.len(), 3);
+                            Some("three".into())
+                        }
+                        ("pagedown", "three") => Some("late".into()),
+                        _ => None,
+                    }
+                }));
+            })
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.add("late", window, cx);
+                view.group.focus(Some("one".into()), window, cx);
+            });
+        });
+        crate::testing::settle(cx);
+        cx.simulate_keystrokes("down pagedown");
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert!(view.items[2].focus().is_focused(window));
+            assert_eq!(view.reveal.borrow().as_slice(), ["late"]);
+            commit(&view.items[3], Rc::new((false, true)));
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            let view = view.read(cx);
+            assert!(view.items[3].focus().is_focused(window));
+            let items = view.group.items();
+            assert_eq!(
+                items
+                    .iter()
+                    .filter(|item| view.group.tab_index(item) == 0)
+                    .count(),
+                1
+            );
+            assert_eq!(view.group.tab_index(&items[3]), 0);
         });
     }
 

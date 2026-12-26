@@ -18,6 +18,15 @@ struct Search {
     command: Entity<Command>,
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn global_search_shortcut_opens_the_palette_from_the_stage(cx: &mut gpui::TestAppContext) {
+    let view = crate::tests::mount("command/dialog", cx);
+    let shortcut = view.update(|_, cx| if is_apple(cx) { "cmd-k" } else { "ctrl-k" });
+    crate::tests::press(shortcut, view);
+    assert!(!crate::tests::nodes("ListBox", view).is_empty());
+}
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let search = window.use_state(cx, |window, cx| {
         let dialog = Rc::new(Dialog::new(DialogOptions::default(), window, cx));

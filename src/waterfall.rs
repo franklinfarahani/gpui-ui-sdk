@@ -176,6 +176,11 @@ pub struct WaterfallOptions {
     pub get_bar_label: Option<Label>,
     /// An external waterfall controller.
     pub controller: Option<WaterfallController>,
+    /// Mirrors horizontal keyboard navigation for right-to-left reading order.
+    pub rtl: bool,
+    /// Number of rows advanced by a page key in an app-owned scrolling view.
+    /// Defaults to ten when the app does not specify its measured viewport.
+    pub page_size: Option<usize>,
     /// Enables diagnostics.
     pub debug: bool,
 }
@@ -312,6 +317,19 @@ impl Primitive for WaterfallApi {
             .controller
             .as_ref()
             .map(|controller| controller.0.clone())
+    }
+
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+        visit(
+            "expanded",
+            o.expanded.is_some(),
+            !o.default_expanded.is_empty(),
+        );
     }
 
     fn state(options: &Self::Options) -> WaterfallStore {
@@ -967,7 +985,7 @@ impl WaterfallApi {
         cx: &mut App,
     ) {
         let modifiers = event.keystroke.modifiers;
-        if modifiers.alt {
+        if modifiers.alt || window.default_prevented() {
             return;
         }
         let command = modifiers.control || modifiers.platform;
@@ -998,7 +1016,13 @@ impl WaterfallApi {
             event: input.clone(),
             source: crate::kernel::ChangeSource::Keyboard,
         };
-        let stroke = event.keystroke.key.as_str();
+        let options = self.context.options();
+        let page_size = options.page_size.unwrap_or(10).max(1);
+        let stroke = match (options.rtl, event.keystroke.key.as_str()) {
+            (true, "left") => "right",
+            (true, "right") => "left",
+            (_, key) => key,
+        };
         let target = match stroke {
             "home" if column > 0 && !command => Some((index, 1)),
             "end" if column > 0 && !command => Some((index, cells.len())),
@@ -1006,8 +1030,8 @@ impl WaterfallApi {
             "end" => Some((last, column)),
             "up" if !command => Some((index.saturating_sub(1), column)),
             "down" if !command => Some(((index + 1).min(last), column)),
-            "pageup" => Some((index.saturating_sub(10), column)),
-            "pagedown" => Some(((index + 10).min(last), column)),
+            "pageup" => Some((index.saturating_sub(page_size), column)),
+            "pagedown" => Some((index.saturating_add(page_size).min(last), column)),
             "right" if !command => {
                 if column == 0 && state.branch && !state.expanded {
                     self.set_branch(key.clone(), true, how, window, cx);
@@ -1063,8 +1087,12 @@ impl WaterfallApi {
         };
         window.prevent_default();
         cx.stop_propagation();
-        if let Some((index, column)) = target {
-            self.move_to(&rows[index].item.value, column, input, window, cx);
+        if let Some((next, column)) = target {
+            if next == index && matches!(stroke, "left" | "right" | "home" | "end") {
+                self.focus_row_cell(key, column, window, cx);
+            } else {
+                self.move_to(&rows[next].item.value, column, input, window, cx);
+            }
         }
     }
 }
@@ -1221,32 +1249,49 @@ fn row_state(part: &Part<()>) -> WaterfallRowState {
     })
 }
 
-fn bind_cell(part: &Part<()>, window: &mut Window, cx: &mut App) -> crate::kernel::Subscription {
+fn register_cell(part: &Part<()>) {
     let Some(row) = parent(part) else {
-        return crate::kernel::Subscription::new(|| {});
+        return;
     };
     let cell = Rc::downgrade(&part.handle);
-    {
-        let mut all = part.instance.cells.borrow_mut();
-        let group = all.entry(row.value.clone()).or_default();
-        group.retain(|member| member.strong_count() > 0);
-        if !group.iter().any(|member| member.ptr_eq(&cell)) {
-            group.push(cell.clone());
+    let mut groups = part.instance.cells.borrow_mut();
+    for (key, group) in groups.iter_mut() {
+        if key != &row.value {
+            group.retain(|member| !member.ptr_eq(&cell) && member.strong_count() > 0);
         }
     }
+    let group = groups.entry(row.value.clone()).or_default();
+    group.retain(|member| member.strong_count() > 0);
+    if !group.iter().any(|member| member.ptr_eq(&cell)) {
+        group.push(cell);
+    }
+    groups.retain(|_, members| !members.is_empty());
+}
+
+fn bind_cell(part: &Part<()>, window: &mut Window, cx: &mut App) -> crate::kernel::Subscription {
+    let cell = Rc::downgrade(&part.handle);
     let weak = Rc::downgrade(&part.instance);
     let focus = part.handle.focus().clone();
     let watch = window.on_focus_in(&focus.clone(), cx, move |window, cx| {
         if focus.is_focused(window)
             && let (Some(api), Some(cell)) = (weak.upgrade(), cell.upgrade())
-            && let Some(column) = api
-                .cells(&row.value)
-                .iter()
-                .position(|candidate| Rc::ptr_eq(candidate, &cell))
         {
-            api.stop.replace(Some((row.value.clone(), column + 1)));
-            api.stop_path.replace(api.ancestors(&row.value));
-            api.context.notify(cx);
+            let key = api.cells.borrow().iter().find_map(|(key, members)| {
+                members
+                    .iter()
+                    .any(|member| member.as_ptr() == Rc::as_ptr(&cell))
+                    .then(|| key.clone())
+            });
+            if let Some(key) = key
+                && let Some(column) = api
+                    .cells(&key)
+                    .iter()
+                    .position(|candidate| Rc::ptr_eq(candidate, &cell))
+            {
+                api.stop.replace(Some((key.clone(), column + 1)));
+                api.stop_path.replace(api.ancestors(&key));
+                api.context.notify(cx);
+            }
         }
     });
     crate::kernel::Subscription::new(move || drop(watch))
@@ -1269,6 +1314,14 @@ fn cell_focus(_: &WaterfallStore, part: &Part<()>) -> Focusable {
     }
 }
 
+fn navigate_cell(part: &Part<()>, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) {
+    if part.handle.focus().is_focused(window)
+        && let Some(row) = parent(part)
+    {
+        part.instance.navigate(&row.value, event, window, cx);
+    }
+}
+
 /// Render state of the row-header part.
 pub type WaterfallRowHeaderState = WaterfallRowState;
 /// Implementation of the row-header slot.
@@ -1278,6 +1331,16 @@ impl PartSpec for WaterfallRowHeaderPart {
     type Primitive = WaterfallApi;
     type Props = ();
     type State = WaterfallRowHeaderState;
+    fn key(_: &(), scope: &Scope) -> SharedString {
+        scope
+            .find::<WaterfallRowProps>()
+            .map_or_else(SharedString::default, |row| row.value.clone())
+    }
+
+    fn bind(part: &Part<()>, _: SharedString, _: &mut Window, _: &mut App) {
+        register_cell(part);
+    }
+
     fn slot() -> SlotDefinition<WaterfallApi, (), WaterfallRowHeaderState> {
         SlotDefinition::new("row-header", |_, part: &Part<()>| row_state(part))
             .role(Role::RowHeader)
@@ -1293,6 +1356,7 @@ impl PartSpec for WaterfallRowHeaderPart {
             })
             .focusable(cell_focus)
             .bind_native(bind_cell)
+            .on_key_down(navigate_cell)
     }
 }
 /// The row-header part.
@@ -1307,11 +1371,16 @@ impl PartSpec for WaterfallCellPart {
     type Primitive = WaterfallApi;
     type Props = ();
     type State = WaterfallCellState;
+    fn bind(part: &Part<()>, _: SharedString, _: &mut Window, _: &mut App) {
+        register_cell(part);
+    }
+
     fn slot() -> SlotDefinition<WaterfallApi, (), WaterfallCellState> {
         SlotDefinition::new("cell", |_, part: &Part<()>| row_state(part))
             .role(Role::GridCell)
             .focusable(cell_focus)
             .bind_native(bind_cell)
+            .on_key_down(navigate_cell)
     }
 }
 /// The cell part.
@@ -1359,11 +1428,16 @@ impl PartSpec for WaterfallBarPart {
     type Primitive = WaterfallApi;
     type Props = ();
     type State = WaterfallBarState;
+    fn bind(part: &Part<()>, _: SharedString, _: &mut Window, _: &mut App) {
+        register_cell(part);
+    }
+
     fn slot() -> SlotDefinition<WaterfallApi, (), WaterfallBarState> {
         SlotDefinition::new("bar", |_, part: &Part<()>| row_state(part))
             .role(Role::GridCell)
             .focusable(cell_focus)
             .bind_native(bind_cell)
+            .on_key_down(navigate_cell)
             .attrs(|_, part| {
                 let options = part.instance.context.options();
                 let label = parent(part).and_then(|props| {
@@ -2030,6 +2104,91 @@ mod tests {
                     }),
             )
         }
+    }
+
+    #[gpui::test]
+    fn waterfall_rtl_moves_between_branches_and_pages_with_the_active_column(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::ParentElement as _;
+        struct Rtl {
+            controller: WaterfallController,
+            items: WaterfallData,
+        }
+        impl gpui::Render for Rtl {
+            fn render(
+                &mut self,
+                _: &mut Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                let open = self.controller.get_expanded();
+                Waterfall::with_options(WaterfallOptions {
+                    controller: Some(self.controller.clone()),
+                    items: self.items.clone(),
+                    rtl: true,
+                    page_size: Some(2),
+                    ..Default::default()
+                })
+                .children(
+                    visible_waterfall_rows(&self.items, &open)
+                        .into_iter()
+                        .map(|row| {
+                            WaterfallRow::with_props(WaterfallRowProps {
+                                value: row.item.value.clone(),
+                            })
+                            .child(WaterfallRowHeader::with_props(()).child(row.item.label.clone()))
+                            .child(WaterfallCell::with_props(()).child("Data"))
+                        }),
+                )
+            }
+        }
+
+        let controller = create_waterfall_controller();
+        let (_, cx) = cx.add_window_view(|_, _| Rtl {
+            controller: controller.clone(),
+            items: vec![
+                span("branch", Some(vec![span("child", None)])),
+                span("last", None),
+            ],
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| controller.focus(None, window, cx));
+        cx.simulate_keystrokes("left");
+        crate::testing::settle(cx);
+        assert!(controller.is_expanded(&"branch".into()));
+        let api = controller.0.instance().unwrap();
+        cx.simulate_keystrokes("left pagedown");
+        crate::testing::settle(cx);
+        cx.update(|window, _| {
+            assert!(api.cells(&"last".into())[0].focus().is_focused(window));
+        });
+        cx.simulate_keystrokes("right");
+        crate::testing::settle(cx);
+        cx.update(|window, _| {
+            assert!(
+                api.context
+                    .parts()
+                    .get("row", "last")
+                    .unwrap()
+                    .focus()
+                    .is_focused(window)
+            );
+        });
+        cx.update(|window, cx| controller.focus(Some("branch"), window, cx));
+        crate::testing::settle(cx);
+        cx.simulate_keystrokes("right");
+        crate::testing::settle(cx);
+        assert!(!controller.is_expanded(&"branch".into()));
+        cx.update(|window, _| {
+            assert!(
+                api.context
+                    .parts()
+                    .get("row", "branch")
+                    .unwrap()
+                    .focus()
+                    .is_focused(window)
+            );
+        });
     }
 
     #[gpui::test]

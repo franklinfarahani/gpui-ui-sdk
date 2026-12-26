@@ -30,9 +30,9 @@ pub(super) fn countries() -> ListData {
 }
 
 pub(super) fn parts(label: &'static str, controller: ComboboxController) -> ComboboxParts {
-    let colors = styles::colors();
     ComboboxParts {
         input: std::rc::Rc::new(move |input| {
+            let input = input.focus_visible(styles::search_focus);
             let controller = controller.clone();
             div().flex().flex_col().gap_2().child(label).child(
                 div()
@@ -40,7 +40,7 @@ pub(super) fn parts(label: &'static str, controller: ComboboxController) -> Comb
                     .items_center()
                     .rounded_md()
                     .border_1()
-                    .border_color(colors.line)
+                    .border_color(styles::colors().input_edge)
                     .child(input.flex_1().px_3().py_2())
                     .child(action("Show options").on_click(move |_, window, cx| {
                         controller.focus(window, cx);
@@ -54,8 +54,8 @@ pub(super) fn parts(label: &'static str, controller: ComboboxController) -> Comb
                 .p_1()
                 .rounded_md()
                 .border_1()
-                .border_color(colors.line)
-                .bg(colors.paper)
+                .border_color(styles::colors().input_edge)
+                .bg(styles::colors().paper)
         }),
         item: std::rc::Rc::new(|item| row(&item).child(item.label)),
         empty: std::rc::Rc::new(|| div().p_2().child("No matches.")),
@@ -64,7 +64,6 @@ pub(super) fn parts(label: &'static str, controller: ComboboxController) -> Comb
 }
 
 pub(super) fn row(state: &ComboboxItemState) -> Div {
-    let colors = styles::colors();
     div()
         .flex()
         .items_center()
@@ -73,7 +72,7 @@ pub(super) fn row(state: &ComboboxItemState) -> Div {
         .rounded_md()
         .px_3()
         .py_2()
-        .when(state.highlighted, |row| row.bg(colors.surface_2))
+        .map(|row| styles::search_option(row, state.highlighted))
 }
 
 pub(super) fn action(label: impl Into<SharedString>) -> Button {

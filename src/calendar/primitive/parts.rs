@@ -188,7 +188,7 @@ fn weekday(day: u32) -> Weekday {
     ][day as usize % 7]
 }
 fn grid_state(s: &CalendarStore, offset: usize) -> CalendarGridState {
-    let month = month_add(&s.root.month, offset as i64);
+    let month = month_at_offset(&s.root.month, offset);
     let start = s.week_start();
     let weeks = parse_iso_date(&format!("{month}-01")).map_or_else(Vec::new, |d| {
         grid_weeks(
@@ -238,7 +238,7 @@ pub(super) fn day_state(s: &CalendarStore, p: &CalendarDayProps) -> CalendarDayS
         }),
         selected: in_range || (range.is_none() && s.root.value.dates().contains(&p.value)),
         today: s.today.as_ref() == Some(&p.value),
-        outside: month_of(&p.value) != month_add(&s.root.month, p.offset as i64),
+        outside: month_of(&p.value) != month_at_offset(&s.root.month, p.offset),
         disabled: s.root.disabled
             || d.is_none_or(|d| s.blocked(d))
             || s.root
@@ -499,7 +499,7 @@ impl PartSpec for CalendarGridPart {
         .attrs(|s, p| Attrs {
             label: Some(
                 date::format_date(
-                    &format!("{}-01", month_add(&s.root.month, p.props.offset as i64)),
+                    &format!("{}-01", month_at_offset(&s.root.month, p.props.offset)),
                     s.options.locale.as_deref(),
                     Some(DateTimeFormatOptions {
                         month: Some(MonthFormat::Long),
@@ -597,7 +597,7 @@ impl PartSpec for CalendarDayPart {
             .map(|request| &request.date)
             == Some(&p.props.value)
             && month_of(&p.props.value)
-                == month_add(&p.instance.get().root.month, p.props.offset as i64)
+                == month_at_offset(&p.instance.get().root.month, p.props.offset)
         {
             let instance = Rc::downgrade(&p.instance);
             let date = p.props.value.clone();
@@ -649,7 +649,7 @@ impl PartSpec for CalendarDayPart {
         })
         .focusable(|s, p| {
             if s.root.disabled
-                || month_of(&p.props.value) != month_add(&s.root.month, p.props.offset as i64)
+                || month_of(&p.props.value) != month_at_offset(&s.root.month, p.props.offset)
                 || parse_iso_date(&p.props.value).is_none_or(|d| !bounds(&s.options).contains(d))
             {
                 return Focusable::No;
@@ -667,7 +667,7 @@ impl PartSpec for CalendarDayPart {
                 return;
             }
             let outside =
-                month_of(&p.props.value) != month_add(&state.root.month, p.props.offset as i64);
+                month_of(&p.props.value) != month_at_offset(&state.root.month, p.props.offset);
             if !outside {
                 p.instance.focus_day(
                     p.props.value.clone(),

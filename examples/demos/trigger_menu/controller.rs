@@ -51,13 +51,7 @@ impl Render for Preview {
                     .flex()
                     .gap_2()
                     .child(button("Mention").on_click(move |_, window, cx| {
-                        mention.focus(window, cx);
-                        if !mention.open(cx) && mention.insert("@", window, cx) {
-                            let mention = mention.clone();
-                            cx.defer(move |cx| {
-                                mention.open(cx);
-                            });
-                        }
+                        drop(mention.open(Default::default(), window, cx));
                     }))
                     .child(button("Insert Date").on_click(move |_, window, cx| {
                         insert.focus(window, cx);
@@ -80,7 +74,7 @@ impl Render for Preview {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| {
+    window.use_state(cx, |window, cx| {
         let editor = cx.new(|cx| {
             TokenInput::new("Message", Vec::new(), window, cx).with_placeholder("Write a message…")
         });

@@ -35,6 +35,7 @@ impl Render for View {
             self.panel.clone(),
             DrawerContentProps {
                 label: Some("Inspector".into()),
+                description: Some("Inspect and adjust the visible items".into()),
                 ..Default::default()
             },
             window,
@@ -109,6 +110,42 @@ fn finish(v: &mut Mounted<View>) {
         .executor()
         .advance_clock(Duration::from_millis(800));
     v.settle();
+}
+
+#[gpui::test]
+fn drawer_relayout_during_exit_keeps_the_closed_destination(cx: &mut TestAppContext) {
+    let mut view = show(
+        cx,
+        DrawerOptions {
+            default_open: true,
+            default_snap_point: Some(LARGE),
+            exit_duration: Duration::from_millis(600),
+            ..options()
+        },
+    );
+    let api = view.read(|view, _, _| view.root.api().clone());
+    finish(&mut view);
+    assert_eq!(api.model.extent.get(), 300.);
+    view.context().update(|window, cx| {
+        assert!(api.close(Default::default(), None, window, cx));
+    });
+    view.settle();
+    let exiting_extent = api.model.extent.get();
+    assert!(exiting_extent > 0. && exiting_extent < 300.);
+    let entity = view.root().clone();
+    entity.update(view.context(), |view, cx| {
+        view.height = 340.;
+        cx.notify();
+    });
+    view.settle();
+    view.context()
+        .executor()
+        .advance_clock(Duration::from_millis(180));
+    view.settle();
+    assert!(!api.is_open() && api.state().mounted);
+    assert!(api.model.extent.get() < exiting_extent);
+    finish(&mut view);
+    assert!(!api.state().mounted);
 }
 
 #[gpui::test]
@@ -690,15 +727,35 @@ fn drawer_native_taps_reach_buttons_and_child_drags_leave_the_sheet_alone(cx: &m
 fn drawer_touch_scroll_expands_then_scrolls_the_registered_viewport(cx: &mut TestAppContext) {
     use gpui::TouchPhase::*;
     let handle = gpui::ScrollHandle::new();
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = changes.clone();
     let mut v = show(
         cx,
         DrawerOptions {
             default_open: true,
             scroll_handle: Some(handle.clone()),
+            on_snap_point_change: Some(Rc::new(move |value, details| {
+                recorded
+                    .borrow_mut()
+                    .push((value, details.reason, details.source));
+            })),
             ..options()
         },
     );
     let api = v.read(|v, _, _| v.root.api().clone());
+    let describe = |view: &mut Mounted<View>| {
+        let tree = view.accessibility_tree().unwrap();
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Dialog"
+                    && node["aria"]["label"] == "Inspector"
+                    && node["aria"]["description"] == "Inspect and adjust the visible items"
+            }),
+            "{tree}"
+        );
+    };
+    assert_eq!(api.state().modal, Modal::None);
+    describe(&mut v);
     for distance in [160., 30.] {
         let start = v.part("list").unwrap() - gpui::point(px(0.), px(30.));
         let end = start - gpui::point(px(0.), px(distance));
@@ -707,12 +764,22 @@ fn drawer_touch_scroll_expands_then_scrolls_the_registered_viewport(cx: &mut Tes
         touch(&mut v, Ended, end);
         finish(&mut v);
         assert_eq!(api.get_snap_point(), Some(LARGE));
+        assert_eq!(api.state().modal, Modal::Full);
+        describe(&mut v);
         if distance == 160. {
             assert_eq!(handle.offset().y, px(0.));
         } else {
             assert!(handle.offset().y < px(0.));
         }
     }
+    assert_eq!(
+        *changes.borrow(),
+        [(
+            LARGE,
+            DrawerSnapPointChangeReason::Swipe,
+            ChangeSource::Touch
+        )]
+    );
 }
 
 #[test]
@@ -1019,4 +1086,55 @@ fn drawer_touch_momentum_cannot_restart_the_sheet_after_a_pan_ends(cx: &mut Test
     finish(&mut v);
     assert!(api.is_open());
     assert_eq!(api.get_snap_point(), Some(SMALL));
+}
+
+#[gpui::test]
+fn drawer_dismissal_changes_preserve_the_open_detent_during_and_after_entry(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    let settings = |dismissible| DrawerOptions {
+        dismissible,
+        driver: DrawerDriver::ScrollSnap,
+        snap_points: vec![SnapPoint::Content],
+        ..DrawerOptions::default()
+    };
+    let mut v = show(cx, settings(true));
+    let api = v.read(|view, _, _| view.root.api().clone());
+    v.context().update(|window, cx| {
+        assert!(api.set_open(true, Default::default(), window, cx));
+    });
+    v.settle();
+    assert!(api.model.in_motion());
+    let entity = v.root().clone();
+    entity.update_in(v.context(), |view, window, cx| {
+        view.height = 500.;
+        view.root.configure(settings(false), window, cx);
+        cx.notify();
+    });
+    v.settle();
+    assert_eq!(api.model.target(), 500.);
+    finish(&mut v);
+    assert_eq!(api.model.extent.get(), 500.);
+    entity.update_in(v.context(), |view, window, cx| {
+        view.root.configure(settings(true), window, cx);
+        cx.notify();
+    });
+    v.settle();
+    assert!(!api.model.in_motion());
+    for amount in [10., 0.] {
+        let position = v.part("resize").unwrap();
+        v.context().simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(amount))),
+            source: ScrollSource::Pointer,
+            modifiers: Default::default(),
+            touch_phase: TouchPhase::Moved,
+        });
+        finish(&mut v);
+        finish(&mut v);
+        assert!(api.is_open());
+        assert_eq!(api.get_snap_point(), Some(SnapPoint::Content));
+        assert_eq!(api.model.extent.get(), 500.);
+    }
 }

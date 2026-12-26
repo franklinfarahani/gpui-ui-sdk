@@ -649,6 +649,7 @@ struct NativeReorderDrag {
     binding: crate::drag_and_drop::DragBinding,
     focus: gpui::FocusHandle,
     clicks: Rc<Cell<usize>>,
+    independent_clicks: Rc<Cell<usize>>,
 }
 
 impl gpui::Render for NativeReorderDrag {
@@ -658,12 +659,28 @@ impl gpui::Render for NativeReorderDrag {
             Styled as _,
         };
         let clicks = self.clicks.clone();
+        let independent_clicks = self.independent_clicks.clone();
         let touch_focus = self.focus.clone();
         self.binding.keyboard(
             gpui::div()
                 .size_full()
+                .relative()
                 .track_focus(&self.focus)
                 .child(self.binding.listener())
+                .child(
+                    gpui::div()
+                        .id("independent")
+                        .debug_selector(|| "independent-reorder-click".to_owned())
+                        .role(gpui::Role::Button)
+                        .aria_label("Independent control")
+                        .absolute()
+                        .left(px(125.))
+                        .top_0()
+                        .size(px(40.))
+                        .on_click(move |_, _, _| {
+                            independent_clicks.set(independent_clicks.get() + 1)
+                        }),
+                )
                 .child(
                     self.binding
                         .handle(gpui::div().id("drag").relative().size(px(100.)))
@@ -736,6 +753,7 @@ fn native_reorder_drag_escape_restores_order_and_consumes_only_its_release(
         },
     );
     let clicks = Rc::new(Cell::new(0));
+    let independent_clicks = Rc::new(Cell::new(0));
     let (_, cx) = cx.add_window_view(|window, cx| {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
@@ -743,6 +761,7 @@ fn native_reorder_drag_escape_restores_order_and_consumes_only_its_release(
             binding,
             focus,
             clicks: clicks.clone(),
+            independent_clicks: independent_clicks.clone(),
         }
     });
     let blocked = point(px(5.), px(5.));
@@ -763,11 +782,26 @@ fn native_reorder_drag_escape_restores_order_and_consumes_only_its_release(
     cx.simulate_keystrokes("escape");
     assert!(reorder.borrow().draft().is_none());
     assert_eq!(reorder.borrow().order(), names);
+    let independent = cx
+        .debug_bounds("independent-reorder-click")
+        .unwrap()
+        .center();
+    for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
+        cx.simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(2),
+            phase,
+            position: independent,
+            ..Default::default()
+        });
+    }
+    assert_eq!(independent_clicks.get(), 1);
+    assert_eq!(clicks.get(), 0);
     cx.simulate_mouse_move(destination, MouseButton::Left, mods);
     cx.simulate_mouse_up(origin, MouseButton::Left, mods);
     assert_eq!(reorder.borrow().order(), names);
     assert_eq!(writes.get(), 0);
     assert_eq!(clicks.get(), 0);
+    assert_eq!(independent_clicks.get(), 1);
     cx.simulate_mouse_down(origin, MouseButton::Left, mods);
     cx.simulate_mouse_up(origin, MouseButton::Left, mods);
     assert_eq!(clicks.get(), 1);
@@ -856,6 +890,7 @@ fn native_transfer_pointer_carries_a_group_and_clears_its_preview(cx: &mut gpui:
         binding,
         focus: cx.focus_handle(),
         clicks: Rc::default(),
+        independent_clicks: Rc::default(),
     });
     let origin = point(px(50.), px(20.));
     let target = point(px(170.), px(60.));
@@ -935,16 +970,112 @@ fn transfer_pointer_measures_rows_after_pending_drop_expires() {
 }
 
 #[gpui::test]
+fn a_bound_transfer_preview_keeps_its_grab_offset_through_group_relayout(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent};
+
+    let (todo, doing, a, d, e) = cx.update(|cx| {
+        let parts = crate::kernel::Parts::default();
+        let part = |slot, key: &str, bounds, cx: &mut gpui::App| {
+            let part = parts.ensure(slot, &key.into(), cx);
+            part.measure(bounds);
+            part
+        };
+        (
+            part("list", "todo", rect(0., 0., 100., 200.), cx),
+            part("list", "doing", rect(120., 0., 100., 200.), cx),
+            part("item", "a", rect(0., 0., 100., 40.), cx),
+            part("item", "d", rect(120., 0., 100., 40.), cx),
+            part("item", "e", rect(120., 50., 100., 40.), cx),
+        )
+    });
+    let owner = Rc::new(RefCell::new(create_transfer(
+        board(&[("todo", &["a"]), ("doing", &["d", "e"])]),
+        TransferOptions {
+            group: Some(Box::new(|_| keys(&["a", "e"]))),
+            draft: Some(Box::new({
+                let e = e.clone();
+                move |draft| {
+                    if let Some(index) =
+                        draft.and_then(|draft| draft.lists[1].1.iter().position(|key| key == "e"))
+                    {
+                        e.measure(rect(120., index as f32 * 50., 100., 40.));
+                    }
+                }
+            })),
+            create_auto_scroll: crate::drag_and_drop::DragScroll::Disabled,
+            ..Default::default()
+        },
+    )));
+    let _guards = {
+        let transfer = owner.borrow();
+        [
+            transfer.bind_list("todo", todo),
+            transfer.bind_list("doing", doing),
+            transfer.bind_item("a", a),
+            transfer.bind_item("d", d),
+            transfer.bind_item("e", e.clone()),
+        ]
+    };
+    let origin = point(px(170.), px(70.));
+    let target = point(px(170.), px(80.));
+    let binding = Transfer::pointerdown(
+        &owner,
+        &MouseDownEvent {
+            button: MouseButton::Left,
+            position: origin,
+            ..Default::default()
+        },
+        "e",
+    )
+    .unwrap();
+    let (_, cx) = cx.add_window_view(|_, cx| NativeReorderDrag {
+        binding: binding.clone(),
+        focus: cx.focus_handle(),
+        clicks: Rc::default(),
+        independent_clicks: Rc::default(),
+    });
+    cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+
+    let laid_out = e.bounds().unwrap();
+    assert_eq!(laid_out.top(), px(100.));
+    let preview = binding.preview().unwrap();
+    assert_eq!(preview.count, 2);
+    assert_eq!(target - preview.bounds().origin, point(px(50.), px(20.)));
+    assert_eq!(preview.displacement_from(laid_out), point(px(0.), px(-40.)));
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+    assert!(binding.preview().is_none());
+    assert_eq!(
+        *owner.borrow().committed(),
+        board(&[("todo", &[]), ("doing", &["d", "a", "e"])])
+    );
+}
+
+#[gpui::test]
 fn bound_reorder_tracks_the_pointer_and_releases_preview(cx: &mut gpui::TestAppContext) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent};
     let drafts = Rc::new(RefCell::new(Vec::new()));
     let published = drafts.clone();
+    let steps = Rc::new(Cell::new(0));
+    let step = steps.clone();
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let write = writes.clone();
     let owner = Rc::new(RefCell::new(create_reorder(
         keys(&["a", "b", "c"]),
         ReorderOptions {
             slot: "item",
             preview: true,
             group: Some(Box::new(|_| keys(&["a", "b"]))),
+            step: Some(Box::new(move |apply| {
+                step.set(step.get() + 1);
+                apply();
+            })),
+            set: Some(Box::new(move |order, reason| {
+                write.borrow_mut().push((order.to_vec(), reason));
+                true
+            })),
             draft: Some(Box::new(move |draft| {
                 published
                     .borrow_mut()
@@ -976,6 +1107,7 @@ fn bound_reorder_tracks_the_pointer_and_releases_preview(cx: &mut gpui::TestAppC
         binding: binding.clone(),
         focus: cx.focus_handle(),
         clicks: Rc::default(),
+        independent_clicks: Rc::default(),
     });
     let destination = point(px(15.), px(87.));
     cx.simulate_mouse_move(destination, MouseButton::Left, Modifiers::default());
@@ -984,9 +1116,16 @@ fn bound_reorder_tracks_the_pointer_and_releases_preview(cx: &mut gpui::TestAppC
     assert_eq!(binding.preview().unwrap().count, 2);
     assert_eq!(binding.preview().unwrap().bounds().top(), px(72.));
     assert_eq!(owner.borrow().announcement(), Some("a at 2"));
+    assert_eq!(steps.get(), 2);
+    assert!(writes.borrow().is_empty());
     cx.simulate_mouse_up(destination, MouseButton::Left, Modifiers::default());
     assert!(binding.preview().is_none());
     assert_eq!(owner.borrow().committed(), ["c", "a", "b"]);
+    assert_eq!(steps.get(), 3);
+    assert_eq!(
+        writes.borrow().as_slice(),
+        &[(keys(&["c", "a", "b"]), ReorderReason::Drag)]
+    );
     assert_eq!(
         drafts.borrow().as_slice(),
         [
@@ -997,6 +1136,104 @@ fn bound_reorder_tracks_the_pointer_and_releases_preview(cx: &mut gpui::TestAppC
     );
     drop(leases);
     assert!(Reorder::pointerdown(&owner, &down, "a", false).is_none());
+}
+
+#[gpui::test]
+fn reorder_pointerdown_replaces_a_stale_primary_press_without_committing(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent};
+
+    let initial = ["a", "b", "c", "d"];
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let record = writes.clone();
+    let model = Rc::new(RefCell::new(create_reorder(
+        keys(&initial),
+        ReorderOptions {
+            slot: "item",
+            preview: true,
+            set: Some(Box::new(move |order, _| {
+                record.borrow_mut().push(order.to_vec());
+                true
+            })),
+            ..Default::default()
+        },
+    )));
+    let _leases = cx.update(|cx| {
+        let parts = crate::kernel::Parts::default();
+        initial
+            .into_iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let part = parts.ensure("item", &key.into(), cx);
+                part.measure(rect(0., index as f32 * 40., 100., 40.));
+                model.borrow().bind("item", part)
+            })
+            .collect::<Vec<_>>()
+    });
+    let first = point(px(20.), px(20.));
+    let second = point(px(80.), px(60.));
+    let first_moved = point(px(20.), px(110.));
+    let second_moved = point(px(80.), px(110.));
+    let down = |button, position| MouseDownEvent {
+        button,
+        position,
+        ..Default::default()
+    };
+    let first_binding =
+        Reorder::pointerdown(&model, &down(MouseButton::Left, first), "a", false).unwrap();
+    let (view, cx) = cx.add_window_view(|_, cx| NativeReorderDrag {
+        binding: first_binding.clone(),
+        focus: cx.focus_handle(),
+        clicks: Rc::default(),
+        independent_clicks: Rc::default(),
+    });
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_move(first_moved, MouseButton::Left, modifiers);
+    cx.update(|window, app| window.simulate_next_frame(app));
+    assert!(model.borrow().dragging("a"));
+    assert!(first_binding.preview().is_some());
+
+    assert!(Reorder::pointerdown(&model, &down(MouseButton::Right, second), "b", false).is_none());
+    assert!(model.borrow().dragging("a"));
+
+    let second_binding =
+        Reorder::pointerdown(&model, &down(MouseButton::Left, second), "b", false).unwrap();
+    assert!(model.borrow().draft().is_none());
+    assert!(first_binding.preview().is_none());
+    view.update(cx, |view, cx| {
+        view.binding = second_binding;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_mouse_move(second_moved, MouseButton::Left, modifiers);
+    cx.update(|window, app| window.simulate_next_frame(app));
+    assert!(model.borrow().dragging("b"));
+    assert_eq!(model.borrow().committed(), initial);
+    assert!(writes.borrow().is_empty());
+    drop(first_binding);
+    assert!(model.borrow().dragging("b"));
+    cx.simulate_mouse_up(second_moved, MouseButton::Left, modifiers);
+    assert_eq!(model.borrow().committed(), ["a", "c", "b", "d"]);
+    assert_eq!(writes.borrow().as_slice(), &[keys(&["a", "c", "b", "d"])]);
+
+    let touch = |id, phase, position| gpui::TouchEvent {
+        id: gpui::TouchId(id),
+        phase,
+        position,
+        ..Default::default()
+    };
+    use gpui::TouchPhase;
+    cx.simulate_event(touch(1, TouchPhase::Started, second));
+    cx.simulate_event(touch(1, TouchPhase::Moved, first));
+    assert!(model.borrow().dragging("b"));
+    cx.simulate_event(touch(2, TouchPhase::Started, first));
+    cx.simulate_event(touch(2, TouchPhase::Ended, first));
+    assert!(Reorder::pointerdown(&model, &down(MouseButton::Left, first), "a", false).is_none());
+    assert!(model.borrow().dragging("b"));
+    cx.simulate_event(touch(1, TouchPhase::Cancelled, first));
+    assert!(model.borrow().draft().is_none());
+    assert_eq!(writes.borrow().len(), 1);
 }
 
 #[test]

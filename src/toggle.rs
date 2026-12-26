@@ -120,6 +120,7 @@ pub struct ToggleApi {
     inherited_disabled: Cell<bool>,
     bindings: agent::AgentBindings<ToggleAgentBinding>,
     group: RefCell<Weak<PrimitiveInstance<ToggleGroupApi>>>,
+    toolbar: RefCell<Weak<PrimitiveInstance<crate::toolbar::ToolbarApi>>>,
 }
 
 /// The toggle primitive.
@@ -136,6 +137,14 @@ impl Primitive for ToggleApi {
             .controller
             .as_ref()
             .map(|controller| controller.0.clone())
+    }
+
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("pressed", o.pressed.is_some(), o.default_pressed.is_some());
     }
 
     fn state(options: &ToggleOptions) -> TogglePressedState {
@@ -159,6 +168,7 @@ impl Primitive for ToggleApi {
             inherited_disabled: Cell::new(false),
             bindings: Default::default(),
             group: RefCell::default(),
+            toolbar: RefCell::default(),
         }
     }
 
@@ -279,8 +289,15 @@ impl ToggleApi {
 
     /// Moves focus to the native root.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        if let Some(root) = self.context.parts().get("root", "") {
+        if let Some(root) = self.context.element("root", None) {
+            self.remember_toolbar_focus(&root);
             root.focus().focus(window, cx);
+        }
+    }
+
+    fn remember_toolbar_focus(&self, root: &Rc<crate::kernel::PartHandle>) {
+        if let Some(toolbar) = self.toolbar.borrow().upgrade() {
+            crate::toolbar::remember_segment(&toolbar, toolbar_key(self.context.id(), root));
         }
     }
 }
@@ -331,6 +348,10 @@ impl Control for PrimitiveInstance<ToggleApi> {
 #[derive(Debug)]
 pub struct TogglePart;
 
+fn toolbar_key(id: &SharedString, handle: &Rc<crate::kernel::PartHandle>) -> SharedString {
+    format!("toggle:{id}:{:p}", Rc::as_ptr(handle)).into()
+}
+
 impl PartSpec for TogglePart {
     type Primitive = ToggleApi;
     type Props = ();
@@ -344,6 +365,18 @@ impl PartSpec for TogglePart {
                 &part.handle,
             );
         }
+        if let Some(toolbar) = part
+            .around
+            .find::<PrimitiveInstance<crate::toolbar::ToolbarApi>>()
+        {
+            let options = part.instance.context.options();
+            crate::toolbar::update_segment(
+                &toolbar,
+                toolbar_key(part.instance.context.id(), &part.handle),
+                part.instance.state().disabled,
+                !options.disabled || options.focusable_when_disabled,
+            );
+        }
     }
 
     fn slot() -> SlotDefinition<ToggleApi, (), ToggleState> {
@@ -353,7 +386,20 @@ impl PartSpec for TogglePart {
         .role(Role::Button)
         .focusable(|_, part| {
             let state = part.instance.state();
-            if let Some(group) = part.instance.group() {
+            if let Some(toolbar) = part
+                .around
+                .find::<PrimitiveInstance<crate::toolbar::ToolbarApi>>()
+            {
+                if crate::toolbar::segment_tab_stop(
+                    &toolbar,
+                    toolbar_key(part.instance.context.id(), &part.handle),
+                    part.handle.clone(),
+                ) {
+                    Focusable::Tab
+                } else {
+                    Focusable::Programmatic
+                }
+            } else if let Some(group) = part.instance.group() {
                 if group.is_stop(&part.instance.value()) {
                     Focusable::Tab
                 } else {
@@ -380,12 +426,69 @@ impl PartSpec for TogglePart {
                 ..Attrs::default()
             }
         })
+        .bind_native(|part, window, cx| {
+            part.around
+                .find::<PrimitiveInstance<crate::toolbar::ToolbarApi>>()
+                .map_or_else(
+                    || crate::kernel::Subscription::new(|| {}),
+                    |toolbar| {
+                        let key = toolbar_key(part.instance.context.id(), &part.handle);
+                        let member = crate::toolbar::bind_segment(
+                            &toolbar,
+                            key.clone(),
+                            part.handle.clone(),
+                            window,
+                            cx,
+                        );
+                        let toggle = Rc::downgrade(&part.instance);
+                        let follow =
+                            crate::toolbar::follow_segment(&toolbar, key, window, cx, move |cx| {
+                                if let Some(toggle) = toggle.upgrade() {
+                                    toggle.context.notify(cx);
+                                }
+                            });
+                        crate::kernel::Subscription::new(move || drop((member, follow)))
+                    },
+                )
+        })
         .on_key_down(|part, event, window, cx| {
-            if let Some(group) = part.instance.group() {
+            if window.default_prevented() {
+                return;
+            }
+            if event.keystroke.key == "enter" && !event.keystroke.modifiers.modified() {
+                window.prevent_default();
+                cx.stop_propagation();
+                if !event.is_held {
+                    part.instance.toggle(
+                        EventDetails {
+                            reason: TogglePressedChangeReason::Press,
+                            event: Some(InputEvent::Key(event.clone())),
+                            source: crate::kernel::ChangeSource::Keyboard,
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
+            if let Some(toolbar) = part
+                .around
+                .find::<PrimitiveInstance<crate::toolbar::ToolbarApi>>()
+            {
+                crate::toolbar::segment_keydown(&toolbar, &part.handle, event, window, cx);
+            } else if let Some(group) = part.instance.group() {
                 group.navigate(&part.instance.value(), event, window, cx);
             }
         })
         .press(|part, press, window, cx| {
+            if let Some(gpui::ClickEvent::Keyboard(click)) = press.event
+                && click.button == gpui::KeyboardButton::Enter
+            {
+                return;
+            }
+            if part.handle.focus().is_focused(window) {
+                part.instance.remember_toolbar_focus(&part.handle);
+            }
             part.instance.toggle(
                 EventDetails {
                     reason: TogglePressedChangeReason::Press,
@@ -411,7 +514,15 @@ impl RootPart for TogglePart {
             .group
             .replace(group.as_ref().map_or_else(Weak::new, Rc::downgrade));
         let around = Around::find(scope, None, None);
-        toggle.inherited_disabled.set(around.props().disabled);
+        let toolbar = scope.find::<PrimitiveInstance<crate::toolbar::ToolbarApi>>();
+        toggle
+            .toolbar
+            .replace(toolbar.as_ref().map_or_else(Weak::new, Rc::downgrade));
+        let toolbar_disabled =
+            toolbar.is_some_and(|toolbar| crate::toolbar::segmented_disabled(&toolbar, scope));
+        toggle
+            .inherited_disabled
+            .set(around.props().disabled || toolbar_disabled);
         if group.is_none() {
             around.join_field_only(toggle.clone());
         }
@@ -550,6 +661,173 @@ impl ToggleController {
 mod tests {
     use super::*;
     use gpui::{ParentElement, TestAppContext};
+
+    #[gpui::test]
+    fn toolbar_focus_moves_to_the_target_toggle_and_disabling_reaches_each_member(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::toolbar::{Toolbar, ToolbarController, create_toolbar_controller};
+        use gpui::{Context, IntoElement, Render, Window};
+
+        struct Fixture {
+            members: [ToggleController; 4],
+            toolbar: ToolbarController,
+            disabled: bool,
+        }
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Toolbar::new()
+                    .controller(self.toolbar.clone())
+                    .disabled(self.disabled)
+                    .children(["A", "B", "C", "D"].into_iter().zip(&self.members).map(
+                        |(name, controller)| {
+                            Toggle::with_options(ToggleOptions {
+                                controller: Some(controller.clone()),
+                                ..Default::default()
+                            })
+                            .id(name)
+                            .child(name)
+                        },
+                    ))
+            }
+        }
+        let members = std::array::from_fn(|_| create_toggle_controller());
+        let owner = create_toolbar_controller();
+        let (toolbar, cx) = cx.add_window_view(|_, _| Fixture {
+            members: members.clone(),
+            toolbar: owner.clone(),
+            disabled: false,
+        });
+        crate::testing::settle(cx);
+        let focused = |index: usize, stage, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let toggle = members[index].0.instance().unwrap();
+                assert!(
+                    toggle
+                        .context
+                        .element("root", None)
+                        .unwrap()
+                        .focus()
+                        .is_focused(window),
+                    "{stage}: toolbar member {index} should own focus, actual {:?}",
+                    members
+                        .iter()
+                        .position(|member| {
+                            member
+                                .0
+                                .instance()
+                                .unwrap()
+                                .context
+                                .element("root", None)
+                                .unwrap()
+                                .focus()
+                                .is_focused(window)
+                        })
+                        .or_else(|| window.focused(cx).map(|_| usize::MAX))
+                );
+            });
+        };
+        cx.update(|window, cx| window.focus_next(cx));
+        focused(0, "initial stop", cx);
+        crate::testing::settle(cx);
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let _listeners = cx.update(|window, cx| {
+            members
+                .iter()
+                .enumerate()
+                .map(|(index, member)| {
+                    let toggle = member.0.instance().unwrap();
+                    let toolbar = toggle.toolbar.borrow().upgrade().unwrap();
+                    let root = toggle.context.element("root", None).unwrap();
+                    let key = toolbar_key(toggle.context.id(), &root);
+                    let heard = heard.clone();
+                    crate::toolbar::follow_segment(&toolbar, key, window, cx, move |_| {
+                        heard.borrow_mut().push(index);
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.update(|window, cx| members[2].focus(window, cx));
+        focused(2, "direct focus", cx);
+        // With no other focus group, wrapping Tab re-enters at the new stop.
+        crate::testing::settle(cx);
+        cx.update(|window, cx| owner.focus(window, cx));
+        focused(2, "toolbar owner stop", cx);
+        cx.update(|window, cx| window.focus_next(cx));
+        focused(2, "tab wrap", cx);
+        let mut moved = heard.take();
+        moved.sort_unstable();
+        assert_eq!(moved, [0, 2]);
+        toolbar.update(cx, |toolbar, cx| {
+            toolbar.disabled = true;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        let mut disabled = heard.take();
+        disabled.sort_unstable();
+        assert_eq!(disabled, [0, 1, 2, 3]);
+        for member in &members {
+            assert!(member.state().unwrap().disabled);
+            cx.update(|window, cx| {
+                assert!(!member.set_pressed(true, Default::default(), window, cx));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_toggle_joins_toolbar_roving_and_a_held_space_only_activates_once(cx: &mut TestAppContext) {
+        use crate::toolbar::{Toolbar, ToolbarButton};
+        use gpui::{Context, IntoElement, Render, Styled};
+
+        struct ToolbarView(ToggleController);
+        impl Render for ToolbarView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Toolbar::new()
+                    .flex()
+                    .child(ToolbarButton::new().key("first").child("First"))
+                    .child(
+                        Toggle::with_options(ToggleOptions {
+                            controller: Some(self.0.clone()),
+                            ..Default::default()
+                        })
+                        .id("toggle-tool")
+                        .child("Toggle"),
+                    )
+                    .child(ToolbarButton::new().key("last").child("Last"))
+            }
+        }
+
+        let controller = create_toggle_controller();
+        let (_, cx) = cx.add_window_view(|_, _| ToolbarView(controller.clone()));
+        crate::testing::settle(cx);
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.simulate_keystrokes("right");
+        cx.update(|window, _| {
+            assert!(
+                controller
+                    .0
+                    .instance()
+                    .unwrap()
+                    .context
+                    .element("root", None)
+                    .unwrap()
+                    .focus()
+                    .is_focused(window)
+            );
+        });
+        cx.simulate_keystrokes("space");
+        for _ in 0..2 {
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("space").unwrap(),
+                is_held: true,
+                prefer_character_input: false,
+            });
+        }
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert!(controller.is_pressed());
+    }
 
     struct View(ToggleOptions);
 
@@ -795,6 +1073,42 @@ mod tests {
         cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse(name).unwrap(),
         });
+    }
+
+    #[gpui::test]
+    fn custom_toggle_reports_one_keyboard_proposal_per_enter_and_space(cx: &mut TestAppContext) {
+        let controller = create_toggle_controller();
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let seen = proposals.clone();
+        let (_, cx) = cx.add_window_view(|_, _| {
+            View(ToggleOptions {
+                controller: Some(controller.clone()),
+                on_pressed_change: Some(Rc::new(move |pressed, details, _, _| {
+                    assert_eq!(details.source, crate::kernel::ChangeSource::Keyboard);
+                    assert_eq!(details.reason, TogglePressedChangeReason::Press);
+                    let input = match &details.event {
+                        Some(InputEvent::Key(event)) => event.keystroke.key.as_str(),
+                        Some(InputEvent::Click(gpui::ClickEvent::Keyboard(event)))
+                            if event.button == gpui::KeyboardButton::Space =>
+                        {
+                            "space"
+                        }
+                        event => panic!("unexpected activation event {event:?}"),
+                    };
+                    seen.borrow_mut().push((pressed, input.to_owned()));
+                })),
+                ..Default::default()
+            })
+        });
+        cx.update(|window, cx| controller.focus(window, cx));
+        key(cx, "enter");
+        assert!(controller.is_pressed());
+        key(cx, "space");
+        assert!(!controller.is_pressed());
+        assert_eq!(
+            *proposals.borrow(),
+            [(true, "enter".into()), (false, "space".into())]
+        );
     }
 
     #[gpui::test]

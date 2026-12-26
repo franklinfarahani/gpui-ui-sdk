@@ -47,7 +47,7 @@ impl Render for Preview {
             Default::default(),
             window,
             cx,
-            move |_| {
+            move |state| {
                 let text = div()
                     .bg(colors.ink)
                     .text_color(colors.paper)
@@ -56,13 +56,22 @@ impl Render for Preview {
                     .py_1()
                     .text_sm()
                     .child("Archive");
-                if reduced_motion {
+                if state.open && state.instant {
                     div().child(text)
                 } else {
+                    let id = if state.open {
+                        "archive-enter"
+                    } else {
+                        "archive-exit"
+                    };
                     div().child(text.relative().with_animation(
-                        "archive-enter",
+                        id,
                         Animation::new(Duration::from_millis(150)),
-                        |text, progress| text.opacity(progress).top(px(4. * (1. - progress))),
+                        move |text, progress| {
+                            let visible = if state.open { progress } else { 1. - progress };
+                            text.opacity(visible)
+                                .when(!reduced_motion, |text| text.top(px(4. * (1. - visible))))
+                        },
                     ))
                 }
             },
@@ -75,6 +84,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_state(cx, |window, cx| Preview {
         tooltip: Tooltip::new(
             TooltipOptions {
+                transition_duration: Duration::from_millis(150),
                 on_open_change: Some(Rc::new(|open, _| {
                     log(if open { "Opening" } else { "Closing" })
                 })),

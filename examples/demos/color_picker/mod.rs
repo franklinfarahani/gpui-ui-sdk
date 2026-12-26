@@ -149,6 +149,30 @@ mod tests {
         click("color-area", cx);
         assert_ne!(color(cx), "#ef4444");
         assert_eq!(nodes("Slider", cx).len(), 3);
+        assert_eq!(
+            nodes("Button", cx)
+                .iter()
+                .any(|node| node["label"] == "Pick from screen"),
+            cfg!(all(target_os = "linux", feature = "desktop-portal"))
+        );
+    }
+
+    #[gpui::test]
+    fn basic_named_color_is_serialized_when_the_editor_commits(cx: &mut TestAppContext) {
+        let cx = mount("color-picker/basic", cx);
+        click("css-color-demo-field", cx);
+        assert_eq!(focused(cx)["label"], "Color");
+        let select_all = cx.update(|_, app| {
+            if gpui_ui_sdk::platform::is_apple(app) {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            }
+        });
+        press(select_all, cx);
+        cx.simulate_input("rebeccapurple");
+        press("enter", cx);
+        assert_eq!(color(cx), "#663399");
     }
 
     #[gpui::test]

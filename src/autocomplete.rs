@@ -584,6 +584,47 @@ mod tests {
     use gpui::TestAppContext;
 
     #[gpui::test]
+    fn autocomplete_controller_reports_only_distinct_value_writes(cx: &mut TestAppContext) {
+        let controller = create_autocomplete_controller();
+        let captured = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let observed = captured.clone();
+            Autocomplete::new(
+                AutocompleteOptions {
+                    controller: Some(controller.clone()),
+                    ..Default::default()
+                }
+                .on_value_change(move |text, details| {
+                    let Some(InputEvent::Key(event)) = &details.event else {
+                        panic!("missing originating key event");
+                    };
+                    assert_eq!(event.keystroke.key, "enter");
+                    assert!(!details.composing);
+                    observed.borrow_mut().push(text.clone());
+                }),
+                cx,
+            )
+        });
+        crate::testing::settle(cx);
+        let options = AutocompleteChangeOptions {
+            reason: Some(ChangeReason::Imperative),
+            event: Some(InputEvent::Key(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            })),
+        };
+        cx.update(|window, cx| {
+            assert!(controller.set_value("a", options.clone(), window, cx));
+            assert!(!controller.set_value("a", options.clone(), window, cx));
+            assert!(controller.clear(options.clone(), window, cx));
+            assert!(!controller.clear(options, window, cx));
+        });
+        assert_eq!(*captured.borrow(), ["a", ""]);
+        view.read_with(cx, |input, cx| assert!(input.get_value(cx).is_empty()));
+    }
+
+    #[gpui::test]
     fn inline_completion_selects_a_suffix_and_keeps_the_typed_query(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             Autocomplete::new(
@@ -623,6 +664,78 @@ mod tests {
         });
         cx.simulate_keystrokes("b escape");
         editor.read_with(cx, |editor, _| assert_eq!(editor.value(), "b"));
+    }
+
+    #[gpui::test]
+    fn mounted_autocomplete_keeps_highlight_and_rows_current_across_query_and_data_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = create_autocomplete_controller();
+        let data = |more| {
+            let mut items = vec![
+                ListItem::new("apple", "Apple").into(),
+                ListItem::new("banana", "Banana").into(),
+                ListItem::new("grape", "Grape").into(),
+                ListItem::new("mango", "Mango").into(),
+            ];
+            if more {
+                items.push(ListItem::new("tangerine", "Tangerine").into());
+            }
+            Rc::from(items)
+        };
+        let mut view = crate::testing::mount(cx, |_, cx| {
+            Autocomplete::new(
+                AutocompleteOptions {
+                    controller: Some(controller.clone()),
+                    items: data(false),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        let root = view.root().clone();
+        let labels = |view: &mut crate::testing::Mounted<Autocomplete>| {
+            let tree = view.accessibility_tree().unwrap();
+            let mut labels: Vec<_> = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| node["aria"]["role"] == "ListBoxOption")
+                .filter_map(|node| node["aria"]["label"].as_str().map(str::to_owned))
+                .collect();
+            labels.sort_unstable();
+            labels
+        };
+
+        view.context().update(|window, cx| {
+            controller.focus(window, cx);
+            assert!(controller.set_open(true, Default::default(), window, cx));
+            assert!(controller.highlight(Some("grape".into()), window, cx));
+            assert_eq!(controller.get_highlighted(cx).as_deref(), Some("grape"));
+            assert!(controller.highlight(Some("apple".into()), window, cx));
+            assert_eq!(controller.get_highlighted(cx).as_deref(), Some("apple"));
+        });
+        assert_eq!(labels(&mut view), ["Apple", "Banana", "Grape", "Mango"]);
+
+        view.context().update(|window, cx| {
+            assert!(controller.set_value("a", Default::default(), window, cx));
+            assert_eq!(controller.get_highlighted(cx).as_deref(), Some("apple"));
+            assert!(controller.set_value("an", Default::default(), window, cx));
+            assert!(controller.get_highlighted(cx).is_none());
+        });
+        assert_eq!(labels(&mut view), ["Banana", "Mango"]);
+        view.context().update(|window, cx| {
+            root.update(cx, |input, cx| {
+                AutocompleteList(data(true)).apply(input, window, cx)
+            });
+        });
+        assert_eq!(labels(&mut view), ["Banana", "Mango", "Tangerine"]);
+        view.context().update(|window, cx| {
+            assert_eq!(controller.get_value(cx).as_deref(), Some("an"));
+            assert!(!controller.highlight(Some("apple".into()), window, cx));
+            assert!(controller.highlight(Some("tangerine".into()), window, cx));
+            assert_eq!(controller.get_highlighted(cx).as_deref(), Some("tangerine"));
+        });
     }
 
     #[gpui::test]
@@ -685,15 +798,18 @@ mod tests {
                         ListItem::new("site-2", "Example").into(),
                     ]),
                     submit_on_select: true,
-                    on_submit: Some(Rc::new(move |text, _| {
-                        output.borrow_mut().push(text.clone())
+                    on_submit: Some(Rc::new(move |text, details| {
+                        output.borrow_mut().push((text.clone(), details.event))
                     })),
                     ..Default::default()
                 }
                 .on_value_change(move |text, d| {
-                    selection
-                        .borrow_mut()
-                        .push((text.clone(), d.reason, d.item.clone()))
+                    selection.borrow_mut().push((
+                        text.clone(),
+                        d.reason,
+                        d.item.clone(),
+                        d.event.clone(),
+                    ))
                 }),
                 cx,
             )
@@ -701,19 +817,24 @@ mod tests {
         view.update_in(cx, |input, w, cx| input.focus(w, cx));
         cx.simulate_keystrokes("e x down down enter");
         let events = picked.borrow();
-        assert_eq!(events[1], ("ex".into(), ChangeReason::InputChange, None));
+        assert_eq!(events[1].0, "ex");
+        assert_eq!(events[1].1, ChangeReason::InputChange);
+        assert!(events[1].2.is_none());
+        let (text, reason, item, event) = events.last().unwrap();
+        assert_eq!(text, "Example");
+        assert_eq!(*reason, ChangeReason::ItemPress);
         assert_eq!(
-            events.last().unwrap(),
-            &(
-                "Example".into(),
-                ChangeReason::ItemPress,
-                Some(AutocompleteSuggestion {
-                    value: "site-2".into(),
-                    label: "Example".into()
-                })
-            )
+            item.as_ref(),
+            Some(&AutocompleteSuggestion {
+                value: "site-2".into(),
+                label: "Example".into()
+            })
         );
-        assert_eq!(*submitted.borrow(), ["Example"]);
+        assert!(matches!(event, Some(InputEvent::Key(e)) if e.keystroke.key == "enter"));
+        let submitted = submitted.borrow();
+        assert_eq!(submitted.len(), 1);
+        assert_eq!(submitted[0].0, "Example");
+        assert!(matches!(&submitted[0].1, Some(InputEvent::Key(e)) if e.keystroke.key == "enter"));
     }
     #[gpui::test]
     fn autocomplete_sheet_keeps_the_agent_field_name(cx: &mut TestAppContext) {

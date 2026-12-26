@@ -10,8 +10,8 @@ use gpui_ui_sdk::{
         DatePickerTrigger, DatePickerValue, DatePickerValueChangeReason, DatePickerViewport,
         DatePickerWeek, DatePickerWeekday, DatePickerWeekdays, create_date_picker_controller,
     },
-    field::{Field, FieldError, FieldLabel},
-    form::Form,
+    field::{Field, FieldDescription, FieldError, FieldLabel},
+    form::{Form, ValidityKey},
     kernel::{ChangeDetails, InputEvent},
     platform::Align,
     popups::Presentation,
@@ -81,7 +81,9 @@ impl Demo {
     fn new(example: Example, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial = match example {
             Example::Range => selected_range("2026-10-12", "2026-10-16"),
-            Example::Dismissible | Example::Presets | Example::Form => DatePickerValue::None,
+            Example::Dismissible | Example::Presets | Example::Form | Example::Popup => {
+                DatePickerValue::None
+            }
             _ => DatePickerValue::Single("2026-10-16".into()),
         };
         let value = Rc::new(RefCell::new(initial.clone()));
@@ -150,6 +152,13 @@ impl Demo {
                     },
                 ) as Rc<dyn Fn(_, &mut _)>
             }),
+            on_open_change_complete: (example == Example::Popup).then(|| {
+                Rc::new(|open: bool| {
+                    if !open {
+                        log("Finished closing");
+                    }
+                }) as Rc<dyn Fn(bool)>
+            }),
             ..Default::default()
         };
         Self {
@@ -214,6 +223,9 @@ impl Render for Demo {
             self.content.clone(),
             DatePickerContentProps {
                 align: example.is_range().then_some(Align::Center),
+                side_offset: (example == Example::Popup).then(|| px(6.)),
+                collision_padding: (example == Example::Popup).then(|| px(16.)),
+                keep_mounted: example == Example::Popup,
                 ..Default::default()
             },
             window,
@@ -289,7 +301,9 @@ impl Render for Demo {
                 .on_submit(|data, _, _| {
                     log(format!(
                         "Submitted due={}",
-                        data.get("due").map_or("", |date| date.as_str())
+                        data.get("due")
+                            .and_then(gpui_ui_sdk::forms::FormValue::as_text)
+                            .map_or("", |date| date.as_str())
                     ))
                 })
                 .child(
@@ -297,7 +311,12 @@ impl Render for Demo {
                         .name("due")
                         .child(FieldLabel::new().child("Due date"))
                         .child(root)
-                        .child(styles::field_error(FieldError::new())),
+                        .child(FieldDescription::new().child("When the invoice is due."))
+                        .child(styles::field_error(
+                            FieldError::new()
+                                .r#match(ValidityKey::ValueMissing)
+                                .child("Choose a due date."),
+                        )),
                 )
                 .child(
                     Button::new()

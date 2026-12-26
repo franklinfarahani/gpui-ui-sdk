@@ -2,6 +2,9 @@
 //! only controls the host intends to expose. The JSON tools retain the last 50
 //! previously visible public fields after their views are dropped.
 
+pub use crate::checks::{
+    AgentCheckbox, AgentSwitch, CheckedChange, CheckedValue, Toggle, ToggleOptions,
+};
 mod observe;
 mod private;
 pub use observe::{Observation, RequestedChange, observe};
@@ -10,7 +13,7 @@ mod targets;
 pub(crate) use targets::{folded_button, named_button};
 mod tools;
 pub(crate) use tools::CallQueue;
-pub use tools::agent_tools;
+pub(crate) use tools::agent_tools;
 
 use crate::overlays::{LayerId, OverlayHost};
 use gpui::{App, Context, Entity, EventEmitter, Subscription};
@@ -276,6 +279,13 @@ pub struct Failure {
     pub step: usize,
     /// Explanation suitable for showing to the caller.
     pub message: String,
+}
+
+fn cancelled_step(step: usize, request: &Step) -> Failure {
+    Failure {
+        step,
+        message: format!("{} on {} was cancelled.", request.action, request.target),
+    }
 }
 
 /// Origin of a change delivered to observers.
@@ -1048,20 +1058,42 @@ impl Agent {
         allow: impl Fn(&Component, &Step) -> bool,
         cx: &mut Context<Self>,
     ) -> Result<Vec<Change>, Failure> {
-        self.calls.check_idle()?;
+        self.act_until(steps, allow, || false, cx)
+    }
+
+    pub(crate) fn act_until(
+        &mut self,
+        steps: &[Step],
+        allow: impl Fn(&Component, &Step) -> bool,
+        aborted: impl Fn() -> bool,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<Change>, Failure> {
         Step::validate(steps)?;
+        if aborted() {
+            return Err(cancelled_step(0, &steps[0]));
+        }
+        self.calls.check_idle()?;
         let mut changes = Vec::new();
         for (step, request) in steps.iter().enumerate() {
+            if aborted() {
+                return Err(cancelled_step(step, request));
+            }
             let result = self
                 .execute(
                     request,
-                    &|_, info, goal| allow(info, goal),
+                    &|_, info, goal| !aborted() && allow(info, goal),
                     None,
                     &mut None,
                     None,
                     cx,
                 )
-                .map_err(|message| Failure::action(step, steps.len(), message))?;
+                .map_err(|message| {
+                    if aborted() {
+                        cancelled_step(step, request)
+                    } else {
+                        Failure::action(step, steps.len(), message)
+                    }
+                })?;
             changes.extend(result.changes);
         }
         Ok(changes)

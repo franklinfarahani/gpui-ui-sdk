@@ -89,19 +89,33 @@ impl Missing {
     }
 }
 
+use crate::forms::FormValue;
+
 /// The entries a form submits, in the order of its controls.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FormData(Vec<(SharedString, SharedString)>);
+pub struct FormData(crate::forms::FormEntries);
 
 impl FormData {
     /// Adds an entry.
     pub fn append(&mut self, name: impl Into<SharedString>, value: impl Into<SharedString>) {
-        self.0.push((name.into(), value.into()));
+        self.0.push((name.into(), FormValue::Text(value.into())));
+    }
+
+    pub(crate) fn append_file(
+        &mut self,
+        name: SharedString,
+        file: crate::forms::SelectedFile,
+        memory: Option<crate::forms::InMemoryFile>,
+    ) {
+        self.0.push((
+            name,
+            memory.map_or(FormValue::File(file), FormValue::FileBytes),
+        ));
     }
 
     /// The first value submitted under `name`.
     #[must_use]
-    pub fn get(&self, name: &str) -> Option<&SharedString> {
+    pub fn get(&self, name: &str) -> Option<&FormValue> {
         self.0
             .iter()
             .find(|(entry, _)| entry == name)
@@ -110,13 +124,13 @@ impl FormData {
 
     /// Every value submitted under `name`.
     #[must_use]
-    pub fn get_all(&self, name: &str) -> Vec<&SharedString> {
+    pub fn get_all(&self, name: &str) -> Vec<&FormValue> {
         let entries = self.0.iter().filter(|(entry, _)| entry == name);
         entries.map(|(_, value)| value).collect()
     }
 
     /// The entries as name and value.
-    pub fn iter(&self) -> impl Iterator<Item = (&SharedString, &SharedString)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&SharedString, &FormValue)> {
         self.0.iter().map(|(name, value)| (name, value))
     }
 
@@ -237,6 +251,12 @@ impl<T: ?Sized> Default for Members<T> {
 }
 
 impl<T: ?Sized> Members<T> {
+    pub(crate) fn remove(&self, member: &Rc<T>) {
+        self.0
+            .borrow_mut()
+            .retain(|(known, _)| !std::ptr::addr_eq(known.as_ptr(), Rc::as_ptr(member)));
+    }
+
     pub(crate) fn join(&self, member: &Rc<T>) {
         let order = DRAWN.with(|drawn| {
             drawn.set(drawn.get() + 1);

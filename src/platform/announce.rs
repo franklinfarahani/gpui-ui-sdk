@@ -2,10 +2,10 @@
 // text that changes without a region of its own.
 
 use gpui::{
-    App, Global, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, accesskit::Role, div,
+    AnyWindowHandle, App, Global, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Window, WindowId, accesskit::Role, div,
 };
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 /// How urgently a screen reader reads an announcement: `Polite` waits for a
 /// pause, `Assertive` interrupts.
@@ -25,6 +25,9 @@ pub enum AnnouncePriority {
 pub struct AnnounceOptions {
     /// How urgently it's read. Defaults to `Polite`.
     pub priority: AnnouncePriority,
+    /// The target window. Defaults to the active window.
+    #[doc(alias = "doc")]
+    pub window: Option<AnyWindowHandle>,
 }
 
 #[derive(Default)]
@@ -40,7 +43,10 @@ struct Regions {
     assertive: Region,
 }
 
-impl Global for Regions {}
+#[derive(Default)]
+struct WindowRegions(HashMap<WindowId, Regions>);
+
+impl Global for WindowRegions {}
 
 impl Regions {
     fn region(&mut self, priority: AnnouncePriority) -> &mut Region {
@@ -58,12 +64,27 @@ const READ_AFTER: Duration = Duration::from_millis(100);
 // there was time to read it.
 const CLEAR_AFTER: Duration = Duration::from_millis(7000);
 
-fn write(priority: AnnouncePriority, version: u64, text: SharedString, cx: &mut App) {
-    let region = cx.default_global::<Regions>().region(priority);
-    if region.version == version {
-        region.text = text;
-        cx.refresh_windows();
-    }
+fn write(
+    window: AnyWindowHandle,
+    priority: AnnouncePriority,
+    version: u64,
+    text: SharedString,
+    cx: &mut App,
+) {
+    let _ = window.update(cx, |_, window, cx| {
+        let Some(regions) = cx
+            .global_mut::<WindowRegions>()
+            .0
+            .get_mut(&window.window_handle().window_id())
+        else {
+            return;
+        };
+        let region = regions.region(priority);
+        if region.version == version {
+            region.text = text;
+            window.refresh();
+        }
+    });
 }
 
 /// Has screen readers read `text` once they're idle, or at once with
@@ -75,17 +96,37 @@ pub fn announce(text: impl Into<SharedString>, options: AnnounceOptions, cx: &mu
     if text.is_empty() {
         return;
     }
+    let Some(window) = options.window.or_else(|| cx.active_window()) else {
+        return;
+    };
+    if !cx.windows().contains(&window) {
+        return;
+    }
+    if cx.try_global::<WindowRegions>().is_none() {
+        cx.on_window_closed(|cx, id| {
+            cx.global_mut::<WindowRegions>().0.remove(&id);
+        })
+        .detach();
+    }
     let priority = options.priority;
-    let region = cx.default_global::<Regions>().region(priority);
+    let region = cx
+        .default_global::<WindowRegions>()
+        .0
+        .entry(window.window_id())
+        .or_default()
+        .region(priority);
     region.text = SharedString::default();
     region.version += 1;
     let version = region.version;
-    cx.refresh_windows();
+    // An input handler may already hold a mutable borrow of this window.
+    cx.defer(move |cx| {
+        let _ = window.update(cx, |_, window, _| window.refresh());
+    });
     cx.spawn(async move |cx| {
         cx.background_executor().timer(READ_AFTER).await;
-        cx.update(|cx| write(priority, version, text, cx));
+        cx.update(|cx| write(window, priority, version, text, cx));
         cx.background_executor().timer(CLEAR_AFTER).await;
-        cx.update(|cx| write(priority, version, SharedString::default(), cx));
+        cx.update(|cx| write(window, priority, version, SharedString::default(), cx));
     })
     .detach();
 }
@@ -94,7 +135,7 @@ pub fn announce(text: impl Into<SharedString>, options: AnnounceOptions, cx: &mu
 /// Render it once in each window, ahead of the first announcement, so screen
 /// readers that only notice regions present before a change don't miss it.
 #[doc(alias = "prepareAnnouncements")]
-pub fn prepare_announcements(cx: &App) -> impl IntoElement {
+pub fn prepare_announcements(window: &Window, cx: &App) -> impl IntoElement {
     let region = |id: &'static str, role, text: Option<&SharedString>| {
         div()
             .id(id)
@@ -104,7 +145,9 @@ pub fn prepare_announcements(cx: &App) -> impl IntoElement {
             .size_0()
             .overflow_hidden()
     };
-    let regions = cx.try_global::<Regions>();
+    let regions = cx
+        .try_global::<WindowRegions>()
+        .and_then(|regions| regions.0.get(&window.window_handle().window_id()));
     div()
         .absolute()
         .size_0()
@@ -122,8 +165,12 @@ pub fn prepare_announcements(cx: &App) -> impl IntoElement {
 
 /// What the region of `priority` says now.
 #[cfg(test)]
-pub(crate) fn announced(priority: AnnouncePriority, cx: &mut App) -> SharedString {
-    cx.default_global::<Regions>().region(priority).text.clone()
+fn announced(window: AnyWindowHandle, priority: AnnouncePriority, cx: &mut App) -> SharedString {
+    cx.default_global::<WindowRegions>()
+        .0
+        .get_mut(&window.window_id())
+        .map(|regions| regions.region(priority).text.clone())
+        .unwrap_or_default()
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "platform")))]

@@ -34,6 +34,9 @@ struct Question<P> {
     retired: RefCell<Option<oneshot::Sender<()>>>,
     opened: Cell<bool>,
     abort: RefCell<Option<gpui::Task<()>>>,
+    opened_abort: RefCell<Option<oneshot::Sender<()>>>,
+    session: Cell<u64>,
+    pending_open: Cell<bool>,
     entry_id: RefCell<Option<String>>,
 }
 struct Queue<P> {
@@ -90,6 +93,7 @@ impl<P> Question<P> {
     }
     fn reply(&self, answer: bool) {
         self.abort.take();
+        self.opened_abort.take();
         if let Some(send) = self.answer.take() {
             let _ = send.send(answer);
         }
@@ -138,14 +142,19 @@ impl<P: Clone + PartialEq + 'static> Queue<P> {
         if question.opened.replace(true) {
             return;
         }
+        let (abort, signal) = oneshot::channel();
+        question.opened_abort.replace(Some(abort));
         let answer = self.controller.open(
             popups::PopupOpenOptions {
                 payload: question.payload.clone(),
+                signal: Some(signal),
                 ..Default::default()
             },
             window,
             cx,
         );
+        question.session.set(self.controller.session());
+        question.pending_open.set(!self.controller.is_open());
         let question = question.clone();
         cx.spawn(async move |_| {
             question.resolve(answer.await.return_value.as_deref() == Some("confirm"));
@@ -196,6 +205,9 @@ impl<P: Clone + PartialEq + 'static> Confirm<P> {
             retired: RefCell::new(Some(retire)),
             opened: Cell::default(),
             abort: RefCell::default(),
+            opened_abort: RefCell::default(),
+            session: Cell::default(),
+            pending_open: Cell::default(),
             entry_id: RefCell::default(),
         });
         let queue = self.queue.clone();
@@ -220,17 +232,19 @@ impl<P: Clone + PartialEq + 'static> Confirm<P> {
                         else {
                             return;
                         };
-                        _ = cx.update(|window, cx| {
+                        _ = cx.update(|window, _| {
                             if question.opened.get() {
-                                // The caller can withdraw immediately. The next
-                                // question must still wait for an accepted close.
-                                question.reply(false);
-                                queue.controller.close(
-                                    PopupChangeOptions::default(),
-                                    None,
-                                    window,
-                                    cx,
-                                );
+                                let session = queue.controller.session();
+                                let opened = question.session.get();
+                                if session == opened
+                                    || question.pending_open.get()
+                                        && session == opened.wrapping_add(1)
+                                {
+                                    let request = question.opened_abort.take();
+                                    if request.is_some_and(|abort| abort.send(()).is_ok()) {
+                                        question.reply(false);
+                                    }
+                                }
                             } else {
                                 queue.unmount(&question);
                                 question.resolve(false);

@@ -943,6 +943,116 @@ mod tests {
     }
 
     #[gpui::test]
+    fn native_tree_move_can_restore_a_replaced_action_or_its_row(cx: &mut gpui::TestAppContext) {
+        use gpui::{FocusHandle, MouseButton, Window, div, prelude::*, px};
+
+        #[derive(Clone, Copy)]
+        enum Destination {
+            Action,
+            Ancestor,
+            Row,
+            Elsewhere,
+        }
+
+        struct View {
+            tree: TreeReorder<char>,
+            row: FocusHandle,
+            action: FocusHandle,
+            other: FocusHandle,
+            destination: Destination,
+            moved: bool,
+        }
+
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .child(div().track_focus(&self.other))
+                    .children(self.tree.rows().iter().map(|row| {
+                        let el = div().id(row.key.to_string()).h(px(38.));
+                        if row.key != 'g' {
+                            return el.child(row.key.to_string());
+                        }
+                        el.track_focus(&self.row).when(
+                            !self.moved || !matches!(self.destination, Destination::Row),
+                            |el| {
+                                el.child(
+                                    div()
+                                        .id("move-tree-goals")
+                                        .debug_selector(|| "move-tree-goals".to_string())
+                                        .track_focus(&self.action)
+                                        .size(px(30.))
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            assert!(view.tree.r#move(&'g', Some(&'i'), 0));
+                                            view.moved = true;
+                                            view.action = cx.focus_handle();
+                                            // The native adapter knows which handle represents
+                                            // this control after the owner renders the new order.
+                                            let target =
+                                                if matches!(view.destination, Destination::Row) {
+                                                    view.row.clone()
+                                                } else {
+                                                    view.action.clone()
+                                                };
+                                            if matches!(view.destination, Destination::Ancestor) {
+                                                view.row.focus(window, cx);
+                                            }
+                                            crate::focus::keep_focus(
+                                                move |_, _| Some(target.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                            if matches!(view.destination, Destination::Elsewhere) {
+                                                view.other.focus(window, cx);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child("Up"),
+                                )
+                            },
+                        )
+                    }))
+            }
+        }
+
+        for destination in [
+            Destination::Action,
+            Destination::Ancestor,
+            Destination::Row,
+            Destination::Elsewhere,
+        ] {
+            let (view, cx) = cx.add_window_view(|_, cx| View {
+                tree: create_tree_reorder(outline(&[('i', 0), ('w', 1), ('g', 1)]), None).unwrap(),
+                row: cx.focus_handle(),
+                action: cx.focus_handle(),
+                other: cx.focus_handle(),
+                destination,
+                moved: false,
+            });
+            crate::testing::settle(cx);
+            let old = cx.update(|window, cx| {
+                let handle = view.read(cx).action.clone();
+                handle.focus(window, cx);
+                handle
+            });
+            let position = cx.debug_bounds("move-tree-goals").unwrap().center();
+            cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
+            cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
+            crate::testing::settle(cx);
+            cx.update(|window, cx| {
+                let view = view.read(cx);
+                assert_eq!(view.tree.rows(), outline(&[('g', 0), ('i', 0), ('w', 1)]));
+                assert!(!old.is_rendered(window));
+                let expected = match destination {
+                    Destination::Action | Destination::Ancestor => &view.action,
+                    Destination::Row => &view.row,
+                    Destination::Elsewhere => &view.other,
+                };
+                assert!(expected.is_focused(window));
+            });
+        }
+    }
+
+    #[gpui::test]
     fn tree_blur_cancels_keyboard_pickup_but_not_a_pointer_drag(cx: &mut gpui::TestAppContext) {
         use gpui::{div, prelude::*};
         struct View(gpui::FocusHandle, gpui::FocusHandle);

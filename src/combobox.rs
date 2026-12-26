@@ -25,6 +25,7 @@ use crate::{
         ListEntry, ListFilter, ListFocus, ListHighlightDetails, ListMove, ListboxBehavior,
         ListboxBehaviorOptions, Value, create_listbox_with_control,
     },
+    parts::Provide,
     platform::{Anchor, VirtualAnchor},
     popups::{
         Modal, POPOVER_PRESET, PopupChangeOptions, PopupContentProps, PopupController,
@@ -66,6 +67,7 @@ impl ComboboxSelection {
 pub type ComboboxChangeOptions<Reason = ChangeReason> = ChangeOptions<Reason>;
 
 type OnChange<T> = Rc<dyn Fn(&T, &mut ChangeDetails<ChangeReason, InputEvent>)>;
+type OnQueryChange = Rc<dyn Fn(&SharedString, &mut crate::kernel::TextChangeDetails)>;
 type OnHighlight = Rc<dyn Fn(Option<&Value>, ListHighlightDetails)>;
 type ItemConfirmation = dyn Fn(&Value) -> Option<SharedString>;
 type ItemTextRender = dyn Fn(ComboboxItemState, ComboboxItemTextState) -> Div;
@@ -196,9 +198,11 @@ pub struct ComboboxSharedOptions {
     pub label: Option<SharedString>,
     /// Give the editable field its placeholder.
     pub placeholder: Option<SharedString>,
+    /// Inherited page language for localized selection summaries. GPUI has no DOM lang.
+    pub locale: Option<SharedString>,
     /// Receives text edits before they apply.
     #[doc(alias = "onQueryChange")]
-    pub on_query_change: Option<OnChange<SharedString>>,
+    pub on_query_change: Option<OnQueryChange>,
     /// Receives open proposals before they apply.
     #[doc(alias = "onOpenChange")]
     pub on_open_change: Option<OnChange<bool>>,
@@ -272,6 +276,7 @@ impl Default for ComboboxSharedOptions {
             read_only: false,
             label: None,
             placeholder: None,
+            locale: None,
             on_query_change: None,
             on_open_change: None,
             on_highlight: None,
@@ -497,7 +502,7 @@ impl ComboboxOptions {
     #[doc(alias = "onQueryChange")]
     pub fn on_query_change(
         mut self,
-        callback: impl Fn(&SharedString, &mut ChangeDetails<ChangeReason, InputEvent>) + 'static,
+        callback: impl Fn(&SharedString, &mut crate::kernel::TextChangeDetails) + 'static,
     ) -> Self {
         self.on_query_change = Some(Rc::new(callback));
         self
@@ -755,6 +760,7 @@ pub struct ComboboxApi {
     input: InputController,
     editor: Option<Entity<crate::text::TextInput>>,
     trigger_focus: FocusHandle,
+    trigger_control: Rc<RefCell<Option<FocusHandle>>>,
     query: Rc<RefCell<SharedString>>,
     dirty: Rc<Cell<bool>>,
     composition: Rc<RefCell<Option<(SharedString, bool)>>>,
@@ -776,6 +782,7 @@ pub struct ComboboxApi {
     focus_watch: Option<Subscription>,
     blur_watch: Option<Subscription>,
     editor_blur_watch: Option<Subscription>,
+    window: Option<gpui::AnyWindowHandle>,
     announce_task: Option<Task<()>>,
     create_task: Option<Task<()>>,
     pending_announcement: Option<Task<()>>,
@@ -925,6 +932,7 @@ impl ComboboxApi {
             input: create_input_controller(),
             editor: None,
             trigger_focus: cx.focus_handle(),
+            trigger_control: Rc::default(),
             parts: ComboboxParts::default(),
             options,
             field: crate::field::FieldProps::default(),
@@ -953,6 +961,7 @@ impl ComboboxApi {
             focus_watch: None,
             blur_watch: None,
             editor_blur_watch: None,
+            window: None,
             announce_task: None,
             create_task: None,
             pending_announcement: None,
@@ -1022,7 +1031,9 @@ impl ComboboxApi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.cleared_value = None;
+        if self.is_disabled() || self.options.read_only {
+            return false;
+        }
         let had_value = !self.selected.values().is_empty();
         let empty = match self.selected {
             ComboboxSelection::Single(_) => ComboboxSelection::Single(None),
@@ -1031,9 +1042,21 @@ impl ComboboxApi {
         if had_value && !self.set_value(empty, options.clone(), cx) {
             return false;
         }
-        let had_query = !self.query.borrow().is_empty();
-        let cleared_query =
-            had_query && self.set_query(SharedString::default(), options, window, cx);
+        self.cleared_value = None;
+        let query_reason = if options.reason == Some(ChangeReason::ClearPress) {
+            ChangeReason::ClearPress
+        } else {
+            ChangeReason::Imperative
+        };
+        let cleared_query = self.set_query(
+            SharedString::default(),
+            ComboboxChangeOptions {
+                reason: Some(query_reason),
+                event: options.event,
+            },
+            window,
+            cx,
+        );
         had_value || cleared_query
     }
 
@@ -1106,11 +1129,26 @@ impl ComboboxApi {
         if self.is_disabled() {
             None
         } else if self.popup_editor() && !self.is_open() {
-            Some(self.trigger_focus.clone())
+            Some(self.trigger_target())
         } else {
             self.editor
                 .as_ref()
                 .map(|editor| editor.read(cx).focus().clone())
+        }
+    }
+
+    fn trigger_target(&self) -> FocusHandle {
+        self.trigger_control
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| self.trigger_focus.clone())
+    }
+
+    fn field_focus_target(&self, cx: &App) -> Option<FocusHandle> {
+        if self.parts.input_placement == ComboboxInputPlacement::Popup {
+            (!self.is_disabled()).then(|| self.trigger_target())
+        } else {
+            self.focus_target(cx)
         }
     }
 
@@ -1178,6 +1216,14 @@ impl ComboboxApi {
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.options.disabled != disabled {
             self.options.disabled = disabled;
+            cx.notify();
+        }
+    }
+
+    /// Updates the application language used to join custom value labels.
+    pub fn set_locale(&mut self, locale: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.options.locale != locale {
+            self.options.locale = locale;
             cx.notify();
         }
     }
@@ -1371,6 +1417,8 @@ impl ComboboxApi {
     }
 
     fn configure(&self, window: &mut Window, cx: &mut App) {
+        self.popup
+            .set_enter_duration(self.parts.content_props.enter_duration);
         let on_open_change = self.options.on_open_change.clone();
         let pending = self.pending_close.clone();
         let complete = self.options.on_open_change_complete.clone();
@@ -1415,6 +1463,20 @@ impl ComboboxApi {
         how: ComboboxChangeOptions,
         cx: &mut Context<Self>,
     ) -> bool {
+        if how.reason != Some(ChangeReason::Reset) && (self.is_disabled() || self.options.read_only)
+        {
+            return false;
+        }
+        self.request_value(value, how, cx)
+    }
+
+    // Both forms and explicit Reset requests use the same cancelable writer.
+    fn request_value(
+        &mut self,
+        value: ComboboxSelection,
+        how: ComboboxChangeOptions,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let equal = self.selected.values().len() == value.values().len()
             && self
                 .selected
@@ -1422,12 +1484,7 @@ impl ComboboxApi {
                 .iter()
                 .zip(value.values())
                 .all(|(old, new)| self.options.control.equal(old, new));
-        let reset = matches!(
-            how.reason,
-            Some(ChangeReason::Reset | ChangeReason::Restore)
-        );
-        if ((!reset) && (self.is_disabled() || self.options.read_only))
-            || equal
+        if equal
             || self.options.multiple != matches!(value, ComboboxSelection::Multiple(_))
             || self
                 .options
@@ -1455,9 +1512,9 @@ impl ComboboxApi {
             {
                 let label = value_label(&self.options, new);
                 if label != self.get_query()
-                    && !dispatch(&label, interaction, |query, details| {
+                    && !crate::kernel::TextChangeDetails::dispatch(interaction, false, |details| {
                         if let Some(callback) = &self.options.on_query_change {
-                            callback(query, details);
+                            callback(&label, details);
                         }
                     })
                     && self.options.query.is_none()
@@ -1480,12 +1537,12 @@ impl ComboboxApi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        // The native editor enforces user input locks. A controller can still
+        // update the search independently of the guarded selection.
         self.change_query(value.into(), None, how, window, cx)
     }
 
     fn defer_marked_text(&self, value: &str, window: &mut Window, cx: &mut App) -> bool {
-        use gpui::EntityInputHandler as _;
-
         let Some(editor) = self
             .editor
             .as_ref()
@@ -1493,18 +1550,7 @@ impl ComboboxApi {
         else {
             return false;
         };
-        if cx.platform_info().os == gpui::OperatingSystem::Android {
-            return false;
-        }
-        let Some(marked) = editor.update(cx, |editor, cx| editor.marked_text_range(window, cx))
-        else {
-            return false;
-        };
-        !value
-            .encode_utf16()
-            .skip(marked.start)
-            .take(marked.len())
-            .any(|unit| matches!(unit, 0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af))
+        crate::lists::defer_marked_text(editor, value, window, cx)
     }
 
     fn notify_query(
@@ -1514,11 +1560,13 @@ impl ComboboxApi {
         composing: bool,
         how: ComboboxChangeOptions,
     ) -> bool {
-        dispatch(
-            value,
-            how.resolve(ChangeReason::Imperative),
-            |value, details| {
-                if let Some(callback) = &self.options.on_text_change {
+        let interaction = how.resolve(ChangeReason::Imperative);
+        let text_canceled = self
+            .options
+            .on_text_change
+            .as_ref()
+            .is_some_and(|callback| {
+                dispatch(value, interaction.clone(), |value, details| {
                     let mut text = crate::autocomplete::AutocompleteValueChangeDetails {
                         change: details.clone(),
                         item,
@@ -1528,12 +1576,16 @@ impl ComboboxApi {
                     if text.canceled() {
                         details.cancel();
                     }
-                }
-                if let Some(callback) = &self.options.on_query_change {
-                    callback(value, details);
-                }
-            },
-        )
+                })
+            });
+        crate::kernel::TextChangeDetails::dispatch(interaction, composing, |details| {
+            if text_canceled {
+                details.cancel();
+            }
+            if let Some(callback) = &self.options.on_query_change {
+                callback(value, details);
+            }
+        })
     }
 
     fn change_query(
@@ -1544,14 +1596,12 @@ impl ComboboxApi {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if how.reason != Some(ChangeReason::Reset) && (self.is_disabled() || self.options.read_only)
-        {
-            return false;
-        }
         if value == self.get_query() {
-            return true;
+            // Choosing an already displayed Autocomplete suggestion still closes its list.
+            return item.is_some();
         }
         let reason = how.reason;
+        let event = how.event.clone();
         let composing = self.defer_marked_text(&value, window, cx);
         if self.notify_query(&value, item, composing, how) {
             return false;
@@ -1578,10 +1628,7 @@ impl ComboboxApi {
             let previous = previous.clone();
             if self.set_value(
                 ComboboxSelection::Single(None),
-                ComboboxChangeOptions {
-                    reason,
-                    event: None,
-                },
+                ComboboxChangeOptions { reason, event },
                 cx,
             ) {
                 self.cleared_value = Some(previous);
@@ -1632,7 +1679,14 @@ impl ComboboxApi {
             None => crate::lists::describe_list(&message),
         };
         if let Some(text) = text {
-            crate::platform::announce(text, Default::default(), cx);
+            crate::platform::announce(
+                text,
+                crate::platform::AnnounceOptions {
+                    window: self.window,
+                    ..Default::default()
+                },
+                cx,
+            );
         }
     }
 
@@ -1733,6 +1787,25 @@ impl ComboboxApi {
             .get_or_insert_with(|| cx.new(|cx| crate::text::TextInput::new("", window, cx).bare()))
             .clone();
         text.update(cx, |input, _| input.set_popup_expanded(state.open));
+        if self.options.open_on_focus && self.focus_watch.is_none() {
+            let focus = text.read(cx).focus().clone();
+            self.focus_watch = Some(cx.on_focus_in(&focus, window, |combo, window, cx| {
+                if !combo.is_disabled()
+                    && !combo.options.read_only
+                    && combo.set_open(
+                        true,
+                        ComboboxChangeOptions {
+                            reason: Some(ChangeReason::FocusIn),
+                            event: None,
+                        },
+                        window,
+                        cx,
+                    )
+                {
+                    cx.notify();
+                }
+            }));
+        }
         if self.editor_blur_watch.is_none() {
             let focus = text.read(cx).focus().clone();
             self.editor_blur_watch =
@@ -1782,11 +1855,11 @@ impl ComboboxApi {
         let controller = self.input.clone();
         let render = self.parts.input.clone();
         let owner = cx.weak_entity();
-        let label = self
-            .options
-            .label
-            .clone()
-            .or_else(|| self.field.label.clone());
+        let label = self.options.label.clone().or_else(|| {
+            (self.parts.input_placement != ComboboxInputPlacement::Popup)
+                .then(|| self.field.label.clone())
+                .flatten()
+        });
         let placeholder = self.options.placeholder.clone();
         let embed = !self.options.text_value || self.bound_to_form;
         let open_on_input_press = !self.options.text_value;
@@ -1893,14 +1966,56 @@ impl ComboboxApi {
             read_only: self.options.read_only,
             required: self.options.required,
         };
+        let value = self
+            .selected
+            .values()
+            .first()
+            .map(|value| value_label(&self.options, value))
+            .or_else(|| self.options.placeholder.clone())
+            .unwrap_or_else(|| "Choose an option".into());
+        let field_uses_trigger = self.parts.input_placement == ComboboxInputPlacement::Popup;
         let label = self
-            .trigger_label()
-            .cloned()
+            .parts
+            .trigger_label
+            .clone()
+            .or_else(|| {
+                field_uses_trigger
+                    .then(|| {
+                        self.field
+                            .label
+                            .as_ref()
+                            .map(|label| format!("{label} {value}").into())
+                    })
+                    .flatten()
+            })
+            .or_else(|| self.options.label.clone())
             .unwrap_or_else(|| "Combobox".into());
+        let description = field_uses_trigger
+            .then(|| {
+                let phrases = [
+                    self.field.invalid.then_some("Invalid"),
+                    self.field.description.as_deref(),
+                ];
+                let text = phrases.into_iter().flatten().collect::<Vec<_>>().join(". ");
+                (!text.is_empty()).then(|| SharedString::from(text))
+            })
+            .flatten();
         let trigger_focus = self.trigger_focus.clone();
+        let control = self.trigger_control.clone();
         let button = crate::button::Button::new()
             .aria_label(label)
             .disabled(state.disabled)
+            .with_state(move |button, _| {
+                let scope = crate::kernel::Scope::current();
+                let handle = scope
+                    .find::<crate::kernel::PrimitiveInstance<crate::button::ButtonApi>>()
+                    .and_then(|button| button.context().parts().first("root"))
+                    .map(|part| part.focus().clone());
+                control.replace(handle);
+                button.when_some(description, |button, description| {
+                    button.aria_description(description)
+                })
+            })
             .on_click(move |_, window, cx| {
                 _ = owner.update(cx, |combo, cx| {
                     combo.toggle(
@@ -1916,13 +2031,6 @@ impl ComboboxApi {
         let visual = if let Some(render) = &self.parts.trigger {
             render(state, button)
         } else {
-            let value = self
-                .selected
-                .values()
-                .first()
-                .map(|value| value_label(&self.options, value))
-                .or_else(|| self.options.placeholder.clone())
-                .unwrap_or_else(|| "Choose an option".into());
             div().child(button.child(value))
         };
         div().child(
@@ -2186,15 +2294,22 @@ impl ComboboxApi {
         let started = self.popup_epoch.get();
         let future = (props.on_create)(query.clone());
         self.create_error = None;
-        self.pending_announcement = Some(cx.spawn(async |combo, cx| {
+        self.pending_announcement = Some(cx.spawn_in(window, async |combo, cx| {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            _ = combo.update(cx, |combo, cx| {
+            _ = combo.update_in(cx, |combo, window, cx| {
                 let message = combo
                     .options
                     .pending_announcement
                     .clone()
                     .unwrap_or_else(|| "Loading".into());
-                crate::platform::announce(message, Default::default(), cx);
+                crate::platform::announce(
+                    message,
+                    crate::platform::AnnounceOptions {
+                        window: Some(window.window_handle()),
+                        ..Default::default()
+                    },
+                    cx,
+                );
             });
         }));
         self.create_task = Some(cx.spawn_in(window, async move |combo, cx| {
@@ -2609,7 +2724,8 @@ impl ComboboxApi {
             "enter" | "space"
                 if self.popup_editor()
                     && !self.is_open()
-                    && self.trigger_focus.is_focused(window)
+                    && (self.trigger_focus.is_focused(window)
+                        || (key == "enter" && self.trigger_target().is_focused(window)))
                     && !event.is_held =>
             {
                 self.set_open(
@@ -3110,7 +3226,9 @@ impl RowRenderer {
                 row.child(ComboboxSeparator::bind((self.separator)()))
             })
             .when_some(row.decorations.group_label, |row, label| {
-                row.child(ComboboxGroupLabel::bind((self.group_label)(label)))
+                row.child(
+                    ComboboxGroupLabel::bind((self.group_label)(label.clone())).aria_label(label),
+                )
             })
             .when_some(row.group_select_all, |row, (scope, label, state)| {
                 let render = self.group_select_all.as_ref().expect("group renderer");
@@ -3170,6 +3288,7 @@ impl Combobox {
 
 impl Render for Combobox {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window = Some(window.window_handle());
         self.configure(window, cx);
         if self.editor.is_none() && self.is_open() {
             self.initial_highlight(None, window, cx);
@@ -3188,27 +3307,10 @@ impl Render for Combobox {
                     }),
                 );
         }
-        if self.options.open_on_focus && self.focus_watch.is_none() {
-            self.focus_watch =
-                Some(
-                    cx.on_focus_in(&self.root_focus, window, |combo, window, cx| {
-                        if !combo.is_disabled() && !combo.options.read_only {
-                            combo.set_open(
-                                true,
-                                ComboboxChangeOptions {
-                                    reason: Some(ChangeReason::FocusIn),
-                                    event: None,
-                                },
-                                window,
-                                cx,
-                            );
-                        }
-                    }),
-                );
-        }
         let inspecting = self.agent_inspecting.get();
         let open = self.is_open() && !inspecting;
         let popup_editor = self.popup_editor();
+        let dedicated_popup_editor = self.parts.input_placement == ComboboxInputPlacement::Popup;
         let editor = self.editor_element(window, cx);
         let bounds = self.bounds.clone();
         let tracks_width = self.parts.chips_overflow.is_some();
@@ -3391,7 +3493,13 @@ impl Render for Combobox {
                     };
                     div()
                         .when(popup_editor && content_state.open, |popup| {
-                            popup.child(ComboboxHeader::bind(editor()))
+                            let editor = editor();
+                            let header = if dedicated_popup_editor {
+                                div().child(crate::kernel::Scope::default().wrap(editor))
+                            } else {
+                                editor
+                            };
+                            popup.child(ComboboxHeader::bind(header))
                         })
                         .when_some(select_all.clone(), |popup, (state, render)| {
                             popup.child(render_select_all(

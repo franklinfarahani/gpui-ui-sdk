@@ -346,7 +346,6 @@ impl gpui::Render for CanvasView {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        let palette = crate::theme::Palette::get(cx);
         use gpui::{
             CursorStyle, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
             accesskit::Role, canvas, div, point, prelude::FluentBuilder, px, rgb,
@@ -443,7 +442,6 @@ impl gpui::Render for CanvasView {
                     }
                 });
                 canvas_manipulation::paint_previews(
-                    palette,
                     bounds,
                     window,
                     lasso_preview,
@@ -464,7 +462,7 @@ impl gpui::Render for CanvasView {
                         y: guide.y2,
                     }));
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(palette.accent));
+                        window.paint_path(path, rgb(0x145fc0));
                     }
                 }
             },
@@ -528,9 +526,8 @@ impl gpui::Render for CanvasView {
                     }
                 }),
             )
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let stroke = &event.keystroke;
-                let modifiers = stroke.modifiers;
                 if stroke.key == "escape"
                     && (this.resize.press.is_some()
                         || this.pan_button.is_some()
@@ -546,15 +543,9 @@ impl gpui::Render for CanvasView {
                             cx.stop_propagation();
                         }
                     }
-                } else if !(modifiers.alt
-                    || modifiers.platform
-                    || modifiers.control
-                    || modifiers.function)
-                {
+                } else {
                     this.viewport.set_surface(this.surface.get());
-                    let (handled, change) = this
-                        .viewport
-                        .zoom_key(stroke.key_char.as_deref().unwrap_or(&stroke.key), None);
+                    let (handled, change) = this.viewport.key_change(event, None, window, cx);
                     this.viewport_changed(change, cx);
                     if handled {
                         cx.stop_propagation();
@@ -632,14 +623,8 @@ impl gpui::Render for CanvasView {
                 .w(px(width as f32))
                 .h(px(height as f32))
                 .border_1()
-                .border_color(rgb(if selected {
-                    palette.on_highlight
-                } else {
-                    palette.accent
-                }))
-                .when(selected, |item| {
-                    item.bg(gpui::rgb(palette.accent).opacity(0.14))
-                })
+                .border_color(rgb(if selected { 0x103f83 } else { 0x145fc0 }))
+                .when(selected, |item| item.bg(gpui::rgb(0x145fc0).opacity(0.14)))
                 .child(body);
             if enabled {
                 for handle in BOX_EDGE_HANDLES {
@@ -650,7 +635,7 @@ impl gpui::Render for CanvasView {
                             .left(px(offset.x as f32))
                             .top(px(offset.y as f32))
                             .size(px(BOX_HANDLE_SIZE as f32))
-                            .bg(rgb(palette.accent)),
+                            .bg(rgb(0x145fc0)),
                     );
                 }
             }
@@ -1532,21 +1517,55 @@ fn viewport_wheel_pans_then_zooms_at_the_pointer() {
     assert!((before.y - after.y).abs() < 1e-10);
 }
 
-#[test]
-fn viewport_zoom_keys_zoom_in_out_and_reset() {
-    let mut canvas =
-        viewport_with_surface(Viewport::default(), rectangle(0., 0., 400., 300.)).unwrap();
-    let (handled, zoom) = canvas.zoom_key("+", None);
-    assert!(handled);
-    assert_eq!(zoom.unwrap().viewport.zoom, 1.25);
-    let (handled, zoom) = canvas.zoom_key("-", None);
-    assert!(handled);
-    assert_eq!(zoom.unwrap().viewport.zoom, 1.);
-    canvas.zoom_key("+", None);
-    let (handled, zoom) = canvas.zoom_key("0", None);
-    assert!(handled);
-    assert_eq!(zoom.unwrap().viewport.zoom, 1.);
-    assert_eq!(canvas.zoom_key("a", None), (false, None));
+#[gpui::test]
+fn viewport_zoom_keys_zoom_in_out_and_reset(cx: &mut gpui::TestAppContext) {
+    use crate::canvas::{ViewportOptions, create_viewport};
+    use std::{cell::RefCell, rc::Rc};
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let seen = changes.clone();
+    let messages = Rc::new(RefCell::new(Vec::new()));
+    let formatted = messages.clone();
+    let mut canvas = create_viewport(ViewportOptions {
+        set: Some(Rc::new(move |_, change| {
+            let accept = !change.event.as_ref().unwrap().is_held;
+            seen.borrow_mut().push(change);
+            accept
+        })),
+        message: Some(Rc::new(move |zoom| {
+            formatted.borrow_mut().push(zoom);
+            format!("{zoom}x")
+        })),
+        ..Default::default()
+    });
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    for (key, held, handled, zoom) in [
+        ("alt-=", false, false, 1.),
+        ("ctrl-=", false, false, 1.),
+        ("super-=", false, false, 1.),
+        ("a", false, false, 1.),
+        ("=", true, true, 1.),
+        ("+", false, true, 1.25),
+        ("-", false, true, 1.),
+        ("=", false, true, 1.25),
+        ("0", false, true, 1.),
+        ("0", false, true, 1.),
+    ] {
+        let event = gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: held,
+            prefer_character_input: false,
+        };
+        cx.update(|window, cx| {
+            assert_eq!(canvas.keydown(&event, None, window, cx), handled, "{key}");
+            if handled {
+                assert!(window.default_prevented());
+            }
+        });
+        assert_eq!(canvas.get().zoom, zoom, "{key}");
+    }
+    assert_eq!(changes.borrow().len(), 5);
+    assert!(changes.borrow()[0].event.as_ref().unwrap().is_held);
+    assert_eq!(*messages.borrow(), [1.25, 1., 1.25, 1.]);
 }
 
 #[test]
@@ -1615,46 +1634,74 @@ fn viewport_rejects_invalid_updates() {
     assert_eq!(view, Viewport::default());
 }
 
+use crate::lists::{MeasuredVirtualizer, VirtualAlign, VirtualRow};
+
+fn fixed_rows(
+    count: usize,
+    estimate: f64,
+    viewport: f64,
+    overscan: usize,
+) -> Option<MeasuredVirtualizer> {
+    let mut rows = MeasuredVirtualizer::new(overscan);
+    rows.set_viewport(viewport);
+    let accepted = rows.set_rows(
+        (0..count)
+            .map(|key| VirtualRow {
+                key: key.to_string().into(),
+                estimate,
+            })
+            .collect(),
+    );
+    accepted.then_some(rows)
+}
+
+fn indices(rows: &MeasuredVirtualizer) -> Vec<usize> {
+    rows.items().into_iter().map(|row| row.index).collect()
+}
+
 #[test]
 fn fixed_rows_render_with_overscan_and_scroll_alignment() {
-    let mut rows = Virtualizer::new(100, 10.0, 20.0, 2).unwrap();
-    assert_eq!(rows.window(), 0..4);
-    assert!(rows.set_offset(25.0));
-    assert_eq!(rows.window(), 0..7);
-    assert_eq!(rows.row_start(4), Some(40.0));
-    assert!(rows.scroll_to_row(4, ScrollAlign::Auto));
+    let mut rows = fixed_rows(100, 10.0, 20.0, 2).unwrap();
+    assert_eq!(indices(&rows), (0..4).collect::<Vec<_>>());
+    rows.set_offset(25.0);
+    assert_eq!(rows.offset(), 25.);
+    assert_eq!(indices(&rows), (0..7).collect::<Vec<_>>());
+    assert_eq!(rows.items()[4].start, 40.0);
+    assert!(rows.scroll_to_row(4, VirtualAlign::Auto));
     assert_eq!(rows.offset(), 30.0);
-    assert!(!rows.scroll_to_row(4, ScrollAlign::Auto));
-    assert!(rows.scroll_to_row(4, ScrollAlign::Center));
+    assert!(!rows.scroll_to_row(4, VirtualAlign::Auto));
+    assert!(rows.scroll_to_row(4, VirtualAlign::Center));
     assert_eq!(rows.offset(), 35.0);
-    assert!(rows.scroll_to_row(99, ScrollAlign::Start));
+    assert!(rows.scroll_to_row(99, VirtualAlign::Start));
     assert_eq!(rows.offset(), 980.0);
-    assert_eq!(rows.window(), 96..100);
-    assert!(rows.set_viewport_size(35.0));
+    assert_eq!(indices(&rows), (96..100).collect::<Vec<_>>());
+    rows.set_viewport(35.0);
     assert_eq!(rows.offset(), 965.0);
-    assert!(!rows.scroll_to_row(100, ScrollAlign::End));
+    assert!(!rows.scroll_to_row(100, VirtualAlign::End));
 }
 
 #[test]
 fn auto_scroll_stops_when_a_tall_row_covers_the_viewport() {
-    let mut rows = Virtualizer::new(4, 40., 20., 0).unwrap();
-    assert!(rows.scroll_to_row(1, ScrollAlign::Auto));
-    assert!(!rows.scroll_to_row(1, ScrollAlign::Auto));
+    let mut rows = fixed_rows(4, 40., 20., 0).unwrap();
+    assert!(rows.scroll_to_row(1, VirtualAlign::Auto));
+    assert!(!rows.scroll_to_row(1, VirtualAlign::Auto));
     rows.set_offset(50.);
-    assert!(!rows.scroll_to_row(1, ScrollAlign::Auto));
+    assert!(!rows.scroll_to_row(1, VirtualAlign::Auto));
     rows.set_offset(110.);
-    assert!(rows.scroll_to_row(1, ScrollAlign::Auto));
-    assert!(!rows.scroll_to_row(1, ScrollAlign::Auto));
+    assert!(rows.scroll_to_row(1, VirtualAlign::Auto));
+    assert!(!rows.scroll_to_row(1, VirtualAlign::Auto));
 }
 
 #[test]
 fn virtualizer_handles_empty_and_zero_sized_viewports() {
-    let empty = Virtualizer::new(0, 10.0, 20.0, usize::MAX).unwrap();
-    assert_eq!(empty.window(), 0..0);
-    let mut hidden = Virtualizer::new(3, 10.0, 0.0, 0).unwrap();
-    assert_eq!(hidden.window(), 0..1);
-    assert!(hidden.set_offset(30.0));
-    assert_eq!(hidden.window(), 2..3);
-    assert!(!hidden.set_offset(f64::NAN));
-    assert!(Virtualizer::new(2, f64::MAX, 0.0, 0).is_none());
+    let empty = fixed_rows(0, 10.0, 20.0, usize::MAX).unwrap();
+    assert_eq!(indices(&empty), (0..0).collect::<Vec<_>>());
+    let mut hidden = fixed_rows(3, 10.0, 0.0, 0).unwrap();
+    assert_eq!(indices(&hidden), (0..1).collect::<Vec<_>>());
+    hidden.set_offset(30.0);
+    assert_eq!(hidden.offset(), 30.);
+    assert_eq!(indices(&hidden), (2..3).collect::<Vec<_>>());
+    hidden.set_offset(f64::NAN);
+    assert_eq!(hidden.offset(), 30.);
+    assert!(fixed_rows(2, f64::MAX, 0.0, 0).is_none());
 }

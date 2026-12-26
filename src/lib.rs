@@ -19,57 +19,60 @@ pub mod accordion;
 pub mod agent;
 pub mod autocomplete;
 pub mod avatar;
-pub mod basic;
+#[cfg(test)]
+mod basic;
 pub mod button;
 pub mod calendar;
 pub mod canvas;
 pub mod carousel;
 pub mod checkbox;
-pub mod checks;
+mod checks;
 pub mod collapsible;
-pub mod collections;
+mod collections;
 pub mod color;
 #[doc(alias = "color-picker")]
 pub mod color_picker;
 pub mod combobox;
 pub mod command;
-pub mod controls;
+#[cfg(test)]
+mod controls;
 pub mod date;
 pub mod date_input;
 #[doc(alias = "date-picker")]
 pub mod date_picker;
-pub mod dates;
+mod dates;
 pub mod dialog;
 #[doc(alias = "direct-manipulation")]
 pub mod direct_manipulation;
 pub mod disclosure;
 pub mod drag_and_drop;
 pub mod drawer;
-pub mod editors;
+mod editors;
 pub mod field;
 pub mod file_input;
 pub mod focus;
 pub mod form;
 pub mod forms;
 pub mod gauge;
-pub mod grid;
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid", sdk_focus = "selection")))]
+mod grid;
 #[doc(alias = "hover-card")]
 pub mod hover_card;
 pub mod image;
 #[doc(alias = "image-cropper")]
 pub mod image_cropper;
 pub mod input;
-pub mod inputs;
+mod inputs;
 pub mod kernel;
 pub mod label;
-pub mod layout;
+mod layout;
 pub mod lists;
 pub mod menu;
 pub mod menubar;
-pub mod menus;
+mod menus;
 pub mod meter;
 pub mod motion;
-pub mod navigation;
+mod navigation;
 #[doc(alias = "navigation-menu")]
 pub mod navigation_menu;
 pub mod number;
@@ -90,7 +93,7 @@ pub mod radio;
 pub mod rating;
 pub mod renderer;
 pub mod resizable;
-pub mod scroll;
+mod scroll;
 #[doc(alias = "scroll-area")]
 pub mod scroll_area;
 mod search;
@@ -106,7 +109,6 @@ pub mod tabs;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod text;
-pub mod theme;
 pub mod timeline;
 pub mod toast;
 pub mod toggle;
@@ -118,7 +120,6 @@ pub mod tree;
 #[doc(alias = "trigger-menu")]
 pub mod trigger_menu;
 pub mod waterfall;
-pub mod widgets;
 
 mod foundation;
 pub mod listbox;

@@ -3,7 +3,7 @@ use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::menu::{MenuOptions, MenuSeparator};
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| {
+    window.use_state(cx, |window, cx| {
         menu(
             "File",
             MenuOptions {

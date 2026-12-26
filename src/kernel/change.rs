@@ -314,6 +314,10 @@ pub enum InputEvent {
     MouseMove(gpui::MouseMoveEvent),
     /// A direct touch drag, including a swipe.
     TouchDrag(gpui::TouchDragEvent),
+    /// Wheel or trackpad scrolling.
+    Scroll(gpui::ScrollEvent),
+    /// A two-finger zoom gesture.
+    Pinch(gpui::PinchEvent),
 }
 
 impl InputEvent {
@@ -322,7 +326,9 @@ impl InputEvent {
     pub fn source(&self) -> ChangeSource {
         match self {
             Self::Key(_) | Self::Click(gpui::ClickEvent::Keyboard(_)) => ChangeSource::Keyboard,
-            Self::Click(gpui::ClickEvent::Touch(_)) | Self::TouchDrag(_) => ChangeSource::Touch,
+            Self::Click(gpui::ClickEvent::Touch(_)) | Self::TouchDrag(_) | Self::Pinch(_) => {
+                ChangeSource::Touch
+            }
             _ => ChangeSource::Mouse,
         }
     }
@@ -421,7 +427,7 @@ pub struct TextChangeDetails<R = ChangeReason, E = InputEvent> {
 }
 
 impl<R, E> TextChangeDetails<R, E> {
-    fn dispatch(
+    pub(crate) fn dispatch(
         interaction: EventDetails<R, E>,
         composing: bool,
         callback: impl FnOnce(&mut Self),

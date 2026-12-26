@@ -3,18 +3,17 @@ use gpui::{App, Window, div, prelude::*, px};
 use gpui_ui_sdk::command::*;
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
-
-    let items = (1..=10_000)
-        .map(|n| {
-            CommandDataItem {
-                value: format!("command-{n}"),
-                label: format!("Command {n}").into(),
-                ..Default::default()
-            }
-            .into()
-        })
-        .collect();
-    let command = cx.new(|cx| {
+    let command = window.use_state(cx, |window, cx| {
+        let items = (1..=10_000)
+            .map(|n| {
+                CommandDataItem {
+                    value: format!("command-{n}"),
+                    label: format!("Command {n}").into(),
+                    ..Default::default()
+                }
+                .into()
+            })
+            .collect();
         Command::new(
             "Search commands…",
             CommandOptions {

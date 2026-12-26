@@ -150,8 +150,11 @@ impl gpui::Render for ColorPicker {
                             button
                                 .track_focus(&self.button_focus[2])
                                 .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pick_screen_color(cx);
+                                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                                    this.pick_screen_color(
+                                        Some(InputEvent::Click(event.clone())),
+                                        cx,
+                                    );
                                 }))
                         }),
                 )

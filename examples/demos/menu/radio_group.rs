@@ -15,7 +15,7 @@ fn entries<'a>(options: &'a [&'a str]) -> impl Iterator<Item = MenuRadioItemProp
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| {
+    window.use_state(cx, |window, cx| {
         super::menu(
             "Panel",
             MenuOptions {

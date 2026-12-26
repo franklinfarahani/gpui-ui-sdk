@@ -36,9 +36,12 @@ fn action(label: &'static str) -> Button {
         .child(label)
 }
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
-    let controller = create_combobox_controller();
-    let colors = styles::colors();
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let controller = window
+        .use_state(cx, |_, _| create_combobox_controller())
+        .read(cx)
+        .clone();
+
     let options = ComboboxOptions::default()
         .controller(Some(controller.clone()))
         .items(
@@ -51,15 +54,16 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
     let mut options = options;
     options.label = Some("Country".into());
     options.placeholder = Some("Search countries…".into());
-    let combo = cx.new(|cx| {
+    let combo = window.use_state(cx, |_, cx| {
         let mut combo = Combobox::new(options, cx);
         combo.set_parts(
             ComboboxParts {
                 input: Rc::new(move |input| {
+                    let input = input.focus_visible(styles::search_focus);
                     div().flex().flex_col().gap_2().child("Country").child(
                         input
                             .border_1()
-                            .border_color(colors.line)
+                            .border_color(styles::colors().input_edge)
                             .rounded_md()
                             .px_2()
                             .py_1(),
@@ -69,8 +73,8 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                     div()
                         .max_h(px(260.))
                         .border_1()
-                        .border_color(colors.line)
-                        .bg(colors.paper)
+                        .border_color(styles::colors().input_edge)
+                        .bg(styles::colors().paper)
                         .p_1()
                         .rounded_md()
                 }),
@@ -78,7 +82,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                     div()
                         .px_2()
                         .py_1()
-                        .when(state.highlighted, |item| item.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, state.highlighted))
                         .child(state.label)
                 }),
                 empty: Rc::new(|| div().child("No countries found.")),

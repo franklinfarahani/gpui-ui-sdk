@@ -1,11 +1,12 @@
 //! Upstream `components/progress/progress.ts`. Use `Progress::new().child(ProgressValue::new())`.
 //! GPUI uses numeric accessibility properties, measured label text and relative widths.
 
+use crate::gauge::GaugeLabelDetails;
 use crate::gauge::{
     GaugeAria, GaugeOptions, GaugeSettings, finite, format_gauge_value, gauge_aria, gauge_settings,
     indicator_style, percent_between,
 };
-pub use crate::gauge::{GaugeLabelDetails, NumberFormat};
+use crate::number::NumberFormat;
 type ValueLabel = dyn Fn(Option<f64>, GaugeLabelDetails<Option<f64>>) -> String;
 
 /// Phase of the current reading.
@@ -176,9 +177,49 @@ mod tests {
     use crate::kernel::{BaseSlotProps, define_primitive, part_attrs, part_state};
     use gpui::{TestAppContext, prelude::*};
     #[gpui::test]
+    fn label_registration_releases_once_per_binding(cx: &mut TestAppContext) {
+        struct Labels(usize);
+        impl Render for Labels {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                Progress::new()
+                    .id("transfer")
+                    .when(self.0 == 0, |bar| {
+                        bar.child(ProgressLabel::new().id("first").child("Upload"))
+                    })
+                    .when(self.0 < 2, |bar| {
+                        bar.child(ProgressLabel::new().id("second").child("Sync"))
+                    })
+            }
+        }
+        let mut page = crate::testing::mount(cx, |_, _| Labels(0));
+        let root = page.root().clone();
+        for (removed, label) in [
+            (0, Some("Upload")),
+            (1, Some("Sync")),
+            (1, Some("Sync")),
+            (2, None),
+        ] {
+            root.update(page.context(), |view, cx| {
+                view.0 = removed;
+                cx.notify();
+            });
+            page.settle();
+            let tree = page.accessibility_tree().unwrap();
+            let bar = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["role"] == "ProgressIndicator")
+                .unwrap();
+            assert_eq!(bar["aria"]["label"].as_str(), label);
+        }
+    }
+
+    #[gpui::test]
     fn progress_exposes_indeterminate_and_clamped_readings(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let mut opts = ProgressOptions {
+                locale: Some("en-US".into()),
                 min: Some(20.),
                 max: Some(60.),
                 get_value_label: Some(Rc::new(|value, details| {
@@ -228,6 +269,7 @@ mod tests {
         ] {
             let opts = ProgressOptions {
                 value: Some(value),
+                locale: Some("en-US".into()),
                 min: Some(min),
                 max: Some(max),
                 ..Default::default()
@@ -258,6 +300,7 @@ mod tests {
         impl Render for View {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 Progress::new()
+                    .locale("en-US")
                     .value(40.)
                     .child(ProgressLabel::new().child("Upload"))
                     .child(ProgressTrack::new().child(ProgressIndicator::new()))
@@ -280,7 +323,10 @@ mod tests {
     #[gpui::test]
     fn progress_exposes_value_label_once_and_omits_unknown_value(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let mut options = ProgressOptions::default();
+            let mut options = ProgressOptions {
+                locale: Some("en-US".into()),
+                ..Default::default()
+            };
             let instance =
                 define_primitive::<ProgressPrimitive>().create("progress", options.clone());
             let root = instance
@@ -301,6 +347,73 @@ mod tests {
             assert!(part_attrs(&value).hidden);
         });
     }
+    #[gpui::test]
+    fn mounted_progress_updates_zero_and_unknown_and_releases_its_agent_reading(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::agent::{Access, Agent};
+        use gpui::Entity;
+        use serde_json::json;
+
+        struct Host(Option<Entity<AgentProgress>>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+                gpui::div().children(self.0.as_ref().map(|reading| {
+                    let reading = reading.read(cx);
+                    Progress::with_options(reading.options.clone())
+                        .child(ProgressLabel::new().child(reading.label.clone()))
+                        .child(ProgressValue::new())
+                }))
+            }
+        }
+
+        let reading = cx.new(|_| AgentProgress {
+            label: "Upload".into(),
+            options: ProgressOptions {
+                max: Some(4.),
+                locale: Some("en-US".into()),
+                get_value_label: Some(Rc::new(|value, details| {
+                    value.map_or_else(|| "Waiting for upload".into(), |_| details.formatted)
+                })),
+                ..Default::default()
+            },
+        });
+        let agent = cx.new(|_| Agent::new(0));
+        agent.update(cx, |agent, cx| {
+            agent.track(&reading, Access::ReadOnly, cx);
+        });
+        let (host, cx) = cx.add_window_view(|_, _| Host(Some(reading.clone())));
+        cx.simulate_accessibility_activation();
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("Waiting for upload"));
+            assert_eq!(agent.read(cx).snapshot(cx)[0].state.value, json!(null));
+        });
+        reading.update(cx, |reading, cx| {
+            reading.options.value = Some(0.);
+            cx.notify();
+        });
+        host.update(cx, |_, cx| cx.notify());
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            let tree = window.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains("0%"));
+            assert!(!tree.contains("Waiting for upload"));
+            assert_eq!(agent.read(cx).snapshot(cx)[0].state.value, json!(0.));
+        });
+        host.update(cx, |host, cx| {
+            host.0 = None;
+            cx.notify();
+        });
+        drop(reading);
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            assert!(!window.debug_a11y_tree_json().unwrap().contains("Upload"));
+            assert!(agent.read(cx).snapshot(cx).is_empty());
+        });
+    }
+
     #[gpui::test]
     fn agent_progress_snapshot_and_expect_use_the_reading(cx: &mut TestAppContext) {
         use crate::agent::{Access, Agent, Step};

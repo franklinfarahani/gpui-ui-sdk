@@ -148,6 +148,8 @@ impl<P: Primitive> SlotFactory<P> {
     /// Registers a typed slot, retaining its schema for reflection.
     #[must_use]
     pub fn slot<Props: 'static, V: 'static>(mut self, slot: SlotDefinition<P, Props, V>) -> Self {
+        #[cfg(debug_assertions)]
+        slot.check_declaration();
         let schema = slot.schema.clone();
         let asleep = slot.asleep.is_some();
         self.definitions

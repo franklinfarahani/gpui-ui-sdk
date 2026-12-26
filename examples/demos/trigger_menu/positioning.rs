@@ -48,7 +48,7 @@ impl Render for Preview {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| {
+    window.use_state(cx, |window, cx| {
         let bounds: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let editor = cx.new(|cx| {
             TokenInput::new("Comment", Vec::new(), window, cx)

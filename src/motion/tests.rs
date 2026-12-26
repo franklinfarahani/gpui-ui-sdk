@@ -3,7 +3,7 @@ use crate::direct_manipulation::*;
 use gpui::{
     App, AppContext, Context, Entity, Focusable, InputEvent, InteractiveElement, IntoElement,
     Modifiers, MouseButton, ParentElement, Render, Styled, Subscription, TestAppContext,
-    TouchEvent, TouchId, TouchPhase, Window, div, point, px,
+    TouchEvent, TouchId, TouchPhase, Window, div, point, prelude::FluentBuilder, px,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -311,6 +311,192 @@ fn panel_reverses_live_exit_and_only_finishes_current_transition(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn panel_instant_close_settles_and_animated_exit_completes_once(cx: &mut TestAppContext) {
+    let clock = cx.background_executor.clone();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let settled = log.clone();
+    let exited = log.clone();
+    let (view, cx) = cx.add_window_view(move |_, cx| {
+        let panel = bind_panel(
+            true,
+            PanelOptions {
+                on_settled: Some(Rc::new(move |open, _, _| {
+                    settled
+                        .borrow_mut()
+                        .push(if open { "opened" } else { "closed" });
+                })),
+                on_exited: Some(Rc::new(move |_, _| exited.borrow_mut().push("exited"))),
+                ..Default::default()
+            },
+            cx,
+        );
+        let observe = cx.observe(&panel, |_, _, cx| cx.notify());
+        PanelView {
+            panel,
+            _observe: observe,
+        }
+    });
+    crate::testing::settle(cx);
+    let panel = view.read_with(cx, |view, _| view.panel.clone());
+    let change = |open, how, window: &mut Window, cx: &mut App| {
+        panel.update(cx, |panel, cx| panel.set_open(open, how, window, cx));
+    };
+    cx.update(|window, cx| {
+        assert_eq!(panel.read(cx).size().unwrap().height, px(80.));
+        assert!(log.borrow().is_empty());
+        change(false, PanelOpening::Instant, window, cx);
+        assert_eq!(panel.read(cx).phase(cx), PresencePhase::Hidden);
+    });
+    assert_eq!(*log.borrow(), ["closed"]);
+    cx.update(|window, cx| change(true, PanelOpening::Instant, window, cx));
+    cx.update(|window, cx| change(false, PanelOpening::Animate, window, cx));
+    while clock.tick() {}
+    clock.advance_clock(Duration::from_millis(179));
+    while clock.tick() {}
+    cx.update(|_, cx| {
+        let panel = panel.read(cx);
+        assert!(panel.is_exiting(cx));
+        assert!(panel.element("panel", div(), cx).is_some());
+    });
+    assert_eq!(*log.borrow(), ["closed", "opened"]);
+    clock.advance_clock(Duration::from_millis(1));
+    while clock.tick() {}
+    cx.update(|_, cx| {
+        let panel = panel.read(cx);
+        assert_eq!(panel.phase(cx), PresencePhase::Hidden);
+        assert!(panel.element("panel", div(), cx).is_none());
+    });
+    clock.advance_clock(Duration::from_secs(1));
+    while clock.tick() {}
+    assert_eq!(*log.borrow(), ["closed", "opened", "exited", "closed"]);
+}
+
+#[gpui::test]
+fn initially_hidden_panel_opens_and_closes_in_one_update(cx: &mut TestAppContext) {
+    let clock = cx.background_executor.clone();
+    let (_, cx) = cx.add_window_view(move |_, _| EmptyView);
+    let settled = Rc::new(RefCell::new(Vec::new()));
+    let captured = settled.clone();
+    let panel = cx.update(|window, cx| {
+        let panel = bind_panel(
+            false,
+            PanelOptions {
+                on_settled: Some(Rc::new(move |open, _, _| captured.borrow_mut().push(open))),
+                ..Default::default()
+            },
+            cx,
+        );
+        panel.update(cx, |panel, cx| {
+            assert!(panel.element("panel", div(), cx).is_none());
+            panel.set_open(true, PanelOpening::Animate, window, cx);
+            assert!(panel.element("panel", div(), cx).is_some());
+            panel.set_open(false, PanelOpening::Animate, window, cx);
+            assert!(panel.element("panel", div(), cx).is_none());
+        });
+        panel
+    });
+    while clock.tick() {}
+    clock.advance_clock(Duration::from_secs(1));
+    while clock.tick() {}
+    cx.update(|_, cx| assert_eq!(panel.read(cx).phase(cx), PresencePhase::Hidden));
+    assert_eq!(*settled.borrow(), [false]);
+}
+
+#[gpui::test]
+fn panel_reversal_uses_updated_duration_for_only_the_remaining_distance(cx: &mut TestAppContext) {
+    let clock = cx.background_executor.clone();
+    let (_, cx) = cx.add_window_view(|_, _| EmptyView);
+    let completions = Rc::new(RefCell::new(Vec::new()));
+    let captured = completions.clone();
+    let panel = cx.update(|window, cx| {
+        let panel = bind_panel(
+            false,
+            PanelOptions {
+                motion: PresenceMotion {
+                    duration: Duration::from_millis(200),
+                    easing: |t| t,
+                },
+                on_settled: Some(Rc::new(move |open, _, _| captured.borrow_mut().push(open))),
+                ..Default::default()
+            },
+            cx,
+        );
+        panel.update(cx, |panel, cx| {
+            panel.set_open(true, PanelOpening::Animate, window, cx);
+        });
+        panel
+    });
+    while clock.tick() {}
+    clock.advance_clock(Duration::from_millis(100));
+    while clock.tick() {}
+    cx.update(|window, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.set_motion(PresenceMotion {
+                duration: Duration::from_millis(100),
+                easing: |t| t,
+            });
+            panel.set_open(false, PanelOpening::Animate, window, cx);
+        });
+    });
+    while clock.tick() {}
+    clock.advance_clock(Duration::from_millis(49));
+    while clock.tick() {}
+    cx.update(|_, cx| assert!(panel.read(cx).is_exiting(cx)));
+    assert!(completions.borrow().is_empty());
+    clock.advance_clock(Duration::from_millis(1));
+    while clock.tick() {}
+    cx.update(|_, cx| assert_eq!(panel.read(cx).phase(cx), PresencePhase::Hidden));
+    clock.advance_clock(Duration::from_secs(1));
+    while clock.tick() {}
+    assert_eq!(*completions.borrow(), [false]);
+}
+
+#[gpui::test]
+fn a_reduced_motion_panel_can_reopen_from_its_exit_callback(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (_, cx) = cx.add_window_view(|_, _| EmptyView);
+    let panel_slot = Rc::new(RefCell::new(None::<gpui::WeakEntity<PanelBinding>>));
+    let reopening = panel_slot.clone();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let exited = log.clone();
+    let settled = log.clone();
+    let panel = cx.update(|window, cx| {
+        let panel = bind_panel(
+            true,
+            PanelOptions {
+                on_exited: Some(Rc::new(move |window, cx| {
+                    exited.borrow_mut().push("exited");
+                    reopening
+                        .borrow()
+                        .as_ref()
+                        .unwrap()
+                        .update(cx, |panel, cx| {
+                            panel.set_open(true, PanelOpening::Animate, window, cx);
+                        })
+                        .unwrap();
+                })),
+                on_settled: Some(Rc::new(move |open, _, _| {
+                    settled
+                        .borrow_mut()
+                        .push(if open { "opened" } else { "closed" });
+                })),
+                ..Default::default()
+            },
+            cx,
+        );
+        *panel_slot.borrow_mut() = Some(panel.downgrade());
+        panel.update(cx, |panel, cx| {
+            panel.set_open(false, PanelOpening::Animate, window, cx);
+            assert_eq!(panel.phase(cx), PresencePhase::Hidden);
+        });
+        panel
+    });
+    crate::testing::settle(cx);
+    cx.update(|_, cx| assert_eq!(panel.read(cx).phase(cx), PresencePhase::Shown));
+    assert_eq!(*log.borrow(), ["exited", "opened"]);
+}
+
+#[gpui::test]
 fn immediate_exit_only_completes_if_it_is_still_current(cx: &mut TestAppContext) {
     let completions = Rc::new(RefCell::new(Vec::new()));
     let log = completions.clone();
@@ -430,6 +616,63 @@ fn touch_swipe_release_uses_recent_movement_and_the_reveal_threshold(cx: &mut Te
         assert!(group.open().is_none());
         assert_eq!(group.offset(&view.row), 0.0);
     });
+}
+
+#[gpui::test]
+fn an_unmounted_swipe_clears_the_owners_draft_and_ignores_later_input(cx: &mut TestAppContext) {
+    let drafts = Rc::new(RefCell::new(Vec::new()));
+    let log = drafts.clone();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let group = create_swipe_actions(
+            SwipeActionsOptions {
+                draft: Some(Rc::new(move |draft| log.borrow_mut().push(draft.cloned()))),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        let observe = cx.observe(&group, |_, _, cx| cx.notify());
+        SwipeView {
+            group,
+            row: SwipeRow {
+                key: "row".into(),
+                rtl: false,
+                focus: cx.focus_handle(),
+                start: SwipeStrip {
+                    width: px(80.),
+                    buttons: vec![cx.focus_handle()],
+                },
+                end: Default::default(),
+            },
+            _observe: observe,
+        }
+    });
+    cx.update(|window, cx| {
+        touch(1, TouchPhase::Started, 20., 20., window, cx);
+        touch(1, TouchPhase::Moved, 60., 20., window, cx);
+        let mut other = view.read(cx).row.clone();
+        other.key = "other".into();
+        view.read(cx).group.clone().update(cx, |group, cx| {
+            group.pointerdown(&other, 240., point(px(20.), px(75.)), true, cx);
+        });
+        touch(1, TouchPhase::Moved, 70., 20., window, cx);
+        let draft = drafts.borrow();
+        let draft = draft.last().unwrap().as_ref().unwrap();
+        assert_eq!(draft.key, "row");
+        assert_eq!(draft.x, 50.);
+    });
+    cx.update(|window, cx| {
+        let replacement = create_swipe_actions(Default::default(), window, cx);
+        view.update(cx, |view, cx| {
+            view.group = replacement;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(drafts.borrow().last(), Some(&None));
+    let count = drafts.borrow().len();
+    cx.update(|window, cx| touch(1, TouchPhase::Moved, 90., 20., window, cx));
+    assert_eq!(drafts.borrow().len(), count);
 }
 
 #[gpui::test]
@@ -1486,6 +1729,68 @@ fn native_touch_scroll_before_pickup_starts_no_hold(cx: &mut TestAppContext) {
         touch(2, TouchPhase::Ended, 20., 80., window, cx);
     });
     assert!(log.borrow().is_empty());
+}
+
+#[gpui::test]
+fn repeat_pointer_activation_prevented_by_capture_does_not_step(cx: &mut TestAppContext) {
+    struct Parent {
+        binding: Entity<PressBinding>,
+        prevent: bool,
+    }
+    impl Render for Parent {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .when(self.prevent, |parent| {
+                    parent.capture_any_mouse_down(|_, window, _| window.prevent_default())
+                })
+                .child(PressBinding::element(
+                    &self.binding,
+                    "repeat",
+                    div().w(px(120.)).h(px(50.)).child("Repeat"),
+                    cx,
+                ))
+        }
+    }
+    let clock = cx.background_executor.clone();
+    let steps = Rc::new(RefCell::new(Vec::new()));
+    let endings = Rc::new(RefCell::new(Vec::new()));
+    let captured_steps = steps.clone();
+    let captured_endings = endings.clone();
+    let (parent, cx) = cx.add_window_view(move |window, cx| Parent {
+        binding: bind_repeat(
+            BindRepeatOptions {
+                on_step: Some(Rc::new(move |step, _, _| {
+                    captured_steps.borrow_mut().push(step.count);
+                    true
+                })),
+                on_end: Some(Rc::new(move |end, _, _| {
+                    captured_endings.borrow_mut().push(end.count);
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ),
+        prevent: true,
+    });
+    crate::testing::settle(cx);
+    let center = point(px(20.), px(20.));
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_down(center, MouseButton::Left, modifiers);
+    while clock.tick() {}
+    clock.advance_clock(Duration::from_secs(1));
+    while clock.tick() {}
+    cx.simulate_mouse_up(center, MouseButton::Left, modifiers);
+    assert!(steps.borrow().is_empty());
+    assert!(endings.borrow().is_empty());
+    parent.update(cx, |parent, cx| {
+        parent.prevent = false;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    cx.simulate_click(center, modifiers);
+    assert_eq!(*steps.borrow(), [1]);
+    assert_eq!(*endings.borrow(), [1]);
 }
 
 #[gpui::test]

@@ -7,8 +7,8 @@ use crate::navigation::{GridNavigation, Item};
 #[cfg(all(test, debug_assertions, any(not(sdk_focus), sdk_focus = "grid")))]
 use crate::selection::cells_to_text;
 use crate::selection::{
-    CellRange, CellRangeAttrs, CellRangeEdge, CellRangeOptions, CellRangeReason,
-    CellRangeSelection, cell_range_moved, create_cell_range, read_cells_from_clipboard,
+    CellRange, CellRangeAttrs, CellRangeOptions, CellRangeReason, CellRangeSelection,
+    cell_range_moved, create_cell_range, read_cells_from_clipboard,
 };
 #[cfg(all(test, debug_assertions, any(not(sdk_focus), sdk_focus = "grid")))]
 use gpui::ClipboardItem;
@@ -18,13 +18,13 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, Role,
-    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div, px, rgb,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
 
 /// Events emitted by the native range grid.
 #[derive(Debug)]
-pub enum CellRangeEvent {
+pub(crate) enum CellRangeEvent {
     /// The active cell or explicit range changed.
     Changed {
         /// The active cell after the change.
@@ -58,7 +58,7 @@ struct CellPresentation {
 
 /// A scrollable GPUI grid using the selection model and native focus handles.
 #[derive(Debug)]
-pub struct CellRangeGrid {
+pub(crate) struct CellRangeGrid {
     selection: CellRangeSelection,
     items: Vec<Item>,
     cells: Vec<Entity<CellPresentation>>,
@@ -76,13 +76,24 @@ pub struct CellRangeGrid {
 
 impl CellRangeGrid {
     /// Creates a row-major grid. The last row may be partial.
-    pub fn new(grid: GridNavigation, items: Vec<Item>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(grid: GridNavigation, items: Vec<Item>, cx: &mut Context<Self>) -> Self {
+        Self::with_range_options(grid, items, cx, |_| {})
+    }
+
+    fn with_range_options(
+        grid: GridNavigation,
+        items: Vec<Item>,
+        cx: &mut Context<Self>,
+        configure: impl FnOnce(&mut CellRangeOptions),
+    ) -> Self {
         let rows = if grid.columns == 0 {
             0
         } else {
             items.len().div_ceil(grid.columns)
         };
-        let mut selection = create_cell_range(CellRangeOptions::new(grid, rows));
+        let mut options = CellRangeOptions::new(grid, rows);
+        configure(&mut options);
+        let mut selection = create_cell_range(options);
         let tab_stop = grid.tab_stop(&items, None);
         if let Some(index) = tab_stop {
             selection.set_active(Some(GridCell::new(
@@ -126,12 +137,12 @@ impl CellRangeGrid {
 
     /// Returns the range model.
     #[must_use]
-    pub fn selection(&self) -> &CellRangeSelection {
+    pub(crate) fn selection(&self) -> &CellRangeSelection {
         &self.selection
     }
 
     /// Updates the range programmatically and emits a change when accepted.
-    pub fn select(&mut self, range: Option<CellRange>, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn select(&mut self, range: Option<CellRange>, cx: &mut Context<Self>) -> bool {
         let before = self.selection_state();
         if !self.selection.select(range, CellRangeReason::Imperative) {
             return false;
@@ -199,7 +210,7 @@ impl CellRangeGrid {
     }
 
     /// Changes which logical rows have mounted cells.
-    pub fn set_rendered_rows(&mut self, rows: Range<usize>, cx: &mut Context<Self>) {
+    pub(crate) fn set_rendered_rows(&mut self, rows: Range<usize>, cx: &mut Context<Self>) {
         let rows = rows.start.min(self.selection.rows)..rows.end.min(self.selection.rows);
         if rows != self.rendered_rows {
             self.rendered_rows = rows;
@@ -209,7 +220,7 @@ impl CellRangeGrid {
     }
 
     /// Reorders logical cells by their previous indices, retaining their native handles.
-    pub fn reorder_cells(&mut self, order: &[usize], cx: &mut Context<Self>) -> bool {
+    pub(crate) fn reorder_cells(&mut self, order: &[usize], cx: &mut Context<Self>) -> bool {
         let mut seen = vec![false; self.items.len()];
         if order.len() != seen.len()
             || order.iter().any(|&index| {
@@ -237,7 +248,7 @@ impl CellRangeGrid {
     }
 
     /// Assigns the handle used when rendering this cell. A later assignment supersedes it.
-    pub fn bind_cell_handle(
+    pub(crate) fn bind_cell_handle(
         &mut self,
         cell: GridCell,
         handle: FocusHandle,
@@ -260,7 +271,7 @@ impl CellRangeGrid {
     }
 
     /// Activates a cell and focuses it as soon as its row is mounted.
-    pub fn focus_cell(
+    pub(crate) fn focus_cell(
         &mut self,
         cell: GridCell,
         window: &mut Window,
@@ -540,7 +551,6 @@ const CELL_MIN_WIDTH: f32 = 80.;
 
 impl Render for CellRangeGrid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
         if self.focus_watch.is_none() {
             let entity = cx.weak_entity();
             let focus_out = window.on_focus_out(&self.root_focus, cx, move |_, window, cx| {
@@ -658,28 +668,7 @@ impl Render for CellRangeGrid {
                                     .aria_selected(attrs.selected)
                                     .flex_none()
                                     .min_w(px(CELL_MIN_WIDTH))
-                                    .p_1()
-                                    .focus(|style| style.bg(rgb(palette.selection)))
                                     .child(item.label.clone());
-                                if attrs.selected {
-                                    element = element
-                                        .bg(rgb(palette.highlight))
-                                        .border_color(rgb(palette.accent));
-                                    for edge in &attrs.edges {
-                                        element = match edge {
-                                            CellRangeEdge::Top => element.border_t_1(),
-                                            CellRangeEdge::Right if self.selection.grid.rtl => {
-                                                element.border_l_1()
-                                            }
-                                            CellRangeEdge::Left if self.selection.grid.rtl => {
-                                                element.border_r_1()
-                                            }
-                                            CellRangeEdge::Right => element.border_r_1(),
-                                            CellRangeEdge::Bottom => element.border_b_1(),
-                                            CellRangeEdge::Left => element.border_l_1(),
-                                        };
-                                    }
-                                }
                                 if item.disabled {
                                     element = element.aria_description("Unavailable");
                                 } else {
@@ -719,6 +708,7 @@ impl Render for CellRangeGrid {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid")))]
 mod tests {
     use super::*;
+    use crate::selection::CellRangeEdge;
     use gpui::{AppContext, TestAppContext};
 
     struct FocusParts {
@@ -1166,11 +1156,19 @@ mod tests {
 
     #[gpui::test]
     fn native_pointer_paints_across_cells(cx: &mut TestAppContext) {
+        let details = Rc::new(RefCell::new(Vec::new()));
+        let record = details.clone();
         let (grid, cx) = cx.add_window_view(|_, cx| {
-            CellRangeGrid::new(
+            CellRangeGrid::with_range_options(
                 GridNavigation::new(3),
                 (0..9).map(|index| Item::new(index.to_string())).collect(),
                 cx,
+                |options| {
+                    options.set = Some(Box::new(move |_, change| {
+                        record.borrow_mut().push(change);
+                        true
+                    }));
+                },
             )
         });
         cx.run_until_parked();
@@ -1191,16 +1189,6 @@ mod tests {
                     observed.borrow_mut().push((*active, *range));
                 }
             })
-        });
-        let details = Rc::new(RefCell::new(Vec::new()));
-        cx.update(|_, cx| {
-            let details = details.clone();
-            grid.update(cx, |grid, _| {
-                grid.selection.on_change(move |_, change| {
-                    details.borrow_mut().push(change);
-                    true
-                });
-            });
         });
         let anchor = GridCell::new(0, 0);
         cx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::default());
@@ -1483,13 +1471,17 @@ mod tests {
         let details = Rc::new(RefCell::new(None));
         let record = details.clone();
         let (grid, cx) = cx.add_window_view(|_, cx| {
-            let mut grid =
-                CellRangeGrid::new(GridNavigation::new(4), vec![Item::new("cell"); 20], cx);
-            grid.selection.on_change(move |_, change| {
-                *record.borrow_mut() = Some(change);
-                true
-            });
-            grid
+            CellRangeGrid::with_range_options(
+                GridNavigation::new(4),
+                vec![Item::new("cell"); 20],
+                cx,
+                |options| {
+                    options.set = Some(Box::new(move |_, change| {
+                        *record.borrow_mut() = Some(change);
+                        true
+                    }));
+                },
+            )
         });
         let heard = Rc::new(RefCell::new(Vec::new()));
         let _subscription = cx.update(|_, cx| {

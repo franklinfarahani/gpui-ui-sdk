@@ -222,7 +222,7 @@ pub struct Textarea {
     reveal_caret: bool,
     dragging: bool,
     submit: Option<Submit>,
-    form: Option<FormSubmission>,
+    pub(super) form: Option<FormSubmission>,
     blur_subscription: Option<gpui::Subscription>,
 }
 
@@ -285,20 +285,6 @@ impl Textarea {
         }
     }
 
-    /// Routes the configured shortcut to a form when no submit callback is installed.
-    /// The owner keeps the registered form alive. Results arrive after key dispatch.
-    pub fn bind_form(
-        &mut self,
-        form: &std::rc::Rc<crate::forms::Form>,
-        on_result: impl Fn(
-            Result<crate::forms::FormEntries, crate::forms::FormErrors>,
-            &mut Window,
-            &mut App,
-        ) + 'static,
-    ) {
-        self.form = Some(FormSubmission::new(form, on_result));
-    }
-
     /// Installs the submit callback for the configured shortcut.
     #[doc(alias = "onSubmit")]
     pub fn on_submit(
@@ -312,6 +298,19 @@ impl Textarea {
     #[must_use]
     pub fn value(&self) -> &str {
         &self.document.text
+    }
+
+    /// Selects the editor's current text.
+    pub fn select_all(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.document.anchor = 0;
+        self.preferred_x = None;
+        self.select(self.value().len(), true, window, cx);
+    }
+
+    /// Reports whether the input method owns the current composition.
+    #[must_use]
+    pub fn is_composing(&self) -> bool {
+        self.composition.is_some()
     }
 
     /// Returns presentation state for the current field.
@@ -440,6 +439,10 @@ impl Textarea {
                 });
             });
         }
+    }
+
+    pub(super) fn edit_revision(&self) -> u64 {
+        self.editor_edit.0
     }
 
     fn changed(&mut self, user: bool, window: &Window, cx: &mut Context<Self>) {
@@ -588,6 +591,10 @@ impl Textarea {
         );
     }
 
+    pub(crate) fn reset_recall(&mut self) {
+        self.recall.reset();
+    }
+
     /// A filter can reject a recalled value and leave the arrow key to normal navigation.
     pub fn filter_history(&mut self, filter: impl Fn(&str, &Keystroke) -> bool + 'static) {
         self.recall.set_filter(filter);
@@ -635,7 +642,7 @@ impl Textarea {
             return;
         }
         let modifiers = key.modifiers;
-        let apple = cfg!(target_os = "macos");
+        let apple = crate::platform::is_apple(cx);
         let command = if apple {
             modifiers.platform
         } else {
@@ -677,11 +684,7 @@ impl Textarea {
             }
         }
         match name {
-            "a" if command => {
-                self.document.anchor = 0;
-                self.preferred_x = None;
-                self.select(self.value().len(), true, window, cx);
-            }
+            "a" if command => self.select_all(window, cx),
             "c" | "x" if command => {
                 if !selection.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(
@@ -732,12 +735,7 @@ impl Textarea {
                         window,
                         cx,
                     );
-                } else if !submits
-                    || !self
-                        .form
-                        .as_ref()
-                        .is_some_and(|form| form.request(window, cx))
-                {
+                } else {
                     if !self.editable() {
                         return;
                     }
@@ -766,6 +764,15 @@ impl Textarea {
                             }
                         } else if word {
                             self.document.word(caret, forward)
+                        } else if let Some(layout) = self
+                            .layout
+                            .as_ref()
+                            .filter(|layout| layout.value == self.value())
+                            && let Some((next, at_end)) =
+                                layout.visual_step(caret, self.upstream_caret, forward)
+                        {
+                            upstream = at_end;
+                            next
                         } else {
                             self.document.grapheme(caret, forward)
                         }
@@ -827,6 +834,7 @@ impl Focusable for Textarea {
 
 #[derive(Debug)]
 struct VisualRow {
+    visual: Option<crate::text::visual::VisualLine>,
     line: usize,
     local_row: usize,
     line_start: usize,
@@ -923,6 +931,7 @@ impl EditorLayout {
         let mut rows = Vec::new();
         let mut offset = 0;
         for (line_index, line) in lines.iter().enumerate() {
+            let first_row = rows.len();
             let boundaries = line.wrap_boundaries().iter().map(|boundary| {
                 let glyph = &line.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
                 (glyph.index, glyph.position.x)
@@ -931,6 +940,7 @@ impl EditorLayout {
             let mut start_x = px(0.);
             for (local_row, (end, end_x)) in boundaries.enumerate() {
                 rows.push(VisualRow {
+                    visual: None,
                     line: line_index,
                     local_row,
                     line_start: offset,
@@ -942,6 +952,7 @@ impl EditorLayout {
                 start_x = end_x;
             }
             rows.push(VisualRow {
+                visual: None,
                 line: line_index,
                 local_row: line.wrap_boundaries().len(),
                 line_start: offset,
@@ -958,6 +969,15 @@ impl EditorLayout {
                 ),
                 hard_break: line_index + 1 < lines.len(),
             });
+            if !placeholder
+                && let Some(paragraph) =
+                    crate::text::visual::VisualParagraph::new(&line.text, line.runs())
+            {
+                for row in &mut rows[first_row..] {
+                    row.visual =
+                        paragraph.line(row.range.start - offset..row.range.end - offset, row.width);
+                }
+            }
             offset += line.len() + 1;
         }
         Self {
@@ -1003,9 +1023,35 @@ impl EditorLayout {
         }
     }
 
+    fn visual_step(&self, caret: usize, upstream: bool, right: bool) -> Option<(usize, bool)> {
+        let i = self.caret_row(caret, upstream);
+        let row = &self.rows[i];
+        let visual = row.visual.as_ref()?;
+        if let Some(next) = visual.step(caret - row.range.start, right) {
+            return Some((row.range.start + next, next == row.range.len()));
+        }
+        // At the visual edge, the logical boundary determines the adjacent
+        // line. For RTL paragraphs the last byte is on the left.
+        if caret == row.range.end {
+            Some((
+                self.rows.get(i + 1).map_or(caret, |next| next.range.start),
+                false,
+            ))
+        } else {
+            Some((
+                i.checked_sub(1)
+                    .map_or(caret, |prev| self.rows[prev].range.end),
+                true,
+            ))
+        }
+    }
+
     fn x_for(&self, row_index: usize, index: usize) -> Pixels {
         let row = &self.rows[row_index];
         let left = self.row_left(row);
+        if let Some(visual) = &row.visual {
+            return left + visual.x(index.saturating_sub(row.range.start));
+        }
         if index <= row.range.start {
             return left;
         }
@@ -1022,6 +1068,9 @@ impl EditorLayout {
             return 0;
         }
         let row = &self.rows[row];
+        if let Some(visual) = &row.visual {
+            return row.range.start + visual.hit(x - self.row_left(row));
+        }
         let position = point(
             x - self.row_left(row),
             row.local_row * self.line_height + self.line_height / 2.,
@@ -1047,28 +1096,38 @@ impl EditorLayout {
                 size(px(1.), self.line_height),
             )];
         }
-        self.rows
-            .iter()
-            .enumerate()
-            .filter_map(|(index, row)| {
-                let start = range.start.max(row.range.start);
-                let end = range.end.min(row.range.end);
-                let newline =
-                    row.hard_break && range.start <= row.range.end && range.end > row.range.end;
-                if start >= end && !newline {
-                    return None;
+        let mut rects = Vec::new();
+        for (index, row) in self.rows.iter().enumerate() {
+            let start = range.start.max(row.range.start);
+            let end = range.end.min(row.range.end);
+            let newline =
+                row.hard_break && range.start <= row.range.end && range.end > row.range.end;
+            if start >= end && !newline {
+                continue;
+            }
+            let mut push = |left, width| {
+                rects.push(Bounds::new(
+                    point(self.bounds.left() + left, self.row_top(index)),
+                    size(width, self.line_height),
+                ))
+            };
+            if let Some(visual) = &row.visual {
+                for span in visual.spans(start - row.range.start..end - row.range.start) {
+                    push(self.row_left(row) + span.start, span.end - span.start);
                 }
+                if newline {
+                    push(self.x_for(index, row.range.end), px(5.));
+                }
+            } else {
                 let x1 = self.x_for(index, start);
                 let x2 = self.x_for(index, end);
-                Some(Bounds::new(
-                    point(self.bounds.left() + x1.min(x2), self.row_top(index)),
-                    size(
-                        (x2 - x1).abs() + if newline { px(5.) } else { px(0.) },
-                        self.line_height,
-                    ),
-                ))
-            })
-            .collect()
+                push(
+                    x1.min(x2),
+                    (x2 - x1).abs() + if newline { px(5.) } else { px(0.) },
+                );
+            }
+        }
+        rects
     }
 }
 
@@ -1581,6 +1640,7 @@ impl EntityInputHandler for Textarea {
     }
 }
 
+#[cfg(test)]
 impl crate::forms::FormControl for Textarea {
     fn set_field_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.form_disabled == disabled {
@@ -1812,124 +1872,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn fieldsubmit_routes_enter_and_mod_enter_through_form_validation(cx: &mut TestAppContext) {
-        use crate::{
-            forms::{Field, Form, FormValue},
-            text::TextInput,
-        };
-        use std::{cell::RefCell, rc::Rc};
-
-        let results = Rc::new(RefCell::new(Vec::new()));
-        let (root, cx) = {
-            let results = results.clone();
-            let (root, visual) = cx.add_window_view(|window, cx| {
-                let input = cx.new(|cx| {
-                    let mut input = TextInput::new("Title", window, cx);
-                    input.set_required(true, cx);
-                    input
-                });
-                let area = cx.new(|cx| Textarea::new(TextareaOptions::default(), cx));
-                let title = cx.new(|cx| Field::new("title", "Title", input.clone(), cx));
-                let body = cx.new(|cx| Field::new("body", "Body", area.clone(), cx));
-
-                let mut form = Form::new();
-                form.register(title.clone());
-                form.register(body.clone());
-                let form = Rc::new(form);
-
-                input.update(cx, |input, _| {
-                    let results = results.clone();
-                    input.bind_form(&form, move |result, _, _| results.borrow_mut().push(result));
-                });
-                area.update(cx, |area, cx| {
-                    area.bind_form(&form, move |result, _, _| results.borrow_mut().push(result));
-                    area.focus.focus(window, cx);
-                });
-                SubmitForm {
-                    _form: form,
-                    input,
-                    area,
-                    fields: [title, body],
-                }
-            });
-            (root, visual)
-        };
-        let (input, area) = root.read_with(cx, |root, _| (root.input.clone(), root.area.clone()));
-        let value = |cx: &mut gpui::VisualTestContext| {
-            area.read_with(cx, |area, _| area.value().to_owned())
-        };
-
-        cx.simulate_input("draft");
-        cx.simulate_keystrokes("enter");
-        assert_eq!(value(cx), "draft\n");
-        assert!(results.borrow().is_empty());
-
-        area.update_in(cx, |area, window, cx| {
-            let mut options = area.options.clone();
-            options.submit_shortcut = Some(TextareaShortcut::Enter);
-            area.set_options(options, window, cx);
-        });
-        cx.simulate_keystrokes("shift-enter");
-        assert_eq!(value(cx), "draft\n\n");
-        assert!(results.borrow().is_empty());
-        cx.simulate_keystrokes("enter");
-        assert_eq!(value(cx), "draft\n\n");
-        assert_eq!(
-            results.borrow()[0].as_ref().unwrap_err()[0].1[0].code,
-            "valueMissing"
-        );
-        cx.update(|window, cx| assert!(input.read(cx).focus_handle(cx).is_focused(window)));
-
-        input.update_in(cx, |input, window, cx| {
-            input.replace_and_mark_text_in_range(None, "T", None, window, cx);
-        });
-        cx.simulate_keystrokes("enter");
-        assert_eq!(results.borrow().len(), 1);
-        input.update_in(cx, |input, window, cx| {
-            input.replace_text_in_range(None, "Title", window, cx);
-        });
-        cx.simulate_keystrokes("shift-enter");
-        assert_eq!(results.borrow().len(), 1);
-        cx.simulate_keystrokes("enter");
-        let expected = vec![
-            ("title".into(), FormValue::Text("Title".into())),
-            ("body".into(), FormValue::Text("draft\n\n".into())),
-        ];
-        assert_eq!(results.borrow()[1], Ok(expected));
-
-        area.update_in(cx, |area, window, cx| {
-            let mut options = area.options.clone();
-            options.submit_shortcut = Some(TextareaShortcut::ModEnter);
-            area.set_options(options, window, cx);
-            area.focus.focus(window, cx);
-        });
-        cx.simulate_keystrokes("enter");
-        assert_eq!(value(cx), "draft\n\n\n");
-        assert_eq!(results.borrow().len(), 2);
-        let mod_enter = if cfg!(target_os = "macos") {
-            "cmd-enter"
-        } else {
-            "ctrl-enter"
-        };
-        cx.simulate_keystrokes(mod_enter);
-        assert_eq!(value(cx), "draft\n\n\n");
-        assert_eq!(
-            results.borrow()[2].as_ref().unwrap()[1].1,
-            FormValue::Text("draft\n\n\n".into())
-        );
-
-        let callbacks = Rc::new(RefCell::new(Vec::new()));
-        area.update(cx, |area, _| {
-            let callbacks = callbacks.clone();
-            area.on_submit(move |details, _, _| callbacks.borrow_mut().push(details.clone()));
-        });
-        cx.simulate_keystrokes(mod_enter);
-        assert_eq!(results.borrow().len(), 3);
-        assert_eq!(callbacks.borrow()[0].value, "draft\n\n\n");
-        assert_eq!(callbacks.borrow()[0].event.keystroke.key, "enter");
-    }
-
-    #[gpui::test]
     fn fieldcontrol_textarea_requests_only_committed_ime_and_restores_on_cancel(
         cx: &mut TestAppContext,
     ) {
@@ -2151,6 +2093,62 @@ mod tests {
         assert_eq!(rows(cx), 2.0);
         resize(false, cx);
         assert_eq!(rows(cx), 1.0);
+    }
+
+    #[gpui::test]
+    fn mixed_direction_arrows_hits_and_selection_share_visual_positions(cx: &mut TestAppContext) {
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let area = Textarea::new(TextareaOptions::default(), cx);
+            area.focus.focus(window, cx);
+            area
+        });
+        area.update_in(cx, |area, window, cx| {
+            area.set_value("aאבגz", window, cx);
+            area.set_selected_text_range(0..0, window, cx);
+        });
+        crate::testing::settle(cx);
+        let mut previous = px(-1.);
+        for offset in [1, 5, 3, 7, 8] {
+            cx.simulate_keystrokes("right");
+            area.read_with(cx, |area, _| {
+                assert_eq!(area.document.caret, offset);
+                let layout = area.layout.as_ref().unwrap();
+                let x = layout.x_for(0, offset);
+                assert!(x > previous, "{offset} at {x:?} after {previous:?}");
+                assert_eq!(layout.index_at(0, x), offset);
+                previous = x;
+            });
+        }
+        cx.simulate_keystrokes("left left");
+        area.read_with(cx, |area, _| {
+            assert_eq!(area.document.caret, 3);
+            let layout = area.layout.as_ref().unwrap();
+            let spans = layout.selection_rects(0..3, false);
+            assert_eq!(spans.len(), 2);
+            assert!(spans[0].right() < spans[1].left());
+        });
+    }
+
+    #[gpui::test]
+    fn rtl_arrows_cross_hard_breaks_in_paragraph_order(cx: &mut TestAppContext) {
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let area = Textarea::new(TextareaOptions::default(), cx);
+            area.focus.focus(window, cx);
+            area
+        });
+        area.update_in(cx, |area, window, cx| {
+            area.set_value("אב\nגד", window, cx);
+            area.set_selected_text_range(0..0, window, cx);
+        });
+        crate::testing::settle(cx);
+        for (key, expected) in [("left", [2, 4, 5, 7, 9]), ("right", [7, 5, 4, 2, 0])] {
+            for offset in expected {
+                cx.simulate_keystrokes(key);
+                area.read_with(cx, |area, _| {
+                    assert_eq!(area.document.caret, offset, "{key}")
+                });
+            }
+        }
     }
 
     #[gpui::test]

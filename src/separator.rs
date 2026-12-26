@@ -134,6 +134,71 @@ mod tests {
     use super::*;
     use crate::kernel::{BaseSlotProps, define_primitive, part_attrs, part_state};
     use std::rc::Rc;
+
+    #[gpui::test]
+    fn rendered_separators_expose_structure_without_splitter_adjustment(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::resizable::{Resizable, ResizableHandle, ResizablePanel};
+        use gpui::{App, Context, IntoElement, Render, Window, div, prelude::*, px};
+
+        struct Separators;
+        impl Render for Separators {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(Separator::new().aria_label("Horizontal separator"))
+                    .child(Separator::new().orientation(SeparatorOrientation::Vertical))
+                    .child(Separator::new().decorative(true))
+                    .child(
+                        Resizable::new()
+                            .flex()
+                            .w(px(250.))
+                            .h_10()
+                            .child(ResizablePanel::new("start"))
+                            .child(ResizableHandle::new().aria_label("Resize panels").w_2())
+                            .child(ResizablePanel::new("end")),
+                    )
+            }
+        }
+
+        let (_, cx) = cx.add_window_view(|_, _| Separators);
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx: &mut App| {
+            window.simulate_next_frame(cx);
+            window.simulate_next_frame(cx);
+            let tree = window.debug_a11y_tree_json().unwrap();
+            let json: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let dividers = json["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|node| &node["aria"])
+                .filter(|aria| aria["role"] == "Splitter")
+                .collect::<Vec<_>>();
+            assert_eq!(dividers.len(), 3, "{tree}");
+            assert!(
+                dividers
+                    .iter()
+                    .any(|node| node["orientation"] == "Horizontal"
+                        && node["numeric_value"].is_null()),
+                "{tree}"
+            );
+            assert!(
+                dividers.iter().any(
+                    |node| node["orientation"] == "Vertical" && node["numeric_value"].is_null()
+                ),
+                "{tree}"
+            );
+            assert!(
+                dividers.iter().any(|node| node["orientation"] == "Vertical"
+                    && node["numeric_value"].as_f64().is_some()),
+                "{tree}"
+            );
+        });
+    }
+
     #[gpui::test]
     fn decorative_separators_only_keep_their_visual_orientation(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {

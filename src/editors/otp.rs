@@ -1,10 +1,12 @@
 use super::*;
 use crate::inputs::{OtpInput as Model, OtpPattern, OtpSlot, SlotKey};
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
+use gpui::{EventEmitter, MouseButton, px};
 use std::{cell::RefCell, rc::Rc};
 
 /// The source of an OTP value change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OtpEdit {
+pub(crate) enum OtpEdit {
     /// Text entry or deletion.
     Input,
     /// Clipboard paste.
@@ -13,7 +15,8 @@ pub enum OtpEdit {
     Cut,
     /// An explicit value replacement.
     SetValue,
-    /// Restoring the initial value.
+    /// Restoring the initial value in the standalone editor test fixture.
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
     Reset,
     /// Undoing an edit.
     Undo,
@@ -23,19 +26,19 @@ pub enum OtpEdit {
 
 /// An accepted change to the OTP value.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OtpChanged {
+pub(crate) struct OtpChanged {
     /// Current code.
-    pub value: String,
+    pub(crate) value: String,
     /// Source of the change.
-    pub reason: OtpEdit,
+    pub(crate) reason: OtpEdit,
 }
 
 /// Emitted after an accepted edit produces a full code.
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OtpCompleted(pub OtpChanged);
+struct OtpCompleted(OtpChanged);
 
 type OtpChangeHandler = dyn Fn(&OtpChanged) -> bool;
-type SlotRenderer = dyn Fn(usize, OtpSlot) -> AnyElement;
 
 #[derive(Debug, Clone)]
 struct Snapshot {
@@ -53,23 +56,21 @@ struct Composition {
 }
 
 /// A single accessible text input drawn as a fixed number of slots.
-pub struct OtpInput {
+pub(crate) struct OtpInput {
     model: Model,
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
     initial: String,
     label: SharedString,
     focus: FocusHandle,
     focused: bool,
     disabled: bool,
-    owner_disabled: bool,
-    form_disabled: bool,
     read_only: bool,
     required: bool,
-    rtl: bool,
     pressed_slot: Option<usize>,
     composition: Option<Composition>,
     geometry: Rc<RefCell<Vec<Bounds<Pixels>>>>,
-    render_slot: Option<Box<SlotRenderer>>,
-    control_only: bool,
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
+    render_test_slots: bool,
     shift_selection: Option<(usize, usize)>,
     deletion_caret: Option<usize>,
     on_change: Option<Box<OtpChangeHandler>>,
@@ -85,11 +86,8 @@ impl std::fmt::Debug for OtpInput {
             .field("focus", &self.focus)
             .field("focused", &self.focused)
             .field("disabled", &self.disabled)
-            .field("owner_disabled", &self.owner_disabled)
-            .field("form_disabled", &self.form_disabled)
             .field("read_only", &self.read_only)
             .field("required", &self.required)
-            .field("rtl", &self.rtl)
             .field("pressed_slot", &self.pressed_slot)
             .field("geometry", &self.geometry)
             .field("shift_selection", &self.shift_selection)
@@ -100,7 +98,7 @@ impl std::fmt::Debug for OtpInput {
 
 impl OtpInput {
     /// Creates an editor with the given capacity, character pattern and accessible label.
-    pub fn new(
+    pub(crate) fn new(
         label: impl Into<SharedString>,
         capacity: usize,
         pattern: OtpPattern,
@@ -121,33 +119,25 @@ impl OtpInput {
         .detach();
         Self {
             model: Model::new(capacity, pattern),
+            #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
             initial: String::new(),
             label: label.into(),
             focus,
             focused: false,
             disabled: false,
-            owner_disabled: false,
-            form_disabled: false,
             read_only: false,
             required: false,
-            rtl: false,
             pressed_slot: None,
             composition: None,
             geometry: Default::default(),
-            render_slot: None,
-            control_only: false,
+            #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
+            render_test_slots: false,
             shift_selection: None,
             deletion_caret: None,
             on_change: None,
             undo: Vec::new(),
             redo: Vec::new(),
         }
-    }
-
-    #[must_use]
-    pub(crate) fn into_control(mut self) -> Self {
-        self.control_only = true;
-        self
     }
 
     pub(crate) fn configure_control(
@@ -165,14 +155,13 @@ impl OtpInput {
             required,
         } = options;
         let changed = self.label != label
-            || self.owner_disabled != disabled
+            || self.disabled != disabled
             || self.read_only != read_only
             || self.required != required
             || self.value() != value
             || self.model.slots().count() != capacity;
         self.label = label;
-        self.owner_disabled = disabled;
-        self.disabled = disabled || self.form_disabled;
+        self.disabled = disabled;
         self.read_only = read_only;
         self.required = required;
         let previous = self.model.selection();
@@ -231,74 +220,37 @@ impl OtpInput {
 
     /// Supplies the initial code, also used by reset.
     #[must_use]
-    pub fn with_value(mut self, value: &str) -> Self {
-        self.initial = self.model.clean_code(value);
-        self.model.set_value(&self.initial);
-        self
-    }
-
-    /// Sets whether the input can receive focus or user edits.
-    #[must_use]
-    pub fn with_disabled(mut self, disabled: bool) -> Self {
-        self.owner_disabled = disabled;
-        self.disabled = disabled || self.form_disabled;
-        self
-    }
-
-    /// Sets whether the input accepts user edits.
-    #[must_use]
-    pub fn with_read_only(mut self, read_only: bool) -> Self {
-        self.read_only = read_only;
-        self
-    }
-
-    /// Requires a complete code before the form can submit.
-    #[must_use]
-    pub fn with_required(mut self, required: bool) -> Self {
-        self.required = required;
-        self
-    }
-
-    /// Sets right-to-left slot order and arrow navigation.
-    #[must_use]
-    pub fn with_rtl(mut self, rtl: bool) -> Self {
-        self.rtl = rtl;
-        self
-    }
-
-    /// Supplies custom contents for each slot.
-    #[must_use]
-    pub fn with_slot<E: IntoElement>(
-        mut self,
-        render: impl Fn(usize, OtpSlot) -> E + 'static,
-    ) -> Self {
-        self.render_slot = Some(Box::new(move |index, slot| {
-            render(index, slot).into_any_element()
-        }));
+    pub(crate) fn with_value(mut self, value: &str) -> Self {
+        let initial = self.model.clean_code(value);
+        self.model.set_value(&initial);
+        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
+        {
+            self.initial = initial;
+        }
         self
     }
 
     /// Returns the current code.
     #[must_use]
-    pub fn value(&self) -> String {
+    pub(crate) fn value(&self) -> String {
         self.model.value()
     }
 
     /// Returns whether every slot is filled.
     #[must_use]
-    pub fn is_complete(&self) -> bool {
+    pub(crate) fn is_complete(&self) -> bool {
         self.model.is_complete()
     }
 
     /// Returns the slot offsets selected in the current code.
     #[must_use]
-    pub fn selection(&self) -> Range<usize> {
+    fn selection(&self) -> Range<usize> {
         self.deletion_caret
             .map_or_else(|| self.model.selection(), |at| at..at)
     }
 
     /// Selects the given range of slots.
-    pub fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+    fn select(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         if self.disabled {
             return;
         }
@@ -309,7 +261,7 @@ impl OtpInput {
     }
 
     /// Returns the current display data, in logical order.
-    pub fn slots(&self) -> impl Iterator<Item = OtpSlot> + '_ {
+    pub(crate) fn slots(&self) -> impl Iterator<Item = OtpSlot> + '_ {
         self.model.slots().enumerate().map(|(index, mut slot)| {
             if let Some(at) = self.deletion_caret {
                 slot.active = self.focused && index == at;
@@ -321,13 +273,16 @@ impl OtpInput {
 
     /// Consults the callback before committing a proposed change. Returning false cancels it.
     #[must_use]
-    pub fn with_change_handler(mut self, handler: impl Fn(&OtpChanged) -> bool + 'static) -> Self {
+    pub(crate) fn with_change_handler(
+        mut self,
+        handler: impl Fn(&OtpChanged) -> bool + 'static,
+    ) -> Self {
         self.on_change = Some(Box::new(handler));
         self
     }
 
     /// Sets the code after filtering it to the capacity and pattern.
-    pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) -> bool {
+    fn set_value(&mut self, value: &str, cx: &mut Context<Self>) -> bool {
         self.commit_mark(cx);
         self.edit(OtpEdit::SetValue, cx, |model| {
             let code = model.clean_code(value);
@@ -336,7 +291,8 @@ impl OtpInput {
     }
 
     /// Restores the initial code.
-    pub fn reset(&mut self, cx: &mut Context<Self>) -> bool {
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
+    fn reset(&mut self, cx: &mut Context<Self>) -> bool {
         if let Some(composition) = self.composition.take() {
             self.restore(composition.original);
         }
@@ -351,7 +307,7 @@ impl OtpInput {
     }
 
     /// Inserts a normalized clipboard code, rejecting invalid text.
-    pub fn paste(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+    fn paste(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         if self.disabled || self.read_only {
             return false;
         }
@@ -403,13 +359,15 @@ impl OtpInput {
         if !self.emit_change(&before, reason, cx) {
             return false;
         }
-        if reason != OtpEdit::Reset {
-            if self.undo.len() == 100 {
-                self.undo.remove(0);
-            }
-            self.undo.push(before);
-            self.redo.clear();
+        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
+        if reason == OtpEdit::Reset {
+            return true;
         }
+        if self.undo.len() == 100 {
+            self.undo.remove(0);
+        }
+        self.undo.push(before);
+        self.redo.clear();
         true
     }
 
@@ -518,9 +476,12 @@ impl OtpInput {
             self.restore(before.clone());
             return false;
         }
-        cx.emit(change.clone());
-        if self.is_complete() && reason != OtpEdit::Reset {
-            cx.emit(OtpCompleted(change));
+        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
+        {
+            cx.emit(change.clone());
+            if self.is_complete() && reason != OtpEdit::Reset {
+                cx.emit(OtpCompleted(change));
+            }
         }
         true
     }
@@ -595,16 +556,12 @@ impl OtpInput {
                             let index = match command {
                                 SlotKey::Home => 0,
                                 SlotKey::End => self.value().chars().count(),
-                                SlotKey::Left | SlotKey::Right
-                                    if (command == SlotKey::Left) != self.rtl =>
-                                {
-                                    caret.saturating_sub(1)
-                                }
+                                SlotKey::Left => caret.saturating_sub(1),
                                 _ => caret,
                             };
                             self.model.select(index..index);
                         } else {
-                            self.model.navigate(command, self.rtl);
+                            self.model.navigate(command, false);
                         }
                         cx.notify();
                     }
@@ -618,9 +575,7 @@ impl OtpInput {
     fn extend_selection(&mut self, command: SlotKey, cx: &mut Context<Self>) {
         let selection = self.selection();
         let length = self.value().chars().count();
-        let backwards = command == SlotKey::Home
-            || matches!(command, SlotKey::Left | SlotKey::Right)
-                && (command == SlotKey::Left) != self.rtl;
+        let backwards = matches!(command, SlotKey::Home | SlotKey::Left);
         let (anchor, head) = self.shift_selection.unwrap_or({
             if backwards {
                 (selection.end, selection.start)
@@ -767,7 +722,9 @@ impl OtpInput {
 
 native_input!(OtpInput);
 
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
 impl EventEmitter<OtpChanged> for OtpInput {}
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
 impl EventEmitter<OtpCompleted> for OtpInput {}
 
 impl Focusable for OtpInput {
@@ -778,33 +735,24 @@ impl Focusable for OtpInput {
 
 impl Render for OtpInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let geometry = self.geometry.clone();
-        let rtl = self.rtl;
-        let mut slots: Vec<_> = self.slots().enumerate().collect();
-        if self.control_only {
-            slots.clear();
-        } else if rtl {
-            slots.reverse();
-        }
         let focus = self.focus.clone();
         let a11y = cx.weak_entity();
         let set_value = cx.weak_entity();
-        div()
-            .when(!self.control_only, |div| {
-                div.on_children_prepainted(move |children, _, _| {
-                    let mut bounds = geometry.borrow_mut();
-                    bounds.clear();
-                    bounds.extend(children.iter().skip(1).copied());
-                    if rtl {
-                        bounds.reverse();
-                    }
-                })
+        let input = div();
+        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
+        let input = if self.render_test_slots {
+            let geometry = self.geometry.clone();
+            input.on_children_prepainted(move |children, _, _| {
+                *geometry.borrow_mut() = children.iter().skip(1).copied().collect();
             })
+        } else {
+            input
+        };
+        let input = input
             .id("otp-input")
             .relative()
             .flex()
-            .when(self.control_only, |div| div.size_full())
-            .when(!self.control_only, |div| div.gap_1())
+            .size_full()
             .when(!self.disabled, |div| div.track_focus(&focus).tab_stop(true))
             .role(Role::TextInput)
             .aria_label(self.label.clone())
@@ -833,49 +781,38 @@ impl Render for OtpInput {
             .on_key_down(cx.listener(Self::key_down))
             .when(!self.disabled, |div| {
                 div.child(input_surface(cx.entity(), focus))
-            })
-            .children(slots.into_iter().map(|(index, slot)| {
-                let content = self
-                    .render_slot
-                    .as_ref()
-                    .map(|render| render(index, slot))
-                    .unwrap_or_else(|| {
-                        div()
-                            .child(slot.character.map(|ch| ch.to_string()).unwrap_or_else(|| {
-                                if slot.caret {
-                                    "|".into()
-                                } else {
-                                    String::new()
-                                }
-                            }))
-                            .into_any_element()
-                    });
-                div()
-                    .id(("otp-slot", index))
-                    .debug_selector(move || format!("otp-slot-{index}"))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .w(px(38.))
-                    .h(px(42.))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.press(index, window, cx);
-                        }),
-                    )
-                    .child(content)
-            }))
+            });
+        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
+        if self.render_test_slots {
+            return input
+                .gap_1()
+                .children(self.slots().enumerate().map(|(index, slot)| {
+                    div()
+                        .id(("otp-slot", index))
+                        .debug_selector(move || format!("otp-slot-{index}"))
+                        .w(px(38.))
+                        .h(px(42.))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.press(index, window, cx);
+                            }),
+                        )
+                        .child(slot.character.map(|ch| ch.to_string()).unwrap_or_default())
+                }));
+        }
+        input
     }
 }
 
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
+#[cfg(test)]
 impl crate::forms::FormControl for OtpInput {
     fn set_field_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
-        if self.form_disabled == disabled {
+        if self.disabled == disabled {
             return;
         }
-        self.form_disabled = disabled;
-        self.disabled = self.owner_disabled || disabled;
+        self.disabled = disabled;
         if self.disabled {
             self.commit_mark(cx);
             self.focused = false;
@@ -938,7 +875,9 @@ mod tests {
         use crate::forms::{FormControl, FormValue};
 
         let (editor, cx) = cx.add_window_view(|window, cx| {
-            OtpInput::new("Code", 4, OtpPattern::Digits, window, cx).with_required(true)
+            let mut editor = OtpInput::new("Code", 4, OtpPattern::Digits, window, cx);
+            editor.required = true;
+            editor
         });
         cx.update(|window, cx| window.focus_next(cx));
         editor.update(cx, |editor, cx| editor.set_field_disabled(true, cx));
@@ -965,7 +904,9 @@ mod tests {
         use crate::forms::{FormControl, FormValue};
 
         let (editor, cx) = cx.add_window_view(|window, cx| {
-            OtpInput::new("Code", 4, OtpPattern::Digits, window, cx).with_required(true)
+            let mut editor = OtpInput::new("Code", 4, OtpPattern::Digits, window, cx);
+            editor.required = true;
+            editor
         });
         cx.update(|window, cx| window.focus_next(cx));
         cx.update(|window, cx| assert!(editor.read(cx).focus_handle(cx).is_focused(window)));
@@ -1173,7 +1114,10 @@ mod tests {
     #[cfg(debug_assertions)]
     fn slot_pointer_selects_the_slot_to_overwrite(cx: &mut TestAppContext) {
         let (editor, cx) = cx.add_window_view(|window, cx| {
-            OtpInput::new("Code", 4, OtpPattern::Digits, window, cx).with_value("1234")
+            let mut editor =
+                OtpInput::new("Code", 4, OtpPattern::Digits, window, cx).with_value("1234");
+            editor.render_test_slots = true;
+            editor
         });
         let second = cx.debug_bounds("otp-slot-1").unwrap().center();
         cx.simulate_mouse_down(second, MouseButton::Left, Modifiers::default());

@@ -11,7 +11,7 @@ mod steps;
 
 pub(crate) use domain::NumberKey;
 pub use domain::{NumberScale, NumberScrub, NumberSnap, TrackDirection, wrap};
-pub use locale::{NumberFormatOptions, NumberPart, NumberPartKind, NumberStyle};
+pub use locale::{NumberFormatOptions, NumberNotation, NumberPart, NumberPartKind, NumberStyle};
 pub use parse_range::parse_range;
 pub use steps::*;
 
@@ -48,7 +48,7 @@ pub fn number_formatter(
 ) -> Rc<NumberFormatOptions> {
     let mut options = options.cloned().unwrap_or_default();
     if let Some(locale) = locale {
-        options.locale = locale.to_owned();
+        options.locale = crate::text::to_locale(locale).unwrap_or_else(|| "en-US".into());
     }
     FORMATTERS.with(|cache| {
         cache

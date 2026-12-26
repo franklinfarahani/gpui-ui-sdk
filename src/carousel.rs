@@ -183,6 +183,9 @@ pub struct CarouselOptions {
     pub interval: Duration,
     /// Slide axis.
     pub orientation: CarouselOrientation,
+    /// Reads horizontal pages from right to left and mirrors the arrow keys.
+    /// Lay out the items in right-to-left order inside the content.
+    pub rtl: bool,
     /// Page alignment.
     pub align: CarouselAlign,
     /// How many items a page holds.
@@ -206,6 +209,12 @@ pub struct CarouselOptions {
     pub debug: bool,
 }
 
+impl CarouselOptions {
+    fn horizontal_rtl(&self) -> bool {
+        self.rtl && self.orientation == CarouselOrientation::Horizontal
+    }
+}
+
 impl Default for CarouselOptions {
     fn default() -> Self {
         Self {
@@ -218,6 +227,7 @@ impl Default for CarouselOptions {
             on_playing_change: Default::default(),
             interval: Duration::from_secs(5),
             orientation: Default::default(),
+            rtl: false,
             align: Default::default(),
             slides_per_page: Default::default(),
             r#loop: Default::default(),
@@ -236,6 +246,7 @@ impl std::fmt::Debug for CarouselOptions {
         f.debug_struct("CarouselOptions")
             .field("page", &self.page)
             .field("orientation", &self.orientation)
+            .field("rtl", &self.rtl)
             .finish_non_exhaustive()
     }
 }
@@ -427,7 +438,7 @@ pub struct CarouselApi {
     paused: Cell<bool>,
     clock: RefCell<RotationClock>,
     first_mount: Cell<bool>,
-    wheel_turn: Cell<u64>,
+    wheel_task: RefCell<Option<gpui::Task<()>>>,
 }
 
 impl Primitive for CarouselApi {
@@ -471,6 +482,11 @@ impl Primitive for CarouselApi {
             .slot(IndicatorPart::slot())
             .slot(IndicatorGroupPart::slot())
     }
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("page", o.page.is_some(), o.default_page != 1);
+        visit("playing", o.playing.is_some(), o.default_playing);
+    }
+
     fn state(options: &Self::Options) -> Self::State {
         project(
             options,
@@ -495,7 +511,7 @@ impl Primitive for CarouselApi {
             paused: Cell::new(false),
             clock: RefCell::default(),
             first_mount: Cell::new(true),
-            wheel_turn: Cell::new(0),
+            wheel_task: RefCell::default(),
         }
     }
     fn project(options: &Self::Options, state: &Self::State) -> StatePatch<Self::State, Self::Key> {
@@ -579,10 +595,13 @@ impl CarouselApi {
     #[doc(alias = "getProgress")]
     pub fn get_progress(&self) -> f32 {
         let geometry = self.geometry.borrow();
-        if let Some((track, view)) = &geometry.track
-            && let Some((_, first)) = track.pages(*view, self.rotation.get()).first()
-        {
-            return ((self.position() - first) / track.length()).rem_euclid(1.);
+        if let Some((track, view)) = &geometry.track {
+            let rtl = self.context.options().horizontal_rtl();
+            let pages = track.pages(*view, self.rotation.get());
+            if let Some((_, origin)) = if rtl { pages.last() } else { pages.first() } {
+                let direction = if rtl { -1. } else { 1. };
+                return (direction * (self.position() - origin) / track.length()).rem_euclid(1.);
+            }
         }
         let Some((_, end)) = geometry.pages.last() else {
             return 0.;
@@ -590,7 +609,7 @@ impl CarouselApi {
         let Some((_, start)) = geometry.pages.first() else {
             return 0.;
         };
-        if end <= start {
+        if (end - start).abs() < f32::EPSILON {
             return 0.;
         }
         ((self.position() - start) / (end - start)).clamp(0., 1.)
@@ -782,7 +801,13 @@ impl CarouselApi {
         let geometry = self.geometry.borrow();
         geometry.track.as_ref().map_or_else(
             || geometry.pages.clone(),
-            |(track, view)| track.pages(*view, self.rotation.get()),
+            |(track, view)| {
+                let mut pages = track.pages(*view, self.rotation.get());
+                if self.context.options().horizontal_rtl() {
+                    pages.reverse();
+                }
+                pages
+            },
         )
     }
 
@@ -834,6 +859,7 @@ impl CarouselApi {
     }
 
     fn animate_to(&self, page: usize, cx: &mut App) {
+        self.wheel_task.borrow_mut().take();
         let before = self.visual_page.get();
         let limit = self.get_page_count().unwrap_or(0);
         let heading = if before == 1 && page == limit {
@@ -843,7 +869,12 @@ impl CarouselApi {
         } else {
             -1.
         };
-        self.rotate(Some((page.saturating_sub(1), heading)), true);
+        let (physical_index, heading) = if self.context.options().horizontal_rtl() {
+            (limit.saturating_sub(page), -heading)
+        } else {
+            (page.saturating_sub(1), heading)
+        };
+        self.rotate(Some((physical_index, heading)), true);
         let Some(target) = self.target(page) else {
             return;
         };
@@ -894,10 +925,11 @@ impl CarouselApi {
             .parts()
             .all("viewport")
             .first()
-            .and_then(|part| part.bounds())
+            .and_then(|part| Some((part.bounds()?, part.props::<CarouselViewportProps>()?)))
         else {
             return;
         };
+        let (viewport, padding) = viewport;
         // GPUI may apply a new scroll offset after prepaint. Read both origins
         // from the same layout so a pending scroll cannot merge distinct pages.
         let content_origin = self
@@ -928,11 +960,19 @@ impl CarouselApi {
         let maximum = self
             .scroll_handle()
             .map_or(0., |scroll| self.scalar(scroll.max_offset()).max(0.));
+        let rtl = options.horizontal_rtl();
+        let align = match (rtl, options.align) {
+            (true, CarouselAlign::Start) => CarouselAlign::End,
+            (true, CarouselAlign::End) => CarouselAlign::Start,
+            (_, align) => align,
+        };
         let view = LoopView {
-            extent,
+            extent: (extent - padding.start - padding.end).max(0.),
+            padding_start: if rtl { padding.end } else { padding.start },
             max: maximum,
             per_page: options.slides_per_page,
-            align: options.align,
+            align,
+            rtl,
         };
         let slides = measured_slides(&items);
         let track = if options.r#loop {
@@ -942,10 +982,13 @@ impl CarouselApi {
         } else {
             None
         };
-        let pages = track.as_ref().map_or_else(
-            || pages(&items, extent, maximum, &options),
+        let mut pages = track.as_ref().map_or_else(
+            || measured_pages(&items, view),
             |(track, view)| track.pages(*view, 0),
         );
+        if rtl {
+            pages.reverse();
+        }
         let measured = Measurement {
             items,
             pages,
@@ -1081,6 +1124,25 @@ fn group_ranges(
     groups
 }
 
+fn physical_groups(slides: &[Slide], view: LoopView) -> Vec<std::ops::Range<usize>> {
+    if !view.rtl {
+        return group_ranges(slides, view.extent, view.per_page);
+    }
+    let reflected: Vec<_> = slides
+        .iter()
+        .rev()
+        .map(|slide| Slide {
+            start: -slide.start - slide.size,
+            size: slide.size,
+        })
+        .collect();
+    group_ranges(&reflected, view.extent, view.per_page)
+        .into_iter()
+        .rev()
+        .map(|range| slides.len() - range.end..slides.len() - range.start)
+        .collect()
+}
+
 fn page_target(
     slides: &[Slide],
     range: &std::ops::Range<usize>,
@@ -1097,16 +1159,12 @@ fn page_target(
     }
 }
 
-fn pages(
-    items: &[(SharedString, f32, f32)],
-    extent: f32,
-    maximum: f32,
-    options: &CarouselOptions,
-) -> Vec<Page> {
+fn measured_pages(items: &[(SharedString, f32, f32)], view: LoopView) -> Vec<Page> {
     let slides = measured_slides(items);
     let mut output: Vec<Page> = Vec::new();
-    for range in group_ranges(&slides, extent, options.slides_per_page) {
-        let target = page_target(&slides, &range, extent, options.align).clamp(0., maximum);
+    for range in physical_groups(&slides, view) {
+        let target = (page_target(&slides, &range, view.extent, view.align) - view.padding_start)
+            .clamp(0., view.max);
         if let Some((previous, position)) = output.last_mut()
             && (target - *position).abs() < 1.
         {

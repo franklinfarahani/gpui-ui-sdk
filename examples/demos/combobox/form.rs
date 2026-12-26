@@ -35,9 +35,9 @@ fn combo(
     label: &'static str,
     placeholder: &'static str,
     items: impl IntoIterator<Item = ListItem>,
+    window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<Combobox> {
-    let colors = styles::colors();
     let controller = create_combobox_controller();
     let mut options = ComboboxOptions::default()
         .controller(Some(controller.clone()))
@@ -49,11 +49,12 @@ fn combo(
     if options.multiple {
         options.default_value = Some(ComboboxSelection::Multiple(vec!["Design".into()]));
     }
-    cx.new(|cx| {
+    window.use_keyed_state(label, cx, |_, cx| {
         let mut combo = Combobox::new(options, cx);
         combo.set_parts(
             ComboboxParts {
                 input: Rc::new(move |input| {
+                    let input = input.focus_visible(styles::search_focus);
                     let controller = controller.clone();
                     div()
                         .flex()
@@ -62,7 +63,7 @@ fn combo(
                             input
                                 .flex_1()
                                 .border_1()
-                                .border_color(colors.line)
+                                .border_color(styles::colors().input_edge)
                                 .rounded_md()
                                 .px_2()
                                 .py_1(),
@@ -88,7 +89,7 @@ fn combo(
                             .gap_1()
                             .p_1()
                             .rounded_md()
-                            .bg(colors.surface_2)
+                            .bg(styles::colors().surface_2)
                             .child(state.label)
                             .child(remove.bind(div().child("×"), name))
                     },
@@ -97,8 +98,8 @@ fn combo(
                     div()
                         .max_h(px(260.))
                         .border_1()
-                        .border_color(colors.line)
-                        .bg(colors.paper)
+                        .border_color(styles::colors().input_edge)
+                        .bg(styles::colors().paper)
                         .p_1()
                         .rounded_md()
                 }),
@@ -106,7 +107,7 @@ fn combo(
                     div()
                         .px_2()
                         .py_1()
-                        .when(state.highlighted, |item| item.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, state.highlighted))
                         .child(state.label)
                         .when(state.selected, |item| item.child("✓"))
                 }),
@@ -118,13 +119,14 @@ fn combo(
     })
 }
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let country = combo(
         "Country",
         "Search countries…",
         COUNTRIES
             .iter()
             .map(|&(key, label)| ListItem::new(key, label)),
+        window,
         cx,
     );
     let interests = combo(
@@ -132,6 +134,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
         "Add interests…",
         ["Design", "Engineering", "Marketing", "Research", "Sales"]
             .map(|value| ListItem::new(value, value)),
+        window,
         cx,
     );
     Form::new()

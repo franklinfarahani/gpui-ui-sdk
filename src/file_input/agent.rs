@@ -2,7 +2,11 @@ use super::{FileInputController, SelectedFile};
 use crate::agent::{Control, State};
 use gpui::{Context, SharedString};
 use serde_json::{Value, json};
-use std::{cell::RefCell, collections::HashMap, path::PathBuf};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+};
 
 /// Register the mounted file selection with a page agent using the root's
 /// controller. Query returns filenames and opaque keys local to this binding.
@@ -17,7 +21,33 @@ pub struct FileInputBinding {
 #[derive(Debug, Default)]
 struct FileKeys {
     next: u64,
-    active: HashMap<PathBuf, u64>,
+    active: Vec<(u64, SelectedFile)>,
+    pending: Option<PendingRemoval>,
+}
+
+#[derive(Debug)]
+struct PendingRemoval {
+    key: u64,
+    value: Vec<SelectedFile>,
+}
+
+#[derive(Hash, PartialEq, Eq)]
+struct FileIdentity {
+    path: PathBuf,
+    relative_path: Option<PathBuf>,
+    mime_type: SharedString,
+    size: u64,
+}
+
+impl From<&SelectedFile> for FileIdentity {
+    fn from(file: &SelectedFile) -> Self {
+        Self {
+            path: file.path.clone(),
+            relative_path: file.relative_path.clone(),
+            mime_type: file.mime_type.clone(),
+            size: file.size,
+        }
+    }
 }
 
 impl FileInputBinding {
@@ -32,22 +62,41 @@ impl FileInputBinding {
     }
 
     fn files(&self) -> Vec<(u64, SelectedFile)> {
-        // Native file_key is the full path. Keep it out of every public snapshot.
+        let value = self.controller.get_value().unwrap_or_default();
         let mut keys = self.keys.borrow_mut();
-        let previous = std::mem::take(&mut keys.active);
-        self.controller
-            .get_value()
-            .unwrap_or_default()
+        let delivered = if keys
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.value == value)
+        {
+            keys.pending.take().map(|pending| pending.key)
+        } else {
+            if !keys.active.iter().map(|(_, file)| file).eq(&value) {
+                keys.pending = None;
+            }
+            None
+        };
+        let active = std::mem::take(&mut keys.active);
+        let mut previous: HashMap<FileIdentity, VecDeque<_>> = HashMap::new();
+        for (key, file) in &active {
+            if Some(*key) != delivered {
+                previous.entry(file.into()).or_default().push_back(*key);
+            }
+        }
+        keys.active = value
             .into_iter()
             .map(|file| {
-                let key = previous.get(&file.path).copied().unwrap_or_else(|| {
-                    keys.next += 1;
-                    keys.next
-                });
-                keys.active.insert(file.path.clone(), key);
+                let key = previous
+                    .get_mut(&FileIdentity::from(&file))
+                    .and_then(VecDeque::pop_front)
+                    .unwrap_or_else(|| {
+                        keys.next += 1;
+                        keys.next
+                    });
                 (key, file)
             })
-            .collect()
+            .collect();
+        keys.active.clone()
     }
 
     fn disabled(&self) -> bool {
@@ -98,7 +147,7 @@ impl Control for FileInputBinding {
             }
             ("removeFile", [key]) => {
                 let files = self.files();
-                let Some((_, file)) = files.iter().find(|(id, _)| Some(*id) == key.as_u64()) else {
+                let Some(index) = files.iter().position(|(id, _)| Some(*id) == key.as_u64()) else {
                     let names = files
                         .iter()
                         .map(|(_, file)| file.name())
@@ -106,7 +155,16 @@ impl Control for FileInputBinding {
                         .join(", ");
                     return Err(format!("Unknown file. Current files: {names}."));
                 };
-                self.controller.remove_file(file, Default::default(), cx)
+                let mut files = files;
+                let (key, _) = files.remove(index);
+                let value: Vec<_> = files.into_iter().map(|(_, file)| file).collect();
+                let accepted = self
+                    .controller
+                    .set_value(value.clone(), Default::default(), cx);
+                if accepted {
+                    self.keys.get_mut().pending = Some(PendingRemoval { key, value });
+                }
+                accepted
             }
             _ => return Err("Expected clear or removeFile with one file key".into()),
         };

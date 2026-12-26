@@ -16,7 +16,7 @@ pub(crate) struct Folder {
 }
 
 impl Folder {
-    fn new(locale: Option<&str>) -> Self {
+    pub(super) fn new(locale: Option<&str>) -> Self {
         static DATA: OnceLock<FoldData> = OnceLock::new();
         let data = DATA.get_or_init(|| {
             serde_json::from_str(include_str!("folding.json"))

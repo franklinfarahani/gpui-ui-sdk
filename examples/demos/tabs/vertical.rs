@@ -62,6 +62,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
             TabsPanel::with_props(TabsPanelProps {
                 value: value.into(),
                 keep_mounted: false,
+                ..Default::default()
             })
             .flex_1()
             .p_3()

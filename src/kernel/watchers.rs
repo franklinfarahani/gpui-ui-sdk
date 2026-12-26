@@ -3,7 +3,7 @@
 
 use super::{Primitive, PrimitiveInstance, Subscription, WithFeatures, store::Listeners};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::{Rc, Weak},
 };
@@ -13,6 +13,7 @@ type Visit<P> = (usize, Option<Rc<Instance<P>>>);
 
 #[derive(Debug)]
 pub(super) struct Watchers<P: Primitive> {
+    next: Cell<usize>,
     kept: RefCell<BTreeMap<usize, Weak<Instance<P>>>>,
     listeners: RefCell<Listeners<Visit<P>>>,
 }
@@ -20,6 +21,7 @@ pub(super) struct Watchers<P: Primitive> {
 impl<P: Primitive> Default for Watchers<P> {
     fn default() -> Self {
         Self {
+            next: Cell::new(0),
             kept: RefCell::default(),
             listeners: RefCell::default(),
         }
@@ -33,7 +35,10 @@ impl<P: Primitive> Watchers<P> {
         instance.context().when_kept(move || {
             let registry = registry.upgrade()?;
             let instance = weak.upgrade()?;
-            let key = weak.as_ptr() as usize;
+            // A release followed by keep during add is a new observation, even
+            // for the same instance. Sequence numbers also preserve mount order.
+            let key = registry.next.get();
+            registry.next.set(key + 1);
             registry.kept.borrow_mut().insert(key, weak.clone());
             let send = registry.listeners.borrow().snapshot();
             send(&(key, Some(instance)));

@@ -12,6 +12,7 @@ use crate::{
     agent::{self, Agent, Component, Observation, Query, Step},
     kernel::ChangeSource,
 };
+use futures_channel::oneshot;
 use gpui::{App, AppContext, Entity, EntityId, Subscription};
 pub use history::{
     AppliedChange, History, HistoryEntry, HistoryOptions, StagedChange, StagedChanges,
@@ -149,6 +150,13 @@ pub struct AgentStep {
     pub args: Vec<Value>,
 }
 
+/// Options for one agent call.
+#[derive(Debug, Default)]
+pub struct AgentActOptions {
+    /// Send once to cancel work that has yet to run.
+    pub signal: Option<oneshot::Receiver<()>>,
+}
+
 /// Native page bridge. The host registers GPUI entities on the agent.
 #[derive(Clone, Debug)]
 pub struct PageAgent(Entity<Agent>);
@@ -187,6 +195,19 @@ impl PageAgent {
         steps: &[AgentStep],
         cx: &mut App,
     ) -> Result<Vec<AgentChange>, agent::Failure> {
+        self.act_with_options(steps, AgentActOptions::default(), cx)
+    }
+
+    /// Run steps in order with an optional cancellation signal.
+    ///
+    /// # Errors
+    /// Returns the failed or cancelled step. Earlier successful writes stay applied.
+    pub fn act_with_options(
+        &self,
+        steps: &[AgentStep],
+        options: AgentActOptions,
+        cx: &mut App,
+    ) -> Result<Vec<AgentChange>, agent::Failure> {
         let steps: Vec<_> = steps
             .iter()
             .map(|s| Step {
@@ -195,8 +216,23 @@ impl PageAgent {
                 args: s.args.clone(),
             })
             .collect();
+        let signal = std::cell::RefCell::new(options.signal);
+        let cancelled = std::cell::Cell::new(false);
+        let aborted = || {
+            if !cancelled.get() {
+                cancelled.set(
+                    signal
+                        .borrow_mut()
+                        .as_mut()
+                        .is_some_and(|signal| matches!(signal.try_recv(), Ok(Some(())))),
+                );
+            }
+            cancelled.get()
+        };
         self.0
-            .update(cx, |agent, cx| agent.act(&steps, cx))
+            .update(cx, |agent, cx| {
+                agent.act_until(&steps, |info, _| info.confirm.is_none(), aborted, cx)
+            })
             .map(|changes| {
                 changes
                     .into_iter()
@@ -208,6 +244,52 @@ impl PageAgent {
                     })
                     .collect()
             })
+    }
+
+    /// Describes the agent's registered tools and their JSON inputs.
+    #[must_use]
+    pub fn tools(&self) -> &'static Value {
+        &AGENT_TOOLS
+    }
+
+    /// Run the act tool in a native window, with the tool's JSON result.
+    /// Pending actions and reveal steps share the cancellation signal.
+    pub fn act_in(
+        &self,
+        steps: &[AgentStep],
+        options: AgentActOptions,
+        window: &gpui::Window,
+        cx: &mut App,
+    ) -> gpui::Task<Value> {
+        let input = serde_json::json!({"steps": steps});
+        self.0.update(cx, |agent, cx| {
+            agent.call_in_with_signal(
+                "act",
+                &input,
+                (std::time::Duration::ZERO, options.signal),
+                |info, _| std::future::ready(info.confirm.is_none()),
+                window,
+                cx,
+            )
+        })
+    }
+
+    /// Hears committed page changes until the returned subscription drops.
+    /// Changes to hidden controls are omitted, except open and close.
+    pub fn subscribe(
+        &self,
+        listener: impl FnMut(&ObservedChange, &mut App) + 'static,
+        cx: &mut App,
+    ) -> Subscription {
+        observe_changes(
+            self,
+            Observation::Committed,
+            None,
+            false,
+            true,
+            listener,
+            cx,
+        )
     }
 }
 
@@ -281,85 +363,86 @@ pub fn observe(
     listener: impl FnMut(&ObservedChange, &mut App) + 'static,
     cx: &mut App,
 ) -> Subscription {
-    observe_changes(agent, mode, within, false, listener, cx)
+    observe_changes(agent, mode, within, false, false, listener, cx)
 }
 fn observe_changes(
     agent: &PageAgent,
     mode: Observation,
     within: Option<String>,
     recording: bool,
+    visible: bool,
     mut listener: impl FnMut(&ObservedChange, &mut App) + 'static,
     cx: &mut App,
 ) -> Subscription {
     let weak = agent.0.downgrade();
-    agent::observe(
-        &agent.0,
-        mode,
-        move |c, cx| {
-            if recording && c.source == agent::Source::History {
-                return;
-            }
-            let Some(entity) = weak.upgrade() else { return };
-            let registry = entity.read(cx);
-            let Some((id, row, _)) = registry.registration(&c.id) else {
-                return;
-            };
-            if within.as_ref().is_some_and(|path| {
-                !registry
-                    .query(
-                        &Query {
-                            within: Some(c.id.clone()),
-                            closed: true,
-                            ..Query::default()
-                        },
-                        cx,
-                    )
-                    .iter()
-                    .any(|info| {
-                        info.section == *path
-                            || info
-                                .section
-                                .strip_prefix(path)
-                                .is_some_and(|s| s.starts_with(" > "))
-                    })
-            }) {
-                return;
-            }
-            let observed = ObservedChange {
-                r#ref: c.id.clone(),
-                component: c.component.clone(),
-                id,
-                label: c.label.clone(),
-                row: (!row.is_empty()).then(|| row.into()),
-                key: c.key.into(),
-                value: c.value.clone(),
-                previous: c.previous.clone(),
-                // Native agents report method names. Page history treats each
-                // imperative setter as a distinct edit, even on the same field.
-                reason: if c.source == agent::Source::Agent
-                    && matches!(
-                        c.reason.as_str(),
-                        "setValue"
-                            | "setPressed"
-                            | "setChecked"
-                            | "setPage"
-                            | "setOpen"
-                            | "setExpanded"
-                    ) {
-                    "imperative".into()
-                } else {
-                    c.reason.clone()
-                },
-                source: if c.source == agent::Source::Agent {
-                    ChangeSource::Agent
-                } else {
-                    c.input.unwrap_or(ChangeSource::Programmatic)
-                },
-            };
-            listener(&observed, cx);
-        },
-        cx,
-    )
+    let observe = move |c: &agent::Change, cx: &mut App| {
+        if recording && c.source == agent::Source::History {
+            return;
+        }
+        let Some(entity) = weak.upgrade() else { return };
+        let registry = entity.read(cx);
+        let Some((id, row, _)) = registry.registration(&c.id) else {
+            return;
+        };
+        if within.as_ref().is_some_and(|path| {
+            !registry
+                .query(
+                    &Query {
+                        within: Some(c.id.clone()),
+                        closed: true,
+                        ..Query::default()
+                    },
+                    cx,
+                )
+                .iter()
+                .any(|info| {
+                    info.section == *path
+                        || info
+                            .section
+                            .strip_prefix(path)
+                            .is_some_and(|s| s.starts_with(" > "))
+                })
+        }) {
+            return;
+        }
+        let observed = ObservedChange {
+            r#ref: c.id.clone(),
+            component: c.component.clone(),
+            id,
+            label: c.label.clone(),
+            row: (!row.is_empty()).then(|| row.into()),
+            key: c.key.into(),
+            value: c.value.clone(),
+            previous: c.previous.clone(),
+            // Native agents report method names. Page history treats each
+            // imperative setter as a distinct edit, even on the same field.
+            reason: if c.source == agent::Source::Agent
+                && matches!(
+                    c.reason.as_str(),
+                    "setValue"
+                        | "setPressed"
+                        | "setChecked"
+                        | "setPage"
+                        | "setOpen"
+                        | "setExpanded"
+                ) {
+                "imperative".into()
+            } else {
+                c.reason.clone()
+            },
+            source: if c.source == agent::Source::Agent {
+                ChangeSource::Agent
+            } else {
+                c.input.unwrap_or(ChangeSource::Programmatic)
+            },
+        };
+        listener(&observed, cx);
+    };
+    if visible {
+        Agent::subscribe(&agent.0, mode, observe, cx)
+    } else {
+        agent::observe(&agent.0, mode, observe, cx)
+    }
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "page")))]

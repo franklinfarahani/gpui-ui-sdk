@@ -1261,7 +1261,7 @@ impl ToastRegion {
         };
         let id = id.clone();
         let order = item.toast.order;
-        let debug = self.options.debug;
+        let debug = crate::kernel::dev::enabled() && self.options.debug;
         if debug {
             eprintln!("[ui-sdk] toast#{id} pending=true {reason:?} {source:?}");
         }

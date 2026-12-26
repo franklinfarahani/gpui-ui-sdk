@@ -22,13 +22,13 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
             toaster.error("Couldn't save changes");
         }))
         .child(push("Loading", &toaster, |toaster, window, cx| {
-            let upload = after(Duration::from_millis(1500), Ok::<(), ()>(()), window, cx);
+            let upload = after(Duration::from_secs(2), Ok::<(), ()>(()), window, cx);
             toaster.promise(
                 upload,
                 ToastPromiseMessages {
                     loading: ToastOptions::new("Uploading photos…"),
                     success: Some(Box::new(|_| ToastOptions::new("Photos uploaded"))),
-                    error: None,
+                    error: Some(Box::new(|_| ToastOptions::new("Upload failed"))),
                 },
                 cx,
             );

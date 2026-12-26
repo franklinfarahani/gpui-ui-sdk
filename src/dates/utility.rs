@@ -4,14 +4,12 @@ use time::{Date, Month};
 
 /// Order and separator used when presenting or reading a numeric date.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum DateFormat {
+pub(crate) enum DateFormat {
     /// Month/day/year.
     #[default]
     MonthDayYear,
     /// Day/month/year.
     DayMonthYear,
-    /// Day.month.year.
-    DayMonthYearDot,
     /// Year-month-day.
     YearMonthDay,
     /// Year/month/day.
@@ -41,7 +39,7 @@ pub enum DateFormat {
 impl DateFormat {
     /// Selects a numeric date pattern for common BCP 47 language tags.
     #[must_use]
-    pub fn for_locale(locale: &str) -> Self {
+    pub(crate) fn for_locale(locale: &str) -> Self {
         let locale = locale.to_ascii_lowercase();
         if locale.contains("-ca-roc") {
             return Self::RepublicOfChina;
@@ -81,23 +79,12 @@ impl DateFormat {
         }
     }
 
-    /// Returns the separator between the three fields.
-    #[must_use]
-    pub fn separator(self) -> char {
-        match self {
-            Self::DayMonthYearDot | Self::German | Self::Russian | Self::Korean => '.',
-            Self::YearMonthDay | Self::YearDayMonth | Self::Zulu => '-',
-            Self::Localized(tag) => lexicons().get(tag).map_or('/', |lex| lex.separator),
-            _ => '/',
-        }
-    }
-
     pub(crate) fn order(self) -> [usize; 3] {
         match self {
             Self::MonthDayYear | Self::BuddhistMonthDayYear => [1, 2, 0],
             Self::BuddhistDayMonthYear => [2, 1, 0],
             Self::RepublicOfChina => [0, 1, 2],
-            Self::DayMonthYear | Self::DayMonthYearDot | Self::German | Self::Russian => [2, 1, 0],
+            Self::DayMonthYear | Self::German | Self::Russian => [2, 1, 0],
             Self::YearMonthDay
             | Self::YearMonthDaySlash
             | Self::JapaneseEra
@@ -105,6 +92,23 @@ impl DateFormat {
             | Self::Zulu => [0, 1, 2],
             Self::YearDayMonth => [0, 2, 1],
             Self::Localized(tag) => lexicons().get(tag).map_or([2, 1, 0], |lex| lex.order),
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    any(not(sdk_focus), sdk_focus = "date_input", sdk_focus = "dates")
+))]
+impl DateFormat {
+    /// Returns the separator between the three fields.
+    #[must_use]
+    fn separator(self) -> char {
+        match self {
+            Self::German | Self::Russian | Self::Korean => '.',
+            Self::YearMonthDay | Self::YearDayMonth | Self::Zulu => '-',
+            Self::Localized(tag) => lexicons().get(tag).map_or('/', |lex| lex.separator),
+            _ => '/',
         }
     }
 
@@ -122,23 +126,6 @@ impl DateFormat {
             Self::Russian => ["ГГГГ", "ММ", "ДД"],
             _ => ["YYYY", "MM", "DD"],
         }
-    }
-
-    /// Returns the localized numeric entry hint.
-    #[must_use]
-    pub fn placeholder(self) -> String {
-        self.join_fields(self.date_field_hints())
-    }
-
-    fn join_fields(self, fields: [&str; 3]) -> String {
-        let mut text = self
-            .order()
-            .map(|index| fields[index])
-            .join(&self.literal());
-        if self == Self::Korean {
-            text.push('.');
-        }
-        text
     }
 }
 
@@ -310,6 +297,10 @@ fn parse_year(text: &str, reference_year: Option<i32>) -> Option<i32> {
 #[derive(serde::Deserialize)]
 struct Lexicon {
     order: [usize; 3],
+    #[cfg(all(
+        test,
+        any(not(sdk_focus), sdk_focus = "date_input", sdk_focus = "dates")
+    ))]
     separator: char,
     months: [Vec<String>; 12],
     ignore: Vec<String>,
@@ -545,7 +536,19 @@ fn format_numeric_date(date: Date, format: DateFormat) -> String {
         format!("{:02}", u8::from(date.month())),
         format!("{:02}", date.day()),
     ];
-    format.join_fields(fields.each_ref().map(String::as_str))
+    join_fields(format, fields.each_ref().map(String::as_str))
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "dates")))]
+fn join_fields(format: DateFormat, fields: [&str; 3]) -> String {
+    let mut text = format
+        .order()
+        .map(|index| fields[index])
+        .join(&format.literal());
+    if format == DateFormat::Korean {
+        text.push('.');
+    }
+    text
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "dates")))]
@@ -554,6 +557,11 @@ mod tests {
 
     fn parse_date(text: &str, format: DateFormat) -> Option<Date> {
         parse_date_with_reference(text, format, Some(today().year()))
+    }
+
+    fn placeholder(locale: &str) -> String {
+        let format = DateFormat::for_locale(locale);
+        join_fields(format, format.date_field_hints())
     }
 
     fn date(text: &str) -> Date {
@@ -717,14 +725,11 @@ mod tests {
     fn dates_read_numeric_patterns_and_reject_impossible_days() {
         let day = civil_date(2024, 2, 29).unwrap();
         assert_eq!(
-            parse_date("２９.０２.２０２４", DateFormat::DayMonthYearDot),
+            parse_date("２９.０２.２０２４", DateFormat::German),
             Some(day)
         );
         assert_eq!(parse_date("02292024", DateFormat::MonthDayYear), Some(day));
-        assert_eq!(
-            parse_date("2024-02-29", DateFormat::DayMonthYearDot),
-            Some(day)
-        );
+        assert_eq!(parse_date("2024-02-29", DateFormat::German), Some(day));
         assert_eq!(parse_date("29/02/2025", DateFormat::DayMonthYear), None);
         assert_eq!(
             parse_date_with_reference("29/02", DateFormat::DayMonthYear, Some(2024)),
@@ -738,10 +743,10 @@ mod tests {
 
     #[test]
     fn localized_numeric_patterns_have_the_right_literals_and_hints() {
-        assert_eq!(DateFormat::for_locale("en-US").placeholder(), "MM/DD/YYYY");
-        assert_eq!(DateFormat::for_locale("de").placeholder(), "TT.MM.JJJJ");
-        assert_eq!(DateFormat::for_locale("ru").placeholder(), "ДД.ММ.ГГГГ");
-        assert_eq!(DateFormat::for_locale("ja-JP").placeholder(), "YYYY/MM/DD");
+        assert_eq!(placeholder("en-US"), "MM/DD/YYYY");
+        assert_eq!(placeholder("de"), "TT.MM.JJJJ");
+        assert_eq!(placeholder("ru"), "ДД.ММ.ГГГГ");
+        assert_eq!(placeholder("ja-JP"), "YYYY/MM/DD");
         let date = civil_date(2026, 10, 16);
         assert_eq!(
             parse_date("2026년 10월 16일", DateFormat::for_locale("ko")),

@@ -1,0 +1,186 @@
+// Adapted from UI SDK's input testing example (Apache-2.0).
+use super::test_confirm_button::{
+    Check, Target, after_frame, click, has_label, hover, key, results, target, type_text,
+};
+use crate::shared::styles;
+use gpui::{App, Context, KeyDownEvent, Render, Window, div, prelude::*};
+use gpui_ui_sdk::{
+    button::{Button, ButtonType},
+    field::{Field, FieldError, FieldLabel, ValidityKey},
+    form::Form,
+    input::{Input, InputController},
+};
+use std::{cell::Cell, rc::Rc};
+
+const EMAIL_ERROR: &str = "Enter an email address";
+
+#[derive(Default)]
+struct InputTest {
+    search: InputController,
+    search_target: Target,
+    seat: Target,
+    submit: Target,
+    hovered: Rc<Cell<bool>>,
+    checks: Vec<Check>,
+}
+
+impl Render for InputTest {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = styles::colors();
+        let runner = cx.weak_entity();
+        let hovered = self.hovered.clone();
+        let search = self.search.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                styles::button(Button::new().id("run-input-tests"), true)
+                    .child("Run the Tests")
+                    .on_click(move |_, window, cx| {
+                        let runner = runner.clone();
+                        window.defer(cx, move |window, cx| {
+                            let Ok((search, search_target, seat, submit, hovered)) =
+                                runner.update(cx, |fixture, _| {
+                                    (
+                                        fixture.search.clone(),
+                                        fixture.search_target.clone(),
+                                        fixture.seat.clone(),
+                                        fixture.submit.clone(),
+                                        fixture.hovered.clone(),
+                                    )
+                                })
+                            else {
+                                return;
+                            };
+                            search.clear(Default::default(), window, cx);
+                            if let Some(at) = search_target.get() {
+                                click(window, cx, at);
+                            }
+                            search.focus(window, cx);
+                            after_frame(window, move |window, cx| {
+                                type_text(window, cx, "pear");
+                                after_frame(window, move |window, cx| {
+                                    let typed = search.get_value().as_ref() == "pear";
+                                    key(window, cx, "escape");
+                                    after_frame(window, move |window, cx| {
+                                        let cleared = search.get_value().is_empty();
+                                        hovered.set(false);
+                                        if let Some(at) = seat.get() {
+                                            hover(window, cx, at);
+                                        }
+                                        after_frame(window, move |window, cx| {
+                                            let hovered_seat = hovered.get();
+                                            if let Some(at) = submit.get() {
+                                                click(window, cx, at);
+                                            }
+                                            after_frame(window, move |window, cx| {
+                                                let announced =
+                                                    has_label(window, "Status", EMAIL_ERROR);
+                                                let _ = runner.update(cx, |fixture, cx| {
+                                                    fixture.checks = vec![
+                                                        ("Typing sets the query", Some(typed)),
+                                                        ("Escape clears it", Some(cleared)),
+                                                        (
+                                                            "Hovering a seat marks it",
+                                                            Some(hovered_seat),
+                                                        ),
+                                                        ("An empty email is announced", announced),
+                                                    ];
+                                                    cx.notify();
+                                                });
+                                            });
+                                        });
+                                    });
+                                });
+                            });
+                        });
+                    }),
+            )
+            .child(
+                div()
+                    .id("search-fixture")
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            search.clear(Default::default(), window, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    })
+                    .child(target(
+                        Input::new()
+                            .id("test-input-search")
+                            .controller(&self.search)
+                            .aria_label("Search")
+                            .p_2()
+                            .border_1()
+                            .border_color(colors.line),
+                        self.search_target.clone(),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("seat-a1")
+                            .p_2()
+                            .hover(move |style| style.bg(colors.surface_2))
+                            .child("Seat A1"),
+                    )
+                    .child(target(
+                        div()
+                            .id("seat-a2")
+                            .p_2()
+                            .hover(move |style| style.bg(colors.surface_2))
+                            .on_hover(move |over, _, _| hovered.set(*over))
+                            .child("Seat A2"),
+                        self.seat.clone(),
+                    )),
+            )
+            .child(
+                Form::new()
+                    .id("test-signup")
+                    .on_submit(|_, _, _| crate::shared::log("Unexpected empty sign-up"))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        Field::new()
+                            .name("email")
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(FieldLabel::new().child("Email"))
+                            .child(
+                                Input::new()
+                                    .id("test-input-email")
+                                    .required(true)
+                                    .p_2()
+                                    .border_1()
+                                    .border_color(colors.line),
+                            )
+                            .child(FieldError::new().r#match(ValidityKey::ValueMissing).render(
+                                |props, _, _, _| {
+                                    props
+                                        .apply(div().child(EMAIL_ERROR))
+                                        .aria_label(EMAIL_ERROR)
+                                },
+                            )),
+                    )
+                    .child(target(
+                        styles::button(Button::new().r#type(ButtonType::Submit), true)
+                            .child("Subscribe"),
+                        self.submit.clone(),
+                    )),
+            )
+            .when(!self.checks.is_empty(), |fixture| {
+                fixture.child(results(&self.checks))
+            })
+    }
+}
+
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    window.use_keyed_state("input-test", cx, |_, _| InputTest::default())
+}

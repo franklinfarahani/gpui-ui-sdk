@@ -2,9 +2,10 @@ use crate::dates::utility::{
     DateFormat, civil_date, digit_character, number, parse_date_with_reference, parse_iso_date,
     today,
 };
+#[cfg(test)]
+use crate::forms::{FormControl, FormValue, Violation};
 use crate::{
     agent::{Control, State},
-    forms::{FormControl, FormValue, Violation},
     kernel::{
         Cause, ChangeDetails, ChangeReason, ChangeSource, EventDetails, InputEvent, dispatch,
     },
@@ -1328,6 +1329,7 @@ impl<const DATE: bool> EntityInputHandler for SegmentedInput<DATE> {
     }
 }
 
+#[cfg(test)]
 impl<const DATE: bool> FormControl for SegmentedInput<DATE> {
     fn set_field_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.field_disabled != disabled {
@@ -1650,6 +1652,19 @@ impl<const DATE: bool> SegmentedInput<DATE> {
 }
 
 impl<const DATE: bool> SegmentedInput<DATE> {
+    pub(super) fn carry_compatible_draft_from(&mut self, previous: &Self) {
+        let precision = Self::precision(&self.options);
+        if precision == Self::precision(&previous.options)
+            && (precision == DateInputGranularity::Day
+                || self.options.hour_cycle == previous.options.hour_cycle)
+        {
+            self.fields = previous.fields;
+            self.buffer.clone_from(&previous.buffer);
+            self.controlled = previous.controlled;
+            self.pending_partial = previous.pending_partial;
+        }
+    }
+
     pub(super) fn initialize(
         &mut self,
         initial: Option<DateInputValue>,
@@ -2806,6 +2821,37 @@ mod tests {
         input.read_with(cx, |input, _| {
             assert_eq!(input.iso_value().as_deref(), Some("09:30"))
         });
+    }
+
+    #[gpui::test]
+    fn clock_steps_keep_the_hour_and_period_independent_at_noon_and_midnight(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            TimeInput::new(
+                "Time",
+                Some(DateInputValue::Time(Time::from_hms(11, 15, 0).unwrap())),
+                DateInputOptions {
+                    hour_cycle: HourCycle::H12,
+                    ..DateInputOptions::default()
+                },
+                window,
+                cx,
+            )
+        });
+        cx.focus(&input);
+        for (keys, value) in [
+            ("up", "00:15"),
+            ("right right up", "12:15"),
+            ("up", "00:15"),
+            ("left left down", "11:15"),
+        ] {
+            cx.simulate_keystrokes(keys);
+            assert_eq!(
+                input.read_with(cx, |input, _| input.iso_value()).as_deref(),
+                Some(value),
+            );
+        }
     }
 
     #[gpui::test]

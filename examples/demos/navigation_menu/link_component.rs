@@ -121,8 +121,8 @@ impl Render for Preview {
     }
 }
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|_| Preview {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    window.use_state(cx, |_, _| Preview {
         route: "#introduction",
     })
 }

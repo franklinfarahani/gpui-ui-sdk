@@ -356,7 +356,7 @@ async fn agent_can_use_a_public_trigger_and_press_a_freshly_mounted_button(
 async fn a_modal_dialog_permits_its_registered_children_and_blocks_the_page(
     cx: &mut TestAppContext,
 ) {
-    use crate::checks::AgentSwitch;
+    use crate::agent::AgentSwitch;
     let mut view = mount(cx, |w, cx| {
         let dialog = cx.new(|cx| {
             Dialog::new(

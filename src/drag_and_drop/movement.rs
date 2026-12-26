@@ -1092,6 +1092,7 @@ pub struct Reorder {
     preview: bool,
     transfer: Transfer,
     orientation: ReorderOrientation,
+    pointer_binding: Option<super::pointer::WeakDragBinding>,
 }
 
 /// Constructs a reorder controller with the supplied committed order.
@@ -1117,6 +1118,7 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
     Reorder {
         slot,
         preview,
+        pointer_binding: None,
         transfer: create_transfer(
             vec![(String::new(), order)],
             TransferOptions {
@@ -2154,13 +2156,24 @@ impl Reorder {
         key: &str,
         rtl: bool,
     ) -> Option<super::DragBinding> {
+        use super::pointer::{DragSource, WeakDragBinding};
+
         let model = owner.borrow();
-        if model.draft().is_some() {
+        let previous = model
+            .pointer_binding
+            .as_ref()
+            .and_then(WeakDragBinding::upgrade);
+        let source = previous.as_ref().and_then(super::DragBinding::source);
+        if matches!(source, Some(DragSource::Touch | DragSource::TouchHold))
+            || model
+                .draft()
+                .is_some_and(|draft| !draft.pointer || source != Some(DragSource::Mouse))
+        {
             return None;
         }
         let key = key.to_owned();
         let part = model.transfer.items.get(&key)?;
-        super::binding::begin(
+        let binding = super::binding::begin(
             owner,
             event,
             &part,
@@ -2183,6 +2196,14 @@ impl Reorder {
                     model.drop();
                 }
             },
-        )
+        )?;
+        drop(model);
+        // A valid new mouse press proves the preceding mouse gesture missed
+        // its release. Dropping its cleanup lease rolls back its draft.
+        if let Some(previous) = previous {
+            previous.stop();
+        }
+        owner.borrow_mut().pointer_binding = Some(binding.downgrade());
+        Some(binding)
     }
 }

@@ -524,7 +524,7 @@ fn native_select_coerces_numeric_input_using_each_lists_key_type(cx: &mut TestAp
 
 #[gpui::test]
 fn agent_query_matches_words_and_items_beneath_other_control_names(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::checks::AgentSwitch;
+    use gpui_ui_sdk::agent::AgentSwitch;
     let (select, _, cx) = picker(
         cx,
         "Timezone",

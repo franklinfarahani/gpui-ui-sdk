@@ -441,11 +441,13 @@ impl Toaster {
             let Some(queue) = queue.upgrade().map(Toaster) else {
                 return;
             };
-            if !queue
-                .toasts()
-                .iter()
-                .any(|toast| toast.id == watched && Some(toast.order) == order)
-            {
+            let is_current = || {
+                queue
+                    .toasts()
+                    .iter()
+                    .any(|toast| toast.id == watched && Some(toast.order) == order)
+            };
+            if !is_current() {
                 return;
             }
             let message = match result {
@@ -454,6 +456,9 @@ impl Toaster {
                     .map(|build| (ToastType::Success, build(value))),
                 Err(error) => messages.error.map(|build| (ToastType::Error, build(error))),
             };
+            if !is_current() {
+                return;
+            }
             if let Some((r#type, options)) = message {
                 queue.update(
                     &watched,

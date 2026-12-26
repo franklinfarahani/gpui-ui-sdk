@@ -21,7 +21,9 @@ struct Example {
     options: TabsOptions,
     disabled: Option<usize>,
     keys: Vec<usize>,
+    absent_panel: Option<usize>,
     panels: Rc<Cell<[bool; 3]>>,
+    exit_duration: Duration,
     focus: gpui::FocusHandle,
 }
 impl Render for Example {
@@ -38,14 +40,21 @@ impl Render for Example {
                     .child(KEYS[i])
                 })),
             )
-            .children(self.keys.iter().map(|&i| {
-                TabsPanel::with_props(TabsPanelProps {
-                    value: KEYS[i].into(),
-                    keep_mounted: false,
-                })
-                .child(Panel(i, self.panels.clone()))
-                .children((i == 0).then(|| div().id("inside").track_focus(&self.focus)))
-            }))
+            .children(
+                self.keys
+                    .iter()
+                    .copied()
+                    .filter(|&i| self.absent_panel != Some(i))
+                    .map(|i| {
+                        TabsPanel::with_props(TabsPanelProps {
+                            value: KEYS[i].into(),
+                            exit_duration: self.exit_duration,
+                            ..Default::default()
+                        })
+                        .child(Panel(i, self.panels.clone()))
+                        .children((i == 0).then(|| div().id("inside").track_focus(&self.focus)))
+                    }),
+            )
     }
 }
 fn mount(
@@ -57,8 +66,10 @@ fn mount(
     let (view, cx) = cx.add_window_view(|_, cx| Example {
         options,
         keys: vec![0, 1, 2],
+        absent_panel: None,
         disabled: None,
         panels: Rc::default(),
+        exit_duration: Duration::ZERO,
         focus: cx.focus_handle(),
     });
     crate::testing::settle(cx);
@@ -364,6 +375,7 @@ fn agent_panel_is_present_during_the_change_and_veto_keeps_nothing(cx: &mut Test
                 Rc::new(TabsPanelProps {
                     value: KEYS[0].into(),
                     keep_mounted: false,
+                    ..Default::default()
                 }),
                 cx,
             )
@@ -539,4 +551,318 @@ fn tabs_with_an_absent_default_select_the_first_mounted_tab(cx: &mut TestAppCont
         },
     );
     assert_eq!(controller.get_value().as_deref(), Some(KEYS[0]));
+}
+
+#[gpui::test]
+fn app_search_reveals_a_retained_tab_and_respects_controlled_refusal(cx: &mut TestAppContext) {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let captured = changes.clone();
+    let refuse = Rc::new(Cell::new(true));
+    let veto = refuse.clone();
+    let (controller, view, cx) = mount(
+        cx,
+        TabsOptions {
+            hidden_until_found: true,
+            on_value_change: Some(Rc::new(move |next, details, _, _| {
+                captured.borrow_mut().push((next.clone(), details.reason));
+                if veto.get() {
+                    details.cancel();
+                }
+            })),
+            ..controlled()
+        },
+    );
+    cx.simulate_accessibility_activation();
+    let shown = |cx: &mut VisualTestContext| {
+        crate::testing::settle(cx);
+        let json = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|node| node["aria"]["role"] == "TabPanel")
+            .count()
+    };
+    assert_eq!(panels(&view, cx), [true; 3]);
+    assert_eq!(shown(cx), 1);
+    let reveal = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            controller.select(
+                KEYS[1].into(),
+                TabsChangeOptions {
+                    reason: Some(TabsValueChangeReason::FindInPage),
+                    event: None,
+                },
+                w,
+                cx,
+            )
+        })
+    };
+    assert!(!reveal(cx));
+    assert_eq!(controller.get_value().as_deref(), Some(KEYS[0]));
+    refuse.set(false);
+    assert!(reveal(cx));
+    assert_eq!(controller.get_value().as_deref(), Some(KEYS[0]));
+    owner(&view, 1, cx);
+    assert_eq!(controller.get_value().as_deref(), Some(KEYS[1]));
+    assert_eq!(shown(cx), 1);
+    assert_eq!(
+        *changes.borrow(),
+        [
+            (Some(KEYS[1].into()), TabsValueChangeReason::FindInPage),
+            (Some(KEYS[1].into()), TabsValueChangeReason::FindInPage),
+        ]
+    );
+    view.update(cx, |view, cx| {
+        view.options.hidden_until_found = false;
+        cx.notify();
+    });
+    assert_eq!(panels(&view, cx), [false, true, false]);
+}
+
+#[gpui::test]
+fn outgoing_panels_survive_until_their_exit_finishes_and_can_be_reselected(
+    cx: &mut TestAppContext,
+) {
+    let (controller, view, cx) = mount(cx, TabsOptions::default());
+    view.update(cx, |view, cx| {
+        view.exit_duration = Duration::from_millis(120);
+        cx.notify();
+    });
+    assert_eq!(panels(&view, cx), [true, false, false]);
+    assert!(select(&controller, 1, false, cx));
+    assert_eq!(panels(&view, cx), [true, true, false]);
+    cx.executor().advance_clock(Duration::from_millis(80));
+    assert!(select(&controller, 0, false, cx));
+    assert_eq!(panels(&view, cx), [true, true, false]);
+    cx.executor().advance_clock(Duration::from_millis(50));
+    assert_eq!(panels(&view, cx), [true, true, false]);
+    cx.executor().advance_clock(Duration::from_millis(80));
+    assert_eq!(panels(&view, cx), [true, false, false]);
+}
+
+#[gpui::test]
+fn tabs_reveal_selection_by_only_the_clipped_distance(cx: &mut TestAppContext) {
+    use gpui::{StatefulInteractiveElement as _, Styled as _};
+
+    struct ScrollingTabs(TabsOptions);
+
+    impl Render for ScrollingTabs {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Tabs::with_options(self.0.clone())
+                .id("scrolling-tabs")
+                .child(
+                    TabsList::with_props(())
+                        .w(px(300.))
+                        .overflow_x_scroll()
+                        .flex()
+                        .children(
+                            [
+                                ("start", 100.),
+                                ("visible", 80.),
+                                ("middle", 100.),
+                                ("clipped", 80.),
+                                ("tail", 200.),
+                            ]
+                            .map(|(value, width)| {
+                                TabsTab::with_props(TabsTabProps {
+                                    value: value.into(),
+                                    disabled: false,
+                                })
+                                .w(px(width))
+                                .h(px(32.))
+                                .flex_none()
+                                .child(value)
+                            }),
+                        ),
+                )
+        }
+    }
+
+    let controller = create_tabs_controller();
+    let (_, cx) = cx.add_window_view(|_, _| {
+        ScrollingTabs(TabsOptions {
+            controller: Some(controller.clone()),
+            default_value: Some(Some("visible".into())),
+            ..Default::default()
+        })
+    });
+    crate::testing::settle(cx);
+    let api = controller.0.instance().unwrap();
+    let list = api.context.parts().first("list").unwrap();
+    let scroll = list.scroll();
+    assert_eq!(scroll.offset().x, px(0.));
+    cx.update(|window, cx| {
+        assert!(controller.select("clipped".into(), Default::default(), window, cx))
+    });
+    crate::testing::settle(cx);
+    assert_eq!(scroll.offset().x, px(-60.));
+
+    cx.update(|window, _| {
+        scroll.set_offset(point(px(-200.), px(0.)));
+        window.refresh();
+    });
+    crate::testing::settle(cx);
+    assert_eq!(scroll.offset().x, px(-200.));
+    cx.update(|window, cx| {
+        assert!(controller.select("visible".into(), Default::default(), window, cx))
+    });
+    crate::testing::settle(cx);
+    assert_eq!(scroll.offset().x, px(-100.));
+}
+
+#[gpui::test]
+fn tabs_panel_observers_see_the_new_value_and_outgoing_exit_together(cx: &mut TestAppContext) {
+    use crate::kernel::{BaseSlotProps, part_state, subscribe};
+
+    let (controller, view, cx) = mount(cx, Default::default());
+    let exit_duration = Duration::from_millis(120);
+    view.update(cx, |view, cx| {
+        view.exit_duration = exit_duration;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    let api = controller.0.instance().unwrap();
+    let [outgoing, incoming] = cx.update(|_, cx| {
+        [KEYS[0], KEYS[1]].map(|value| {
+            Rc::new(
+                api.part::<TabsPanelProps, TabsPanelState>(
+                    "panel",
+                    BaseSlotProps::default(),
+                    Rc::new(TabsPanelProps {
+                        value: value.into(),
+                        exit_duration,
+                        ..Default::default()
+                    }),
+                    cx,
+                )
+                .unwrap(),
+            )
+        })
+    });
+    let samples = Rc::new(RefCell::new(Vec::new()));
+    let _subscriptions = [outgoing.clone(), incoming].map(|panel| {
+        let samples = samples.clone();
+        let outgoing = outgoing.clone();
+        let api = api.clone();
+        subscribe(&panel, move |_| {
+            samples
+                .borrow_mut()
+                .push((api.get_value(), part_state(&outgoing).exiting));
+        })
+    });
+
+    assert!(select(&controller, 1, false, cx));
+    assert_eq!(
+        &*samples.borrow(),
+        &[(Some(KEYS[1].into()), true), (Some(KEYS[1].into()), true)]
+    );
+}
+
+#[gpui::test]
+fn tabs_subscriptions_only_hear_changed_selection_stop_exit_and_membership(
+    cx: &mut TestAppContext,
+) {
+    use crate::kernel::{BaseSlotProps, subscribe};
+
+    let (controller, view, cx) = mount(cx, Default::default());
+    let exit_duration = Duration::from_millis(120);
+    view.update(cx, |view, cx| {
+        view.exit_duration = exit_duration;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    let api = controller.0.instance().unwrap();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let record = |name| {
+        let heard = heard.clone();
+        move |_: &crate::kernel::StoreUpdate<TabsStore, ()>| heard.borrow_mut().push(name)
+    };
+
+    let _subscriptions = cx.update(|_, cx| {
+        let list = api
+            .part::<(), TabsListState>("list", BaseSlotProps::default(), Rc::new(()), cx)
+            .unwrap();
+        let mut subscriptions = vec![subscribe(&list, record("list"))];
+        for (key, tab_name, panel_name) in [
+            (KEYS[0], "tab 1", "panel 1"),
+            (KEYS[1], "tab 2", "panel 2"),
+            (KEYS[2], "tab 3", "panel 3"),
+        ] {
+            let tab = api
+                .part::<TabsTabProps, TabsTabState>(
+                    "tab",
+                    BaseSlotProps::default(),
+                    Rc::new(TabsTabProps {
+                        value: key.into(),
+                        disabled: false,
+                    }),
+                    cx,
+                )
+                .unwrap();
+            let panel = api
+                .part::<TabsPanelProps, TabsPanelState>(
+                    "panel",
+                    BaseSlotProps::default(),
+                    Rc::new(TabsPanelProps {
+                        value: key.into(),
+                        exit_duration,
+                        ..Default::default()
+                    }),
+                    cx,
+                )
+                .unwrap();
+            subscriptions.extend([
+                subscribe(&tab, record(tab_name)),
+                subscribe(&panel, record(panel_name)),
+            ]);
+        }
+        subscriptions
+    });
+    let assert_heard = |expected: &[&str]| {
+        let mut sample = heard.take();
+        sample.sort_unstable();
+        assert_eq!(sample, expected);
+    };
+    assert!(select(&controller, 1, false, cx));
+    assert_heard(&["list", "panel 1", "panel 2", "tab 1", "tab 2"]);
+    crate::testing::settle(cx);
+    cx.executor().advance_clock(exit_duration);
+    crate::testing::settle(cx);
+    assert_heard(&["list", "panel 1"]);
+
+    view.update(cx, |view, cx| {
+        view.absent_panel = Some(2);
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_heard(&["list", "tab 3"]);
+
+    view.update(cx, |view, cx| {
+        view.disabled = Some(1);
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_heard(&["list", "tab 1", "tab 2"]);
+
+    cx.update(|window, cx| {
+        assert!(!controller.set_value(Some(KEYS[1].into()), Default::default(), window, cx));
+    });
+    assert_heard(&[]);
+
+    cx.update(|window, cx| {
+        assert!(controller.set_value(Some("gone".into()), Default::default(), window, cx));
+    });
+    assert_heard(&["list", "panel 2", "tab 2"]);
+    cx.update(|window, cx| {
+        assert!(controller.set_value(None, Default::default(), window, cx));
+    });
+    assert_heard(&["list"]);
+    assert_eq!(controller.get_value(), None);
+
+    cx.update(|window, cx| {
+        controller.focus(window, cx);
+        assert_eq!(controller.focused_value(window).as_deref(), Some(KEYS[0]));
+    });
 }

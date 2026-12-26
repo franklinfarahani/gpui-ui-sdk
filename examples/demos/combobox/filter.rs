@@ -7,12 +7,12 @@ use gpui_ui_sdk::{
 };
 use std::rc::Rc;
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let controller = create_combobox_controller();
     let mut options = ComboboxOptions::default().items(countries());
     options.controller = Some(controller.clone());
     options.label = Some("Country".into());
-    let combo = cx.new(|cx| {
+    let combo = window.use_state(cx, |_, cx| {
         let mut combo = Combobox::new(options, cx);
         combo.set_parts(parts("Country", controller), cx);
         combo

@@ -211,6 +211,7 @@ fn accordion_search_reason_applies_only_to_the_accepted_opening(cx: &mut TestApp
         instance.set_options(options.clone());
         assert_eq!(instance.opened.borrow()["a"], PanelOpening::Instant);
         assert!(!instance.open("veto", find(), cx));
+        assert!(instance.open("replaced-by-owner", find(), cx));
         options.value = Some(vec!["a".into(), "b".into()]);
         instance.set_options(options);
         assert_eq!(instance.opened.borrow()["b"], PanelOpening::Animate);
@@ -278,6 +279,51 @@ fn accordion_renders_only_open_regions_and_marks_their_triggers_expanded(cx: &mu
 }
 
 #[gpui::test]
+fn a_retained_accordion_panel_returns_focus_to_its_trigger_when_closed(cx: &mut TestAppContext) {
+    struct Retained(AccordionController, gpui::FocusHandle);
+    impl Render for Retained {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Accordion::new()
+                .default_value(["item"])
+                .collapsible(true)
+                .keep_mounted(true)
+                .controller(self.0.clone())
+                .child(
+                    AccordionItem::new()
+                        .value("item")
+                        .child(AccordionTrigger::new().child("Item"))
+                        .child(
+                            AccordionPanel::new().child(
+                                gpui::div()
+                                    .id("retained-content")
+                                    .track_focus(&self.1)
+                                    .child("Content"),
+                            ),
+                        ),
+                )
+        }
+    }
+    let controller = create_accordion_controller();
+    let (view, cx) =
+        cx.add_window_view(|_, cx| Retained(controller.clone(), cx.focus_handle().tab_stop(true)));
+    cx.update(|window, cx| {
+        view.read(cx).1.clone().focus(window, cx);
+        assert!(controller.close("item", Default::default(), cx));
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, _| {
+        let root = controller.0.instance().unwrap();
+        assert!(
+            root.context
+                .element("trigger", Some("item"))
+                .unwrap()
+                .focus()
+                .is_focused(window)
+        );
+    });
+}
+
+#[gpui::test]
 fn remounting_an_open_panel_does_not_report_a_transition(cx: &mut TestAppContext) {
     struct View {
         mounted: bool,
@@ -317,4 +363,84 @@ fn remounting_an_open_panel_does_not_report_a_transition(cx: &mut TestAppContext
         cx.run_until_parked();
     }
     assert_eq!(settled.get(), 0);
+}
+
+#[gpui::test]
+fn animated_panel_waits_for_height_exit_and_cancels_a_reversed_close(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    struct Animated(AccordionController, Rc<RefCell<Vec<bool>>>);
+    impl Render for Animated {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let complete = self.1.clone();
+            Accordion::new()
+                .controller(self.0.clone())
+                .default_value(["a"])
+                .child(
+                    AccordionItem::new()
+                        .value("a")
+                        .on_open_change_complete(move |open| complete.borrow_mut().push(open))
+                        .child(AccordionTrigger::new().child("Question"))
+                        .child(
+                            AccordionPanel::with_props(AccordionPanelProps {
+                                motion: Some(crate::motion::PresenceMotion {
+                                    duration: Duration::from_millis(100),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            })
+                            .child("Answer"),
+                        ),
+                )
+        }
+    }
+    let clock = cx.executor();
+    let controller = create_accordion_controller();
+    let log = Rc::new(RefCell::new(vec![]));
+    let (_, cx) = cx.add_window_view(|_, _| Animated(controller.clone(), log.clone()));
+    cx.run_until_parked();
+    assert!(log.borrow().is_empty());
+    for reverse in [true, false] {
+        cx.update(|_, cx| assert!(controller.close("a", Default::default(), cx)));
+        cx.run_until_parked();
+        clock.advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        assert!(log.borrow().is_empty());
+        if reverse {
+            cx.update(|_, cx| assert!(controller.open("a", Default::default(), cx)));
+            cx.run_until_parked();
+        }
+        clock.advance_clock(Duration::from_millis(110));
+        cx.run_until_parked();
+        assert_eq!(log.take(), [reverse]);
+    }
+}
+
+#[gpui::test]
+fn accordion_activates_a_custom_button_on_space_release(cx: &mut TestAppContext) {
+    struct Links(AccordionController);
+    impl Render for Links {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Accordion::new().controller(self.0.clone()).child(
+                AccordionItem::new()
+                    .value("first item")
+                    .child(
+                        AccordionTrigger::new()
+                            .render(|props, _, _, _| props.apply(gpui::div().child("Details"))),
+                    )
+                    .child(AccordionPanel::new().child("More")),
+            )
+        }
+    }
+    let controller = create_accordion_controller();
+    let (_, cx) = cx.add_window_view(|_, _| Links(controller.clone()));
+    cx.update(|window, cx| controller.focus(Some("first item"), window, cx));
+    cx.simulate_keystrokes("space");
+    assert!(controller.get_value().is_empty());
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    assert_eq!(
+        controller.get_value(),
+        vec![SharedString::from("first item")]
+    );
 }

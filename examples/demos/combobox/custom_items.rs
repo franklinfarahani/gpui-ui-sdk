@@ -13,38 +13,39 @@ const PEOPLE: [(&str, &str, &str); 4] = [
     ("barbara", "Barbara Liskov", "Engineering"),
 ];
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
-    let controller = create_combobox_controller();
-    let people = PEOPLE
-        .into_iter()
-        .map(|(key, name, role)| {
-            let mut item = ListItem::new(key, name);
-            item.keywords = vec![key.into(), role.into()];
-            item.into()
-        })
-        .collect::<Vec<_>>()
-        .into();
-    let mut options = ComboboxOptions::default().items(people);
-    options.controller = Some(controller.clone());
-    options.label = Some("Assignee".into());
-    let mut parts = parts("Assignee", controller);
-    parts.item = Rc::new(|item| {
-        let note = PEOPLE
-            .iter()
-            .find(|(_, name, _)| item.label == *name)
-            .map(|(user, _, role)| format!("@{user} · {role}"))
-            .unwrap_or_default();
-        row(&item)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(item.label)
-                    .child(div().text_sm().child(note)),
-            )
-            .when(item.selected, |row| row.child("✓"))
-    });
-    cx.new(|cx| {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    window.use_state(cx, |_, cx| {
+        let controller = create_combobox_controller();
+        let people = PEOPLE
+            .into_iter()
+            .map(|(key, name, role)| {
+                let mut item = ListItem::new(key, name);
+                item.keywords = vec![key.into(), role.into()];
+                item.into()
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let mut options = ComboboxOptions::default().items(people);
+        options.controller = Some(controller.clone());
+        options.label = Some("Assignee".into());
+        let mut parts = parts("Assignee", controller);
+        parts.item = Rc::new(|item| {
+            let note = PEOPLE
+                .iter()
+                .find(|(_, name, _)| item.label == *name)
+                .map(|(user, _, role)| format!("@{user} · {role}"))
+                .unwrap_or_default();
+            row(&item)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(item.label)
+                        .child(div().text_sm().child(note)),
+                )
+                .when(item.selected, |row| row.child("✓"))
+        });
+
         let mut combo = Combobox::new(options, cx);
         combo.set_parts(parts, cx);
         combo

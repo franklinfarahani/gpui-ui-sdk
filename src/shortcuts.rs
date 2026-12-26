@@ -173,6 +173,14 @@ pub struct Shortcuts {
 }
 
 impl Shortcuts {
+    #[cfg(all(
+        test,
+        any(not(sdk_focus), sdk_focus = "popover", sdk_focus = "shortcuts")
+    ))]
+    pub(crate) fn registration_count(&self) -> usize {
+        self.entries.len()
+    }
+
     /// Creates a registry using explicit platform conventions.
     #[must_use]
     fn new(platform: ShortcutPlatform) -> Self {
@@ -303,8 +311,8 @@ impl Shortcuts {
         self.entries
             .iter()
             .filter_map(|entry| {
-                self.order(entry, context.blocking_layer)?;
                 let keys = entry.keys.current()?;
+                self.order(entry, context.blocking_layer)?;
                 Some(ShortcutInfo {
                     hint: format_shortcut(&keys, self.platform),
                     aria_keyshortcuts: aria_keyshortcuts(&keys, self.platform),
@@ -566,7 +574,7 @@ mod tests {
                 let layer = open.get().then(move || {
                     bind_layer(
                         div(),
-                        BindLayerOptions::new(move |reason, w, _| {
+                        BindLayerOptions::new(move |reason, _, w, _| {
                             assert_eq!(reason, LayerDismissReason::EscapeKey);
                             closed.set(closed.get() + 1);
                             open.set(false);
@@ -806,6 +814,74 @@ mod tests {
         assert!(can_run("ctrl-s", true));
         assert!(!can_run("j", true));
         assert!(can_run("j", false));
+    }
+
+    #[test]
+    fn altgraph_character_input_takes_precedence_over_a_matching_chord() {
+        let mut shortcuts = Shortcuts::new(ShortcutPlatform::Other);
+        shortcuts.register("ctrl+alt+q", |_, _, _| {}, Default::default());
+        let mut event = KeyDownEvent {
+            keystroke: Keystroke::parse("ctrl-alt-q->@").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let context = ShortcutContext {
+            typing: true,
+            ..Default::default()
+        };
+        assert!(shortcuts.handler(&event, context).is_some());
+        event.prefer_character_input = true;
+        assert!(shortcuts.handler(&event, context).is_none());
+        event.prefer_character_input = false;
+        assert!(
+            shortcuts
+                .handler(
+                    &event,
+                    ShortcutContext {
+                        composing: true,
+                        ..context
+                    }
+                )
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn absent_dynamic_shortcut_skips_its_predicate_in_dispatch_and_help() {
+        let mut shortcuts = Shortcuts::new(ShortcutPlatform::Other);
+        let keys = Rc::new(Cell::new(None));
+        let evaluated = Rc::new(Cell::new(0));
+        shortcuts.register(
+            ShortcutKeys::Dynamic(Rc::new({
+                let keys = keys.clone();
+                move || keys.get().map(str::to_owned)
+            })),
+            |_, _, _| {},
+            ShortcutOptions {
+                when: Some(Rc::new({
+                    let evaluated = evaluated.clone();
+                    move || {
+                        evaluated.set(evaluated.get() + 1);
+                        true
+                    }
+                })),
+                ..Default::default()
+            },
+        );
+        let event = KeyDownEvent {
+            keystroke: Keystroke::parse("f7").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let context = ShortcutContext::default();
+        assert!(shortcuts.list(context).is_empty());
+        assert!(shortcuts.handler(&event, context).is_none());
+        assert_eq!(evaluated.get(), 0);
+
+        keys.set(Some("f7"));
+        assert_eq!(shortcuts.list(context)[0].keys, "f7");
+        assert!(shortcuts.handler(&event, context).is_some());
+        assert_eq!(evaluated.get(), 2);
     }
 
     #[test]
@@ -1147,3 +1223,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "shortcuts")))]
+#[path = "shortcuts/hint_tests.rs"]
+mod hint_tests;

@@ -129,11 +129,23 @@ reasons!(CalendarAnchorChangeReason, "Why the range anchor changed.",
     EscapeKey => "escape-key", "Escape canceled the pending range.");
 
 /// Event and optional reason override for an API write.
+///
+/// Calendar month operations accept Calendar-specific reasons.
+///
+/// ```compile_fail
+/// use gpui_ui_sdk::{calendar::CalendarChangeOptions, date_picker::DatePickerMonthChangeReason};
+///
+/// let _: CalendarChangeOptions<gpui_ui_sdk::calendar::CalendarMonthChangeReason> =
+///     CalendarChangeOptions {
+///         reason: Some(DatePickerMonthChangeReason::InputCommit),
+///         event: None,
+///     };
+/// ```
 pub type CalendarChangeOptions<R = CalendarValueChangeReason> = ChangeOptions<R>;
 type Listener<T, R> = Rc<dyn Fn(T, &mut ChangeDetails<R, InputEvent>)>;
 
 /// Options for the calendar primitive.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct CalendarOptions {
     /// Shape of the selected value.
     pub mode: CalendarMode,
@@ -214,6 +226,43 @@ pub struct CalendarOptions {
     pub debug: bool,
 }
 
+impl Default for CalendarOptions {
+    fn default() -> Self {
+        Self {
+            mode: CalendarMode::Single,
+            value: None,
+            default_value: None,
+            on_value_change: None,
+            month: None,
+            default_month: None,
+            on_month_change: None,
+            min: None,
+            max: None,
+            unavailable: Rc::default(),
+            disabled: false,
+            read_only: false,
+            deselectable: false,
+            on_focused_change: None,
+            on_anchor_change: None,
+            months: None,
+            page_by: CalendarPageBy::Month,
+            locale: None,
+            week_starts_on: None,
+            weekday_format: None,
+            month_format: None,
+            fixed_weeks: false,
+            show_outside_days: true,
+            today: None,
+            time_zone: None,
+            min_days: None,
+            max_days: None,
+            allow_unavailable: false,
+            controller: None,
+            debug: false,
+        }
+    }
+}
+
 impl std::fmt::Debug for CalendarOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CalendarOptions")
@@ -272,6 +321,12 @@ fn is_month(month: &str) -> bool {
     month.len() == 7 && date::is_iso_date(format!("{month}-01").as_str())
 }
 
+const ISO_MONTH_COUNT: usize = 9999 * 12;
+
+fn month_at_offset(month: &str, offset: usize) -> ISOMonth {
+    month_add(month, offset.min(ISO_MONTH_COUNT) as i64)
+}
+
 fn month_add(month: &str, n: i64) -> ISOMonth {
     month_of(&date::add_months(&format!("{month}-01"), n))
 }
@@ -289,7 +344,7 @@ pub(crate) fn month_to_show(
             .map(|day| i64::from(day.year()) * 12 + i64::from(u8::from(day.month())))
     };
     let offset = coordinate(&target)? - coordinate(first)?;
-    let count = i64::try_from(count.max(1)).ok()?;
+    let count = count.clamp(1, ISO_MONTH_COUNT) as i64;
     if (0..count).contains(&offset) {
         return None;
     }
@@ -336,7 +391,7 @@ fn dispatch<T: Clone, R>(
 
 impl CalendarStore {
     fn month_count(&self) -> usize {
-        self.options.months.unwrap_or(1).max(1)
+        self.options.months.unwrap_or(1).clamp(1, ISO_MONTH_COUNT)
     }
     fn week_start(&self) -> u32 {
         self.options
@@ -573,6 +628,11 @@ impl Primitive for CalendarApi {
     fn controller(o: &CalendarOptions) -> Option<Controller<Self>> {
         o.controller.as_ref().map(|c| c.0.clone())
     }
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+        visit("month", o.month.is_some(), o.default_month.is_some());
+    }
+
     fn state(o: &CalendarOptions) -> CalendarStore {
         let value = o
             .value
@@ -1003,7 +1063,7 @@ impl CalendarApi {
             && part.focus().is_rendered(window)
             && part
                 .props::<CalendarDayProps>()
-                .is_some_and(|p| month_of(day) == month_add(&self.get_month(), p.offset as i64))
+                .is_some_and(|p| month_of(day) == month_at_offset(&self.get_month(), p.offset))
         {
             self.pending.borrow_mut().take();
             part.focus().focus(window, cx);

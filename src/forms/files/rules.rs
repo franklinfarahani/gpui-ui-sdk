@@ -186,11 +186,25 @@ impl<F: FileLike> FileRules<F> {
         &self,
         files: impl IntoIterator<Item = F>,
     ) -> (Vec<F>, Vec<super::FileRejection<F>>) {
+        self.validate_candidates(files.into_iter().map(Ok))
+    }
+
+    pub(crate) fn validate_candidates(
+        &self,
+        files: impl IntoIterator<Item = Result<F, super::FileRejection<F>>>,
+    ) -> (Vec<F>, Vec<super::FileRejection<F>>) {
         let tokens = parse_accept(self.accept.as_ref());
         let limit = limit(self.multiple, self.max_files);
         let mut accepted = Vec::new();
         let mut rejected = Vec::new();
         for file in files {
+            let file = match file {
+                Ok(file) => file,
+                Err(error) => {
+                    rejected.push(error);
+                    continue;
+                }
+            };
             let reasons = rejection_reasons(
                 &file,
                 &accepted,

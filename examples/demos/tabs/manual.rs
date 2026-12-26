@@ -47,6 +47,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         TabsPanel::with_props(TabsPanelProps {
             value: "preview".into(),
             keep_mounted: false,
+            ..Default::default()
         })
         .p_3()
         .child("Welcome back, Hollis. You have 3 unread messages."),
@@ -55,6 +56,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         TabsPanel::with_props(TabsPanelProps {
             value: "code".into(),
             keep_mounted: false,
+            ..Default::default()
         })
         .p_3()
         .child(

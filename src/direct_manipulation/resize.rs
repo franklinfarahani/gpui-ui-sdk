@@ -1,4 +1,4 @@
-use super::{Change, Input, Pointer};
+use super::{Change, Input, Pointer, PointerKind};
 use crate::layout::Point;
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -383,6 +383,16 @@ pub(crate) struct ResizePress {
     pub(crate) handle: Option<ResizeHandle>,
     from: ResizeBox,
     screen: Point,
+    pointer: Option<(u64, PointerKind)>,
+}
+
+impl ResizePress {
+    fn accepts(&self, event: Pointer) -> bool {
+        self.pointer.map_or_else(
+            || event.accepts(),
+            |pointer| pointer == (event.id, event.kind),
+        )
+    }
 }
 
 /// Pointer and keyboard resizing of named rectangles, with a separate preview.
@@ -471,10 +481,15 @@ impl Resize {
 
     /// Updates a pressed box from native pointer input and its configured policies.
     pub fn drag(&mut self, event: Pointer) -> bool {
-        let Some(press) = &self.press else {
+        let Some(press) = self.press.as_mut().filter(|press| press.accepts(event)) else {
             return false;
         };
-        let limits = self.resolve_limits(&press.key, ResizeLimits::default());
+        if !event.position.finite() {
+            return false;
+        }
+        press.pointer = Some((event.id, event.kind));
+        let key = press.key.clone();
+        let limits = self.resolve_limits(&key, ResizeLimits::default());
         let step = self.options.snap.clone();
         let changed = self.options.on_draft_change.clone();
         self.event = Some(event);
@@ -502,6 +517,7 @@ impl Resize {
 
     /// Clears and commits a native pointer preview on the configured grid.
     pub fn finish_drag(&mut self, event: Pointer) -> Option<ResizeChange> {
+        self.press.as_ref().filter(|press| press.accepts(event))?;
         self.event = Some(event);
         if self.draft.is_some()
             && let Some(changed) = &self.options.on_draft_change
@@ -599,6 +615,7 @@ impl Resize {
             handle,
             from,
             screen,
+            pointer: None,
         });
         true
     }

@@ -99,7 +99,7 @@ impl Control for Member {
         if let Some(focus) = self
             .root
             .upgrade()
-            .and_then(|root| root.read(cx).focus_target(cx))
+            .and_then(|root| root.read(cx).field_focus_target(cx))
         {
             focus.focus(window, cx);
         }
@@ -108,7 +108,7 @@ impl Control for Member {
     fn is_focused(&self, window: &Window, cx: &App) -> bool {
         self.root
             .upgrade()
-            .and_then(|root| root.read(cx).focus_target(cx))
+            .and_then(|root| root.read(cx).field_focus_target(cx))
             .is_some_and(|focus| focus.contains_focused(window, cx))
     }
 
@@ -121,8 +121,9 @@ impl Control for Member {
             root.update(cx, |combo, cx| {
                 if combo.options.text_value {
                     if combo.options.query.is_none() {
-                        combo.set_query(
+                        combo.change_query(
                             combo.options.default_query.clone().unwrap_or_default(),
+                            None,
                             ComboboxChangeOptions {
                                 reason: Some(ChangeReason::Reset),
                                 event: None,
@@ -144,7 +145,7 @@ impl Control for Member {
                         reason: Some(ChangeReason::Reset),
                         event: None,
                     };
-                    combo.set_value(value, how.clone(), cx);
+                    combo.request_value(value, how.clone(), cx);
                     let query = combo
                         .options
                         .default_query
@@ -157,7 +158,7 @@ impl Control for Member {
                                 .map(|value| value_label(&combo.options, value))
                         })
                         .unwrap_or_default();
-                    combo.set_query(query, how, window, cx);
+                    combo.change_query(query, None, how, window, cx);
                     self.refresh(combo, &combo.field);
                 }
             });
@@ -171,7 +172,7 @@ struct FormRoot(Entity<Combobox>);
 impl RenderOnce for FormRoot {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let around = Around::find(
-            &Scope::current(),
+            &Scope::for_window(window),
             self.0.read(cx).options.form.as_ref(),
             None,
         );

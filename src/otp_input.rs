@@ -83,12 +83,13 @@ pub enum OTPInputValueChangeReason {
     Undo,
 }
 
-impl From<OtpEdit> for OTPInputValueChangeReason {
-    fn from(edit: OtpEdit) -> Self {
+impl OTPInputValueChangeReason {
+    fn from_native_edit(edit: OtpEdit) -> Self {
         match edit {
             OtpEdit::Input | OtpEdit::Cut => Self::InputChange,
             OtpEdit::Paste => Self::Paste,
             OtpEdit::SetValue => Self::Imperative,
+            #[cfg(all(test, any(not(sdk_focus), sdk_focus = "editors")))]
             OtpEdit::Reset => Self::Reset,
             OtpEdit::Undo => Self::Undo,
             OtpEdit::Redo => Self::Redo,
@@ -308,6 +309,14 @@ impl Primitive for OTPInputApi {
             .controller
             .as_ref()
             .map(|controller| controller.0.clone())
+    }
+
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
     }
 
     fn state(options: &Self::Options) -> Self::State {
@@ -578,26 +587,29 @@ impl OTPInputApi {
             let weak = Rc::downgrade(instance);
             let editor = cx.new(|cx| {
                 NativeEditor::new("", options.capacity(), options.pattern(), window, cx)
-                    .into_control()
                     .with_value(&instance.get_value())
                     .with_change_handler(move |change| {
                         let Some(instance) = weak.upgrade() else {
                             return false;
                         };
-                        let reason = change.reason.into();
-                        let source = match change.reason {
-                            OtpEdit::SetValue | OtpEdit::Reset => ChangeSource::Programmatic,
+                        let reason = OTPInputValueChangeReason::from_native_edit(change.reason);
+                        let source = match reason {
+                            OTPInputValueChangeReason::Imperative
+                            | OTPInputValueChangeReason::Reset => ChangeSource::Programmatic,
                             _ => ChangeSource::Keyboard,
                         };
                         let value = SharedString::from(change.value.clone());
+                        // Leave an accepted edit and its caret together until the
+                        // next owner render. configure_control reconciles rejected
+                        // values without resetting selection on an echoed value.
                         instance.request(
-                            value.clone(),
+                            value,
                             EventDetails {
                                 reason,
                                 event: None,
                                 source,
                             },
-                        ) && instance.get_value() == value
+                        )
                     })
             });
             let weak = Rc::downgrade(instance);
@@ -1179,29 +1191,178 @@ mod tests {
     }
 
     #[gpui::test]
+    fn otp_controller_reports_only_distinct_writes(cx: &mut TestAppContext) {
+        let controller = create_otp_input_controller();
+        let instance = define_primitive::<OTPInputApi>().create(
+            "code",
+            OTPInputOptions {
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+        );
+        cx.update(|cx| {
+            assert!(controller.set_value("12", Default::default(), cx));
+            assert!(!controller.set_value("12", Default::default(), cx));
+            assert!(controller.clear(Default::default(), cx));
+            assert!(!controller.clear(Default::default(), cx));
+            assert!(instance.get_value().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn unacknowledged_controlled_otp_is_replaced_by_the_next_owner_frame(cx: &mut TestAppContext) {
+        struct Owner(OTPInputController, Rc<RefCell<Vec<SharedString>>>);
+        impl gpui::Render for Owner {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let heard = self.1.clone();
+                OtpInput::new()
+                    .controller(&self.0)
+                    .value("12")
+                    .max_length(4)
+                    .on_value_change(move |value, _| heard.borrow_mut().push(value.clone()))
+                    .child(OtpInputControl::new().w(gpui::px(100.)).h(gpui::px(32.)))
+            }
+        }
+        let controller = create_otp_input_controller();
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let (owner, cx) = cx.add_window_view(|_, _| Owner(controller.clone(), heard.clone()));
+        cx.update(|window, cx| controller.focus(window, cx));
+        for digit in ["3", "4"] {
+            cx.simulate_keystrokes("end");
+            cx.simulate_input(digit);
+            owner.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            assert_eq!(controller.get_value().as_ref(), "12");
+            let state = controller.0.instance().unwrap().projection();
+            assert_eq!(state.slots[2].r#char, None);
+            assert!(!state.complete);
+        }
+        assert_eq!(*heard.borrow(), ["123", "124"]);
+    }
+
+    #[gpui::test]
     fn native_typing_projects_the_composed_slots(cx: &mut TestAppContext) {
-        struct View(OtpInputController);
+        struct View(OtpInputController, Rc<std::cell::Cell<usize>>);
+        impl gpui::Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let parent_keys = self.1.clone();
+                gpui::div()
+                    .on_key_down(move |event, _, _| {
+                        if event.keystroke.key == "up" {
+                            parent_keys.set(parent_keys.get() + 1);
+                        }
+                    })
+                    .child(
+                        OtpInput::new()
+                            .controller(&self.0)
+                            .max_length(4)
+                            .child(OtpInputControl::new().w(gpui::px(100.)).h(gpui::px(32.)))
+                            .child(OtpInputGroup::new().child(OtpInputSlot::new(0)))
+                            .child(OtpInputSeparator::new().child("-")),
+                    )
+            }
+        }
+        let controller = create_otp_input_controller();
+        let parent_keys = Rc::new(std::cell::Cell::new(0));
+        let (_, cx) = cx.add_window_view(|_, _| View(controller.clone(), parent_keys.clone()));
+        cx.update(|window, cx| controller.focus(window, cx));
+        cx.simulate_input("12");
+        let instance = controller.0.instance().unwrap();
+        let partial = instance.projection();
+        assert_eq!(
+            partial
+                .slots
+                .iter()
+                .map(|slot| (slot.r#char, slot.active, slot.has_fake_caret))
+                .collect::<Vec<_>>(),
+            [
+                (Some('1'), false, false),
+                (Some('2'), false, false),
+                (None, true, true),
+                (None, false, false)
+            ],
+        );
+        cx.simulate_input("34");
+        assert_eq!(controller.get_value().as_ref(), "1234");
+        let state = instance.projection();
+        assert_eq!(state.slots[0].r#char, Some('1'));
+        assert!(state.complete);
+        assert!(state.focused);
+        cx.simulate_keystrokes("home right");
+        let slots = instance.projection().slots;
+        assert!(slots[1].active);
+        cx.simulate_keystrokes("up");
+        assert_eq!(slots, instance.projection().slots);
+        assert_eq!(parent_keys.get(), 1);
+        cx.simulate_input("9");
+        assert_eq!(controller.get_value().as_ref(), "1934");
+    }
+    #[gpui::test]
+    fn otp_control_replacement_keeps_the_editor_selection_after_ime_commit(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::EntityInputHandler;
+
+        struct View(OTPInputController, bool);
         impl gpui::Render for View {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
                 OtpInput::new()
                     .controller(&self.0)
                     .max_length(4)
-                    .child(OtpInputControl::new().w(gpui::px(100.)).h(gpui::px(32.)))
-                    .child(OtpInputGroup::new().child(OtpInputSlot::new(0)))
-                    .child(OtpInputSeparator::new().child("-"))
+                    .child(
+                        OtpInputControl::new()
+                            .id(if self.1 {
+                                "replacement-code"
+                            } else {
+                                "initial-code"
+                            })
+                            .w(gpui::px(100.))
+                            .h(gpui::px(32.)),
+                    )
+                    .child(OtpInputGroup::new().children((0..4).map(OtpInputSlot::new)))
             }
         }
+
         let controller = create_otp_input_controller();
-        let (_, cx) = cx.add_window_view(|_, _| View(controller.clone()));
-        cx.update(|window, cx| controller.focus(window, cx));
-        cx.simulate_input("1234");
-        assert_eq!(controller.get_value().as_ref(), "1234");
+        let mut page = crate::testing::mount(cx, |_, _| View(controller.clone(), false));
+        page.context()
+            .update(|window, cx| controller.focus(window, cx));
+        page.context().simulate_input("12");
         let instance = controller.0.instance().unwrap();
-        let state = instance.projection();
-        assert_eq!(state.slots[0].r#char, Some('1'));
-        assert!(state.complete);
-        assert!(state.focused);
+        let editor = instance.editor.borrow().clone().unwrap();
+
+        editor.update_in(page.context(), |editor, window, cx| {
+            editor.replace_and_mark_text_in_range(None, "３", None, window, cx);
+            assert_eq!(editor.marked_text_range(window, cx), Some(2..3));
+        });
+        assert_eq!(controller.get_value().as_ref(), "12");
+        editor.update_in(page.context(), |editor, window, cx| {
+            editor.replace_text_in_range(None, "３", window, cx);
+        });
+        page.settle();
+        assert_eq!(controller.get_value().as_ref(), "123");
+        page.keys("home right");
+        assert!(instance.projection().slots[1].active);
+
+        let root = page.root().clone();
+        root.update(page.context(), |view, cx| {
+            view.1 = true;
+            cx.notify();
+        });
+        page.settle();
+        assert_eq!(
+            instance.editor.borrow().as_ref().unwrap().entity_id(),
+            editor.entity_id(),
+        );
+        let projected = instance.projection();
+        assert!(projected.focused);
+        assert!(projected.slots[1].active);
+        assert!(!projected.slots[1].has_fake_caret);
+        page.context().simulate_input("9");
+        page.settle();
+        assert_eq!(controller.get_value().as_ref(), "193");
     }
+
     #[gpui::test]
     fn otp_length_is_validated_separately_from_pattern_and_visual_slots(cx: &mut TestAppContext) {
         let api = define_primitive::<OTPInputApi>().create(
@@ -1229,7 +1390,12 @@ mod tests {
             assert!(crate::kernel::part_attrs(&slot).hidden);
             let mut data = FormData::default();
             api.entries(&mut data);
-            assert_eq!(data.get("code").map(AsRef::<str>::as_ref), Some("a1"));
+            assert_eq!(
+                data.get("code")
+                    .and_then(crate::forms::FormValue::as_text)
+                    .map(AsRef::<str>::as_ref),
+                Some("a1")
+            );
         });
     }
 }

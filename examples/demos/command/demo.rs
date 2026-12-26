@@ -7,28 +7,28 @@ use gpui_ui_sdk::{
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
-    let platform = if is_apple(cx) {
-        ShortcutPlatform::Apple
-    } else {
-        ShortcutPlatform::Other
-    };
-    let group = |label: &'static str, items: [(&str, &'static str, Option<&str>); 3]| {
-        CommandEntry::Group(CommandDataGroup {
-            label: label.into(),
-            items: items
-                .into_iter()
-                .map(|(value, label, shortcut)| CommandDataItem {
-                    value: value.into(),
-                    label: label.into(),
-                    disabled: value == "calculator",
-                    shortcut: shortcut.map(String::from),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        })
-    };
-    let command = cx.new(|cx| {
+    let command = window.use_state(cx, |window, cx| {
+        let platform = if is_apple(cx) {
+            ShortcutPlatform::Apple
+        } else {
+            ShortcutPlatform::Other
+        };
+        let group = |label: &'static str, items: [(&str, &'static str, Option<&str>); 3]| {
+            CommandEntry::Group(CommandDataGroup {
+                label: label.into(),
+                items: items
+                    .into_iter()
+                    .map(|(value, label, shortcut)| CommandDataItem {
+                        value: value.into(),
+                        label: label.into(),
+                        disabled: value == "calculator",
+                        shortcut: shortcut.map(String::from),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        };
         Command::new(
             "Type a command or search…",
             CommandOptions {

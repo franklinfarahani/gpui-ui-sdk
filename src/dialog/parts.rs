@@ -158,6 +158,7 @@ impl DialogContent {
         root.local.inline.set(props.inline);
         let state = root.api.state();
         if !state.mounted && !props.keep_mounted && !(viewport.placed && viewport.keep_mounted) {
+            root.api.unbind_labels();
             return None;
         }
         let stack = root.nesting.stack();

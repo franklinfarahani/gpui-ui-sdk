@@ -1,6 +1,9 @@
 //! Upstream `foundation/kernel/dev.ts` and `dev-stub.ts`. Call `warn(message, None)`.
 //! GPUI reports diagnostics on stderr in debug builds and omits them in release builds.
 
+#[cfg(debug_assertions)]
+pub(crate) mod events;
+
 use std::{fmt::Display, rc::Rc};
 
 use super::{Primitive, SlotFactory, SlotName};
@@ -16,6 +19,11 @@ pub fn warn(message: impl Display, from: Option<(&str, Option<&str>)>) {
     if !enabled() {
         return;
     }
+    #[cfg(debug_assertions)]
+    events::emit(
+        serde_json::json!({"type":"warn","message":message.to_string(),
+        "component":from.map(|f|f.0),"id":from.and_then(|f|f.1)}),
+    );
     let prefix = match from {
         Some((component, Some(id))) if !id.is_empty() => format!("{component}#{id}: "),
         Some((component, _)) => format!("{component}: "),
@@ -30,8 +38,64 @@ pub fn warn(message: impl Display, from: Option<(&str, Option<&str>)>) {
     eprintln!("[ui-sdk] {prefix}{message}");
 }
 
-pub(super) fn enabled() -> bool {
+pub(crate) fn enabled() -> bool {
     cfg!(debug_assertions) && std::env::var("__UI_SDK_DEV__").as_deref() != Ok("false")
+}
+
+#[cfg(debug_assertions)]
+#[derive(Default)]
+pub(super) struct Controls {
+    controlled: std::collections::HashMap<&'static str, bool>,
+    released: std::collections::HashSet<&'static str>,
+}
+
+#[cfg(debug_assertions)]
+impl Controls {
+    pub(super) fn report<P: Primitive>(&self, id: &str, action: &str) {
+        let mut controlled: Vec<_> = self
+            .controlled
+            .iter()
+            .filter_map(|(&k, &v)| v.then_some(k))
+            .collect();
+        controlled.sort_unstable();
+        events::instance(P::NAME, id, action, &controlled);
+    }
+    pub(super) fn check<P: Primitive>(&mut self, id: &str, options: &P::Options) {
+        if !enabled() {
+            return;
+        }
+        let from = Some((P::LABEL, Some(id)));
+        P::controlled(options, |key, controlled, default| {
+            match self.controlled.insert(key, controlled) {
+                None if controlled && default => {
+                    // Form controls use a separate value for reset.
+                    if matches!(key, "value" | "checked")
+                        && P::options().fields.contains_key("form")
+                    {
+                        return;
+                    }
+                    let mut chars = key.chars();
+                    if let Some(first) = chars.next() {
+                        let suffix = chars.as_str();
+                        let first = first.to_uppercase();
+                        warn(
+                            format_args!("got `{key}` and `default{first}{suffix}`. Pass one."),
+                            from,
+                        );
+                    }
+                }
+                Some(true) if !controlled && self.released.insert(key) => {
+                    warn(
+                        format_args!(
+                            "stopped controlling `{key}`: it was passed and is now undefined, so the component keeps its last value."
+                        ),
+                        from,
+                    );
+                }
+                _ => {}
+            }
+        });
+    }
 }
 
 pub(super) fn warn_missing<P: Primitive>(slots: &Rc<SlotFactory<P>>, slot: SlotName, id: &str) {
@@ -96,4 +160,40 @@ mod missing {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "kernel")))]
 thread_local! {
     pub(super) static WARNINGS: std::cell::RefCell<Vec<String>> = const {std::cell::RefCell::new(Vec::new())};
+}
+
+#[cfg(all(
+    test,
+    not(target_family = "wasm"),
+    any(not(sdk_focus), sdk_focus = "kernel")
+))]
+#[test]
+fn strict_native_warning_policy_respects_development_builds() {
+    const CHILD: &str = "UI_SDK_STRICT_WARNING_TEST_CHILD";
+    const WARNING: &str = "[ui-sdk] controls#main: the item is missing";
+    if std::env::var_os(CHILD).is_some() {
+        warn("the item is missing", Some(("controls", Some("main"))));
+        return;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::strict_native_warning_policy_respects_development_builds");
+    for (strict, dev) in [("true", "true"), ("false", "true"), ("true", "false")] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(CHILD, "1")
+            .env("__UI_SDK_STRICT__", strict)
+            .env("__UI_SDK_DEV__", dev)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stdout.contains("running 1 test"), "{stdout}{stderr}");
+        let emits_warning = cfg!(debug_assertions) && dev == "true";
+        assert_eq!(stderr.contains(WARNING), emits_warning, "{stderr}");
+        assert_eq!(
+            output.status.success(),
+            !(emits_warning && strict == "true"),
+            "{stdout}{stderr}"
+        );
+    }
 }

@@ -3,10 +3,12 @@ use gpui::{App, Context, Entity, FocusHandle, Render, Window, div, prelude::*, p
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
     input::{Input, InputType},
+    kernel::{ChangeReason, InputEvent},
     popover::{
-        Popover, PopoverClose, PopoverContent, PopoverContentProps, PopoverDescription,
-        PopoverShortcut, PopoverTitle, PopoverTrigger, PopoverTriggerProps,
+        Popover, PopoverContent, PopoverContentProps, PopoverDescription, PopoverShortcut,
+        PopoverTitle, PopoverTrigger, PopoverTriggerProps,
     },
+    popups::PopupChangeOptions,
     shortcuts::{SHORTCUTS, Shortcuts, bind_shortcuts},
 };
 use std::rc::Rc;
@@ -17,6 +19,8 @@ struct Preview {
     popover: Rc<Popover>,
     trigger: FocusHandle,
     content: FocusHandle,
+    cancel: FocusHandle,
+    confirm: FocusHandle,
     shortcuts: Option<Entity<Shortcuts>>,
 }
 
@@ -35,6 +39,7 @@ impl Render for Preview {
         };
         let invite = self.shortcuts.is_some();
         let props = PopoverTriggerProps {
+            label: Some(if invite { "Invite" } else { "Share" }.into()),
             shortcut: invite.then(|| "mod+i".into()),
             ..Default::default()
         };
@@ -62,6 +67,8 @@ impl Render for Preview {
             },
         );
         let popover = self.popover.clone();
+        let cancel = self.cancel.clone();
+        let confirm = self.confirm.clone();
         let content = PopoverContent::bind(
             &self.popover,
             self.content.clone(),
@@ -91,6 +98,29 @@ impl Render for Preview {
                 } else {
                     Input::new().read_only(true).default_value(LINK)
                 };
+                let close_action =
+                    |id: &'static str, text: &'static str, focus: &FocusHandle, primary: bool| {
+                        let controller = popover.api().clone();
+                        button(text)
+                            .id(id)
+                            .track_focus(focus)
+                            .role(gpui::Role::Button)
+                            .aria_label(text)
+                            .when(primary, |button| {
+                                button.bg(colors.ink).text_color(colors.paper)
+                            })
+                            .on_click(move |event, window, cx| {
+                                controller.close(
+                                    PopupChangeOptions {
+                                        reason: Some(ChangeReason::ClosePress),
+                                        event: Some(InputEvent::Click(event.clone())),
+                                    },
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            })
+                    };
                 div()
                     .flex()
                     .flex_col()
@@ -126,18 +156,8 @@ impl Render for Preview {
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(PopoverClose::bind(
-                                &popover,
-                                "cancel-share",
-                                None,
-                                button("Cancel"),
-                            ))
-                            .child(PopoverClose::bind(
-                                &popover,
-                                "copy-link",
-                                None,
-                                button(action).bg(colors.ink).text_color(colors.paper),
-                            )),
+                            .child(close_action("cancel-share", "Cancel", &cancel, false))
+                            .child(close_action("copy-link", action, &confirm, true)),
                     )
             },
         );
@@ -160,6 +180,27 @@ pub(super) fn preview(window: &mut Window, cx: &mut App, invite: bool) -> impl I
         popover: Rc::new(Popover::new(Default::default(), window, cx)),
         trigger: cx.focus_handle().tab_stop(true),
         content: cx.focus_handle(),
+        cancel: cx.focus_handle().tab_stop(true),
+        confirm: cx.focus_handle().tab_stop(true),
         shortcuts: invite.then(|| SHORTCUTS(window, cx)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tests::{focused, mount, nodes, press};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn share_dismisses_and_restores_trigger_focus(cx: &mut TestAppContext) {
+        let view = mount("popover/basic", cx);
+        press("tab enter", view);
+        assert!(
+            nodes("Dialog", view)
+                .iter()
+                .any(|node| node["label"] == "Share this document")
+        );
+        press("escape", view);
+        assert_eq!(focused(view)["label"], "Share");
+    }
 }

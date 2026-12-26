@@ -2,14 +2,13 @@
 
 `gpui-ui-sdk` is an independent Rust port of [Vercel's UI SDK](https://github.com/vercel-labs/ui)
 for [GPUI](https://github.com/zed-industries/gpui), the UI framework from Zed Industries.
-Use the built-in controls or draw your own with the same keyboard navigation,
-selection, focus and undo logic.
+Compose unstyled parts and supply their appearance in your GPUI view.
+The parts handle keyboard navigation, selection and focus. The desktop
+examples show how to share a palette across controls.
 
 **Developer preview.** The API can change. Pin your app to a commit you've tested.
 
-[Try the gallery](#run-the-desktop-example) · [Known differences](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/PORT.md#known-differences) · [Roadmap](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/ROADMAP.md) · [Contributing](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/CONTRIBUTING.md)
-
-![Native meeting scheduler with a host selector, meeting format, duration slider, reminder switch and calendar](https://raw.githubusercontent.com/franklinfarahani/gpui-ui-sdk/main/assets/gallery.png)
+[Try Select](#run-the-desktop-example) · [Known differences](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/PORT.md#known-differences) · [Roadmap](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/ROADMAP.md) · [Contributing](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/CONTRIBUTING.md)
 
 I used AI coding agents to write and review most of the code and tests.
 The port doesn't yet match every UI SDK interaction. If a control behaves
@@ -17,7 +16,7 @@ differently in your app, [report the steps to reproduce it](https://github.com/f
 
 ## Run the desktop example
 
-The gallery is a meeting scheduler. It keeps your changes in memory.
+The desktop runner opens the same examples as the component guides.
 
 You'll need Rust 1.100 or later and a GPUI desktop backend. The repository
 pins Rust 1.100.1 through rustup. On Linux, use X11 or Wayland with a Vulkan
@@ -31,29 +30,17 @@ sudo apt-get install build-essential pkg-config libfontconfig1-dev libfreetype-d
   libvulkan1 mesa-vulkan-drivers fonts-dejavu-core
 ```
 
-Clone the repository and run the gallery.
+Clone the repository and run the Select demo.
 
 ```sh
 git clone https://github.com/franklinfarahani/gpui-ui-sdk.git
 cd gpui-ui-sdk
-cargo run --locked --example gallery
+cargo run --locked --example demos -- select/demo
 ```
 
-1. Focus **Host** and type a name. Press Down to open the list. Use the arrow
-   keys to highlight a host, then Enter to choose or Escape to cancel.
-2. Press Tab to move to **Meeting format** and choose **Remote**. Pick a date
-   on the calendar and check the summary.
-3. Click **Apply team review preset**. The meeting switches to Ada Lovelace,
-   Hybrid and 60 minutes.
-4. Drag the duration slider to 90 minutes, then click **Undo preset**.
-   The previous host and format return. Your 90-minute edit stays.
-
-<details>
-<summary>Host selector with a disabled option</summary>
-
-![The open Host picker marks Grace Hopper as selected and shows Alan Turing as unavailable](https://raw.githubusercontent.com/franklinfarahani/gpui-ui-sdk/main/assets/gallery-select.png)
-
-</details>
+Focus **Role** and press Down to open the list. Use the arrow keys to
+highlight an option, then Enter to choose it or Escape to cancel.
+Run `cargo run --locked --example demos` to list every available demo.
 
 ## Use it in your app
 
@@ -109,19 +96,27 @@ impl Render for Assignment {
 ```
 
 Your app handles Tab and Shift+Tab when a control leaves them unhandled.
-The gallery calls `Window::focus_next` and `Window::focus_prev` for those keys.
+The demo runner calls `Window::focus_next` and `Window::focus_prev` for those keys.
 The crate installs no global keybindings.
 
 ## Combine controls in a view
 
 ### Forms and pickers
 
-Wrap each control in a `forms::Field` and register it with `forms::Form`.
-On submission, the form validates its fields and focuses the first invalid
-control. It preserves repeated field names. Reset restores the configured defaults.
+Compose controls inside `form::Form`. Use `field::Field` for a label,
+description, and validation messages. Controls join the enclosing form
+automatically. For an external control, pass the form's ID to its `form`
+option in the same window.
 
-Call `bind_form` on a text editor to submit on Enter or the configured textarea
-shortcut. Keep the form's `Rc` alive while the editor needs it.
+The form focuses the first invalid control on submission. Its `on_submit`
+callback receives `form::FormData`, which retains repeated names, local
+file selections, and clipboard bytes. Use `form::FormController` to submit
+or reset from another part of the view. Reset restores configured defaults.
+
+Enter in an Input requests implicit submission. For a multiline editor,
+set `Textarea::submit_shortcut` to `TextareaShortcut::Enter` or
+`TextareaShortcut::ModEnter`. A textarea's own `on_submit` callback
+takes precedence over the form.
 
 - Use `select::Select` for a choice from a popup. Supply `item_to_value` for
   stable keys and `item_to_label` for the text a user sees. The same callbacks
@@ -155,7 +150,7 @@ nested SDK drag targets.
 Compose `slider::Slider` with a control, track, indicator and one thumb per
 value. For a range, pass `.default_value([20., 80.])` and give each thumb an
 index. Use `on_value_change` for live feedback and `on_value_commit` for
-completed edits. The gallery supplies its own layout and colors.
+completed edits. The application supplies its own layout and colors.
 
 For a custom canvas, use `canvas::create_viewport` for pan and zoom and
 `canvas::create_connect` for port connections. Supply measured bounds in
@@ -230,7 +225,7 @@ setter. The result lists that change before the edit to the child.
 
 ### Run a sequence of actions
 
-`agent::agent_tools()` returns schemas for `snapshot`, `query` and `act`.
+`page::AGENT_TOOLS` provides schemas for `snapshot`, `query` and `act`.
 The following tool call selects Grace and checks the result. If a step fails,
 the agent stops and keeps the changes it already made.
 
@@ -282,14 +277,13 @@ pending restore. An edit elsewhere leaves that restore eligible.
 ## Coverage and verification
 
 The [port inventory](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/PORT.md)
-maps 55 components, 41 behaviors and 13 utilities to Rust APIs. It also lists
+maps 55 components, 41 behaviors and 14 utilities to Rust APIs. It also lists
 known differences. The [behavior ledger](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/tests/behavior.tsv)
 links Rust tests to individual scenarios in the [pinned UI SDK revision](https://github.com/vercel-labs/ui/tree/21c25165af8272747d029c06a98a1269ea0db729).
 A passing test can cover just one assertion in a longer scenario.
 
-The gallery ran on Linux under WSL2. Scripted keyboard and clipboard checks
-ran in isolated X11 sessions. I still need device tests for touch, camera
-capture, screen-reader announcements and native input methods.
+Device tests remain open for touch, camera capture, screen-reader
+announcements and native input methods.
 
 ### Run the Rust checks
 
@@ -299,7 +293,7 @@ cargo test --locked --doc
 cargo clippy --locked --all-features --all-targets -- -D warnings
 cargo fmt --check
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --all-features --no-deps
-cargo run --locked --example gallery -- --smoke-test
+cargo run --locked --example demos -- --smoke-test
 cargo package --locked
 ```
 
@@ -324,6 +318,9 @@ python3 tools/check_catalog.py "$UI"
 bun tools/reference.ts "$UI" | diff - tests/reference.jsonl
 bun tools/date-lexicon.ts | diff - src/dates/lexicon.json
 bun tools/date-intl.ts | cmp - src/date/intl.json
+bun tools/date-fields.ts | cmp - src/date/utc-fields.json
+node tools/locale-aliases.mjs | cmp - src/text/locale_aliases.rs
+node tools/list-format.mjs | rustfmt --edition 2024 | cmp - src/lists/label_patterns.rs
 bun tools/date-periods.ts | cmp - src/date_input/periods.json
 bun tools/files-intl.ts | cmp - src/forms/files/intl.json
 bun tools/text-fold.ts | cmp - src/text/folding.json

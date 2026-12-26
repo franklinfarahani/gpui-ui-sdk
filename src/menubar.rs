@@ -157,14 +157,22 @@ pub(crate) struct Member {
 }
 
 #[derive(Debug)]
-struct Aim {
+pub(crate) struct Aim {
     apex: Point<Pixels>,
     last: Point<Pixels>,
     bounds: Bounds<Pixels>,
 }
 
 impl Aim {
-    fn contains(&mut self, p: Point<Pixels>, axis: MenubarOrientation) -> bool {
+    pub(crate) fn new(apex: Point<Pixels>, bounds: Bounds<Pixels>) -> Self {
+        Self {
+            apex,
+            last: apex,
+            bounds,
+        }
+    }
+
+    pub(crate) fn contains(&mut self, p: Point<Pixels>, axis: MenubarOrientation) -> bool {
         let a = self.apex;
         let bounds = self.bounds;
         let (b, c, progressing) = match axis {
@@ -710,11 +718,7 @@ impl MenubarApi {
                 .find(|(_, _, member)| member.id == id)
                 .and_then(|(_, _, member)| member.panel.get())
         {
-            self.aim.replace(Some(Aim {
-                apex: position,
-                last: position,
-                bounds,
-            }));
+            self.aim.replace(Some(Aim::new(position, bounds)));
         }
     }
 
@@ -934,6 +938,27 @@ impl Menubar {
 mod tests {
     use super::*;
     use gpui::{Render, TestAppContext};
+
+    #[test]
+    fn menu_safe_area_tracks_progress_to_either_near_edge() {
+        use MenubarOrientation::{Horizontal, Vertical};
+        let at = |x, y| point(px(x), px(y));
+        let bounds = |x, y, w, h| Bounds::new(at(x, y), gpui::size(px(w), px(h)));
+        let right = bounds(200., 100., 160., 200.);
+        let start = at(190., 120.);
+        for (x, y, expected) in [(195., 140., true), (150., 140., false), (195., 400., false)] {
+            assert_eq!(
+                Aim::new(start, right).contains(at(x, y), Vertical),
+                expected
+            );
+        }
+        assert!(!Aim::new(at(195., 120.), right).contains(at(195., 130.), Vertical));
+        let left = bounds(0., 100., 100., 200.);
+        assert!(Aim::new(at(110., 120.), left).contains(at(105., 140.), Vertical));
+        let lower = bounds(80., 60., 320., 100.);
+        assert!(Aim::new(at(170., 40.), lower).contains(at(180., 50.), Horizontal));
+        assert!(!Aim::new(at(170., 40.), lower).contains(at(200., 41.), Horizontal));
+    }
 
     struct View(MenubarOptions);
 

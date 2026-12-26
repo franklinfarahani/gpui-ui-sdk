@@ -113,7 +113,7 @@ impl<E> EventLog<E> {
 
 /// A GPUI test window and its root view. Dropping the mount closes the window.
 pub struct Mounted<V: Render + 'static> {
-    root: Entity<V>,
+    root: Option<Entity<V>>,
     cx: VisualTestContext,
 }
 
@@ -127,7 +127,10 @@ impl<V: Render + 'static> std::fmt::Debug for Mounted<V> {
 ///
 /// # Panics
 ///
-/// Only when GPUI fails to return the root of the window it just opened.
+/// Panics if the view factory or rendering panics, or GPUI fails to return
+/// the root of the window it just opened. A panic inside GPUI window creation
+/// can leave the test app unusable. Dropping a successfully created mount
+/// during a caller's unwind still closes its test window.
 pub fn mount<V: Render + 'static>(
     cx: &mut TestAppContext,
     build: impl FnOnce(&mut Window, &mut Context<V>) -> V,
@@ -135,7 +138,10 @@ pub fn mount<V: Render + 'static>(
     let handle = cx.add_window(build);
     let root = handle.root(cx).expect("mounted root must exist");
     let cx = VisualTestContext::from_window(handle.into(), cx);
-    let mut mounted = Mounted { root, cx };
+    let mut mounted = Mounted {
+        root: Some(root),
+        cx,
+    };
     mounted.settle();
     mounted
 }
@@ -147,7 +153,12 @@ fn redraw(cx: &mut VisualTestContext) {
 #[cfg(all(
     test,
     debug_assertions,
-    any(not(sdk_focus), sdk_focus = "listbox", sdk_focus = "overlays")
+    any(
+        not(sdk_focus),
+        sdk_focus = "listbox",
+        sdk_focus = "overlays",
+        sdk_focus = "select"
+    )
 ))]
 pub(crate) fn tap(cx: &mut VisualTestContext, position: Point<Pixels>) {
     for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
@@ -175,8 +186,23 @@ pub fn settle(cx: &mut VisualTestContext) {
 impl<V: Render + 'static> Mounted<V> {
     /// Returns the root entity for subscriptions and direct API access.
     #[must_use]
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "the handle is taken only during drop"
+    )]
     pub fn root(&self) -> &Entity<V> {
-        &self.root
+        self.root.as_ref().expect("mounted root must exist")
+    }
+
+    // Exercise replacement in one window without adding a second public
+    // update API. Consumers update the mounted view through its entity.
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "testing")))]
+    fn replace_root(&mut self, build: impl FnOnce(&mut Window, &mut Context<V>) -> V) {
+        self.root = Some(
+            self.cx
+                .update(|window, app| window.replace_root(app, build)),
+        );
+        self.settle();
     }
 
     /// Returns the window context for advanced GPUI testing and subscriptions.
@@ -191,8 +217,9 @@ impl<V: Render + 'static> Mounted<V> {
     {
         let events = Rc::new(RefCell::new(Vec::new()));
         let output = Rc::clone(&events);
+        let root = self.root().clone();
         let subscription = self.cx.update(|_, app| {
-            app.subscribe(&self.root, move |_, event: &E, _| {
+            app.subscribe(&root, move |_, event: &E, _| {
                 output.borrow_mut().push(event.clone());
             })
         });
@@ -204,8 +231,9 @@ impl<V: Render + 'static> Mounted<V> {
 
     /// Reads the current root view with access to focus and app state.
     pub fn read<R>(&mut self, read: impl FnOnce(&V, &Window, &App) -> R) -> R {
+        let root = self.root().clone();
         self.cx
-            .update(|window, app| read(self.root.read(app), window, app))
+            .update(|window, app| read(root.read(app), window, app))
     }
 
     /// Enable accessibility, settle a frame and inspect GPUI's native debug tree.
@@ -235,9 +263,15 @@ impl<V: Render + 'static> Mounted<V> {
     ///
     /// Panics when a key isn't valid GPUI keystroke notation.
     pub fn keys(&mut self, keys: &str) {
-        for key in keys.split_whitespace() {
-            let os = self.cx.read(App::platform_info).os;
-            let stroke = Keystroke::parse_with_os(key, os).expect("invalid GPUI key");
+        let os = self.cx.read(App::platform_info).os;
+        let strokes = keys
+            .split_whitespace()
+            .map(|key| {
+                Keystroke::parse_with_os(key, os)
+                    .unwrap_or_else(|_| panic!("invalid GPUI key: {key}"))
+            })
+            .collect::<Vec<_>>();
+        for stroke in strokes {
             self.dispatch_key(stroke, true);
         }
     }
@@ -329,12 +363,16 @@ impl<V: Render + 'static> Mounted<V> {
 
 impl<V: Render + 'static> Drop for Mounted<V> {
     fn drop(&mut self) {
-        if self
+        let unwinding = std::thread::panicking();
+        if !unwinding {
+            // Let the window-removal transaction release the root and its children.
+            drop(self.root.take());
+        }
+        _ = self
             .cx
             .window_handle()
-            .update(&mut self.cx, |_, window, _| window.remove_window())
-            .is_ok()
-        {
+            .update(&mut self.cx, |_, window, _| window.remove_window());
+        if !unwinding {
             self.cx.run_until_parked();
         }
     }
@@ -604,6 +642,100 @@ mod tests {
         view.context().update(|window, _| window.remove_window());
         assert!(cx.read(|app| app.windows().is_empty()));
         view.unmount();
+    }
+
+    #[gpui::test]
+    fn mounted_window_closes_when_the_callers_assertion_unwinds(cx: &mut TestAppContext) {
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _mounted = mount(cx, |_, cx| Fixture::new(cx, Direction::Ltr, true));
+            assert_eq!(cx.read(|app| app.windows().len()), 1);
+            panic!("example assertion failed");
+        }));
+        assert_eq!(
+            failure.unwrap_err().downcast_ref::<&str>(),
+            Some(&"example assertion failed")
+        );
+        cx.run_until_parked();
+        assert!(cx.read(|app| app.windows().is_empty()));
+        let mut next = mount(cx, |_, cx| Fixture::new(cx, Direction::Ltr, true));
+        next.keys("tab right");
+        assert_eq!(next.read(|fixture, _, _| fixture.position), 1);
+    }
+
+    struct TracedRoot(&'static str);
+
+    impl Render for TracedRoot {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let label = self.0;
+            div().size_full().child(
+                div()
+                    .id("root")
+                    .role(Role::Group)
+                    .aria_label("Test fixture")
+                    .child(
+                        div().child(
+                            div()
+                                .id(label)
+                                .role(Role::Button)
+                                .aria_label(label)
+                                .debug_selector(move || label.into())
+                                .size(px(40.)),
+                        ),
+                    ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn replacement_releases_the_old_root_and_traverses_only_the_new_subtree(
+        cx: &mut TestAppContext,
+    ) {
+        let releases = Rc::new(RefCell::new(Vec::new()));
+        let root = |label, releases: Rc<RefCell<Vec<_>>>| {
+            move |_: &mut Window, cx: &mut Context<TracedRoot>| {
+                cx.on_release(move |_, _| releases.borrow_mut().push(label))
+                    .detach();
+                TracedRoot(label)
+            }
+        };
+        let mut view = mount(cx, root("before", releases.clone()));
+        let window = view.context().window_handle();
+        assert!(view.part("before").is_some());
+        view.replace_root(root("after", releases.clone()));
+        assert_eq!(view.context().window_handle(), window);
+        assert_eq!(releases.borrow().as_slice(), ["before"]);
+        assert!(view.part("before").is_none());
+        assert!(view.part("after").is_some());
+        let tree = view.accessibility_tree().unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let mut pending = vec![tree["root"].as_str().unwrap()];
+        let mut labels = Vec::new();
+        while let Some(id) = pending.pop() {
+            let node = &nodes[id];
+            if let Some(label) = node["aria"]["label"].as_str() {
+                labels.push(label);
+            }
+            if let Some(children) = node["children"].as_array() {
+                pending.extend(children.iter().rev().map(|child| child.as_str().unwrap()));
+            }
+        }
+        assert!(labels.contains(&"Test fixture"));
+        assert!(labels.contains(&"after") && !labels.contains(&"before"));
+        view.unmount();
+        assert!(cx.read(|app| app.windows().is_empty()));
+        assert_eq!(releases.borrow().as_slice(), ["before", "after"]);
+    }
+
+    #[gpui::test]
+    fn direction_is_local_to_simultaneous_native_mounts(cx: &mut TestAppContext) {
+        let mut ltr = mount(cx, |_, cx| Fixture::new(cx, Direction::Ltr, false));
+        let mut rtl = mount(cx, |_, cx| Fixture::new(cx, Direction::Rtl, false));
+        assert_eq!(ltr.read(|view, _, _| view.direction), Direction::Ltr);
+        assert_eq!(rtl.read(|view, _, _| view.direction), Direction::Rtl);
+        assert_eq!(cx.read(|app| app.windows().len()), 2);
+        rtl.unmount();
+        assert_eq!(ltr.read(|view, _, _| view.direction), Direction::Ltr);
+        assert_eq!(cx.read(|app| app.windows().len()), 1);
     }
 
     #[gpui::test]
@@ -963,8 +1095,76 @@ mod tests {
     }
 
     #[gpui::test]
+    fn radio_navigation_skips_unmounted_choice_and_keeps_focus_after_veto(cx: &mut TestAppContext) {
+        use crate::radio::{
+            Radio, RadioGroup, RadioGroupOptions, RadioGroupValueChangeReason,
+            create_radio_group_controller,
+        };
+
+        struct Sizes(RadioGroupOptions);
+        impl Render for Sizes {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                RadioGroup::with_options(self.0.clone())
+                    .aria_label("Size")
+                    .child(Radio::new("s").aria_label("Small").child("Small"))
+                    .child(Radio::new("l").aria_label("Large").child("Large"))
+            }
+        }
+
+        let controller = create_radio_group_controller();
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let observed = proposals.clone();
+        let mut view = mount(cx, |_, _| {
+            let mut options = RadioGroupOptions::default();
+            options.default_value = Some("s".into());
+            options.controller = Some(controller.clone());
+            options.on_value_change = Some(Rc::new(move |value, details| {
+                observed
+                    .borrow_mut()
+                    .push((value.clone(), details.interaction.reason));
+                details.cancel();
+            }));
+            Sizes(options)
+        });
+        let focused_label = |view: &mut Mounted<Sizes>| {
+            let tree = view.accessibility_tree().unwrap();
+            for (name, checked) in [("Small", "True"), ("Large", "False")] {
+                let node = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|node| node["aria"]["label"] == name)
+                    .unwrap();
+                assert_eq!(node["aria"]["toggled"], checked, "{name}");
+            }
+            let focus = tree["gpui_focus"].as_str().unwrap();
+            tree["nodes"][focus]["aria"]["label"].clone()
+        };
+        assert_eq!(
+            controller.get_value().as_deref(),
+            Some("s"),
+            "initial mount"
+        );
+        view.keys("tab");
+        view.settle();
+        assert_eq!(focused_label(&mut view), "Small");
+        assert_eq!(controller.get_value().as_deref(), Some("s"), "after tab");
+        view.keys("down");
+        view.settle();
+        assert_eq!(focused_label(&mut view), "Large");
+        assert_eq!(
+            &*proposals.borrow(),
+            &[(
+                Some("l".into()),
+                RadioGroupValueChangeReason::ListNavigation
+            )]
+        );
+        assert_eq!(controller.get_value().as_deref(), Some("s"));
+    }
+
+    #[gpui::test]
     fn checks_switch_read_only_against_native_keyboard_events(cx: &mut TestAppContext) {
-        use crate::checks::{AgentSwitch, CheckedChange, ToggleOptions};
+        use crate::agent::{AgentSwitch, CheckedChange, ToggleOptions};
 
         for read_only in [true, false] {
             let mut view = mount(cx, |_, cx| {
@@ -1012,12 +1212,15 @@ mod tests {
 
     #[gpui::test]
     fn mixed_native_checkbox_space_checks_then_clears(cx: &mut TestAppContext) {
-        use crate::checks::{AgentCheckbox, CheckState, ToggleOptions};
+        use crate::{
+            agent::{AgentCheckbox, ToggleOptions},
+            forms::CheckedState,
+        };
         let mut view = mount(cx, |_, cx| {
             AgentCheckbox::new(
                 "Accept",
                 ToggleOptions {
-                    default_checked: Some(CheckState::Mixed),
+                    default_checked: Some(CheckedState::Indeterminate),
                     ..Default::default()
                 },
                 cx,
@@ -1028,9 +1231,9 @@ mod tests {
             node.name = "Accept".into();
             node.focus = Some(checkbox.focus_handle(app));
             node.toggled = Some(match checkbox.checked() {
-                CheckState::Mixed => Toggled::Mixed,
-                CheckState::Checked => Toggled::True,
-                CheckState::Unchecked => Toggled::False,
+                CheckedState::Indeterminate => Toggled::Mixed,
+                CheckedState::Checked => Toggled::True,
+                CheckedState::Unchecked => Toggled::False,
             });
             PatternSnapshot {
                 nodes: vec![node],
@@ -1040,12 +1243,12 @@ mod tests {
         .unwrap();
         assert_eq!(
             view.read(|checkbox, _, _| checkbox.checked()),
-            CheckState::Checked
+            CheckedState::Checked
         );
         view.keys("tab space");
         assert_eq!(
             view.read(|checkbox, _, _| checkbox.checked()),
-            CheckState::Unchecked
+            CheckedState::Unchecked
         );
     }
 
@@ -1126,7 +1329,7 @@ mod tests {
                     let selector = format!("{}-panel", name.to_ascii_lowercase());
                     TabsPanel::with_props(TabsPanelProps {
                         value: name.into(),
-                        keep_mounted: false,
+                        ..Default::default()
                     })
                     .child(div().id(name).debug_selector(move || selector).child(name))
                 }))
@@ -2339,12 +2542,25 @@ mod tests {
         }
     }
 
-    #[test]
-    fn windowless_part_reads_and_fresh_render_comparison() {
-        assert_eq!(
-            check_server(|| (Role::Button, true)).unwrap(),
-            (Role::Button, true)
-        );
+    #[gpui::test]
+    fn windowless_part_reads_and_fresh_render_comparison(cx: &mut TestAppContext) {
+        use crate::{
+            button::{ButtonApi, ButtonState},
+            kernel::{BaseSlotProps, define_primitive, part_attrs, part_state},
+        };
+        let projections = cx
+            .update(|cx| {
+                check_server(|| {
+                    let button = define_primitive::<ButtonApi>().create("save", Default::default());
+                    let root = button
+                        .part::<_, ButtonState>("root", BaseSlotProps::default(), Rc::new(()), cx)
+                        .unwrap();
+                    (part_attrs(&root).role, part_state(&root).pending)
+                })
+            })
+            .unwrap();
+        assert_eq!(projections, (Some(Role::Button), false));
+        assert!(cx.read(|app| app.windows().is_empty()));
         let mut renders = 0;
         let mismatch = check_server(|| {
             renders += 1;

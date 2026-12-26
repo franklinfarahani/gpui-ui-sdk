@@ -9,44 +9,45 @@ use gpui_ui_sdk::{
 };
 use std::rc::Rc;
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
-    let colors = styles::colors();
-    let controller = create_combobox_controller();
-    let mut options = ComboboxOptions::default();
-    options.controller = Some(controller.clone());
-    options.label = Some("Country".into());
-    options.placeholder = Some("Search…".into());
-    options.items = [
-        ("ar", "Argentina"),
-        ("au", "Australia"),
-        ("at", "Austria"),
-        ("be", "Belgium"),
-        ("br", "Brazil"),
-        ("ca", "Canada"),
-        ("cl", "Chile"),
-        ("dk", "Denmark"),
-        ("fi", "Finland"),
-        ("fr", "France"),
-        ("de", "Germany"),
-        ("gr", "Greece"),
-        ("jp", "Japan"),
-        ("nl", "Netherlands"),
-        ("es", "Spain"),
-        ("se", "Sweden"),
-        ("ch", "Switzerland"),
-    ]
-    .into_iter()
-    .map(|(value, label)| ListItem::new(value, label).into())
-    .collect::<Vec<_>>()
-    .into();
-    options.default_value = Some(ComboboxSelection::Single(Some("jp".into())));
-    options.default_query = Some("".into());
-    cx.new(|cx| {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    window.use_state(cx, |_, cx| {
+        let controller = create_combobox_controller();
+        let mut options = ComboboxOptions::default();
+        options.controller = Some(controller.clone());
+        options.label = Some("Country".into());
+        options.placeholder = Some("Search…".into());
+        options.items = [
+            ("ar", "Argentina"),
+            ("au", "Australia"),
+            ("at", "Austria"),
+            ("be", "Belgium"),
+            ("br", "Brazil"),
+            ("ca", "Canada"),
+            ("cl", "Chile"),
+            ("dk", "Denmark"),
+            ("fi", "Finland"),
+            ("fr", "France"),
+            ("de", "Germany"),
+            ("gr", "Greece"),
+            ("jp", "Japan"),
+            ("nl", "Netherlands"),
+            ("es", "Spain"),
+            ("se", "Sweden"),
+            ("ch", "Switzerland"),
+        ]
+        .into_iter()
+        .map(|(value, label)| ListItem::new(value, label).into())
+        .collect::<Vec<_>>()
+        .into();
+        options.default_value = Some(ComboboxSelection::Single(Some("jp".into())));
+        options.default_query = Some("".into());
+
         let mut combo = Combobox::new(options, cx);
         combo.set_parts(
             ComboboxParts {
                 input_placement: ComboboxInputPlacement::Popup,
                 input: Rc::new(move |input| {
+                    let input = input.focus_visible(styles::search_focus);
                     let controller = controller.clone();
                     div().flex().flex_col().gap_2().child("Country").child(
                         div()
@@ -54,7 +55,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                             .items_center()
                             .border_1()
                             .rounded_md()
-                            .border_color(colors.line)
+                            .border_color(styles::colors().input_edge)
                             .child(input.flex_1().min_w(px(60.)).px_2().py_2())
                             .child(
                                 gpui_ui_sdk::button::Button::new()
@@ -71,9 +72,9 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                     div()
                         .max_h(px(320.))
                         .p_1()
-                        .bg(colors.paper)
+                        .bg(styles::colors().paper)
                         .border_1()
-                        .border_color(colors.line)
+                        .border_color(styles::colors().input_edge)
                         .rounded_md()
                 }),
                 empty: Rc::new(|| div().px_2().child("No countries found.")),
@@ -84,7 +85,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                         .items_center()
                         .justify_between()
                         .px_2()
-                        .when(item.highlighted, |item| item.bg(colors.surface_2))
+                        .map(|row| styles::search_option(row, item.highlighted))
                         .child(item.label)
                         .when(item.selected, |item| item.child("✓"))
                 }),

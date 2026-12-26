@@ -18,7 +18,7 @@ use gpui::{
     App, Bounds, Orientation, Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
     Window, px,
 };
-use std::{cell::RefCell, fmt, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, fmt, rc::Rc};
 use web_time::Instant;
 
 /// What caused a change to the listbox selection.
@@ -278,10 +278,38 @@ pub struct ListboxState {
     pub items: ListData,
 }
 
-/// The native store holding the selection.
+/// Selection, current highlight and remembered tab stop for the native listbox.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListboxStore {
     selection: ListboxValue,
+    highlighted: Option<SharedString>,
+    stop: Option<SharedString>,
+}
+
+// Selection uses caller-defined equality. All rows must recheck it. For
+// navigation the keys are already resolved, and a single move may change
+// both the highlight and the stop on each affected row.
+fn moved_rows(before: &ListboxStore, after: &ListboxStore, notify: &mut dyn FnMut(&str)) -> bool {
+    if before.selection != after.selection || before.stop.is_some() != after.stop.is_some() {
+        return true;
+    }
+    let mut keys = [None; 4];
+    if before.highlighted != after.highlighted {
+        keys[0] = before.highlighted.as_deref();
+        keys[1] = after.highlighted.as_deref();
+    }
+    if before.stop != after.stop {
+        keys[2] = before.stop.as_deref();
+        keys[3] = after.stop.as_deref();
+    }
+    for (index, key) in keys.iter().enumerate() {
+        if let Some(key) = key
+            && !keys[..index].contains(&Some(*key))
+        {
+            notify(key);
+        }
+    }
+    false
 }
 
 /// The unstyled listbox primitive.
@@ -289,8 +317,6 @@ pub struct ListboxStore {
 pub struct ListboxApi {
     context: PrimitiveContext<Self>,
     selection: Change<ListboxStore, (), ListboxValue>,
-    highlighted: RefCell<Option<SharedString>>,
-    stop: RefCell<Option<SharedString>>,
     typeahead: RefCell<Typeahead>,
     group_labels: RefCell<std::collections::HashMap<SharedString, SharedString>>,
     labels: RefCell<std::collections::HashMap<SharedString, SharedString>>,
@@ -304,6 +330,7 @@ struct DataRows {
     key: Option<KeyCallback>,
     label: Option<KeyCallback>,
     rows: Rc<[Row]>,
+    by_key: HashMap<SharedString, usize>,
 }
 
 impl fmt::Debug for DataRows {
@@ -347,8 +374,18 @@ impl Primitive for ListboxApi {
             .map(|controller| controller.0.clone())
     }
 
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+    }
+
     fn state(options: &Self::Options) -> Self::State {
         ListboxStore {
+            highlighted: None,
+            stop: None,
             selection: options
                 .value
                 .clone()
@@ -368,8 +405,6 @@ impl Primitive for ListboxApi {
         Self {
             context: context.clone(),
             selection,
-            highlighted: RefCell::default(),
-            stop: RefCell::default(),
             typeahead: RefCell::default(),
             labels: RefCell::default(),
             group_labels: RefCell::default(),
@@ -459,12 +494,17 @@ impl ListboxApi {
         let reason = options
             .reason
             .unwrap_or(ListboxValueChangeReason::Imperative);
-        let source = ChangeOptions {
-            reason: Some(ChangeReason::Imperative),
-            event: options.event.clone(),
-        }
-        .resolve(ChangeReason::Imperative)
-        .source;
+        let kernel_reason = match reason {
+            ListboxValueChangeReason::ItemPress => ChangeReason::ItemPress,
+            ListboxValueChangeReason::ListNavigation => ChangeReason::ListNavigation,
+            ListboxValueChangeReason::Reset => ChangeReason::Reset,
+            ListboxValueChangeReason::Restore => ChangeReason::Restore,
+            ListboxValueChangeReason::Imperative => ChangeReason::Imperative,
+        };
+        let source = kernel_reason.source(
+            options.event.as_ref().map(InputEvent::source),
+            crate::kernel::Cause::default(),
+        );
         self.request(
             value,
             EventDetails {
@@ -545,14 +585,17 @@ impl ListboxApi {
         event: Option<InputEvent>,
         cx: &mut App,
     ) {
-        if self.highlighted.borrow().as_ref() == Some(&key) {
+        if self.context.store().get().highlighted.as_ref() == Some(&key) {
             return;
         }
-        self.stop.replace(Some(key.clone()));
-        self.highlighted.replace(Some(key));
+        self.context.store().update(vec![()], false, |state| {
+            state.stop = Some(key.clone());
+            state.highlighted = Some(key.clone());
+        });
         if let Some(callback) = &self.context.options().on_highlight {
+            let value = self.item_value(&key, &item.value);
             callback(
-                Some(&item.value),
+                Some(&value),
                 ListHighlightDetails {
                     index: item.index,
                     event,
@@ -572,20 +615,28 @@ impl ListboxApi {
             let props = self
                 .context
                 .props::<ListboxItemProps>("item", handle.key())?;
-            (!props.disabled).then_some((handle.key(), props))
+            (!self.item_disabled(handle.key(), &props)).then_some((handle.key(), props))
         });
-        let previous = self.stop.borrow().clone();
+        let previous = self.context.store().get().stop;
         let selected = self.get_value();
         enabled
             .clone()
             .find(|(key, _)| Some(*key) == previous.as_ref())
             .or_else(|| {
-                enabled
-                    .clone()
-                    .find(|(_, props)| options.control.selected(selected.values(), &props.value))
+                enabled.clone().find(|(key, props)| {
+                    options
+                        .control
+                        .selected(selected.values(), &self.item_value(key, &props.value))
+                })
             })
             .or_else(|| enabled.next())
             .map(|(key, _)| key.clone())
+    }
+
+    fn set_stop(&self, key: Option<SharedString>) {
+        self.context
+            .store()
+            .update(vec![()], false, |state| state.stop = key);
     }
 
     fn refresh_tab_stop(&self) {
@@ -598,7 +649,7 @@ impl ListboxApi {
                 .clone()
                 .tab_stop(key.as_ref() == Some(part.key()));
         }
-        self.stop.replace(key);
+        self.set_stop(key);
     }
 
     fn mounted_rows(&self) -> Vec<Row> {
@@ -658,13 +709,37 @@ impl ListboxApi {
             }
         }
         let rows: Rc<[Row]> = rows.into();
+        let mut by_key = HashMap::with_capacity(rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            by_key.entry(row.key.clone()).or_insert(index);
+        }
         self.data_rows.replace(Some(DataRows {
             data: data.clone(),
             key: options.control.item_to_value.clone(),
             label: options.control.item_to_label.clone(),
             rows: rows.clone(),
+            by_key,
         }));
         rows
+    }
+
+    fn data_row(&self, key: &str) -> Option<Row> {
+        self.context.options().items.as_ref()?;
+        let rows = self.rows();
+        let data = self.data_rows.borrow();
+        let index = *data.as_ref()?.by_key.get(key)?;
+        rows.get(index).cloned()
+    }
+
+    fn item_value(&self, key: &str, fallback: &Value) -> Value {
+        // An authored row can carry only the key while the list owns the
+        // original object used by equality and change callbacks.
+        self.data_row(key)
+            .map_or_else(|| fallback.clone(), |row| row.value)
+    }
+
+    fn item_disabled(&self, key: &str, props: &ListboxItemProps) -> bool {
+        props.disabled || self.data_row(key).is_some_and(|row| row.disabled)
     }
 
     fn restore_keys(&self, keys: &[SharedString], cx: &mut App) -> bool {
@@ -739,25 +814,34 @@ impl ListboxApi {
     /// Adds every enabled row in a multiple listbox.
     #[doc(alias = "selectAll")]
     pub fn select_all(&self, details: ListboxChangeOptions, cx: &mut App) -> bool {
+        self.all_selected()
+            .is_some_and(|next| self.set_value(next, details, cx))
+    }
+
+    fn all_selected(&self) -> Option<ListboxValue> {
         let options = self.context.options();
         if !options.multiple {
-            return false;
+            return None;
         }
         let mut values = self.get_value().values().to_vec();
         let count = values.len();
+        let mut keys: std::collections::HashSet<_> = values
+            .iter()
+            .map(|value| options.control.to_key(value))
+            .collect();
         for row in self.rows().iter().filter(|row| !row.disabled) {
-            if !options.control.selected(&values, &row.value) {
+            if keys.insert(row.key.clone()) {
                 values.push(row.value.clone());
             }
         }
-        values.len() > count && self.set_value(ListboxValue::Multiple(values), details, cx)
+        (values.len() > count).then_some(ListboxValue::Multiple(values))
     }
 
     /// Reads the highlighted value.
     #[must_use]
     #[doc(alias = "getHighlighted")]
     pub fn get_highlighted(&self) -> Option<Value> {
-        let key = self.highlighted.borrow().clone()?;
+        let key = self.context.store().get().highlighted?;
         self.rows()
             .iter()
             .find(|row| row.key == key)
@@ -789,7 +873,7 @@ impl ListboxApi {
     }
 
     fn focus_virtual_stop(&self, cx: &mut App) {
-        if self.highlighted.borrow().is_some() {
+        if self.context.store().get().highlighted.is_some() {
             return;
         }
         if let Some(key) = self.tab_stop()
@@ -808,7 +892,7 @@ impl ListboxApi {
             return false;
         }
         let Some(value) = value else {
-            self.stop.take();
+            self.set_stop(None);
             let changed = self.clear_highlight(cx);
             self.refresh_tab_stop();
             return changed;
@@ -824,7 +908,6 @@ impl ListboxApi {
             .context
             .element("root", None)
             .is_some_and(|part| part.focus().contains_focused(window, cx));
-        self.stop.replace(Some(row.key.clone()));
         if focused {
             let props = ListboxItemProps {
                 value: row.value.clone(),
@@ -839,6 +922,7 @@ impl ListboxApi {
                 handle.focus().focus(window, cx);
             }
         } else {
+            self.set_stop(Some(row.key.clone()));
             self.clear_highlight(cx);
             self.refresh_tab_stop();
         }
@@ -847,7 +931,11 @@ impl ListboxApi {
     }
 
     fn clear_highlight(&self, cx: &mut App) -> bool {
-        if self.highlighted.take().is_none() {
+        if !self
+            .context
+            .store()
+            .update(vec![()], false, |state| state.highlighted = None)
+        {
             return false;
         }
         if let Some(callback) = &self.context.options().on_highlight {
@@ -975,9 +1063,10 @@ impl ListboxApi {
             .into_iter()
             .find(|handle| handle.focus().is_focused(window));
         let active = self
+            .context
+            .store()
+            .get()
             .highlighted
-            .borrow()
-            .clone()
             .or_else(|| focused.as_ref().map(|handle| handle.key().clone()));
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
@@ -1262,8 +1351,10 @@ impl PartSpec for ListboxRootPart {
             }
             let waiting_for_row = part
                 .instance
+                .context
+                .store()
+                .get()
                 .highlighted
-                .borrow()
                 .as_ref()
                 .is_some_and(|key| part.instance.context.parts().get("item", key).is_none());
             if waiting_for_row {
@@ -1530,12 +1621,25 @@ impl PartSpec for ListboxItemPart {
             .find::<crate::kernel::PrimitiveInstance<ListboxApi>>()
             .map_or_else(
                 || ListControlOptions::default().to_key(&props.value),
-                |instance| instance.context.options().control.to_key(&props.value),
+                |instance| {
+                    if let Some(key) = props.value.get::<SharedString>()
+                        && instance.data_row(key).is_some()
+                    {
+                        return key.clone();
+                    }
+                    instance.context.options().control.to_key(&props.value)
+                },
             )
     }
 
     fn provide(part: &PartContext<Self::Primitive, Self::Props>) -> Scope {
-        part.around.clone().with(part.props.clone())
+        let Some(row) = part.instance.data_row(part.handle.key()) else {
+            return part.around.clone().with(part.props.clone());
+        };
+        part.around.clone().with(Rc::new(ListboxItemProps {
+            value: row.value,
+            ..(*part.props).clone()
+        }))
     }
 
     fn bind(
@@ -1552,11 +1656,12 @@ impl PartSpec for ListboxItemPart {
         }
         let key = part.handle.key();
         let options = part.instance.context.options();
+        let disabled = part.instance.item_disabled(key, &part.props);
         if !options.virtual_focus
             && !options.disabled
-            && !part.props.disabled
+            && !disabled
             && part.handle.focus().is_focused(window)
-            && part.instance.highlighted.borrow().as_ref() != Some(key)
+            && part.instance.context.store().get().highlighted.as_ref() != Some(key)
         {
             let weak = Rc::downgrade(&part.instance);
             let key = key.clone();
@@ -1570,7 +1675,7 @@ impl PartSpec for ListboxItemPart {
                 }
             });
         }
-        if part.instance.highlighted.borrow().as_ref() == Some(key) && !part.props.disabled {
+        if part.instance.context.store().get().highlighted.as_ref() == Some(key) && !disabled {
             let weak = Rc::downgrade(&part.instance);
             let key = key.clone();
             window.defer(cx, move |window, cx| {
@@ -1578,7 +1683,7 @@ impl PartSpec for ListboxItemPart {
                     return;
                 };
                 if api.context.options().virtual_focus
-                    || api.highlighted.borrow().as_ref() != Some(&key)
+                    || api.context.store().get().highlighted.as_ref() != Some(&key)
                 {
                     return;
                 }
@@ -1598,36 +1703,42 @@ impl PartSpec for ListboxItemPart {
     fn slot() -> SlotDefinition<Self::Primitive, Self::Props, Self::State> {
         SlotDefinition::new(
             "item",
-            |_, part: &PartContext<ListboxApi, ListboxItemProps>| {
+            |state, part: &PartContext<ListboxApi, ListboxItemProps>| {
                 let options = part.instance.context.options();
+                let key = part.handle.key();
+                let value = part.instance.item_value(key, &part.props.value);
                 ListboxItemState {
-                    highlighted: part.instance.highlighted.borrow().as_ref()
-                        == Some(part.handle.key()),
-                    selected: options
-                        .control
-                        .selected(part.instance.get_value().values(), &part.props.value),
-                    disabled: options.disabled || part.props.disabled,
+                    highlighted: state.highlighted.as_ref() == Some(key),
+                    selected: options.control.selected(state.selection.values(), &value),
+                    disabled: options.disabled || part.instance.item_disabled(key, &part.props),
                 }
             },
         )
+        .selects(crate::kernel::Selects::reader(
+            (),
+            "navigation",
+            |part| vec![part.handle.key().clone()],
+            moved_rows,
+        ))
         .attrs(|state, part| {
             let options = part.instance.context.options();
+            let key = part.handle.key();
+            let row = part.instance.data_row(key);
+            let value = row.as_ref().map_or(&part.props.value, |row| &row.value);
             Attrs {
                 role: Some(Role::ListBoxOption),
                 label: part
                     .instance
                     .labels
                     .borrow()
-                    .get(part.handle.key())
-                    .cloned(),
-                selected: Some(
-                    options
-                        .control
-                        .selected(state.selection.values(), &part.props.value),
-                ),
-                disabled: options.disabled || part.props.disabled,
-                active_descendant: options.virtual_focus
-                    && part.instance.highlighted.borrow().as_ref() == Some(part.handle.key()),
+                    .get(key)
+                    .cloned()
+                    .or_else(|| row.as_ref().map(|row| row.label.clone())),
+                selected: Some(options.control.selected(state.selection.values(), value)),
+                disabled: options.disabled
+                    || part.props.disabled
+                    || row.is_some_and(|row| row.disabled),
+                active_descendant: options.virtual_focus && state.highlighted.as_ref() == Some(key),
                 position_in_set: part.props.index.map(|index| index + 1),
                 size_of_set: part
                     .props
@@ -1637,12 +1748,15 @@ impl PartSpec for ListboxItemPart {
                 ..Default::default()
             }
         })
-        .focusable(|_, part| {
+        .focusable(|state, part| {
             let options = part.instance.context.options();
-            if options.disabled || part.props.disabled || options.virtual_focus {
+            if options.disabled
+                || part.instance.item_disabled(part.handle.key(), &part.props)
+                || options.virtual_focus
+            {
                 return Focusable::No;
             }
-            if part.instance.stop.borrow().as_ref() == Some(part.handle.key()) {
+            if state.stop.as_ref() == Some(part.handle.key()) {
                 Focusable::Tab
             } else {
                 Focusable::Programmatic
@@ -1650,7 +1764,10 @@ impl PartSpec for ListboxItemPart {
         })
         .on_mouse_move(|part, event, _, cx| {
             let options = part.instance.context.options();
-            if options.virtual_focus && !options.disabled && !part.props.disabled {
+            if options.virtual_focus
+                && !options.disabled
+                && !part.instance.item_disabled(part.handle.key(), &part.props)
+            {
                 part.instance.update_highlight(
                     part.handle.key().clone(),
                     &part.props,
@@ -1668,7 +1785,7 @@ impl PartSpec for ListboxItemPart {
             let watcher = window.on_focus_in(part.handle.focus(), cx, move |_, cx| {
                 if let Some(instance) = weak.upgrade()
                     && let Some(props) = instance.context.props::<ListboxItemProps>("item", &key)
-                    && !props.disabled
+                    && !instance.item_disabled(&key, &props)
                 {
                     instance.update_highlight(key.clone(), &props, None, cx);
                 }
@@ -1678,10 +1795,10 @@ impl PartSpec for ListboxItemPart {
         .press_after_touch_focus()
         .press(|part, press, window, cx| {
             let options = part.instance.context.options();
-            if options.disabled || part.props.disabled {
+            if options.disabled || part.instance.item_disabled(part.handle.key(), &part.props) {
                 return;
             }
-            let active = part.instance.highlighted.borrow().clone();
+            let active = part.instance.context.store().get().highlighted;
             if options.virtual_focus {
                 if let Some(root) = part.instance.context.element("root", None) {
                     root.focus().focus(window, cx);
@@ -1723,8 +1840,11 @@ impl PartSpec for ListboxItemPart {
                 return;
             }
             let toggle = !options.multiple || manual || !can_modify || modified;
+            let value = part
+                .instance
+                .item_value(part.handle.key(), &part.props.value);
             part.instance.choose(
-                &part.props.value,
+                &value,
                 toggle,
                 EventDetails {
                     reason: ListboxValueChangeReason::ItemPress,
@@ -2202,12 +2322,9 @@ impl crate::agent::Control for ListboxAgentBinding {
             ("clear", []) | ("setValue", [serde_json::Value::Null]) => {
                 empty_value(options.multiple)
             }
-            ("selectAll", []) if options.multiple => ListboxValue::Multiple(
-                rows.iter()
-                    .filter(|row| !row.disabled)
-                    .map(|row| row.value.clone())
-                    .collect(),
-            ),
+            ("selectAll", []) => api
+                .all_selected()
+                .ok_or("Listbox selection was unchanged")?,
             ("setValue", [value]) => {
                 let values = value
                     .as_array()
@@ -2303,7 +2420,7 @@ mod tests {
             let api = controller.0.instance().unwrap();
             let root = api.context.element("root", None).unwrap();
             assert!(root.focus().is_focused(window));
-            assert_eq!(api.highlighted.borrow().as_deref(), Some("3"));
+            assert_eq!(api.context.store().get().highlighted.as_deref(), Some("3"));
         });
         cx.simulate_keystrokes("a");
         let Some(ListboxValue::Single(Some(selected))) = controller.get_value() else {
@@ -2443,6 +2560,7 @@ mod tests {
                     ["basil", "cheese", "onion"].map(Value::from).into()
                 ))
             );
+            assert!(!controller.select_all(ListboxChangeOptions::default(), cx));
             assert!(controller.clear(ListboxChangeOptions::default(), cx));
             assert!(!controller.clear(ListboxChangeOptions::default(), cx));
             assert!(controller.set_value(
@@ -2559,6 +2677,7 @@ mod tests {
             api.entries(&mut form);
             form.get_all("people")
                 .into_iter()
+                .filter_map(crate::forms::FormValue::as_text)
                 .cloned()
                 .collect::<Vec<_>>()
         };
@@ -2640,6 +2759,7 @@ mod tests {
             let values: Vec<_> = form
                 .get_all("fruit")
                 .into_iter()
+                .filter_map(crate::forms::FormValue::as_text)
                 .map(SharedString::as_ref)
                 .collect();
             assert_eq!(values, ["banana", "apple", "cherry"]);
@@ -2828,6 +2948,222 @@ mod tests {
     }
 
     #[gpui::test]
+    fn listbox_subscriptions_follow_both_moving_rows_once_and_keep_selection_live(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::kernel::{BaseSlotProps, part_state, subscribe};
+        let controller = create_listbox_controller();
+        let mut page = crate::testing::mount(cx, |_, _| {
+            let mut options = fruit(&controller);
+            options.virtual_focus = true;
+            options.activation = Some(ListboxActivation::Manual);
+            KeyboardExample { options }
+        });
+        page.context()
+            .update(|window, cx| controller.focus(window, cx));
+        page.settle();
+        let api = controller.0.instance().unwrap();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (items, _guards) = page.context().update(|_, cx| {
+            let root = api
+                .part::<(), ListboxState>("root", BaseSlotProps::default(), Rc::new(()), cx)
+                .unwrap();
+            let events = changes.clone();
+            let mut guards = vec![subscribe(&root, move |_| events.borrow_mut().push("root"))];
+            let items = ["apple", "banana", "cherry"].map(|key| {
+                let props = api.context.props::<ListboxItemProps>("item", key).unwrap();
+                let item = api
+                    .part::<_, ListboxItemState>(
+                        "item",
+                        BaseSlotProps {
+                            id: Some(key.into()),
+                        },
+                        props,
+                        cx,
+                    )
+                    .unwrap();
+                let events = changes.clone();
+                guards.push(subscribe(&item, move |_| events.borrow_mut().push(key)));
+                item
+            });
+            (items, guards)
+        });
+        assert!(part_state(&items[0]).highlighted);
+        page.keys("down");
+        assert!(part_state(&items[2]).highlighted);
+        assert!(!part_state(&items[0]).highlighted);
+        let mut heard = changes.take();
+        heard.sort_unstable();
+        assert_eq!(heard, ["apple", "cherry", "root"]);
+        page.keys("enter");
+        assert!(part_state(&items[2]).selected);
+        assert!(!part_state(&items[0]).selected);
+        for key in ["apple", "cherry", "root"] {
+            assert_eq!(
+                changes.borrow().iter().filter(|item| **item == key).count(),
+                1
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn public_listbox_restore_respects_owner_and_form_guards(cx: &mut TestAppContext) {
+        struct Guarded(ListboxOptions, bool);
+        impl Render for Guarded {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                crate::field::Field::new()
+                    .disabled(self.1)
+                    .child(Listbox::with_options(self.0.clone()).aria_label("Choices"))
+            }
+        }
+        for multiple in [false, true] {
+            for guard in ["disabled", "read-only", "form"] {
+                let controller = create_listbox_controller();
+                let (_, cx) = cx.add_window_view(|_, _| {
+                    let mut options = fruit(&controller);
+                    options.default_value = None;
+                    options.multiple = multiple;
+                    options.disabled = guard == "disabled";
+                    options.read_only = guard == "read-only";
+                    Guarded(options, guard == "form")
+                });
+                let value = if multiple {
+                    ListboxValue::Multiple(vec!["cherry".into()])
+                } else {
+                    ListboxValue::Single(Some("cherry".into()))
+                };
+                let options = ListboxChangeOptions {
+                    reason: Some(ListboxValueChangeReason::Restore),
+                    event: None,
+                };
+                cx.update(|_, cx| assert!(!controller.set_value(value, options, cx), "{guard}"));
+                let empty = if multiple {
+                    ListboxValue::Multiple(vec![])
+                } else {
+                    ListboxValue::Single(None)
+                };
+                assert_eq!(controller.get_value(), Some(empty));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn listbox_controller_no_ops_and_guards_preserve_the_initiating_key(cx: &mut TestAppContext) {
+        let controller = create_listbox_controller();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|_, _| {
+            let mut options = fruit(&controller);
+            options.on_value_change = Some(Rc::new({
+                let changes = changes.clone();
+                move |value, details| {
+                    changes.borrow_mut().push((value.clone(), details.reason, details.source,
+                        matches!(&details.event, Some(InputEvent::Key(key)) if key.keystroke.key == "space")));
+                }
+            }));
+            KeyboardExample { options }
+        });
+        let cherry = ListboxValue::Single(Some("cherry".into()));
+        cx.update(|_, cx| {
+            let options = ListboxChangeOptions {
+                reason: Some(ListboxValueChangeReason::ItemPress),
+                event: Some(InputEvent::Key(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("space").unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                })),
+            };
+            assert!(controller.set_value(cherry.clone(), options.clone(), cx));
+            assert!(!controller.set_value(cherry.clone(), options, cx));
+            assert!(controller.clear(Default::default(), cx));
+            assert!(!controller.clear(Default::default(), cx));
+            assert!(!controller.select_all(Default::default(), cx));
+        });
+        assert_eq!(
+            *changes.borrow(),
+            [
+                (
+                    cherry.clone(),
+                    ListboxValueChangeReason::ItemPress,
+                    ChangeSource::Keyboard,
+                    true
+                ),
+                (
+                    ListboxValue::Single(None),
+                    ListboxValueChangeReason::Imperative,
+                    ChangeSource::Programmatic,
+                    false
+                ),
+            ]
+        );
+        for (disabled, read_only) in [(true, false), (false, true)] {
+            view.update(cx, |view, cx| {
+                view.options.disabled = disabled;
+                view.options.read_only = read_only;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                let restore = ListboxChangeOptions {
+                    reason: Some(ListboxValueChangeReason::Restore),
+                    event: None,
+                };
+                assert!(!controller.set_value(cherry.clone(), restore, cx));
+                assert_eq!(controller.get_value(), Some(ListboxValue::Single(None)));
+            });
+        }
+        assert_eq!(changes.borrow().len(), 2);
+    }
+
+    #[gpui::test]
+    fn select_all_retains_existing_object_for_a_matching_key(cx: &mut TestAppContext) {
+        let controller = create_listbox_controller();
+        let (_, cx) = cx.add_window_view(|_, _| {
+            let mut options = ListboxOptions::default()
+                .item_to_value(|value| value.get::<Person>().unwrap().0.to_string().into())
+                .is_item_equal_to_value(|item, value| {
+                    item.get::<Person>().unwrap().1 == value.get::<Person>().unwrap().1
+                });
+            options.controller = Some(controller.clone());
+            options.multiple = true;
+            options.name = Some("person".into());
+            options.default_value =
+                Some(ListboxValue::Multiple(vec![Person(1, "Stored Ada").into()]));
+            options.items = Some(
+                vec![
+                    crate::lists::ListItem::new(Person(1, "Live Ada"), "Ada").into(),
+                    crate::lists::ListItem::new(Person(2, "Grace"), "Grace").into(),
+                ]
+                .into(),
+            );
+            KeyboardExample { options }
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(controller.select_all(Default::default(), cx));
+            assert!(!controller.select_all(Default::default(), cx));
+            let selected = controller.get_value().unwrap();
+            assert_eq!(
+                selected
+                    .values()
+                    .iter()
+                    .map(|value| value.get::<Person>().unwrap().1)
+                    .collect::<Vec<_>>(),
+                ["Stored Ada", "Grace"]
+            );
+            let mut form = FormData::default();
+            controller.0.instance().unwrap().entries(&mut form);
+            assert_eq!(
+                form.get_all("person")
+                    .into_iter()
+                    .filter_map(crate::forms::FormValue::as_text)
+                    .map(SharedString::as_ref)
+                    .collect::<Vec<_>>(),
+                ["1", "2"]
+            );
+        });
+    }
+
+    #[gpui::test]
     fn single_selection_follows_keyboard_navigation_and_typeahead(cx: &mut TestAppContext) {
         let controller = create_listbox_controller();
         let (_, cx) = cx.add_window_view(|_, _| KeyboardExample {
@@ -2996,8 +3332,310 @@ mod tests {
             api.set_options(options);
             let mut form = FormData::default();
             api.entries(&mut form);
-            assert_eq!(form.get("fruit"), Some(&SharedString::from("apple")));
+            assert_eq!(
+                form.get("fruit").and_then(crate::forms::FormValue::as_text),
+                Some(&SharedString::from("apple"))
+            );
         });
+    }
+
+    #[gpui::test]
+    fn mounted_listbox_tracks_owner_add_remove_and_reorder_in_accessibility_and_form(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = create_listbox_controller();
+        let (view, cx) = cx.add_window_view(|_, _| {
+            let mut options = fruit(&controller);
+            options.multiple = true;
+            options.name = Some("topping".into());
+            options.items = Some(data(&[
+                ("basil", "Basil", false),
+                ("cheese", "Cheese", false),
+                ("olive", "Olive", false),
+            ]));
+            options.default_value = None;
+            options.value = Some(ListboxValue::Multiple(vec!["basil".into()]));
+            KeyboardExample { options }
+        });
+        cx.simulate_accessibility_activation();
+        for values in [
+            &["basil"][..],
+            &["basil", "cheese"],
+            &["cheese"],
+            &["basil", "cheese", "olive"],
+            &["olive", "cheese", "basil"],
+        ] {
+            view.update(cx, |view, cx| {
+                view.options.value = Some(ListboxValue::Multiple(
+                    values.iter().map(|&value| value.into()).collect(),
+                ));
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            assert_eq!(
+                controller.get_value(),
+                Some(ListboxValue::Multiple(
+                    values.iter().map(|&value| value.into()).collect()
+                ))
+            );
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                for (key, label) in [("basil", "Basil"), ("cheese", "Cheese"), ("olive", "Olive")] {
+                    assert!(nodes.values().any(|node| {
+                        node["aria"]["label"] == label
+                            && node["aria"]["selected"] == values.contains(&key)
+                    }));
+                }
+
+                let mut form = FormData::default();
+                controller.0.instance().unwrap().entries(&mut form);
+                let entries: Vec<_> = form
+                    .get_all("topping")
+                    .into_iter()
+                    .filter_map(crate::forms::FormValue::as_text)
+                    .map(SharedString::as_ref)
+                    .collect();
+                assert_eq!(entries, values);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn mounted_listbox_matches_new_owner_objects_to_rows_by_custom_equality(
+        cx: &mut TestAppContext,
+    ) {
+        let controller = create_listbox_controller();
+        let (view, cx) = cx.add_window_view(|_, _| {
+            let mut options = ListboxOptions::default()
+                .item_to_value(|value| value.get::<Person>().unwrap().0.to_string().into())
+                .is_item_equal_to_value(|item, selected| {
+                    item.get::<Person>().unwrap().0 == selected.get::<Person>().unwrap().0
+                });
+            options.controller = Some(controller.clone());
+            options.multiple = true;
+            options.name = Some("plan".into());
+            options.items = Some(
+                vec![
+                    crate::lists::ListItem::new(Person(1, "Free row"), "Free").into(),
+                    crate::lists::ListItem::new(Person(2, "Pro row"), "Pro").into(),
+                ]
+                .into(),
+            );
+            options.value = Some(ListboxValue::Multiple(vec![Person(1, "From owner").into()]));
+            KeyboardExample { options }
+        });
+        cx.simulate_accessibility_activation();
+        for pro in [false, true] {
+            if pro {
+                view.update(cx, |view, cx| {
+                    view.options.value = Some(ListboxValue::Multiple(vec![
+                        Person(1, "From owner").into(),
+                        Person(2, "Also from owner").into(),
+                    ]));
+                    cx.notify();
+                });
+            }
+            crate::testing::settle(cx);
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                assert!(nodes.values().any(|node| {
+                    node["aria"]["label"] == "Free" && node["aria"]["selected"] == true
+                }));
+                assert!(nodes.values().any(|node| {
+                    node["aria"]["label"] == "Pro" && node["aria"]["selected"] == pro
+                }));
+                let mut form = FormData::default();
+                controller.0.instance().unwrap().entries(&mut form);
+                let entries: Vec<_> = form
+                    .get_all("plan")
+                    .into_iter()
+                    .filter_map(crate::forms::FormValue::as_text)
+                    .map(SharedString::as_ref)
+                    .collect();
+                assert_eq!(entries, if pro { &["1", "2"][..] } else { &["1"] });
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn mounted_key_only_options_use_data_values_for_state_press_and_form_submission(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::form::{Form, FormController};
+        use std::cell::Cell;
+
+        struct Plans {
+            form: FormController,
+            listbox: ListboxController,
+            items: ListData,
+            changes: Rc<Cell<usize>>,
+            submitted: Rc<RefCell<Option<FormData>>>,
+        }
+
+        impl gpui::Render for Plans {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let changes = self.changes.clone();
+                let submitted = self.submitted.clone();
+                let mut options = ListboxOptions::default()
+                    .item_to_value(|value| value.get::<Person>().unwrap().0.to_string().into())
+                    .is_item_equal_to_value(|item, selected| {
+                        item.get::<Person>().unwrap().0 == selected.get::<Person>().unwrap().0
+                    })
+                    .on_value_change(move |_, _| changes.set(changes.get() + 1));
+                options.multiple = true;
+                options.items = Some(self.items.clone());
+                options.default_value = Some(ListboxValue::Multiple(vec![
+                    Person(2, "Existing selection").into(),
+                ]));
+                Form::new()
+                    .controller(&self.form)
+                    .on_submit(move |data, _, _| {
+                        submitted.replace(Some(data.clone()));
+                    })
+                    .child(
+                        Listbox::with_options(options)
+                            .name("plans")
+                            .controller(self.listbox.clone())
+                            .children(["1", "2", "3"].map(|key| {
+                                ListboxItem::new(key)
+                                    .w(px(120.))
+                                    .h(px(30.))
+                                    .child(
+                                        gpui::div()
+                                            .size_full()
+                                            .debug_selector(move || format!("plan-{key}")),
+                                    )
+                                    .child(ListboxItemIndicator::new(false))
+                            })),
+                    )
+            }
+        }
+
+        let form = FormController::new();
+        let controller = create_listbox_controller();
+        let changes = Rc::new(Cell::new(0));
+        let submitted = Rc::new(RefCell::new(None));
+        let mut page = crate::testing::mount(cx, |_, _| Plans {
+            form: form.clone(),
+            listbox: controller.clone(),
+            items: vec![
+                crate::lists::ListItem::new(Person(1, "Free row"), "Free").into(),
+                crate::lists::ListItem::new(Person(2, "Pro row"), "Pro").into(),
+                crate::lists::ListItem::new(Person(3, "Disabled row"), "Disabled")
+                    .disabled(true)
+                    .into(),
+            ]
+            .into(),
+            changes: changes.clone(),
+            submitted: submitted.clone(),
+        });
+        let tree = page.accessibility_tree().unwrap();
+        let aria = |label| {
+            &tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["label"] == label)
+                .unwrap()["aria"]
+        };
+        assert_eq!(aria("Free")["selected"], false);
+        assert_eq!(aria("Pro")["selected"], true);
+        assert_eq!(aria("Disabled")["selected"], false);
+
+        let disabled = page.part("plan-3").unwrap();
+        page.click(disabled, Default::default());
+        assert_eq!(changes.get(), 0);
+        let free = page.part("plan-1").unwrap();
+        page.click(free, Default::default());
+        assert_eq!(changes.get(), 1);
+        let value = controller.get_value().unwrap();
+        let values: Vec<_> = value
+            .values()
+            .iter()
+            .map(|value| {
+                let person = value.get::<Person>().unwrap();
+                (person.0, person.1)
+            })
+            .collect();
+        assert_eq!(values, [(2, "Existing selection"), (1, "Free row")]);
+
+        page.context().update(|window, cx| form.submit(window, cx));
+        let submitted = submitted.borrow();
+        let entries: Vec<_> = submitted
+            .as_ref()
+            .unwrap()
+            .get_all("plans")
+            .into_iter()
+            .filter_map(crate::forms::FormValue::as_text)
+            .map(SharedString::as_ref)
+            .collect();
+        assert_eq!(entries, ["2", "1"]);
+    }
+
+    #[gpui::test]
+    fn two_native_mounts_of_one_row_publish_one_highlight_and_value_change(
+        cx: &mut TestAppContext,
+    ) {
+        use std::cell::Cell;
+
+        struct Duplicate {
+            listbox: ListboxController,
+            highlights: Rc<Cell<usize>>,
+            changes: Rc<Cell<usize>>,
+        }
+
+        impl gpui::Render for Duplicate {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let highlights = self.highlights.clone();
+                let changes = self.changes.clone();
+                Listbox::with_options(ListboxOptions::default().on_value_change(move |_, _| {
+                    changes.set(changes.get() + 1);
+                }))
+                .virtual_focus(true)
+                .controller(self.listbox.clone())
+                .on_highlight(move |value, _| {
+                    if value.is_some() {
+                        highlights.set(highlights.get() + 1);
+                    }
+                })
+                .children(["first-row", "second-row"].map(|id| {
+                    ListboxItem::new("shared")
+                        .id(id)
+                        .w(px(120.))
+                        .h(px(25.))
+                        .child(
+                            gpui::div()
+                                .size_full()
+                                .debug_selector(move || id.into())
+                                .child("Shared"),
+                        )
+                }))
+            }
+        }
+
+        let listbox = create_listbox_controller();
+        let highlights = Rc::new(Cell::new(0));
+        let changes = Rc::new(Cell::new(0));
+        let mut page = crate::testing::mount(cx, |_, _| Duplicate {
+            listbox: listbox.clone(),
+            highlights: highlights.clone(),
+            changes: changes.clone(),
+        });
+        assert_eq!((highlights.get(), changes.get()), (0, 0));
+        for name in ["second-row", "first-row"] {
+            let at = page.part(name).unwrap();
+            page.click(at, Default::default());
+            page.settle();
+            assert_eq!(
+                listbox.get_value(),
+                Some(ListboxValue::Single(Some("shared".into())))
+            );
+            assert_eq!((highlights.get(), changes.get()), (1, 1));
+        }
     }
 
     #[gpui::test]

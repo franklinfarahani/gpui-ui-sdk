@@ -120,26 +120,40 @@ pub struct FileRejection<F: FileLike = SelectedFile> {
 pub(crate) fn collect_paths(
     paths: Vec<PathBuf>,
     directory: bool,
+    dropped: bool,
 ) -> Vec<Result<SelectedFile, FileRejection>> {
+    if dropped
+        && directory
+        && paths
+            .iter()
+            .any(|path| std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()))
+    {
+        return collect_dropped_folders(paths).into_iter().map(Ok).collect();
+    }
     let mut files = Vec::new();
     for path in paths {
         let base = directory.then(|| path.parent().unwrap_or_else(|| Path::new("")).to_owned());
         let mut pending = vec![(path, true)];
         while let Some((path, root)) = pending.pop() {
             match std::fs::symlink_metadata(&path) {
-                Ok(metadata) if metadata.is_dir() && directory => {
-                    match std::fs::read_dir(&path).and_then(|entries| {
-                        entries
-                            .map(|entry| entry.map(|entry| entry.path()))
-                            .collect::<std::io::Result<Vec<_>>>()
-                    }) {
-                        Ok(mut children) => {
-                            children.sort_unstable();
-                            pending.extend(children.into_iter().rev().map(|path| (path, false)));
+                Ok(metadata) if metadata.is_dir() && directory => match std::fs::read_dir(&path) {
+                    Ok(entries) => {
+                        let mut children = Vec::new();
+                        let mut failed = false;
+                        for entry in entries {
+                            match entry {
+                                Ok(entry) => children.push(entry.path()),
+                                Err(_) => failed = true,
+                            }
                         }
-                        Err(_) => files.push(Err(inaccessible(path))),
+                        if failed {
+                            files.push(Err(inaccessible(path)));
+                        }
+                        children.sort_unstable();
+                        pending.extend(children.into_iter().rev().map(|path| (path, false)));
                     }
-                }
+                    Err(_) => files.push(Err(inaccessible(path))),
+                },
                 Ok(metadata) if metadata.is_file() => {
                     files.push(Ok(file_metadata(path, base.as_deref(), metadata.len())))
                 }
@@ -154,6 +168,69 @@ pub(crate) fn collect_paths(
         }
     }
     files
+}
+
+const FOLDER_FILE_LIMIT: usize = 1000;
+
+fn collect_dropped_folders(paths: Vec<PathBuf>) -> Vec<SelectedFile> {
+    let mut files = Vec::new();
+    for path in paths {
+        let base = path.parent().unwrap_or_else(|| Path::new("")).to_owned();
+        let mut directories: Vec<std::fs::ReadDir> = Vec::new();
+        let mut root = Some(path);
+        // Hold one iterator per ancestor. A large sibling set never has to be
+        // collected before we can enforce the file limit.
+        while files.len() < FOLDER_FILE_LIMIT {
+            let is_root = root.is_some();
+            let path = if let Some(path) = root.take() {
+                path
+            } else {
+                let Some(directory) = directories.last_mut() else {
+                    break;
+                };
+                match directory.next() {
+                    Some(Ok(entry)) => entry.path(),
+                    Some(Err(_)) => continue,
+                    None => {
+                        directories.pop();
+                        continue;
+                    }
+                }
+            };
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.is_dir() {
+                if let Ok(directory) = std::fs::read_dir(&path) {
+                    directories.push(directory);
+                }
+                continue;
+            }
+            // Do not follow links reached within a drop. They could escape the
+            // selected directory or loop back to an ancestor.
+            if !is_system_file(&path) {
+                let file = if metadata.is_symlink() && is_root {
+                    std::fs::metadata(&path).ok()
+                } else {
+                    Some(metadata)
+                };
+                if let Some(file) = file.filter(std::fs::Metadata::is_file) {
+                    files.push(file_metadata(path, Some(&base), file.len()));
+                }
+            }
+        }
+        if files.len() == FOLDER_FILE_LIMIT {
+            break;
+        }
+    }
+    files
+}
+
+fn is_system_file(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(".DS_Store" | "Thumbs.db" | "desktop.ini")
+    )
 }
 
 pub(crate) fn in_memory_image(image: gpui::Image) -> (SelectedFile, InMemoryFile) {

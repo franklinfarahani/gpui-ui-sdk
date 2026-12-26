@@ -128,7 +128,7 @@ pub struct TokenInputChangeOptions {
     /// Reason for this write.
     pub reason: Option<TokenInputValueChangeReason>,
 }
-/// Details of the proposed edit. Returning false from the handler cancels it.
+/// Details of a proposed edit. A value listener can cancel the proposal.
 #[derive(Debug, Clone)]
 pub struct TokenInputValueChangeDetails {
     /// Native initiating event.
@@ -139,18 +139,52 @@ pub struct TokenInputValueChangeDetails {
     pub removed: Vec<Token>,
     /// Native source.
     pub source: ChangeSource,
+    /// An editor input type, such as `insertText` or `deleteContentBackward`.
+    #[doc(alias = "inputType")]
+    pub input_type: Option<&'static str>,
+    canceled: bool,
 }
 impl TokenInputValueChangeDetails {
     pub(super) fn new(change: &TokenChanged, options: Option<&TokenInputChangeOptions>) -> Self {
         let event = options.and_then(|o| o.event.clone());
+        let reason = options
+            .and_then(|o| o.reason)
+            .unwrap_or_else(|| change.reason.into());
+        let source = if matches!(
+            reason,
+            TokenInputValueChangeReason::Imperative
+                | TokenInputValueChangeReason::Reset
+                | TokenInputValueChangeReason::Restore
+        ) {
+            crate::kernel::ChangeReason::Imperative.source(None, Default::default())
+        } else {
+            crate::kernel::ChangeReason::InputChange.source(
+                event
+                    .as_ref()
+                    .map(InputEvent::source)
+                    .or(Some(change.source)),
+                Default::default(),
+            )
+        };
         Self {
-            source: event.as_ref().map_or(change.source, InputEvent::source),
+            source,
             event,
-            reason: options
-                .and_then(|o| o.reason)
-                .unwrap_or_else(|| change.reason.into()),
+            reason,
             removed: change.removed.clone(),
+            input_type: change.input_type,
+            canceled: false,
         }
+    }
+
+    /// Veto the edit and keep the previous value and selection.
+    pub fn cancel(&mut self) {
+        self.canceled = true;
+    }
+
+    /// Whether the edit was vetoed.
+    #[must_use]
+    pub fn canceled(&self) -> bool {
+        self.canceled
     }
 }
 /// Details of the shortcut which submitted this editor.
@@ -159,7 +193,7 @@ pub struct TokenInputSubmitDetails {
     /// Original key press.
     pub event: KeyDownEvent,
 }
-pub(super) type ValueHandler = Rc<dyn Fn(&[TokenSegment], &TokenInputValueChangeDetails) -> bool>;
+pub(super) type ValueHandler = Rc<dyn Fn(&[TokenSegment], &mut TokenInputValueChangeDetails)>;
 pub(super) type SubmitHandler = Rc<dyn Fn(&[TokenSegment], &TokenInputSubmitDetails)>;
 /// Root options for the native editor.
 #[derive(Default, Clone)]

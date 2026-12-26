@@ -657,9 +657,9 @@ fn every_private_text_date_and_numeric_setter_hides_held_values_from_tools_and_o
 
 #[gpui::test]
 fn private_and_guarded_sections_stay_protected_across_all_page_tools(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{basic::Collapsible, checks::AgentSwitch};
-    let panels = ["Advanced", "Danger zone", "Billing"]
-        .map(|name| cx.new(|cx| Collapsible::new(name, false, |_, _| gpui::div(), cx)));
+    use gpui_ui_sdk::agent::AgentSwitch;
+    let panels =
+        ["Advanced", "Danger zone", "Billing"].map(|name| cx.new(|_| Disclosure::new(name, false)));
     let fields = [
         "Beta features",
         "Delete everything",

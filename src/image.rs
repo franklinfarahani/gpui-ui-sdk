@@ -14,9 +14,9 @@
 //!
 //! - `ImageRotation` `0 | 90 | 180 | 270` → variants `Deg0` to `Deg270`: a numeric
 //!   union becomes an enum.
-//! - `ImageSource`: Blob, File, URL or canvas source → `Bytes`, `Path` or
-//!   `Decoded`: no DOM. Encoding covers PNG, JPEG and WebP; others fall back to
-//!   PNG.
+//! - `ImageSource`: Blob, File or canvas source → `Bytes`, `Path` or `Decoded`.
+//!   [`crop_image_url`] loads a URL asynchronously with the application's HTTP
+//!   client. Encoding covers PNG, JPEG and WebP; others fall back to PNG.
 //! - `cropImage` returns a `File` → [`CroppedImage`] `{ bytes, r#type, name }`:
 //!   no `File`.
 //! - A thrown `RangeError` → [`crop_image`] returns an `ImageError`: Rust has no
@@ -31,12 +31,56 @@
 use std::{
     io::{self, Cursor},
     path::Path,
+    time::Duration,
 };
 
 use ::image::{
     DynamicImage, ImageError, ImageFormat, RgbaImage, codecs::jpeg::JpegEncoder,
     imageops::FilterType,
 };
+use futures_util::AsyncReadExt as _;
+use gpui::{
+    App, Task,
+    http_client::{AsyncBody, HttpRequestExt as _, RedirectPolicy, Request},
+};
+
+pub(crate) fn load_image_url(url: String, cx: &App) -> Task<Result<DynamicImage, ImageError>> {
+    const MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+    let client = cx.http_client();
+    cx.background_executor().spawn(async move {
+        let request = Request::get(url.as_str())
+            .follow_redirects(RedirectPolicy::FollowAll)
+            .timeout(Duration::from_secs(60))
+            .body(AsyncBody::default())
+            .map_err(|error| invalid(error.to_string()))?;
+        if !matches!(request.uri().scheme_str(), Some("http" | "https"))
+            || request.uri().host().is_none()
+        {
+            return Err(invalid("An image URL needs an HTTP or HTTPS origin."));
+        }
+        let response = client
+            .send(request)
+            .await
+            .map_err(|error| invalid(error.to_string()))?;
+        if !response.status().is_success() {
+            return Err(invalid(format!(
+                "Image request returned {}.",
+                response.status()
+            )));
+        }
+        let mut bytes = Vec::new();
+        response
+            .into_body()
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(invalid("The image response exceeds 32 MiB."));
+        }
+        ::image::load_from_memory(&bytes)
+    })
+}
 
 /// A quarter turn clockwise, in degrees.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -93,7 +137,7 @@ pub struct CropImageOptions {
     /// returned file's `type` says. Defaults to `"image/png"`.
     pub r#type: Option<String>,
     /// From 0 to 1, for JPEG and WebP. Left out, JPEG uses 0.92 and WebP is
-    /// lossless. The WebAssembly target writes only lossless WebP.
+    /// lossless. On WebAssembly a lossy WebP request falls back to PNG.
     pub quality: Option<f64>,
     /// The output's width in pixels. Left out, it follows `height` at the
     /// crop's ratio, or the crop's own width.
@@ -173,7 +217,7 @@ pub(crate) fn transform(image: &DynamicImage, crop: ImageCrop) -> RgbaImage {
     pixels
 }
 
-pub(crate) fn invalid(message: &'static str) -> ImageError {
+pub(crate) fn invalid(message: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> ImageError {
     io::Error::new(io::ErrorKind::InvalidInput, message).into()
 }
 
@@ -204,6 +248,14 @@ fn output_size(crop: ImageCrop, options: &CropImageOptions) -> Result<(u32, u32)
         .unwrap_or_else(|| options.height.map_or(crop.width, |height| height * ratio));
     let height = options.height.unwrap_or(width / ratio);
     Ok((dimension(width)?, dimension(height)?))
+}
+
+fn validate_crop_area(crop: ImageCrop) -> Result<(), ImageError> {
+    if crop.width > 0.0 && crop.height > 0.0 {
+        Ok(())
+    } else {
+        Err(invalid("A crop needs a width and a height above 0."))
+    }
 }
 
 fn draw_crop(
@@ -274,6 +326,12 @@ fn encode(
 ) -> Result<(Vec<u8>, &'static str), ImageError> {
     // Like a canvas, a quality outside 0 to 1 means the default.
     let quality = quality.filter(|quality| (0.0..=1.0).contains(quality));
+    #[cfg(target_family = "wasm")]
+    let r#type = if r#type == "image/webp" && quality.is_some() {
+        "image/png"
+    } else {
+        r#type
+    };
     let mut bytes = Vec::new();
     let (width, height) = output.dimensions();
     let written = match r#type {
@@ -290,22 +348,17 @@ fn encode(
             JpegEncoder::new_with_quality(&mut bytes, quality).encode_image(&rgb)?;
             "image/jpeg"
         }
+        #[cfg(not(target_family = "wasm"))]
+        "image/webp" if let Some(quality) = quality => {
+            let encoded = webp::Encoder::from_rgba(output.as_raw(), width, height)
+                .encode_simple(false, (quality * 100.0) as f32)
+                .map_err(|_| invalid("WebP encoding failed"))?;
+            bytes.extend_from_slice(&encoded);
+            "image/webp"
+        }
         "image/webp" => {
-            match quality {
-                #[cfg(target_family = "wasm")]
-                Some(_) => {
-                    return Err(invalid("Lossy WebP encoding is unavailable on WebAssembly"));
-                }
-                #[cfg(not(target_family = "wasm"))]
-                Some(quality) => {
-                    let encoded = webp::Encoder::from_rgba(output.as_raw(), width, height)
-                        .encode_simple(false, (quality * 100.0) as f32)
-                        .map_err(|_| invalid("WebP encoding failed"))?;
-                    bytes.extend_from_slice(&encoded);
-                }
-                None => DynamicImage::ImageRgba8(output)
-                    .write_to(&mut Cursor::new(&mut bytes), ImageFormat::WebP)?,
-            }
+            DynamicImage::ImageRgba8(output)
+                .write_to(&mut Cursor::new(&mut bytes), ImageFormat::WebP)?;
             "image/webp"
         }
         _ => {
@@ -360,13 +413,19 @@ pub fn crop_image(
     crop: ImageCrop,
     options: CropImageOptions,
 ) -> Result<CroppedImage, ImageError> {
-    if !(crop.width > 0.0 && crop.height > 0.0) {
-        return Err(invalid("A crop needs a width and a height above 0."));
-    }
+    validate_crop_area(crop)?;
+    let loaded;
     let image = match &source {
-        ImageSource::Decoded(image) => transform(image, crop),
-        _ => transform(&source.load()?, crop),
+        ImageSource::Decoded(image) => *image,
+        _ => {
+            loaded = source.load()?;
+            &loaded
+        }
     };
+    if image.width() == 0 || image.height() == 0 {
+        return Err(invalid("The source image has no pixels."));
+    }
+    let image = transform(image, crop);
     let size = output_size(crop, &options)?;
     let mut output = draw_crop(&image, crop, size)?;
     if options.shape == CropImageShape::Circle {
@@ -381,6 +440,26 @@ pub fn crop_image(
         bytes,
         r#type,
         name: name_of(&source, r#type, options.name),
+    })
+}
+
+/// Loads and crops a caller-provided HTTP or HTTPS URL using the GPUI app's
+/// HTTP client. By default the output is named `image` with its file extension.
+///
+/// The task returns an error if the request, decode, or crop fails.
+pub fn crop_image_url(
+    url: impl Into<String>,
+    crop: ImageCrop,
+    options: CropImageOptions,
+    cx: &App,
+) -> Task<Result<CroppedImage, ImageError>> {
+    if let Err(error) = validate_crop_area(crop) {
+        return Task::ready(Err(error));
+    }
+    let load = load_image_url(url.into(), cx);
+    cx.background_executor().spawn(async move {
+        let image = load.await?;
+        crop_image(ImageSource::Decoded(&image), crop, options)
     })
 }
 
@@ -432,6 +511,54 @@ mod tests {
         assert_eq!(
             (file.name.as_str(), file.r#type),
             ("beach.png", "image/png")
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    async fn url_crop_uses_the_app_client_and_reports_http_errors(cx: &mut gpui::TestAppContext) {
+        use gpui::http_client::{FakeHttpClient, Response};
+
+        let bytes = encoded(&photo());
+        cx.update(|cx| {
+            cx.set_http_client(FakeHttpClient::create(move |request| {
+                let bytes = bytes.clone();
+                async move {
+                    assert_eq!(request.uri().host(), Some("example.com"));
+                    let status = if request.uri().path() == "/photo.jpg" {
+                        200
+                    } else {
+                        404
+                    };
+                    Ok(Response::builder()
+                        .status(status)
+                        .body(AsyncBody::from(bytes))?)
+                }
+            }));
+        });
+        let run = |url| {
+            cx.update(|cx| crop_image_url(url, crop(4.0, 8.0, 2.0, 3.0), Default::default(), cx))
+        };
+        let file = run("https://example.com/photo.jpg").await.unwrap();
+        assert_eq!(file.name, "image.png");
+        assert_eq!(decode(&file).get_pixel(0, 0).0, [4, 8, 0, 255]);
+        assert!(run("https://example.com/missing.jpg").await.is_err());
+        assert!(run("file:///photo.jpg").await.is_err());
+
+        let invalid_region = cx.update(|cx| {
+            crop_image_url(
+                "https://unused.invalid/photo.jpg",
+                crop(0.0, 0.0, 0.0, 3.0),
+                Default::default(),
+                cx,
+            )
+        });
+        assert!(
+            invalid_region
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("A crop needs a width and a height above 0.")
         );
     }
 
@@ -557,6 +684,21 @@ mod tests {
                 crop_image(
                     ImageSource::Decoded(&DynamicImage::new_rgb8(10, 10)),
                     crop(0.0, 0.0, width, height),
+                    CropImageOptions::default(),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn a_decoded_source_with_no_pixels_is_rejected() {
+        for (width, height) in [(0, 10), (10, 0)] {
+            let image = DynamicImage::new_rgb8(width, height);
+            assert!(
+                crop_image(
+                    ImageSource::Decoded(&image),
+                    crop(0.0, 0.0, 2.0, 2.0),
                     CropImageOptions::default(),
                 )
                 .is_err()

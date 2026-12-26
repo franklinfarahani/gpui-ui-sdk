@@ -93,6 +93,9 @@ pub type CollapsibleTriggerProps = ();
 /// Settings for a panel.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CollapsiblePanelProps {
+    /// Native height transition, in place of a CSS transition on the panel.
+    /// The unstyled default is immediate.
+    pub motion: Option<crate::motion::PresenceMotion>,
     /// Keep the closed panel mounted.
     #[doc(alias = "keepMounted")]
     pub keep_mounted: bool,
@@ -142,6 +145,10 @@ impl Primitive for CollapsibleApi {
     fn controller(o: &Self::Options) -> Option<Controller<Self>> {
         o.controller.as_ref().map(|controller| controller.0.clone())
     }
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("open", o.open.is_some(), o.default_open);
+    }
+
     fn state(o: &Self::Options) -> Self::State {
         CollapsibleState {
             open: o.open.unwrap_or(o.default_open),
@@ -450,7 +457,8 @@ impl PartSpec for TriggerPart {
                 ..Default::default()
             })
             .on_key_down(|part, event, window, cx| {
-                if event.keystroke.key != "enter"
+                if window.default_prevented()
+                    || event.keystroke.key != "enter"
                     || event.keystroke.modifiers.modified()
                     || !part.handle.focus().is_focused(window)
                 {
@@ -524,6 +532,14 @@ impl PartSpec for PanelPart {
         let part = mount.context();
         let api = &part.instance;
         let open = api.is_open();
+        let animated = part.props.motion.is_some();
+        let motion = part
+            .props
+            .motion
+            .unwrap_or_else(|| crate::motion::PresenceMotion {
+                duration: std::time::Duration::ZERO,
+                ..Default::default()
+            });
         let retain = part.props.keep_mounted || part.props.hidden_until_found;
         let mut panels = api.panels.borrow_mut();
         let mut panel = panels.as_ref().cloned();
@@ -532,11 +548,7 @@ impl PartSpec for PanelPart {
             let made = bind_panel(
                 open,
                 PanelOptions {
-                    // Unstyled GPUI parts have no implicit CSS animation.
-                    motion: crate::motion::PresenceMotion {
-                        duration: std::time::Duration::ZERO,
-                        ..Default::default()
-                    },
+                    motion,
                     trigger: api
                         .context
                         .element("trigger", None)
@@ -563,8 +575,9 @@ impl PartSpec for PanelPart {
         {
             trigger.focus().focus(window, cx);
         }
-        if let Some(panel) = panel {
+        if let Some(panel) = &panel {
             panel.update(cx, |panel, cx| {
+                panel.set_motion(motion);
                 if panel.is_open(cx) != open {
                     let mode = if open {
                         api.opened.get()
@@ -575,15 +588,20 @@ impl PartSpec for PanelPart {
                 }
             });
         }
-        if !open && retain {
-            return mount.hidden();
+        if let Some(panel) = panel {
+            return crate::disclosure::render_panel(mount, &panel, retain, animated, window, cx);
         }
         mount.build(window, cx)
     }
     fn slot() -> SlotDefinition<CollapsibleApi, CollapsiblePanelProps, CollapsiblePanelState> {
         SlotDefinition::<CollapsibleApi, CollapsiblePanelProps, _>::new("panel", |s, _| *s)
             .focusable(|_, _| Focusable::Programmatic)
-            .present(|s, part| s.open || part.props.keep_mounted || part.props.hidden_until_found)
+            .present(|s, part| {
+                s.open
+                    || part.props.keep_mounted
+                    || part.props.hidden_until_found
+                    || part.props.motion.is_some()
+            })
     }
 }
 

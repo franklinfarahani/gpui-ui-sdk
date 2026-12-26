@@ -107,7 +107,7 @@ impl Render for Preview {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| {
+    window.use_state(cx, |window, cx| {
         let commands = [
             ("Save", "Save", "▣", "mod+s", "Saved"),
             (

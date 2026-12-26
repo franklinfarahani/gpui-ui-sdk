@@ -6,7 +6,8 @@
 use crate::{
     field::{Around, FieldProps},
     form::FormApi,
-    foundation::forms::{Control, FormData, Missing, Validity},
+    foundation::forms::{Control, ControlKind, FormData, Missing, Validity},
+    input::{InputChangeOptions, input_interaction},
     kernel::{
         Attrs, Cause, Change, ChangeDetails, ChangeOptions, ChangeReason, Controller, EventDetails,
         Focusable, InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance,
@@ -44,6 +45,8 @@ pub enum PasswordInputVisibleChangeReason {
     Imperative,
 }
 
+use crate::forms::InputValueChangeReason;
+
 type VisibleReason = PasswordInputVisibleChangeReason;
 type Listener<T, R> = Rc<dyn Fn(&T, &mut ChangeDetails<R, InputEvent>, &mut Window, &mut App)>;
 
@@ -57,7 +60,7 @@ pub struct PasswordInputOptions {
     pub default_value: Option<SharedString>,
     /// Receives and may cancel text changes.
     #[doc(alias = "onValueChange")]
-    pub on_value_change: Option<Listener<SharedString, ChangeReason>>,
+    pub on_value_change: Option<Listener<SharedString, InputValueChangeReason>>,
     /// Controlled visibility.
     pub visible: Option<bool>,
     /// Initial visibility.
@@ -156,6 +159,11 @@ impl Primitive for PasswordInputApi {
     fn controller(o: &Self::Options) -> Option<Controller<Self>> {
         o.controller.as_ref().map(|c| c.0.clone())
     }
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+        visit("visible", o.visible.is_some(), o.default_visible);
+    }
+
     fn state(o: &Self::Options) -> Self::State {
         let value = o
             .value
@@ -233,6 +241,18 @@ impl PasswordInputApi {
             required: o.required,
         }
     }
+    fn update_caps_lock(&self, caps_lock: bool, cx: &mut App) {
+        if self
+            .context
+            .store()
+            .update(vec!["capsLock"], false, |state| {
+                state.caps_lock = caps_lock;
+            })
+        {
+            self.context.notify(cx);
+        }
+    }
+
     /// Current password.
     #[must_use]
     #[doc(alias = "getValue")]
@@ -250,26 +270,24 @@ impl PasswordInputApi {
     pub fn set_value(
         &self,
         value: impl Into<SharedString>,
-        options: ChangeOptions,
+        options: InputChangeOptions,
         w: &mut Window,
         cx: &mut App,
     ) -> bool {
         let callback = self.context.options().on_value_change.clone();
-        let changed = self.value.request(
-            value.into(),
-            options.resolve(ChangeReason::Imperative),
-            |v, d| {
+        let changed = self
+            .value
+            .request(value.into(), input_interaction(options), |v, d| {
                 if let Some(f) = callback {
                     f(v, d, w, cx)
                 }
-            },
-        );
+            });
         self.context.notify(cx);
         changed
     }
     /// Clears the password.
-    pub fn clear(&self, w: &mut Window, cx: &mut App) -> bool {
-        self.set_value("", Default::default(), w, cx)
+    pub fn clear(&self, options: InputChangeOptions, w: &mut Window, cx: &mut App) -> bool {
+        self.set_value("", options, w, cx)
     }
     /// Proposes showing or hiding the password.
     #[doc(alias = "setVisible")]
@@ -350,6 +368,9 @@ impl Control for PrimitiveInstance<PasswordInputApi> {
     fn disabled(&self) -> bool {
         self.options().disabled || self.field.borrow().disabled
     }
+    fn kind(&self) -> ControlKind {
+        ControlKind::Text
+    }
     fn required(&self) -> bool {
         self.options().required
     }
@@ -398,7 +419,7 @@ impl Control for PrimitiveInstance<PasswordInputApi> {
         self.set_value(
             initial,
             ChangeOptions {
-                reason: Some(ChangeReason::Reset),
+                reason: Some(InputValueChangeReason::Reset),
                 event: None,
             },
             w,
@@ -454,7 +475,7 @@ impl RootPart for PasswordInputApi {
                             api.set_value(
                                 value,
                                 ChangeOptions {
-                                    reason: Some(ChangeReason::InputChange),
+                                    reason: Some(InputValueChangeReason::InputChange),
                                     event: None,
                                 },
                                 w,
@@ -473,6 +494,20 @@ impl RootPart for PasswordInputApi {
                         api.hide(VisibleReason::PageHide, w, cx);
                     }
                 }));
+            let focus = editor.read(cx).focus().clone();
+            let weak = Rc::downgrade(api);
+            let enter = w.on_focus_in(&focus, cx, move |w, cx| {
+                if let Some(api) = weak.upgrade() {
+                    api.update_caps_lock(w.capslock().on, cx);
+                }
+            });
+            let weak = Rc::downgrade(api);
+            let leave = w.on_focus_out(&focus, cx, move |_, _, cx| {
+                if let Some(api) = weak.upgrade() {
+                    api.update_caps_lock(false, cx);
+                }
+            });
+            api.listeners.borrow_mut().extend([enter, leave]);
             api.editor.replace(Some(editor));
         }
         let caps_lock = api.is_focused(w, cx) && w.capslock().on;
@@ -485,10 +520,10 @@ impl RootPart for PasswordInputApi {
                     e.set_controlled_value(Some(&api.get_value()), c);
                     e.set_controlled_value(None, c);
                 }
+                e.form = Some(crate::text::FormSubmission(api.form.borrow().clone()));
                 e.set_controlled_visibility(Some(api.is_visible()), c);
                 e.set_disabled(api.disabled(), c);
                 e.set_read_only(o.read_only, c);
-                e.set_label(api.field.borrow().label.clone().unwrap_or_default(), c);
                 e.set_described(api.field.borrow().description.clone(), c);
             });
         }
@@ -501,6 +536,33 @@ impl PartSpec for ControlPart {
     type Primitive = PasswordInputApi;
     type Props = ();
     type State = PasswordInputState;
+    fn place(mount: crate::parts::Mount<Self>, w: &mut Window, cx: &mut App) -> AnyElement {
+        use gpui::InteractiveElement as _;
+        let part = mount.context();
+        if let Some(editor) = part.instance.editor.borrow().as_ref() {
+            let label = part
+                .handle
+                .explicit_label
+                .borrow()
+                .clone()
+                .or_else(|| part.instance.field.borrow().label.clone())
+                .unwrap_or_default();
+            editor.update(cx, |e, c| e.set_label(label, c));
+        }
+        let weak = Rc::downgrade(&mount.context().instance);
+        mount
+            .style(|part| {
+                part.on_modifiers_changed(move |event, window, cx| {
+                    if let Some(api) = weak.upgrade()
+                        && api.is_focused(window, cx)
+                    {
+                        api.update_caps_lock(event.capslock.on, cx);
+                    }
+                })
+            })
+            .build(w, cx)
+    }
+
     fn slot() -> Slot {
         Slot::new("control", PasswordInputApi::public).on_key_down(|p, event, w, cx| {
             if event.keystroke.key == "enter"
@@ -641,7 +703,7 @@ impl PasswordInput {
         self,
         listener: impl Fn(
             &SharedString,
-            &mut ChangeDetails<ChangeReason, InputEvent>,
+            &mut ChangeDetails<InputValueChangeReason, InputEvent>,
             &mut Window,
             &mut App,
         ) + 'static,
@@ -723,15 +785,28 @@ impl PasswordInputController {
     pub fn set_value(
         &self,
         v: impl Into<SharedString>,
-        o: ChangeOptions,
+        o: InputChangeOptions,
         w: &mut Window,
         cx: &mut App,
     ) -> bool {
         self.0.instance().is_some_and(|a| a.set_value(v, o, w, cx))
     }
     /// Clears the password.
-    pub fn clear(&self, w: &mut Window, cx: &mut App) -> bool {
-        self.0.instance().is_some_and(|a| a.clear(w, cx))
+    ///
+    /// Visibility reasons belong to the visibility channel.
+    ///
+    /// ```compile_fail
+    /// # use gpui::{App, Window};
+    /// # use gpui_ui_sdk::{kernel::ChangeOptions, password_input::{PasswordInputController, PasswordInputVisibleChangeReason}};
+    /// # fn clear(controller: &PasswordInputController, window: &mut Window, cx: &mut App) {
+    /// controller.clear(ChangeOptions {
+    ///     reason: Some(PasswordInputVisibleChangeReason::TogglePress),
+    ///     event: None,
+    /// }, window, cx);
+    /// # }
+    /// ```
+    pub fn clear(&self, options: InputChangeOptions, w: &mut Window, cx: &mut App) -> bool {
+        self.set_value("", options, w, cx)
     }
     /// Sets the visibility.
     #[doc(alias = "setVisible")]
@@ -765,3 +840,59 @@ impl PasswordInputController {
         }
     }
 }
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "password_input")))]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, div, prelude::*};
+
+    #[gpui::test]
+    fn password_caps_lock_clears_when_the_focused_control_is_removed(cx: &mut TestAppContext) {
+        struct Host {
+            controller: PasswordInputController,
+            show_control: bool,
+            other: gpui::FocusHandle,
+        }
+        impl gpui::Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                div()
+                    .child(
+                        PasswordInput::new()
+                            .controller(&self.controller)
+                            .default_visible(true)
+                            .children(self.show_control.then(PasswordInputControl::new)),
+                    )
+                    .child(div().id("other").track_focus(&self.other).tab_stop(true))
+            }
+        }
+
+        let controller = create_password_input_controller();
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            controller: controller.clone(),
+            show_control: true,
+            other: cx.focus_handle(),
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| controller.focus(window, cx));
+        cx.simulate_capslock_change(true);
+        crate::testing::settle(cx);
+        assert!(controller.0.instance().unwrap().get().caps_lock);
+
+        host.update(cx, |host, cx| {
+            host.show_control = false;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            let other = host.read(cx).other.clone();
+            other.focus(window, cx);
+        });
+        crate::testing::settle(cx);
+        assert!(!controller.0.instance().unwrap().get().caps_lock);
+        assert!(controller.is_visible());
+    }
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "password_input")))]
+#[path = "password_input/parity_tests.rs"]
+mod parity_tests;

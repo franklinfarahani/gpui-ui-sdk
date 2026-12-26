@@ -24,8 +24,8 @@ reporting channel without disclosing the issue in public.
 
 1. Branch from `main`. For a public API change, describe the use case and
    compatibility impact in an issue before investing in a large patch.
-2. Follow the [setup instructions](README.md) and try the gallery with
-   `cargo run --locked --example gallery`. It needs a working desktop backend.
+2. Follow the [setup instructions](README.md) and try Select with
+   `cargo run --locked --example demos -- select/demo`. It needs a working desktop backend.
 3. Add a regression test that demonstrates the failure, then fix the behavior.
    For a documentation change, check the instructions from a reader's perspective.
 4. Keep the pull request focused. Describe the before and after behavior, the

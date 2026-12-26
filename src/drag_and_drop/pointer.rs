@@ -86,7 +86,7 @@ impl std::fmt::Debug for BindDragOptions {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DragSource {
+pub(super) enum DragSource {
     Mouse,
     Touch,
     TouchHold,
@@ -149,6 +149,15 @@ impl std::fmt::Debug for Binding {
 #[derive(Debug, Clone)]
 pub struct DragBinding(Rc<Binding>);
 
+#[derive(Debug, Clone)]
+pub(super) struct WeakDragBinding(Weak<Binding>);
+
+impl WeakDragBinding {
+    pub(super) fn upgrade(&self) -> Option<DragBinding> {
+        self.0.upgrade().map(DragBinding)
+    }
+}
+
 /// Creates a pointer binding. Keep it in the owning view and mount its listener
 /// once alongside its handles. Moves are coalesced until the next frame.
 #[must_use]
@@ -182,6 +191,10 @@ pub(crate) fn test_drag(
 }
 
 impl DragBinding {
+    pub(super) fn downgrade(&self) -> WeakDragBinding {
+        WeakDragBinding(Rc::downgrade(&self.0))
+    }
+
     /// Current floating geometry to paint in the host window.
     #[must_use]
     pub fn preview(&self) -> Option<DragPreview> {
@@ -717,7 +730,7 @@ impl DragBinding {
         self.0.cleanup.take();
     }
 
-    fn source(&self) -> Option<DragSource> {
+    pub(super) fn source(&self) -> Option<DragSource> {
         self.0
             .gesture
             .borrow()
@@ -1004,6 +1017,81 @@ mod tests {
                     .on_click(move |_, _, _| log.borrow_mut().push("click")),
             )
         }
+    }
+
+    #[gpui::test]
+    fn native_preview_paints_at_the_pointer_without_owning_hits_or_accessibility(
+        cx: &mut TestAppContext,
+    ) {
+        struct PreviewView {
+            preview: DragPreview,
+            clicks: Rc<Cell<usize>>,
+            paints: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+        }
+
+        impl Render for PreviewView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let clicks = self.clicks.clone();
+                let paints = self.paints.clone();
+                div()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("underlying-action")
+                            .size(px(100.))
+                            .role(gpui::Role::Button)
+                            .aria_label("Underlying action")
+                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                    )
+                    .child(self.preview.layer(move |bounds, window, _| {
+                        paints.borrow_mut().push(bounds);
+                        window.paint_quad(gpui::fill(bounds, gpui::rgb(0xA04020)));
+                    }))
+            }
+        }
+
+        let clicks = Rc::new(Cell::new(0));
+        let paints = Rc::new(RefCell::new(Vec::new()));
+        let source = Bounds::new(point(px(5.), px(8.)), gpui::size(px(30.), px(20.)));
+        let (view, cx) = cx.add_window_view(|_, _| PreviewView {
+            preview: bind_drag_preview(source, point(px(10.), px(12.))),
+            clicks: clicks.clone(),
+            paints: paints.clone(),
+        });
+        cx.simulate_accessibility_activation();
+        crate::testing::settle(cx);
+        assert_eq!(paints.borrow().last(), Some(&source));
+        view.update(cx, |view, cx| {
+            view.preview.r#move(point(px(31.), px(18.)));
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        let translated = Bounds::new(point(px(26.), px(14.)), source.size);
+        assert_eq!(paints.borrow().last(), Some(&translated));
+        cx.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let buttons: Vec<_> = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| node["aria"]["role"] == "Button")
+                .collect();
+            assert_eq!(buttons.len(), 1);
+            assert_eq!(buttons[0]["aria"]["label"], "Underlying action");
+        });
+        let middle = translated.center();
+        cx.simulate_mouse_down(middle, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(middle, MouseButton::Left, Modifiers::default());
+        assert_eq!(clicks.get(), 1);
+
+        view.update(cx, |view, cx| {
+            view.preview.remove();
+            cx.notify();
+        });
+        paints.borrow_mut().clear();
+        crate::testing::settle(cx);
+        assert!(paints.borrow().is_empty());
     }
 
     #[derive(Debug, PartialEq)]

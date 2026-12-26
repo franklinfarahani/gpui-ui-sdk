@@ -45,7 +45,13 @@ fn range_controller_normalizes_values_and_honors_locks(cx: &mut TestAppContext) 
         let p = define_primitive::<SliderApi>().create("s", o.clone());
         let mut data = FormData::default();
         p.entries(&mut data);
-        assert_eq!(data.get("price").unwrap().as_ref(), "20/80");
+        assert_eq!(
+            data.get("price")
+                .and_then(crate::forms::FormValue::as_text)
+                .unwrap()
+                .as_ref(),
+            "20/80"
+        );
         assert!(p.set_value([123., 12.], Default::default(), cx));
         assert_eq!(p.get_value().as_ref(), [10., 100.]);
         assert!(!p.set_value([10., 100.], Default::default(), cx));
@@ -289,6 +295,22 @@ impl GestureLog {
 }
 
 #[gpui::test]
+fn escape_restores_range_and_consumes_the_rest_of_the_drag(cx: &mut TestAppContext) {
+    let log = Rc::new(GestureLog::default());
+    let (_, cx) = log.mount(cx);
+    let at = |x| point(px(x), px(16.));
+    cx.simulate_mouse_down(at(20.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(at(60.), MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert_ne!(log.controller.get_value().unwrap().as_ref(), [0., 100.]);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_move(at(80.), MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(at(80.), MouseButton::Left, Modifiers::default());
+    assert_eq!(log.controller.get_value().unwrap().as_ref(), [0., 100.]);
+    assert!(log.commits.borrow().is_empty());
+}
+
+#[gpui::test]
 fn replacement_slider_press_commits_each_pointer_session_once(cx: &mut TestAppContext) {
     let log = Rc::new(GestureLog::default());
     let (_, cx) = log.mount(cx);
@@ -468,11 +490,43 @@ fn submitted_range_restores_on_the_slider_grid(cx: &mut TestAppContext) {
         ));
         let mut data = FormData::default();
         p.entries(&mut data);
-        let text = data.get("price").unwrap();
+        let text = data
+            .get("price")
+            .and_then(crate::forms::FormValue::as_text)
+            .unwrap();
         assert_eq!(text.as_ref(), "20/80");
         assert_eq!(number::parse_range(text.as_ref()), Some(vec![20., 80.]));
         assert!(number::parse_range("20/x").is_none());
         assert_eq!(number::parse_range("42"), Some(vec![42.]));
+    });
+}
+
+#[gpui::test]
+fn form_data_matches_the_browser_number_string_for_either_value_shape(cx: &mut TestAppContext) {
+    cx.update(|_| {
+        for (value, expected) in [
+            (SliderValues::Single(-0.), "0"),
+            (SliderValues::Range(vec![-0., 1e-7, 1e21]), "0/1e-7/1e+21"),
+        ] {
+            let slider = define_primitive::<SliderApi>().create(
+                "number",
+                SliderOptions {
+                    min: -1.,
+                    max: 1e21,
+                    step: 1e-7,
+                    value: Some(value),
+                    name: Some("number".into()),
+                    ..Default::default()
+                },
+            );
+            let mut data = FormData::default();
+            slider.entries(&mut data);
+            let text = data
+                .get("number")
+                .and_then(crate::forms::FormValue::as_text)
+                .unwrap();
+            assert_eq!(text.as_ref(), expected);
+        }
     });
 }
 
@@ -537,4 +591,108 @@ fn locking_a_mounted_slider_finishes_agent_history(cx: &mut TestAppContext) {
         slider.read_with(cx, |slider, _| slider.get_value().clone()),
         [0., 100.].into()
     );
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn development_reports_the_drag_commit_with_its_source(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let slider = define_primitive::<SliderApi>().create("s1", SliderOptions::default());
+        let edit = Edit {start:slider.get_value(),index:Some(0),reason:Reason::Drag,event:None};
+        assert!(slider.adjust(0,60.,Reason::Drag,None,cx));
+        slider.commit(edit,cx);
+        let events = crate::kernel::dev::events::take("slider");
+        let commits = events.into_iter().filter(|e| e["type"]=="commit").collect::<Vec<_>>();
+        assert_eq!(commits, [serde_json::json!({"type":"commit","id":"s1","component":"slider","key":"value","value":60.0,"reason":"drag","source":"programmatic"})]);
+    });
+}
+
+#[gpui::test]
+fn range_thumb_keeps_identity_when_dragging_toward_its_neighbor_and_vetoed(
+    cx: &mut TestAppContext,
+) {
+    let controller = create_slider_controller();
+    let proposals = Rc::new(RefCell::new(Vec::new()));
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let (recorded, committed) = (proposals.clone(), commits.clone());
+    let (view, cx) = cx.add_window_view(|_, _| {
+        View(SliderOptions {
+            controller: Some(controller.clone()),
+            value: Some([25., 65.].into()),
+            on_value_change: Some(Rc::new(move |value, details| {
+                recorded
+                    .borrow_mut()
+                    .push((value.clone(), details.thumb, details.reason));
+                if value.as_ref()[0] == 65. {
+                    details.cancel();
+                }
+            })),
+            on_value_commit: Some(Rc::new(move |value, details| {
+                committed
+                    .borrow_mut()
+                    .push((value.clone(), details.thumb, details.reason));
+            })),
+            ..Default::default()
+        })
+    });
+    crate::testing::settle(cx);
+    let track = cx.debug_bounds("slider-track").unwrap();
+    let at = |fraction| point(track.left() + track.size.width * fraction, track.center().y);
+    let thumb = controller
+        .0
+        .instance()
+        .unwrap()
+        .context
+        .parts()
+        .get("thumb", "0")
+        .unwrap();
+    let start = thumb.bounds().unwrap().center();
+
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(at(0.9), MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert_eq!(
+        proposals.borrow().as_slice(),
+        [([65., 65.].into(), Some(0), Reason::Drag)]
+    );
+    assert_eq!(controller.get_value().unwrap().as_ref(), [25., 65.]);
+    cx.update(|window, _| assert!(thumb.focus().is_focused(window)));
+
+    cx.simulate_mouse_move(at(0.5), MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let (value, index, reason) = proposals.borrow().last().unwrap().clone();
+    assert_eq!((index, reason), (Some(0), Reason::Drag));
+    assert!(value.as_ref()[0] > 25. && value.as_ref()[0] < 65.);
+    assert_eq!(value.as_ref()[1], 65.);
+    assert!(commits.borrow().is_empty());
+    view.update(cx, |view, cx| {
+        view.0.value = Some(value.clone());
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    cx.simulate_mouse_up(at(0.5), MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        commits.borrow().as_slice(),
+        [(value, Some(0), Reason::Drag)]
+    );
+    cx.update(|window, _| assert!(thumb.focus().is_focused(window)));
+}
+
+#[gpui::test]
+fn slider_control_touch_tap_moves_and_commits_the_nearest_thumb(cx: &mut TestAppContext) {
+    let log = Rc::new(GestureLog::default());
+    let (_, cx) = log.mount(cx);
+    crate::testing::settle(cx);
+    let track = cx.debug_bounds("slider-track").unwrap();
+    let position = point(track.left() + track.size.width * 0.25, track.center().y);
+    for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
+        cx.simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(1),
+            phase,
+            position,
+            ..Default::default()
+        });
+    }
+    assert_eq!(log.controller.get_value().unwrap().as_ref(), [25., 100.]);
+    assert_eq!(log.commits.borrow().as_slice(), [[25., 100.].into()]);
 }

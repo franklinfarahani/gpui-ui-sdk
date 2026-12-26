@@ -266,7 +266,7 @@ pub struct DateInputSegmentData {
     pub key: SharedString,
     /// Kind of segment.
     pub r#type: DateInputSegmentType,
-    /// Visible content, including the placeholder when empty.
+    /// Entered text or the literal separator.
     pub text: SharedString,
     /// Accessible description of the unit.
     pub label: SharedString,
@@ -758,7 +758,7 @@ impl<const DATE: bool, G: SegmentedGranularity> RootPart for SegmentedRootPart<D
                 }
             });
             instance.editor.replace(Some((editor.clone(), observe)));
-            editor.update(cx, |editor, _| {
+            editor.update(cx, |editor, cx| {
                 let initial = instance
                     .initial
                     .borrow()
@@ -777,6 +777,9 @@ impl<const DATE: bool, G: SegmentedGranularity> RootPart for SegmentedRootPart<D
                     .as_deref()
                     .and_then(SegmentedInput::<DATE>::parse_iso);
                 editor.initialize(initial, value);
+                if let Some(previous) = previous.as_ref() {
+                    editor.carry_compatible_draft_from(previous.read(cx));
+                }
             });
             editor
         } else {
@@ -1152,7 +1155,7 @@ impl<const DATE: bool, G: SegmentedGranularity> PartSpec for SegmentedSegmentPar
         _: &Part<DATE, G, DateInputSegmentProps>,
         state: &Self::State,
     ) -> Option<AnyElement> {
-        Some(state.text.clone().into_any_element())
+        Some(segment_display(state).into_any_element())
     }
 
     fn place(mount: Mount<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -1191,6 +1194,18 @@ impl<const DATE: bool, G: SegmentedGranularity> PartSpec for SegmentedSegmentPar
                 .size_full(),
             )
             .into_any_element()
+    }
+}
+
+fn segment_display(state: &DateInputSegmentState) -> SharedString {
+    if state.editable && state.empty {
+        if state.r#type == DateInputSegmentType::Year {
+            "––––".into()
+        } else {
+            "––".into()
+        }
+    } else {
+        state.text.clone()
     }
 }
 
@@ -1238,6 +1253,44 @@ mod tests {
                 )
             })
         }
+    }
+
+    #[gpui::test]
+    fn date_segment_placeholders_stay_out_of_the_agent_snapshot(cx: &mut TestAppContext) {
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            SegmentedInput::<true>::new("Due", None, EditorOptions::default(), window, cx)
+        });
+        cx.update(|_, cx| {
+            let agent = cx.new(|_| crate::agent::Agent::default());
+            agent.update(cx, |agent, cx| {
+                agent.track(&editor, crate::agent::Access::default(), cx);
+            });
+            let components = agent.read(cx).snapshot(cx);
+            let due = components
+                .iter()
+                .find(|component| component.label == "Due")
+                .unwrap();
+            assert_eq!(due.state.value, serde_json::Value::Null);
+            assert!(!due.state.properties.contains_key("placeholder"));
+
+            let state = editor.read(cx).projection();
+            for (key, placeholder) in [("day", "––"), ("year", "––––")] {
+                let segment = state
+                    .segments
+                    .iter()
+                    .find(|segment| segment.key == key)
+                    .unwrap();
+                assert!(segment.text.is_empty());
+                let part = DateInputSegmentState {
+                    r#type: segment.r#type,
+                    empty: segment.empty,
+                    editable: segment.editable,
+                    text: segment.text.clone(),
+                    ..Default::default()
+                };
+                assert_eq!(segment_display(&part), placeholder);
+            }
+        });
     }
 
     #[test]
@@ -1325,7 +1378,11 @@ mod tests {
             crate::form::Form::new()
                 .controller(&self.controller)
                 .on_submit(move |data, _, _| {
-                    submitted.borrow_mut().extend(data.get("start").cloned());
+                    submitted.borrow_mut().extend(
+                        data.get("start")
+                            .and_then(crate::forms::FormValue::as_text)
+                            .cloned(),
+                    );
                 })
                 .child(
                     TimeInput::new()
@@ -1368,6 +1425,260 @@ mod tests {
             controller.reset(window, cx);
             assert_eq!(clock.get_value().as_deref(), Some("09:15"));
         });
+    }
+
+    #[gpui::test]
+    fn controlled_time_input_distinguishes_omitted_and_erased_form_defaults(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::form::{Form, FormController};
+
+        type Values = Rc<RefCell<Vec<(Option<SharedString>, DateInputValueChangeReason)>>>;
+
+        struct Clock {
+            form: FormController,
+            time: TimeInputController,
+            owner: Option<SharedString>,
+            default: Option<Option<SharedString>>,
+            values: Values,
+        }
+
+        impl Render for Clock {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let values = self.values.clone();
+                Form::new().controller(&self.form).child(
+                    TimeInput::from_options(TimeInputOptions {
+                        controller: Some(self.time.clone()),
+                        value: Some(self.owner.clone()),
+                        default_value: self.default.clone(),
+                        granularity: TimeInputGranularity::Second,
+                        locale: Some("zh-Hant-TW".into()),
+                        on_value_change: Some(Rc::new(move |value, details| {
+                            values.borrow_mut().push((value, details.reason));
+                        })),
+                        ..Default::default()
+                    })
+                    .with_state(|root, state| {
+                        root.children(
+                            state
+                                .segments
+                                .iter()
+                                .map(|segment| TimeInputSegment::new(segment.key.clone())),
+                        )
+                    }),
+                )
+            }
+        }
+
+        let mut page = crate::testing::mount(cx, |_, _| Clock {
+            form: FormController::new(),
+            time: create_time_input_controller(),
+            owner: None,
+            default: Some(Some("12:05:30".into())),
+            values: Rc::default(),
+        });
+        let (form, time, values) =
+            page.read(|clock, _, _| (clock.form.clone(), clock.time.clone(), clock.values.clone()));
+        assert_eq!(time.get_value(), None);
+        page.context().update(|window, cx| form.reset(window, cx));
+        assert_eq!(time.get_value(), None);
+        assert_eq!(
+            values.borrow().as_slice(),
+            [(
+                Some(SharedString::from("12:05:30")),
+                DateInputValueChangeReason::Reset
+            )]
+        );
+
+        page.root().clone().update(page.context(), |clock, cx| {
+            clock.owner = Some("12:05:30".into());
+            clock.default = None;
+            cx.notify();
+        });
+        page.settle();
+        page.context().update(|window, cx| form.reset(window, cx));
+        assert_eq!(time.get_value().as_deref(), Some("12:05:30"));
+        assert_eq!(values.borrow().len(), 1);
+
+        page.root().clone().update(page.context(), |clock, cx| {
+            clock.default = Some(None);
+            cx.notify();
+        });
+        page.settle();
+        page.context().update(|window, cx| form.reset(window, cx));
+        assert_eq!(time.get_value().as_deref(), Some("12:05:30"));
+        assert_eq!(
+            values.borrow()[1],
+            (None, DateInputValueChangeReason::Reset)
+        );
+        page.root().clone().update(page.context(), |clock, cx| {
+            clock.owner = None;
+            cx.notify();
+        });
+        page.settle();
+        assert_eq!(time.get_value(), None);
+    }
+
+    #[gpui::test]
+    fn date_input_outside_its_named_form_participates_in_validation_and_reset(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::form::{Form, FormController};
+
+        struct NamedDate {
+            form: FormController,
+            date: DateInputController,
+            min: Option<SharedString>,
+            submissions: Rc<RefCell<Vec<SharedString>>>,
+        }
+
+        impl Render for NamedDate {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let submissions = self.submissions.clone();
+                gpui::div()
+                    .child(Form::new().id("outside").controller(&self.form).on_submit(
+                        move |data, _, _| {
+                            submissions.borrow_mut().push(
+                                data.get("due")
+                                    .and_then(|value| value.as_text())
+                                    .unwrap()
+                                    .clone(),
+                            );
+                        },
+                    ))
+                    .child(
+                        DateInput::from_options(DateInputOptions {
+                            controller: Some(self.date.clone()),
+                            form: Some("outside".into()),
+                            name: Some("due".into()),
+                            min: self.min.clone(),
+                            required: true,
+                            ..Default::default()
+                        })
+                        .with_state(|root, state| {
+                            root.children(
+                                state
+                                    .segments
+                                    .iter()
+                                    .map(|segment| DateInputSegment::new(segment.key.clone())),
+                            )
+                        }),
+                    )
+            }
+        }
+
+        let mut page = crate::testing::mount(cx, |_, _| NamedDate {
+            form: FormController::new(),
+            date: create_date_input_controller(),
+            min: None,
+            submissions: Rc::default(),
+        });
+        let (form, date, submissions) = page.read(|host, _, _| {
+            (
+                host.form.clone(),
+                host.date.clone(),
+                host.submissions.clone(),
+            )
+        });
+        page.context().update(|window, cx| form.submit(window, cx));
+        page.settle();
+        assert!(submissions.borrow().is_empty());
+        page.read(|_, window, cx| {
+            let instance = date.0.instance().unwrap();
+            assert!(crate::foundation::forms::Control::is_focused(
+                instance.as_ref(),
+                window,
+                cx
+            ));
+        });
+
+        page.context().update(|_, cx| {
+            assert!(date.set_value(Some("2026-11-02"), Default::default(), cx));
+        });
+        page.root().clone().update(page.context(), |host, cx| {
+            host.min = Some("2026-11-05".into());
+            cx.notify();
+        });
+        page.settle();
+        page.context().update(|window, cx| form.submit(window, cx));
+        assert!(submissions.borrow().is_empty());
+
+        page.context().update(|window, cx| {
+            assert!(date.set_value(Some("2026-11-06"), Default::default(), cx));
+            date.focus(Some("day"), window, cx);
+        });
+        page.keys("enter");
+        assert_eq!(
+            submissions.borrow().as_slice(),
+            [SharedString::from("2026-11-06")]
+        );
+        page.context().update(|window, cx| form.reset(window, cx));
+        assert_eq!(date.get_value(), None);
+    }
+
+    #[gpui::test]
+    fn date_input_locale_change_preserves_the_live_partial_segments(cx: &mut TestAppContext) {
+        struct LocalDate {
+            controller: DateInputController,
+            locale: &'static str,
+        }
+
+        impl Render for LocalDate {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                DateInput::from_options(DateInputOptions {
+                    controller: Some(self.controller.clone()),
+                    locale: Some(self.locale.into()),
+                    ..Default::default()
+                })
+                .with_state(|root, state| {
+                    root.children(
+                        state
+                            .segments
+                            .iter()
+                            .map(|segment| DateInputSegment::new(segment.key.clone())),
+                    )
+                })
+            }
+        }
+
+        let date = create_date_input_controller();
+        let mut page = crate::testing::mount(cx, |_, _| LocalDate {
+            controller: date.clone(),
+            locale: "en-US",
+        });
+        page.context()
+            .update(|window, cx| date.focus(Some("month"), window, cx));
+        page.settle();
+        page.keys("0 2");
+        assert_eq!(date.get_value(), None);
+        let assert_segment = |window: &Window, first: &str| {
+            let instance = date.0.instance().unwrap();
+            let state = instance.context.store().get();
+            let month = state
+                .segments
+                .iter()
+                .find(|segment| segment.key == "month")
+                .unwrap();
+            assert_eq!(month.text.as_ref(), "02", "month draft with {first} first");
+            assert_eq!(state.segments[0].key.as_ref(), first);
+            assert!(
+                instance
+                    .context
+                    .parts()
+                    .get("segment", "day")
+                    .unwrap()
+                    .focus()
+                    .is_focused(window)
+            );
+        };
+        page.read(|_, window, _| assert_segment(window, "month"));
+        page.root().clone().update(page.context(), |host, cx| {
+            host.locale = "de-DE";
+            cx.notify();
+        });
+        page.settle();
+        page.read(|_, window, _| assert_segment(window, "day"));
+        assert_eq!(date.get_value(), None);
     }
 
     #[gpui::test]

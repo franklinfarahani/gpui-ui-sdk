@@ -58,7 +58,15 @@ pub fn create_controller<P: Primitive>() -> Controller<P> {
 }
 
 impl<P: Primitive> Controller<P> {
-    /// The instance that receives calls now.
+    /// The instance that receives calls now. Custom Rust controllers forward
+    /// their typed API through this handle because Rust has no method proxy.
+    /// Attachment is managed by the primitive's controller option.
+    ///
+    /// ```compile_fail
+    /// use gpui_ui_sdk::{kernel::create_controller, tabs::TabsApi};
+    /// let controller = create_controller::<TabsApi>();
+    /// let _ = controller.is_attached();
+    /// ```
     #[must_use]
     pub fn instance(&self) -> Option<Rc<PrimitiveInstance<P>>> {
         self.0.borrow().current.upgrade()
@@ -80,12 +88,12 @@ impl<P: Primitive> Controller<P> {
 
     /// Whether an instance receives calls now.
     #[must_use]
-    pub fn is_attached(&self) -> bool {
+    pub(crate) fn is_attached(&self) -> bool {
         self.instance().is_some()
     }
 
     /// Attaches an instance. A later attachment replaces it.
-    pub fn attach(&self, instance: &Rc<PrimitiveInstance<P>>) {
+    pub(super) fn attach(&self, instance: &Rc<PrimitiveInstance<P>>) {
         if self
             .instance()
             .is_some_and(|current| Rc::ptr_eq(&current, instance))
@@ -110,7 +118,8 @@ impl<P: Primitive> Controller<P> {
     }
 
     /// Detaches the instance if it still owns this controller.
-    pub fn detach(&self, instance: &PrimitiveInstance<P>) {
+    #[cfg(test)]
+    pub(super) fn detach(&self, instance: &PrimitiveInstance<P>) {
         self.detach_ptr(std::ptr::from_ref(instance));
     }
 

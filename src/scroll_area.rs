@@ -134,6 +134,7 @@ pub struct ScrollAreaApi {
     visibility_deadline: Cell<[Option<Instant>; 2]>,
     hover_deadline: Cell<Option<Instant>>,
     animation: Cell<u64>,
+    animation_target: Cell<Option<bool>>,
     instance: RefCell<std::rc::Weak<crate::kernel::PrimitiveInstance<Self>>>,
     drag: Cell<Option<parts::ThumbDrag>>,
 }
@@ -226,10 +227,13 @@ impl ScrollAreaApi {
         let Some(handle) = self.handle() else { return };
         let id = self.animation.get().wrapping_add(1);
         self.animation.set(id);
+        self.animation_target.set(None);
+        self.set_following(end, cx);
         if options.behavior == ScrollAreaScrollBehavior::Smooth
             && !cx.reduce_motion()
             && let Some(instance) = self.instance.borrow().upgrade()
         {
+            self.animation_target.set(Some(end));
             let weak = Rc::downgrade(&instance);
             let start = cx.background_executor().now();
             let offset = handle.offset();
@@ -245,6 +249,24 @@ impl ScrollAreaApi {
                 handle.offset(),
             );
             self.measure(window, cx);
+        }
+    }
+
+    fn set_following(&self, following: bool, cx: &mut App) {
+        let next = following && self.context.options().stick_to_end;
+        if self
+            .context
+            .store()
+            .update(vec!["metrics"], false, |state| state.sticking = next)
+        {
+            self.context.notify(cx);
+        }
+    }
+
+    fn interrupt_animation(&self, handle: &ScrollHandle, cx: &mut App) {
+        if self.animation_target.take().is_some() {
+            self.animation.set(self.animation.get().wrapping_add(1));
+            self.set_following(edge(handle, true, self.context.options().rtl), cx);
         }
     }
 
@@ -268,6 +290,8 @@ impl ScrollAreaApi {
             handle.set_offset(point((logical - max.x).clamp(-max.x, px(0.)), current.y));
         }
         if state.sticking
+            && self.animation_target.get().is_none()
+            && self.drag.get().is_none()
             && (extent_changed
                 || (previous_offset == point(px(0.), px(0.)) && handle.offset() == previous_offset))
         {
@@ -296,8 +320,10 @@ impl ScrollAreaApi {
             }
             self.changed.set(changed);
             self.visibility_deadline.set(deadline);
-            state.sticking = self.context.options().stick_to_end
-                && edge(&handle, true, self.context.options().rtl);
+            if self.animation_target.get().is_none() {
+                state.sticking = self.context.options().stick_to_end
+                    && edge(&handle, true, self.context.options().rtl);
+            }
         }
         state.overflow_x = max.x >= px(1.);
         state.overflow_y = max.y >= px(1.);
@@ -345,17 +371,6 @@ impl ScrollAreaApi {
     }
 }
 
-fn target(handle: &ScrollHandle, end: bool, rtl: bool) -> Point<Pixels> {
-    let max = handle.max_offset();
-    let current = handle.offset();
-    let axis = |maximum: Pixels| if end { -maximum } else { px(0.) };
-    if max.y >= px(1.) || max.x < px(1.) {
-        point(current.x, axis(max.y))
-    } else {
-        point(if end == rtl { px(0.) } else { -max.x }, current.y)
-    }
-}
-
 struct AxisEdges {
     before: Pixels,
     after: Pixels,
@@ -390,11 +405,19 @@ fn edge(handle: &ScrollHandle, end: bool, rtl: bool) -> bool {
 }
 
 fn move_to_edge(handle: &ScrollHandle, end: bool, rtl: bool, progress: f32, from: Point<Pixels>) {
-    let to = target(handle, end, rtl);
-    handle.set_offset(point(
-        from.x + (to.x - from.x) * progress,
-        from.y + (to.y - from.y) * progress,
-    ));
+    let max = handle.max_offset();
+    let mut offset = handle.offset();
+    let seek = |origin: Pixels, extent: Pixels, far_edge: bool| {
+        let origin = origin.clamp(-extent, px(0.));
+        let target = if far_edge { -extent } else { px(0.) };
+        origin + (target - origin) * progress
+    };
+    if max.y >= px(1.) || max.x < px(1.) {
+        offset.y = seek(from.y, max.y, end);
+    } else {
+        offset.x = seek(from.x, max.x, end != rtl);
+    }
+    handle.set_offset(offset);
 }
 
 fn animate_edge(
@@ -424,6 +447,9 @@ fn animate_edge(
         1. - (1. - progress).powi(3),
         from,
     );
+    if progress >= 1. {
+        api.animation_target.set(None);
+    }
     api.measure(window, cx);
     window.refresh();
     if progress < 1. {
@@ -472,6 +498,7 @@ impl Primitive for ScrollAreaApi {
             visibility_deadline: Cell::new([None, None]),
             hover_deadline: Cell::new(None),
             animation: Cell::new(0),
+            animation_target: Cell::new(None),
             drag: Cell::new(None),
             instance: RefCell::new(std::rc::Weak::new()),
         }

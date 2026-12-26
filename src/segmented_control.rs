@@ -192,6 +192,10 @@ impl Primitive for SegmentedControlApi {
             .map(|controller| controller.0.clone())
     }
 
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+    }
+
     fn state(options: &Self::Options) -> Self::State {
         let value = options
             .value
@@ -859,6 +863,9 @@ impl PartSpec for SegmentedControlItemPart {
             );
         })
         .on_key_down(|part, event, window, cx| {
+            if window.default_prevented() {
+                return;
+            }
             if let Some(toolbar) = part
                 .around
                 .find::<PrimitiveInstance<crate::toolbar::ToolbarApi>>()
@@ -898,8 +905,8 @@ impl PartSpec for SegmentedControlItemPart {
 
 fn segment_key(part: &PartContext<SegmentedControlApi, SegmentedControlItemProps>) -> SharedString {
     format!(
-        "segmented-control:{}:{}",
-        part.instance.id(),
+        "segmented-control:{:p}:{}",
+        Rc::as_ptr(&part.instance),
         part.handle.key()
     )
     .into()

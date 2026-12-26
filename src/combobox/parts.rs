@@ -28,6 +28,9 @@ pub struct ComboboxContentProps {
     /// Keeps the popup children mounted while hidden.
     #[doc(alias = "keepMounted")]
     pub keep_mounted: bool,
+    /// Slide and fade in the results over this duration. Opening completion
+    /// waits for this transition unless the list closes first.
+    pub enter_duration: Duration,
     /// Fade out the mounted results for this duration after closing.
     pub exit_duration: Duration,
 }
@@ -62,6 +65,8 @@ impl ComboboxContent {
         render: impl Fn(ComboboxContentState) -> Div + 'static,
     ) -> Option<gpui::AnyElement> {
         let props = combo.parts.content_props.clone();
+        let duration = props.enter_duration;
+        let session = combo.popup.session();
         let anchor_bounds = combo.bounds.clone();
         let items = combo
             .displayed_results
@@ -108,7 +113,7 @@ impl ComboboxContent {
                     PopupFocusTarget::None
                 },
                 final_focus: Some(if combo.popup_editor() {
-                    PopupFocusTarget::Handle(combo.trigger_focus.clone())
+                    PopupFocusTarget::Handle(combo.trigger_target())
                 } else {
                     PopupFocusTarget::None
                 }),
@@ -116,13 +121,27 @@ impl ComboboxContent {
             window,
             cx,
             move |state| {
-                render(ComboboxContentState {
+                let panel = render(ComboboxContentState {
                     items: items.clone(),
                     multiple,
                     open: state.open,
                     presentation: state.presentation,
                     status,
-                })
+                });
+                if !state.open || duration.is_zero() {
+                    return panel;
+                }
+                use gpui::AnimationExt as _;
+                div().child(panel.with_animation(
+                    ("combo-enter", session),
+                    gpui::Animation::new(duration),
+                    |panel, progress| {
+                        panel
+                            .relative()
+                            .top(gpui::px(-4. * (1. - progress)))
+                            .opacity(progress)
+                    },
+                ))
             },
         )
     }
@@ -354,7 +373,11 @@ impl ComboboxItem {
         element
             .id(key)
             .role(Role::ListBoxOption)
+            .aria_label(state.label.clone())
             .aria_selected(state.selected)
+            .when(state.disabled, |item| {
+                item.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
             .when(state.highlighted, |element| {
                 element.aria_active_descendant()
             })
@@ -592,12 +615,12 @@ impl ComboboxValueState {
             .iter()
             .map(|value| value_label(&combo.options, value))
             .collect::<Vec<_>>();
-        let label = crate::lists::join_labels(&labels, props.max_labels, |count| {
-            props
-                .get_more_label
-                .as_ref()
-                .map_or_else(|| format!("{count} more").into(), |more| more(count))
-        });
+        let label = crate::lists::join_labels(
+            &labels,
+            props.max_labels,
+            props.get_more_label.as_deref(),
+            combo.options.locale.as_deref(),
+        );
         Self {
             value: combo.selected.clone(),
             label: (!labels.is_empty()).then_some(label),

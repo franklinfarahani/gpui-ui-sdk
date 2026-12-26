@@ -3,11 +3,20 @@
 //! Use `Menu::new(label, data, window, cx).parts(parts)` to supply the
 //! trigger, content, and item elements. GPUI attaches semantics and
 //! handlers to native elements and measures their anchor bounds.
+//!
+//! Provide a visible label alongside the item key.
+//!
+//! ```compile_fail,E0061
+//! use gpui_ui_sdk::menu::MenuItem;
+//! let unlabelled = MenuItem::action("copy");
+//! ```
 
 use gpui::{Div, SharedString};
 use std::rc::Rc;
 
-pub use crate::menus::{Menu, MenuEntry, MenuItem, MenuItemKind, MenuSelection};
+pub use crate::menus::{
+    Menu, MenuEntry, MenuItem, MenuItemKind, MenuOpenChanged, MenuSelection, MenuSource,
+};
 
 /// State for a menu trigger renderer.
 #[derive(Clone, Debug)]
@@ -97,12 +106,78 @@ pub enum MenuInitialFocus {
 }
 
 /// Options for opening a command menu.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct MenuOpenOptions {
     /// Which item, if any, receives the initial highlight.
     pub focus: MenuInitialFocus,
     /// Data for the content renderer.
     pub payload: Option<crate::lists::Value>,
+    /// Why the menu opens.
+    pub reason: Option<MenuOpenChangeReason>,
+    /// Input initiating the request.
+    pub event: Option<crate::kernel::InputEvent>,
+    /// An alternate anchor for this session.
+    pub anchor: Option<crate::platform::Anchor>,
+    /// Sending requests an imperative close. Dropping the sender has no effect.
+    pub signal: Option<futures_channel::oneshot::Receiver<()>>,
+}
+
+/// Reason and event overrides shared by Menu open-state writers.
+pub type MenuChangeOptions = crate::kernel::ChangeOptions<MenuOpenChangeReason>;
+
+/// A menu close request and its optional result.
+#[derive(Clone, Debug, Default)]
+pub struct MenuCloseOptions {
+    /// Why the menu closes.
+    pub reason: Option<MenuOpenChangeReason>,
+    /// Input initiating the request.
+    pub event: Option<crate::kernel::InputEvent>,
+    /// Value delivered to callers waiting for this menu to close.
+    #[doc(alias = "returnValue")]
+    pub return_value: Option<SharedString>,
+}
+
+impl From<MenuChangeOptions> for MenuCloseOptions {
+    fn from(options: MenuChangeOptions) -> Self {
+        Self {
+            reason: options.reason,
+            event: options.event,
+            return_value: None,
+        }
+    }
+}
+
+use crate::popups::{PopupResult, PopupResultReason};
+
+pub(crate) struct MenuClosed<R, T>(
+    pub(crate) futures_channel::oneshot::Receiver<PopupResult<R, PopupResultReason<T>>>,
+);
+
+impl<R: 'static, T: 'static> crate::kernel::PromiseLike for MenuClosed<R, T> {}
+
+impl<R: 'static, T: 'static> crate::kernel::ActionResult for MenuClosed<R, T> {
+    fn into_pending(self) -> Result<Option<crate::kernel::Pending>, crate::kernel::CanceledAction> {
+        Ok(None)
+    }
+}
+
+impl<R, T> Future for MenuClosed<R, T> {
+    type Output = PopupResult<R, PopupResultReason<T>>;
+
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        std::pin::Pin::new(&mut self.get_mut().0)
+            .poll(cx)
+            .map(|result| {
+                result.unwrap_or(PopupResult {
+                    reason: PopupResultReason::Unmount,
+                    source: crate::kernel::ChangeSource::Programmatic,
+                    return_value: None,
+                })
+            })
+    }
 }
 
 /// Imperative access to one menu entity.
@@ -123,20 +198,31 @@ pub fn create_menu_controller() -> MenuController {
 }
 
 impl MenuController {
-    /// Opens the menu with the requested initial focus.
+    /// Opens the menu and resolves once it closes or unmounts.
+    ///
+    /// ```compile_fail
+    /// use gpui_ui_sdk::{menu::MenuController, kernel::ChangeReason, popups::PopupResultReason};
+    /// async fn caller(menu: &MenuController, window: &mut gpui::Window, cx: &mut gpui::App) {
+    ///     let result = menu.open(Default::default(), window, cx).await;
+    ///     let _: PopupResultReason<ChangeReason> = result.reason;
+    /// }
+    /// ```
     pub fn open(
         &self,
         options: MenuOpenOptions,
         window: &mut gpui::Window,
         cx: &mut gpui::App,
-    ) -> bool {
+    ) -> impl Future<Output = PopupResult<SharedString, PopupResultReason<MenuOpenChangeReason>>>
+    + crate::kernel::ActionResult
+    + use<> {
+        let (send, receive) = futures_channel::oneshot::channel();
         let menu = self.0.borrow().clone();
-        menu.is_some_and(|menu| {
-            menu.update(cx, |menu, cx| {
-                menu.open_from_controller(options, window, cx)
-            })
-            .unwrap_or(false)
-        })
+        if let Some(menu) = menu {
+            _ = menu.update(cx, |menu, cx| {
+                menu.open_for_result(options, send, window, cx)
+            });
+        }
+        MenuClosed(receive)
     }
 
     /// The last payload accepted by the menu.
@@ -148,11 +234,22 @@ impl MenuController {
     }
 
     /// Closes the menu.
-    pub fn close(&self, cx: &mut gpui::App) {
+    pub fn close(&self, options: MenuCloseOptions, cx: &mut gpui::App) -> bool {
         let menu = self.0.borrow().clone();
-        if let Some(menu) = menu {
-            _ = menu.update(cx, |menu, cx| menu.close(cx));
-        }
+        menu.is_some_and(|menu| {
+            menu.update(cx, |menu, cx| {
+                menu.request_close_with_result(
+                    options
+                        .reason
+                        .unwrap_or(MenuOpenChangeReason::Imperative)
+                        .into(),
+                    options.event,
+                    options.return_value,
+                    cx,
+                )
+            })
+            .unwrap_or(false)
+        })
     }
 
     /// Whether the menu is open.
@@ -176,17 +273,34 @@ impl MenuController {
 
     /// Requests the given open state.
     #[doc(alias = "setOpen")]
-    pub fn set_open(&self, open: bool, window: &mut gpui::Window, cx: &mut gpui::App) {
-        if open && !self.is_open(cx) {
-            self.open(MenuOpenOptions::default(), window, cx);
-        } else if !open {
-            self.close(cx);
+    pub fn set_open(
+        &self,
+        open: bool,
+        options: MenuChangeOptions,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        if open {
+            let menu = self.0.borrow().clone();
+            menu.is_some_and(|menu| {
+                menu.update(cx, |menu, cx| {
+                    menu.request_controller_open(MenuOpenOptions::default(), options, window, cx)
+                })
+                .unwrap_or(false)
+            })
+        } else {
+            self.close(options.into(), cx)
         }
     }
 
     /// Requests the opposite of the current open state.
-    pub fn toggle(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
-        self.set_open(!self.is_open(cx), window, cx);
+    pub fn toggle(
+        &self,
+        options: MenuChangeOptions,
+        window: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        self.set_open(!self.is_open(cx), options, window, cx)
     }
 }
 
@@ -286,6 +400,30 @@ impl From<crate::kernel::ChangeReason> for MenuOpenChangeReason {
     }
 }
 
+impl From<MenuOpenChangeReason> for crate::kernel::ChangeReason {
+    fn from(reason: MenuOpenChangeReason) -> Self {
+        use MenuOpenChangeReason as Menu;
+        match reason {
+            Menu::AnchorHidden => Self::AnchorHidden,
+            Menu::Back => Self::Back,
+            Menu::ClosePress => Self::ClosePress,
+            Menu::EscapeKey => Self::EscapeKey,
+            Menu::FocusOut => Self::FocusOut,
+            Menu::Imperative => Self::Imperative,
+            Menu::ItemPress => Self::ItemPress,
+            Menu::OutsidePress => Self::OutsidePress,
+            Menu::ParentClose => Self::ParentClose,
+            Menu::Shortcut => Self::Shortcut,
+            Menu::SubmenuSwitch => Self::SubmenuSwitch,
+            Menu::Swipe => Self::Swipe,
+            Menu::TriggerHover => Self::TriggerHover,
+            Menu::TriggerPress => Self::TriggerPress,
+            Menu::TriggerRelease => Self::TriggerRelease,
+            Menu::WindowBlur => Self::WindowBlur,
+        }
+    }
+}
+
 /// Dismissal gestures that can be refused.
 pub type MenuDismissReason = crate::kernel::DismissAttemptReason;
 /// Where focus moves after the menu closes.
@@ -329,6 +467,8 @@ pub struct MenuOptions {
     pub open: Option<bool>,
     /// Whether navigation wraps at the last row.
     pub r#loop: bool,
+    /// Mirrors submenu placement and horizontal navigation in right-to-left layouts.
+    pub rtl: bool,
     /// Whether Escape and outside presses can dismiss the menu.
     pub dismissible: bool,
     /// Modality of the menu. Defaults to the parent menubar or pointer modality.
@@ -363,6 +503,7 @@ impl Default for MenuOptions {
             default_open: false,
             open: None,
             r#loop: true,
+            rtl: false,
             dismissible: true,
             modal: None,
             on_open_change: None,
@@ -379,6 +520,7 @@ impl std::fmt::Debug for MenuOptions {
             .field("items", &self.items)
             .field("open", &self.open)
             .field("r#loop", &self.r#loop)
+            .field("rtl", &self.rtl)
             .field("dismissible", &self.dismissible)
             .field("modal", &self.modal)
             .finish_non_exhaustive()
@@ -1291,13 +1433,19 @@ impl MenuController {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> bool {
-        self.open(options, window, cx)
+        let menu = self.0.borrow().clone();
+        menu.is_some_and(|menu| {
+            menu.update(cx, |menu, cx| {
+                menu.open_from_controller(options, window, cx)
+            })
+            .unwrap_or(false)
+        })
     }
 
     /// Requests closing and returns whether the menu closed.
     pub fn hide(&self, cx: &mut gpui::App) -> bool {
         let before = self.is_open(cx);
-        self.close(cx);
+        self.close(Default::default(), cx);
         before && !self.is_open(cx)
     }
 }

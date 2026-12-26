@@ -2,7 +2,8 @@ use crate::shared::styles::{self, check_icon, trigger_icon};
 use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
-    lists::ListEntry,
+    lists::{ListAnnouncement, ListEntry},
+    lists::{ListFilter, ListItem},
     select::*,
 };
 
@@ -62,7 +63,14 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                     items: [5, 11, 16].map(country).into(),
                 }])
                 .placeholder("Select a country")
-                .filter(SelectFilter::Contains)
+                .filter(ListFilter::Contains)
+                .announcement(|change| match change {
+                    ListAnnouncement::Results { count, .. } => {
+                        let noun = if *count == 1 { "country" } else { "countries" };
+                        Some(format!("{count} {noun} found").into())
+                    }
+                    ListAnnouncement::Removed { .. } => None,
+                })
                 .child(
                     SelectTrigger::new()
                         .map(styles::trigger)
@@ -82,26 +90,32 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                                 .map(styles::empty)
                                 .child("No countries found."),
                         )
-                        .child(SelectList::new().map(styles::list).with_state(
-                            |list, state| {
-                                let entries = state.items.iter().flat_map(|items| items.iter());
-                                list.children(entries.map(|entry| match entry {
-                                    ListEntry::Group { label, items } => SelectGroup::new()
-                                        .map(styles::group)
-                                        .child(
-                                            SelectGroupLabel::new()
-                                                .map(styles::group_label)
-                                                .child(label.clone()),
-                                        )
-                                        .children(items.iter().map(country_item))
-                                        .into_any_element(),
-                                    ListEntry::Item(item) => country_item(item).into_any_element(),
-                                    ListEntry::Separator => {
-                                        SelectSeparator::new().into_any_element()
-                                    }
-                                }))
-                            },
-                        )),
+                        .child(
+                            SelectList::new()
+                                .map(styles::list)
+                                .with_state(|list, state| {
+                                    let entries = state.items.iter().flat_map(|items| items.iter());
+                                    list.children(entries.map(|entry| {
+                                        match entry {
+                                            ListEntry::Group { label, items } => SelectGroup::new()
+                                                .map(styles::group)
+                                                .child(
+                                                    SelectGroupLabel::new()
+                                                        .map(styles::group_label)
+                                                        .child(label.clone()),
+                                                )
+                                                .children(items.iter().map(country_item))
+                                                .into_any_element(),
+                                            ListEntry::Item(item) => {
+                                                country_item(item).into_any_element()
+                                            }
+                                            ListEntry::Separator => {
+                                                SelectSeparator::new().into_any_element()
+                                            }
+                                        }
+                                    }))
+                                }),
+                        ),
                 ),
         )
 }

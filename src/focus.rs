@@ -14,6 +14,7 @@ mod roving;
 mod spatial;
 
 pub use self::grid::*;
+pub use crate::navigation::{GridNavigation, Item, Orientation};
 pub use recovery::*;
 pub use roving::*;
 pub use spatial::*;

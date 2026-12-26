@@ -2,7 +2,8 @@ use super::{Look, layout, push, queue, region};
 use crate::shared::styles;
 use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::{
-    checkbox::{Checkbox, CheckboxIndicator, CheckedState},
+    checkbox::{Checkbox, CheckboxIndicator},
+    forms::CheckedState,
     toast::{ToastOptions, ToastRegionOptions},
 };
 use std::{cell::Cell, rc::Rc};

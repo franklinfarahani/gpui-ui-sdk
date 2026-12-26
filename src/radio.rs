@@ -83,6 +83,7 @@ pub struct RadioGroupOptions {
     pub form: Option<SharedString>,
     /// Whether arrows wrap. Defaults to true.
     pub r#loop: Option<bool>,
+    rtl: bool,
     /// External group controller.
     pub controller: Option<RadioGroupController>,
     /// Enables diagnostics.
@@ -193,6 +194,14 @@ impl Primitive for RadioGroupApi {
             .controller
             .as_ref()
             .map(|controller| controller.0.clone())
+    }
+
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
     }
 
     fn state(options: &Self::Options) -> Self::State {
@@ -421,9 +430,24 @@ impl RadioGroupApi {
         if event.keystroke.modifiers.modified() || window.default_prevented() {
             return;
         }
+        let options = self.context.options();
         let direction = match event.keystroke.key.as_str() {
-            "left" | "up" => -1,
-            "right" | "down" => 1,
+            "left" => {
+                if options.rtl {
+                    1
+                } else {
+                    -1
+                }
+            }
+            "right" => {
+                if options.rtl {
+                    -1
+                } else {
+                    1
+                }
+            }
+            "up" => -1,
+            "down" => 1,
             _ => return,
         };
         let items = self.enabled();
@@ -603,6 +627,12 @@ impl RadioGroup {
     #[must_use]
     pub fn r#loop(self, enabled: bool) -> Self {
         self.set(|options| options.r#loop = Some(enabled))
+    }
+
+    /// Mirrors horizontal arrows for a right-to-left group.
+    #[must_use]
+    pub fn rtl(self, enabled: bool) -> Self {
+        self.set(|options| options.rtl = enabled)
     }
 
     /// Disables the radios.
@@ -975,6 +1005,40 @@ impl crate::agent::Control for RadioGroupBinding {
         cx.notify();
         Ok(())
     }
+
+    fn restore(
+        &mut self,
+        value: &serde_json::Value,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<(), String> {
+        let value = match value {
+            serde_json::Value::Null => None,
+            serde_json::Value::String(key) => Some(SharedString::from(key.clone())),
+            _ => return Err("Expected a saved radio selection".into()),
+        };
+        let group = self
+            .controller
+            .0
+            .instance()
+            .ok_or("Radio group is not mounted")?;
+        if group.get_value() != value
+            && !group.request(
+                value,
+                EventDetails {
+                    reason: RadioGroupValueChangeReason::Restore,
+                    event: None,
+                    source: ChangeOptions::default()
+                        .resolve(ChangeReason::Restore)
+                        .source,
+                },
+                cx,
+            )
+        {
+            return Err("Radio restoration was canceled".into());
+        }
+        cx.notify();
+        Ok(())
+    }
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "radio")))]
@@ -1021,6 +1085,166 @@ mod tests {
         });
         crate::testing::settle(cx);
         (controller, view, cx)
+    }
+
+    #[gpui::test]
+    fn radio_group_guards_public_restore_and_accepts_saved_state(cx: &mut TestAppContext) {
+        use crate::agent::Control as _;
+
+        for (disabled, read_only, field_disabled) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let (controller, view, cx) = mount_group(
+                cx,
+                RadioGroupOptions {
+                    disabled,
+                    read_only,
+                    ..Default::default()
+                },
+            );
+            if field_disabled {
+                view.update(cx, |view, cx| {
+                    view.field_disabled = true;
+                    cx.notify();
+                });
+                crate::testing::settle(cx);
+            }
+            let binding = cx.new(|_| RadioGroupBinding::new("Fruit", &controller));
+            cx.update(|_, cx| {
+                assert!(!controller.set_value(
+                    Some("Cherry".into()),
+                    RadioGroupChangeOptions {
+                        reason: Some(RadioGroupValueChangeReason::Restore),
+                        event: None,
+                    },
+                    cx,
+                ));
+                assert_eq!(controller.get_value(), None);
+                binding.update(cx, |binding, cx| {
+                    binding.restore(&serde_json::json!("Cherry"), cx).unwrap()
+                });
+            });
+            assert_eq!(controller.get_value().as_deref(), Some("Cherry"));
+        }
+    }
+
+    #[gpui::test]
+    fn radio_public_restore_rejects_a_disabled_item(cx: &mut TestAppContext) {
+        let (controller, _, cx) = mount_group(cx, RadioGroupOptions::default());
+        let restore = RadioGroupChangeOptions {
+            reason: Some(RadioGroupValueChangeReason::Restore),
+            event: None,
+        };
+        cx.update(|_, cx| {
+            assert!(!controller.set_value(Some("Banana".into()), restore.clone(), cx));
+            assert_eq!(controller.get_value(), None);
+            assert!(controller.set_value(Some("Cherry".into()), restore, cx));
+        });
+        assert_eq!(controller.get_value().as_deref(), Some("Cherry"));
+    }
+
+    #[gpui::test]
+    fn mounted_radio_group_submits_one_value_without_a_hidden_input(cx: &mut TestAppContext) {
+        use crate::form::{Form, FormController};
+        use gpui::InteractiveElement as _;
+
+        struct Fixture {
+            radio: RadioGroupController,
+            form: FormController,
+            submissions: Rc<std::cell::RefCell<Vec<Vec<String>>>>,
+        }
+        impl gpui::Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let submissions = self.submissions.clone();
+                Form::new()
+                    .controller(&self.form)
+                    .on_submit(move |data, _, _| {
+                        submissions.borrow_mut().push(
+                            data.iter()
+                                .map(|(name, value)| format!("{name}={value}"))
+                                .collect(),
+                        );
+                    })
+                    .child(
+                        RadioGroup::with_options(RadioGroupOptions {
+                            name: Some("fruit".into()),
+                            default_value: Some("apple".into()),
+                            controller: Some(self.radio.clone()),
+                            ..Default::default()
+                        })
+                        .child(
+                            Radio::new("apple").child("Apple").child(
+                                RadioIndicator::new().child(
+                                    gpui::div()
+                                        .id("apple-mark")
+                                        .debug_selector(|| "apple-mark".into())
+                                        .child("Selected apple"),
+                                ),
+                            ),
+                        )
+                        .child(Radio::new("banana").disabled(true).child("Banana"))
+                        .child(
+                            Radio::new("cherry").child("Cherry").child(
+                                RadioIndicator::new().child(
+                                    gpui::div()
+                                        .id("cherry-mark")
+                                        .debug_selector(|| "cherry-mark".into())
+                                        .child("Selected cherry"),
+                                ),
+                            ),
+                        ),
+                    )
+            }
+        }
+        let radio = create_radio_group_controller();
+        let form = FormController::new();
+        let submissions = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut view = crate::testing::mount(cx, |_, _| Fixture {
+            radio: radio.clone(),
+            form: form.clone(),
+            submissions: submissions.clone(),
+        });
+        #[cfg(debug_assertions)]
+        {
+            assert!(view.part("apple-mark").is_some());
+            assert!(view.part("cherry-mark").is_none());
+        }
+        view.context().update(|window, cx| radio.focus(window, cx));
+        view.keys("down");
+        view.settle();
+        assert_eq!(radio.get_value().as_deref(), Some("cherry"));
+        #[cfg(debug_assertions)]
+        {
+            assert!(view.part("apple-mark").is_none());
+            assert!(view.part("cherry-mark").is_some());
+        }
+        view.context().update(|window, cx| form.submit(window, cx));
+        view.settle();
+        assert_eq!(*submissions.borrow(), [vec!["fruit=cherry".to_owned()]]);
+    }
+
+    #[gpui::test]
+    fn radio_rtl_only_mirrors_horizontal_arrows(cx: &mut TestAppContext) {
+        let (controller, _, cx) = mount_group(
+            cx,
+            RadioGroupOptions {
+                default_value: Some("Apple".into()),
+                rtl: true,
+                r#loop: Some(false),
+                ..Default::default()
+            },
+        );
+        cx.update(|window, cx| controller.focus(window, cx));
+        cx.simulate_keystrokes("down");
+        assert_eq!(controller.get_value().as_deref(), Some("Cherry"));
+        cx.simulate_keystrokes("up");
+        assert_eq!(controller.get_value().as_deref(), Some("Apple"));
+        cx.simulate_keystrokes("left");
+        assert_eq!(controller.get_value().as_deref(), Some("Cherry"));
+        cx.simulate_keystrokes("right");
+        assert_eq!(controller.get_value().as_deref(), Some("Apple"));
     }
 
     #[gpui::test]

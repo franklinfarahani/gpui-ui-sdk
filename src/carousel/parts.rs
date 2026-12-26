@@ -10,7 +10,20 @@ fn enabled<P>(_: &CarouselState, part: &Context<P>) -> bool {
     !part.instance.options().disabled
 }
 
-fn key_down(part: &Context<()>, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App) {
+fn directional_key(key: &str, rtl: bool) -> &str {
+    match (rtl, key) {
+        (true, "left") => "right",
+        (true, "right") => "left",
+        _ => key,
+    }
+}
+
+fn key_down(
+    part: &Context<CarouselViewportProps>,
+    event: &gpui::KeyDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let api = part.instance.api();
     let options = part.instance.options();
     if options.disabled || window.default_prevented() || api.get_page_count().is_none() {
@@ -72,7 +85,10 @@ fn key_down(part: &Context<()>, event: &gpui::KeyDownEvent, window: &mut Window,
         .all("item")
         .into_iter()
         .find(|slide| slide.focus().contains_focused(window, cx));
-    let consumed = match (event.keystroke.key.as_str(), options.orientation) {
+    let consumed = match (
+        directional_key(event.keystroke.key.as_str(), options.horizontal_rtl()),
+        options.orientation,
+    ) {
         ("right", CarouselOrientation::Horizontal) | ("down", CarouselOrientation::Vertical) => {
             api.next(details, cx)
         }
@@ -92,7 +108,14 @@ fn key_down(part: &Context<()>, event: &gpui::KeyDownEvent, window: &mut Window,
                 geometry
                     .pages
                     .get(api.get_page().saturating_sub(1))
-                    .and_then(|page| geometry.items.get(page.0.start))
+                    .and_then(|page| {
+                        let index = if options.horizontal_rtl() {
+                            page.0.end - 1
+                        } else {
+                            page.0.start
+                        };
+                        geometry.items.get(index)
+                    })
                     .and_then(|(key, _, _)| api.context.parts().get("item", key))
             };
             if let Some(incoming) = incoming.filter(|incoming| !Rc::ptr_eq(incoming, &focused)) {
@@ -127,6 +150,7 @@ fn drag_binding(instance: &Rc<crate::kernel::PrimitiveInstance<CarouselApi>>) ->
             let start = match api.drag.get() {
                 Some((start, _)) => start,
                 None => {
+                    api.wheel_task.borrow_mut().take();
                     let start = api.position();
                     api.drag.set(Some((start, api.get_page())));
                     start
@@ -272,20 +296,22 @@ fn wheel(
         return;
     }
     instance.motion.set(None);
-    let turn = instance.wheel_turn.get().wrapping_add(1);
-    instance.wheel_turn.set(turn);
     let weak = Rc::downgrade(instance);
-    let executor = cx.background_executor().clone();
-    window
-        .spawn(cx, async move |cx| {
-            executor.timer(Duration::from_millis(120)).await;
+    let quiet = cx.background_executor().timer(Duration::from_millis(120));
+    instance
+        .wheel_task
+        .replace(Some(window.spawn(cx, async move |cx| {
+            quiet.await;
             let _ = cx.update(|_, cx| {
-                if let Some(api) = weak.upgrade().filter(|api| api.wheel_turn.get() == turn) {
-                    api.settle_scroll(CarouselPageChangeReason::Scroll, cx);
+                if let Some(api) = weak.upgrade().filter(|api| !api.is_destroyed()) {
+                    api.wheel_task.borrow_mut().take();
+                    let options = api.options();
+                    if !options.disabled && options.drag && api.drag.get().is_none() {
+                        api.settle_scroll(CarouselPageChangeReason::Scroll, cx);
+                    }
                 }
             });
-        })
-        .detach();
+        })));
 }
 
 /// Declares the viewport slot.
@@ -293,15 +319,16 @@ fn wheel(
 pub struct ViewportPart;
 impl PartSpec for ViewportPart {
     type Primitive = CarouselApi;
-    type Props = ();
+    type Props = CarouselViewportProps;
     type State = CarouselViewportState;
-    fn slot() -> SlotDefinition<CarouselApi, (), CarouselViewportState> {
-        SlotDefinition::new("viewport", |state: &CarouselState, part: &Context<()>| {
-            CarouselViewportState {
+    fn slot() -> SlotDefinition<CarouselApi, CarouselViewportProps, CarouselViewportState> {
+        SlotDefinition::new(
+            "viewport",
+            |state: &CarouselState, part: &Context<CarouselViewportProps>| CarouselViewportState {
                 orientation: state.orientation,
                 dragging: part.instance.drag.get().is_some(),
-            }
-        })
+            },
+        )
         .scrolls()
         .focusable(|state, part| {
             if enabled(state, part) {
@@ -399,8 +426,25 @@ impl CarouselViewport {
     #[must_use]
     #[expect(clippy::new_without_default, reason = "matches other unstyled parts")]
     pub fn new() -> Self {
-        Self::with_props(())
+        Self::with_props(CarouselViewportProps::default())
     }
+
+    /// Logical insets for page alignment along the scroll axis. GPUI has no
+    /// CSS scroll-padding property to measure on the viewport.
+    #[must_use]
+    pub fn scroll_padding(self, start: gpui::Pixels, end: gpui::Pixels) -> Self {
+        self.map_props(|props| {
+            props.start = f32::from(start).max(0.);
+            props.end = f32::from(end).max(0.);
+        })
+    }
+}
+
+/// Native scroll-padding measurements on the viewport.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CarouselViewportProps {
+    pub(super) start: f32,
+    pub(super) end: f32,
 }
 
 /// Declares the content slot.
@@ -480,7 +524,11 @@ impl PartSpec for ItemPart {
                     .get(state.page.saturating_sub(1))
                     .is_some_and(|(range, _)| range.contains(&index));
                 CarouselItemState {
-                    index: index as isize,
+                    index: if part.instance.options().horizontal_rtl() {
+                        geometry.items.len() - 1 - index
+                    } else {
+                        index
+                    } as isize,
                     active,
                     in_view: !part.instance.options().disabled
                         && slide_in_view(left + shift, right + shift, offset, geometry.extent),
@@ -834,7 +882,7 @@ fn indicator_key(
     else {
         return;
     };
-    let next = match key.key.as_str() {
+    let next = match directional_key(key.key.as_str(), part.instance.options().horizontal_rtl()) {
         "home" => 0,
         "end" => indicators.len() - 1,
         "left" | "up" => (index + indicators.len() - 1) % indicators.len(),

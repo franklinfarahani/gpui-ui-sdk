@@ -401,6 +401,8 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> DrawerController<P, R> 
             persistent_elements: o.persistent_elements,
             pending_announcement: o.pending_announcement,
             debug: o.debug,
+            backdrop_enter_duration: Duration::ZERO,
+            backdrop_exit_duration: Duration::ZERO,
             enter_duration: if cx.reduce_motion() {
                 Duration::from_millis(150)
             } else {

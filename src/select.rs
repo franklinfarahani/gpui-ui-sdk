@@ -79,17 +79,20 @@ mod binding;
 pub use binding::SelectBinding;
 mod core;
 mod input;
+mod swipe;
 pub use api::*;
 mod slots;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "select")))]
 mod tests;
 
-pub use crate::lists::{AsyncOptionsStatus, ListAnnouncement, ListData, ListItem, describe_list};
+use crate::lists::{
+    AsyncOptionsStatus, ListAnnouncement, ListFilter, ListHighlightDetails, ListItem,
+};
 use crate::lists::{ListEntry, Value};
 pub use core::{
-    SelectApi, SelectContentProps, SelectDetails, SelectDismissAttempt, SelectFilter,
-    SelectFinalFocus, SelectHighlight, SelectInitialFocus, SelectKey, SelectModal, SelectOptions,
+    SelectApi, SelectContentProps, SelectDetails, SelectDismissAttempt, SelectFinalFocus,
+    SelectFocusResolver, SelectInitialFocus, SelectKey, SelectModal, SelectOptions,
     SelectPresentation, SelectSharedOptions, SelectState,
 };
 pub use slots::{
@@ -143,6 +146,16 @@ pub struct Single;
 #[derive(Debug)]
 pub struct Multiple;
 
+// A saved key participates in submission while an asynchronous page loads.
+// Only the owner can supply the corresponding opaque Rust payload.
+fn resolved<T: Clone + 'static>(value: &Value) -> Option<T> {
+    if value.is_restored_key() {
+        value.get::<T>().cloned()
+    } else {
+        Some(typed(value))
+    }
+}
+
 fn typed<T: Clone + 'static>(value: &Value) -> T {
     value
         .get::<T>()
@@ -154,7 +167,7 @@ impl<T: Into<Value> + Clone + 'static> SelectMode<T> for Single {
     type Value = Option<T>;
 
     fn read(value: &[Value]) -> Option<T> {
-        value.first().map(typed)
+        value.first().and_then(resolved)
     }
 
     fn write(value: Option<T>) -> Vec<Value> {
@@ -166,7 +179,7 @@ impl<T: Into<Value> + Clone + 'static> SelectMode<T> for Multiple {
     type Value = Vec<T>;
 
     fn read(value: &[Value]) -> Vec<T> {
-        value.iter().map(typed).collect()
+        value.iter().filter_map(resolved).collect()
     }
 
     fn write(value: Vec<T>) -> Vec<Value> {
@@ -444,7 +457,7 @@ impl<T: 'static, M: 'static> Select<T, M> {
 
     /// How the search field narrows the list.
     #[must_use]
-    pub fn filter(self, filter: SelectFilter) -> Self {
+    pub fn filter(self, filter: ListFilter) -> Self {
         self.set(|options| options.filter = filter)
     }
 
@@ -466,7 +479,8 @@ impl<T: 'static, M: 'static> Select<T, M> {
     #[must_use]
     pub fn on_query_change(
         self,
-        heard: impl Fn(&SharedString, &mut SelectDetails, &mut Window, &mut App) + 'static,
+        heard: impl Fn(&SharedString, &mut crate::kernel::TextChangeDetails, &mut Window, &mut App)
+        + 'static,
     ) -> Self {
         self.set(|options| options.on_query_change = Some(Rc::new(heard)))
     }
@@ -485,6 +499,12 @@ impl<T: 'static, M: 'static> Select<T, M> {
         self.set(|options| options.on_load_more = Some(Rc::new(load)))
     }
 
+    /// Sets the page language used with a localized `get_more_label`.
+    #[must_use]
+    pub fn locale(self, locale: impl Into<SharedString>) -> Self {
+        self.set(|options| options.locale = Some(locale.into()))
+    }
+
     /// What the value shows while nothing is selected.
     #[must_use]
     pub fn placeholder(self, placeholder: impl Into<SharedString>) -> Self {
@@ -497,7 +517,7 @@ impl<T: 'static, M: 'static> Select<T, M> {
     #[must_use]
     pub fn on_highlight(
         self,
-        heard: impl Fn(Option<&Value>, SelectHighlight, &mut Window, &mut App) + 'static,
+        heard: impl Fn(Option<&Value>, ListHighlightDetails, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.set(|options| options.on_highlight = Some(Rc::new(heard)))
     }
@@ -542,7 +562,7 @@ impl<T: 'static, M: 'static> Select<T, M> {
 
     /// What screen readers hear after typing pauses in the search field, when
     /// no [`SelectStatus`] is rendered. Return `None` for nothing. By default
-    /// "3 results", "No results" or "Loading", from [`describe_list`].
+    /// "3 results", "No results" or "Loading", from [`crate::lists::describe_list`].
     #[must_use]
     pub fn announcement(
         self,
@@ -629,7 +649,7 @@ impl<T: 'static, M: 'static> ParentElement for Select<T, M> {
 
 impl<T: 'static, M: 'static> RenderOnce for Select<T, M> {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scope = Scope::current();
+        let scope = Scope::for_window(window);
         let around = Around::find(
             &scope,
             self.options.form.as_ref(),
@@ -749,7 +769,7 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
     /// with the reason `Unmount` when the select leaves the page.
     pub fn open(
         &self,
-        options: SelectChangeOptions<SelectOpenChangeReason>,
+        options: SelectOpenOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> impl Future<Output = (ChangeReason, ChangeSource)> + ActionResult + use<T, M> {
@@ -778,7 +798,7 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
     ) -> bool {
         self.set_open(!self.is_open(), options, window, cx)
     }
-    /// Clear the selection if the control is writable.
+    /// Clear a writable selection, or pass Reset to clear while locked.
     pub fn clear(
         &self,
         options: SelectChangeOptions<SelectValueChangeReason>,
@@ -790,15 +810,17 @@ impl<T: 'static, M: 'static> SelectController<T, M> {
             .is_some_and(|s| s.clear(options, window, cx))
     }
     /// Returns the value to its default, as a form's reset does.
-    pub fn reset(&self, window: &mut Window, cx: &mut App) {
+    #[cfg(test)]
+    fn reset(&self, window: &mut Window, cx: &mut App) {
         if let Some(select) = self.0.for_action("reset") {
             select.reset(window, cx);
         }
     }
 
     /// Check the mounted trigger's native focus handle without moving focus.
+    #[cfg(test)]
     #[must_use]
-    pub fn trigger_focused(&self, window: &Window, cx: &mut App) -> bool {
+    pub(crate) fn trigger_focused(&self, window: &Window, cx: &mut App) -> bool {
         self.0
             .instance()
             .is_some_and(|api| api.focus_of("trigger", "", cx).is_focused(window))
@@ -858,7 +880,7 @@ impl<T: 'static, M: SelectMode<T>> SelectController<T, M> {
     }
 
     /// Selects a value, as a user would. Returns false when nothing changed,
-    /// or it was canceled, or the select is disabled or read-only.
+    /// or it was canceled. Disabled and read-only selects accept only Reset.
     #[doc(alias = "setValue")]
     pub fn set_value(
         &self,
@@ -1229,6 +1251,13 @@ impl SelectContent {
         self.map_props(|props| props.align_item_with_trigger = align)
     }
 
+    /// Use the shared presence animation for the list and report completion
+    /// after it settles. GPUI cannot observe animations inside opaque children.
+    #[must_use]
+    pub fn motion(self, motion: crate::motion::PresenceMotion) -> Self {
+        self.map_props(|props| props.motion = Some(motion))
+    }
+
     /// Where focus goes when the list opens.
     #[doc(alias = "initialFocus")]
     #[must_use]
@@ -1279,6 +1308,7 @@ impl SelectItem {
     /// Makes an item. The select's value becomes `value` when it is chosen.
     pub fn new(value: impl Into<Value>) -> Self {
         Self::with_props(SelectItemProps {
+            projected: false,
             value: value.into(),
             label: None,
             disabled: false,
@@ -1352,6 +1382,7 @@ impl SelectClear {
 fn data_items(items: &[ListEntry]) -> AnyElement {
     let item = |item: &ListItem| {
         SelectItem::new(item.value.clone())
+            .map_props(|props| props.projected = true)
             .disabled(item.disabled)
             .child(item.label.clone())
     };
@@ -1385,7 +1416,8 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
         window.defer(cx, move |window, cx| select.laid_out(false, window, cx));
         return mount.hidden();
     }
-    if !select.is_open() {
+    let exiting = select.exiting(cx);
+    if !select.is_open() && !exiting {
         if !select.needs_list() {
             return Empty.into_any_element();
         }
@@ -1393,7 +1425,7 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
         laid_out(window, cx);
         return mount.hidden();
     }
-    if select.layer.borrow().is_none() {
+    if !exiting && select.layer.borrow().is_none() {
         let weak = Rc::downgrade(&select);
         select
             .layer
@@ -1413,7 +1445,7 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
                 },
             )));
     }
-    if select.focus_out.borrow().is_none() {
+    if !exiting && select.focus_out.borrow().is_none() {
         let left = Rc::downgrade(&select);
         let focus = part.handle.focus().clone();
         let subscription = window.on_focus_out(&focus, cx, move |_, window, cx| {
@@ -1447,12 +1479,25 @@ fn place_content(mount: Mount<ContentPart>, window: &mut Window, cx: &mut App) -
             Box::new(move |popup, window| select.aligned_top(popup, window))
         }),
         // A sheet is modal for the pointer.
-        blocks: sheet || select.options().modal == SelectModal::Full,
+        blocks: !exiting && (sheet || select.options().modal == SelectModal::Full),
         covers: sheet,
         build: Some(Box::new(move |window, cx| {
             listing.listing.open();
             let mut built = mount.build(window, cx);
+            if let Some(alpha) = listing.opacity(cx) {
+                built = div().opacity(alpha).child(built).into_any_element();
+            }
+            if exiting {
+                // Retain the painted list without activating the rows under the fade.
+                built = div()
+                    .child(built)
+                    .child(div().absolute().inset_0().occlude())
+                    .into_any_element();
+            }
             if sheet {
+                if !exiting {
+                    built = swipe::bind_sheet_swipe(built, &listing);
+                }
                 // The full-window viewport a sheet sits in, at its bottom.
                 built = Scope::current()
                     .with(listing.clone())

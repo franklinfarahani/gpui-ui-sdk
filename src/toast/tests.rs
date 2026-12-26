@@ -473,6 +473,7 @@ fn tracked_toast_replaces_loading_with_success_or_error(cx: &mut TestAppContext)
     let (region, cx) = cx.add_window_view(fixture);
     let finished = Rc::new(std::cell::Cell::new(false));
     let (saved, failed, discarded) = region.update_in(cx, |view, window, cx| {
+        view.set_max_visible(1, cx);
         let saved = view.track_task(
             ToastOptions::new("Saving"),
             Task::ready(Ok::<_, ()>("report.pdf")),
@@ -513,14 +514,70 @@ fn tracked_toast_replaces_loading_with_success_or_error(cx: &mut TestAppContext)
         let saved = view.items.iter().find(|item| item.id == saved).unwrap();
         assert_eq!(saved.toast.title.as_deref().unwrap(), "Saved report.pdf");
         assert_eq!(saved.toast.r#type, ToastType::Success);
+        assert!(!saved.visible);
         assert_eq!(saved.remaining, Some(Duration::from_secs(5)));
         let failed = view.items.iter().find(|item| item.id == failed).unwrap();
         assert_eq!(failed.toast.r#type, ToastType::Error);
+        assert!(failed.visible);
         assert_eq!(failed.toast.description.as_deref(), Some("offline"));
         assert!(finished.get());
         assert!(!view.contains(&discarded));
     });
+    region.update_in(cx, |view, window, cx| {
+        assert!(view.dismiss(&failed, window, cx))
+    });
+    region.read_with(cx, |view, _| {
+        let saved = view.items.iter().find(|item| item.id == saved).unwrap();
+        assert!(saved.visible);
+        assert_eq!(saved.remaining, Some(Duration::from_secs(5)));
+    });
 }
+#[gpui::test]
+fn toast_task_cannot_replace_a_new_queue_entry_reusing_its_id(cx: &mut TestAppContext) {
+    let (region, cx) = cx.add_window_view(fixture);
+    let toaster = region.read_with(cx, |region, _| region.toaster().clone());
+    let replacement = ToastOptions {
+        id: Some("save".into()),
+        ..ToastOptions::new("New save")
+    };
+    let (send, receive) = futures_channel::oneshot::channel();
+    let settled = Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        let queue = toaster.clone();
+        let replacement = replacement.clone();
+        let settled = settled.clone();
+        let pending = cx.spawn(async move |_| receive.await.map_err(|_| ()));
+        assert_eq!(
+            toaster.promise(
+                pending,
+                ToastPromiseMessages {
+                    loading: ToastOptions {
+                        id: Some("save".into()),
+                        ..ToastOptions::new("Old save")
+                    },
+                    success: Some(Box::new(move |()| {
+                        settled.set(settled.get() + 1);
+                        queue.dismiss(Some("save"));
+                        queue.show(replacement);
+                        ToastOptions::new("Old save completed")
+                    })),
+                    error: None,
+                },
+                cx,
+            ),
+            "save"
+        );
+    });
+    send.send(()).unwrap();
+    crate::testing::settle(cx);
+    let toasts = toaster.toasts();
+    assert_eq!(settled.get(), 1);
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(toasts[0].id, "save");
+    assert_eq!(toasts[0].title.as_deref(), Some("New save"));
+    assert_ne!(toasts[0].r#type, ToastType::Success);
+}
+
 #[gpui::test]
 fn toast_pause_reasons_release_independently(cx: &mut TestAppContext) {
     let clock = cx.background_executor.clone();
@@ -1707,6 +1764,77 @@ fn toast_arrives_over_an_open_or_exiting_popup_and_does_not_dismiss_it(cx: &mut 
             close.is_none().then_some(layer)
         );
     }
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn mounted_toast_regions_use_independent_timers_and_live_messages(cx: &mut TestAppContext) {
+    struct Page(gpui::Entity<ToastRegion>, gpui::Entity<ToastRegion>);
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(self.0.clone()).child(self.1.clone())
+        }
+    }
+
+    let (page, cx) = cx.add_window_view(|window, cx| {
+        Page(
+            cx.new(|cx| fixture(window, cx)),
+            cx.new(|cx| fixture(window, cx)),
+        )
+    });
+    let (left, right) = page.read_with(cx, |page, _| (page.0.clone(), page.1.clone()));
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_mouse_move(point(px(350.), px(120.)), None, Modifiers::default());
+    let pause = ToastPauseReason::Custom("waiting for user".into());
+    cx.update(|_, cx| ToastRegion::api(&left).pause(pause.clone(), cx));
+    let push = |region: &gpui::Entity<ToastRegion>,
+                title: &'static str,
+                kind,
+                cx: &mut gpui::VisualTestContext| {
+        region.update(cx, |view, cx| {
+            view.options.debug = true;
+            view.push(
+                ToastOptions {
+                    id: Some("shared-id".into()),
+                    r#type: Some(kind),
+                    duration: Some(ToastDuration::Timed(Duration::from_millis(300))),
+                    ..ToastOptions::new(title)
+                },
+                cx,
+            )
+        })
+    };
+    let left_id = push(&left, "First region error", ToastType::Error, cx);
+    let right_id = push(&right, "Second region update", ToastType::Info, cx);
+    cx.simulate_accessibility_activation();
+    crate::testing::settle(cx);
+    cx.update(|window, _| {
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        for (role, label) in [
+            ("Alert", "First region error"),
+            ("Status", "Second region update"),
+        ] {
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| node["aria"]["role"] == role && node["aria"]["label"] == label)
+            );
+        }
+    });
+
+    let executor = cx.executor().clone();
+    executor.advance_clock(Duration::from_millis(500));
+    crate::testing::settle(cx);
+    assert!(left.read_with(cx, |view, _| view.contains(&left_id)));
+    assert!(!right.read_with(cx, |view, _| view.contains(&right_id)));
+
+    cx.update(|_, cx| ToastRegion::api(&left).resume(&pause, cx));
+    executor.advance_clock(Duration::from_millis(500));
+    crate::testing::settle(cx);
+    assert!(!left.read_with(cx, |view, _| view.contains(&left_id)));
 }
 
 #[gpui::test]

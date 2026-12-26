@@ -2,13 +2,14 @@
 
 use gpui::{AppContext, TestAppContext};
 use gpui_ui_sdk::{
-    checks::{AgentCheckbox, CheckState, CheckedChangeReason, ToggleOptions},
+    agent::{AgentCheckbox, ToggleOptions},
     color::{color_distance, contrast_ratio, parse_color},
     date::{
         DateTimeFormatOptions, MonthFormat, NameWidth, NumericFormat, ParseDateOptions,
         WeekdayWidth, add_days, add_months, add_years, end_of_week, format_date, format_date_range,
         month_names, parse_date, start_of_week, weekday, weekday_names,
     },
+    forms::{CheckboxCheckedChangeReason, CheckedState},
     motion::gesture,
     number::StepRange,
 };
@@ -339,9 +340,9 @@ fn upstream_calculations_and_interactions(cx: &mut TestAppContext) {
 fn checkbox_trace(cx: &mut TestAppContext, initial: &Value, mode: &str, trace: &Value) -> bool {
     use std::{cell::RefCell, rc::Rc};
     let checked = |value: &Value| match value {
-        Value::Bool(true) => CheckState::Checked,
-        Value::Bool(false) => CheckState::Unchecked,
-        value if value == "mixed" => CheckState::Mixed,
+        Value::Bool(true) => CheckedState::Checked,
+        Value::Bool(false) => CheckedState::Unchecked,
+        value if value == "mixed" => CheckedState::Indeterminate,
         _ => panic!("Invalid checked state {value}"),
     };
     let initial = checked(initial);
@@ -361,11 +362,11 @@ fn checkbox_trace(cx: &mut TestAppContext, initial: &Value, mode: &str, trace: &
             cx,
         )
         .on_checked_change(move |change| {
-            assert_eq!(change.reason, CheckedChangeReason::Imperative);
+            assert_eq!(change.reason, CheckboxCheckedChangeReason::Imperative);
             let value = match change.checked {
-                CheckState::Checked => json!(true),
-                CheckState::Unchecked => json!(false),
-                CheckState::Mixed => json!("mixed"),
+                CheckedState::Checked => json!(true),
+                CheckedState::Unchecked => json!(false),
+                CheckedState::Indeterminate => json!("mixed"),
             };
             capture.borrow_mut().push(json!([value, "imperative"]));
             !veto
@@ -393,7 +394,7 @@ fn binary_trace(
 ) -> bool {
     use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
     use gpui_ui_sdk::{
-        basic::Collapsible,
+        collapsible::{Collapsible, CollapsibleTrigger, create_collapsible_controller},
         toggle::{Toggle, ToggleOptions, TogglePressedState, create_toggle_controller},
     };
 
@@ -448,30 +449,55 @@ fn binary_trace(
             })
         })
     } else {
-        let control = cx.new(|cx| {
-            Collapsible::new(
-                "Reference",
-                initial.as_bool().unwrap(),
-                |_, _| gpui::div(),
-                cx,
-            )
-            .with_change_handler(controlled, move |request, _| {
-                capture.borrow_mut().push(request.next.0);
-                if veto {
-                    request.cancel()
-                }
-            })
+        let initial = initial.as_bool().unwrap();
+        let controller = create_collapsible_controller();
+        struct Disclosure {
+            initial: bool,
+            disabled: bool,
+            veto: bool,
+            controlled: bool,
+            controller: gpui_ui_sdk::collapsible::CollapsibleController,
+            events: Rc<RefCell<Vec<bool>>>,
+        }
+        impl Render for Disclosure {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let events = self.events.clone();
+                let veto = self.veto;
+                let root = Collapsible::new()
+                    .default_open(self.initial)
+                    .disabled(self.disabled)
+                    .controller(self.controller.clone())
+                    .on_open_change(move |open, request| {
+                        events.borrow_mut().push(open);
+                        if veto {
+                            request.cancel();
+                        }
+                    });
+                let root = if self.controlled {
+                    root.open(self.initial)
+                } else {
+                    root
+                };
+                root.child(CollapsibleTrigger::new().child("Reference"))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Disclosure {
+            initial,
+            disabled,
+            veto,
+            controlled,
+            controller: controller.clone(),
+            events: capture,
         });
-        control.update(cx, |control, cx| {
-            control.set_disabled(disabled, cx);
+        cx.update(|_, cx| {
             steps.iter().all(|step| {
                 let accepted = if let Some(value) = step[0].as_bool() {
-                    control.change_open(value, cx)
+                    controller.set_open(value, Default::default(), cx)
                 } else {
-                    control.toggle(cx)
+                    controller.toggle(Default::default(), cx)
                 };
                 step[1] == accepted
-                    && step[2] == control.is_open()
+                    && step[2] == controller.is_open()
                     && step[3] == json!(events.take())
             })
         })
@@ -479,86 +505,91 @@ fn binary_trace(
 }
 
 fn accordion_trace(cx: &mut TestAppContext, layout: &str, mode: &str, trace: &Value) -> bool {
-    use gpui_ui_sdk::{
-        basic::{Accordion, AccordionItem},
-        controls::AccordionMode,
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
+    use gpui_ui_sdk::accordion::{
+        Accordion, AccordionController, AccordionItem, AccordionTrigger,
+        create_accordion_controller,
     };
     use std::{cell::RefCell, rc::Rc};
-    let mode = mode.to_owned();
-    let events = Rc::new(RefCell::new(Vec::new()));
-    let items = ["a", "b", "c"]
-        .into_iter()
-        .map(|key| {
-            let capture = events.clone();
-            let refuse_open = mode == "refuseOpen";
-            let refuse_close = mode == "refuseClose";
-            let item = AccordionItem::new(key, key, |_, _| gpui::div()).with_on_open_change(
-                move |req, _| {
-                    let open = req.next.0;
-                    capture.borrow_mut().push(json!([key, open]));
-                    if (open && refuse_open) || (!open && refuse_close) {
-                        req.cancel();
+
+    struct Reference {
+        controller: AccordionController,
+        mode: String,
+        multiple: bool,
+        collapsible: bool,
+        events: Rc<RefCell<Vec<Value>>>,
+    }
+
+    impl Render for Reference {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let events = self.events.clone();
+            let veto = self.mode == "veto";
+            let accordion = Accordion::new()
+                .multiple(self.multiple)
+                .collapsible(self.collapsible)
+                .default_value(["a"])
+                .controller(self.controller.clone())
+                .on_value_change(move |value, details| {
+                    events.borrow_mut().push(json!(["group", value]));
+                    if veto {
+                        details.cancel();
                     }
-                },
-            );
-            if key == "b" && mode == "disabledItem" {
-                item.disabled()
+                });
+            let accordion = if self.mode == "controlled" {
+                accordion.value(["a"])
             } else {
-                item
-            }
-        })
-        .collect();
-    let layout = match layout {
-        "multiple" => AccordionMode::Multiple,
-        _ => AccordionMode::Single {
-            collapsible: layout == "single",
-        },
-    };
-    let capture = events.clone();
-    let labels = |keys: &[gpui::SharedString]| {
-        json!(keys.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>())
-    };
-    let view = cx.new(|cx| {
-        let mut control = Accordion::new("References", items, layout, cx).with_change_handler(
-            mode == "controlled",
-            move |req, _| {
-                capture
-                    .borrow_mut()
-                    .push(json!(["group", labels(&req.next.0)]));
-                if mode == "veto" {
-                    req.cancel();
-                    assert!(req.is_canceled());
-                }
-            },
-        );
-        control.set_open_items(["a".into()], cx);
-        control
+                accordion
+            };
+            accordion.children(["a", "b", "c"].map(|key| {
+                let capture = self.events.clone();
+                let refuse_open = self.mode == "refuseOpen";
+                let refuse_close = self.mode == "refuseClose";
+                AccordionItem::new()
+                    .value(key)
+                    .disabled(key == "b" && self.mode == "disabledItem")
+                    .on_open_change(move |open, details| {
+                        capture.borrow_mut().push(json!([key, open]));
+                        if open && refuse_open || !open && refuse_close {
+                            details.cancel();
+                        }
+                    })
+                    .child(AccordionTrigger::new().child(key))
+            }))
+        }
+    }
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let controller = create_accordion_controller();
+    let (_, cx) = cx.add_window_view(|_, _| Reference {
+        controller: controller.clone(),
+        mode: mode.to_owned(),
+        multiple: layout == "multiple",
+        collapsible: layout != "locked",
+        events: events.clone(),
     });
-    view.update(cx, |v, cx| {
+    cx.update(|_, cx| {
         trace.as_array().unwrap().iter().all(|step| {
             let action = step[0].as_str().unwrap();
             let accepted = match action {
-                "openAll" => v.open_all(cx),
-                "closeAll" => v.close_all(cx),
-                "setValue" => v.change_open_items(
+                "openAll" => controller.open_all(Default::default(), cx),
+                "closeAll" => controller.close_all(Default::default(), cx),
+                "setValue" => controller.set_value(
                     step[1]
                         .as_array()
                         .unwrap()
                         .iter()
-                        .map(|k| k.as_str().unwrap().to_owned().into()),
+                        .map(|k| k.as_str().unwrap().to_owned().into())
+                        .collect(),
+                    Default::default(),
                     cx,
                 ),
-                "open" | "close" | "toggle" => {
-                    let key = step[1].as_str().unwrap();
-                    let open = action == "open"
-                        || (action == "toggle"
-                            && !v.open_items().iter().any(|k| k.as_ref() == key));
-                    v.change_open(key, open, cx)
-                }
+                "open" => controller.open(step[1].as_str().unwrap(), Default::default(), cx),
+                "close" => controller.close(step[1].as_str().unwrap(), Default::default(), cx),
+                "toggle" => controller.toggle(step[1].as_str().unwrap(), Default::default(), cx),
                 _ => panic!("Unknown accordion action"),
             };
             step[2] == accepted
-                && step[3] == labels(v.open_items())
+                && step[3] == json!(controller.get_value())
                 && step[4] == Value::Array(events.take())
         })
     })

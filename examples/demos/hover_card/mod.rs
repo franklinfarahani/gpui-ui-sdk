@@ -4,6 +4,7 @@ use gpui_ui_sdk::{
         HoverCard, HoverCardArrow, HoverCardContent, HoverCardContentProps, HoverCardTrigger,
     },
     platform::{Align, Side},
+    select::{Select, SelectContent, SelectItem, SelectLabel, SelectTrigger, SelectValue},
 };
 
 demos!(basic, side, rtl);
@@ -28,8 +29,14 @@ impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = crate::shared::styles::colors();
         let person = match self.example {
-            Example::Side => ("@ines", "Ines Ribeiro", "IR"),
-            _ => ("@hollis", "Hollis Grant", "HG"),
+            Example::Side => ("@ines", "Inès Moreau", ""),
+            Example::Rtl => ("هوليس غرانت", "هوليس غرانت", ""),
+            Example::Basic => ("@hollis", "Hollis Grant", "HG"),
+        };
+        let url = if matches!(self.example, Example::Side) {
+            "https://example.com/people/ines"
+        } else {
+            "https://example.com/people/hollis"
         };
         let trigger = HoverCardTrigger::bind(
             Some(&self.card),
@@ -48,11 +55,7 @@ impl Render for Preview {
                     .underline()
                     .child(person.0)
                     .on_click(move |_, _, cx| {
-                        cx.open_url(if person.2 == "IR" {
-                            "https://example.com/people/ines"
-                        } else {
-                            "https://example.com/people/hollis"
-                        });
+                        cx.open_url(url);
                     })
             },
         );
@@ -72,64 +75,124 @@ impl Render for Preview {
             window,
             cx,
             move |_| {
-                profile(person, rtl).relative().children(arrow.then(|| {
-                    HoverCardArrow::bind(&card, |state| {
-                        div()
-                            .absolute()
-                            .size(px(8.))
-                            .bg(colors.paper)
-                            .when(state.open, |arrow| match side {
-                                Side::Top => arrow.bottom(px(-4.)).left(px(20.)),
-                                Side::Left => arrow.right(px(-4.)).top(px(20.)),
-                                Side::Right => arrow.left(px(-4.)).top(px(20.)),
-                                _ => arrow.top(px(-4.)).left(px(20.)),
-                            })
-                            .into_any_element()
-                    })
-                }))
+                profile(person, rtl, arrow)
+                    .relative()
+                    .children(arrow.then(|| {
+                        HoverCardArrow::bind(&card, |state| {
+                            div()
+                                .absolute()
+                                .size(px(8.))
+                                .bg(colors.paper)
+                                .when(state.open, |arrow| match side {
+                                    Side::Top => arrow.bottom(px(-4.)).left(px(20.)),
+                                    Side::Left => arrow.right(px(-4.)).top(px(20.)),
+                                    Side::Right => arrow.left(px(-4.)).top(px(20.)),
+                                    _ => arrow.top(px(-4.)).left(px(20.)),
+                                })
+                                .into_any_element()
+                        })
+                    }))
             },
         );
-        let mut row = div().flex().gap(px(12.)).justify_center().child(trigger);
-        if matches!(self.example, Example::Side) {
-            row = row.child(
-                div()
-                    .id("change-side")
-                    .role(Role::Button)
-                    .tab_stop(true)
-                    .child(format!("{:?}", self.side))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.side = match this.side {
-                            Side::Bottom => Side::Right,
-                            Side::Right => Side::Top,
-                            Side::Top => Side::Left,
-                            _ => Side::Bottom,
-                        };
-                        cx.notify();
-                    })),
-            );
-        }
-        if matches!(self.example, Example::Side) {
-            row = row.child(
-                div()
-                    .id("change-alignment")
-                    .role(Role::Button)
-                    .tab_stop(true)
-                    .child(format!("{:?}", self.align))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.align = match this.align {
-                            Align::Start => Align::Center,
-                            Align::Center => Align::End,
-                            Align::End => Align::Start,
-                        };
-                        cx.notify();
-                    })),
-            );
-        }
-        div().child(row).children(content)
+        let row = div().flex().gap(px(12.)).justify_center().child(trigger);
+        let controls = matches!(self.example, Example::Side).then(|| {
+            let side = cx.weak_entity();
+            let align = side.clone();
+            div()
+                .flex()
+                .gap_3()
+                .child(choice(
+                    "Side",
+                    &["Top", "Right", "Bottom", "Left"],
+                    match self.side {
+                        Side::Top => "Top",
+                        Side::Right => "Right",
+                        Side::Left => "Left",
+                        _ => "Bottom",
+                    },
+                    move |value, cx| {
+                        _ = side.update(cx, |this, cx| {
+                            this.side = match value {
+                                "Top" => Side::Top,
+                                "Right" => Side::Right,
+                                "Left" => Side::Left,
+                                _ => Side::Bottom,
+                            };
+                            cx.notify();
+                        });
+                    },
+                ))
+                .child(choice(
+                    "Align",
+                    &["Start", "Center", "End"],
+                    match self.align {
+                        Align::Start => "Start",
+                        Align::Center => "Center",
+                        Align::End => "End",
+                    },
+                    move |value, cx| {
+                        _ = align.update(cx, |this, cx| {
+                            this.align = match value {
+                                "Start" => Align::Start,
+                                "End" => Align::End,
+                                _ => Align::Center,
+                            };
+                            cx.notify();
+                        });
+                    },
+                ))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .children(controls)
+            .child(row)
+            .children(content)
     }
 }
 
-fn profile(person: (&'static str, &'static str, &'static str), rtl: bool) -> Div {
+fn choice(
+    label: &'static str,
+    names: &'static [&'static str],
+    picked: &'static str,
+    set: impl Fn(&str, &mut App) + 'static,
+) -> Select {
+    let colors = crate::shared::styles::colors();
+    Select::new()
+        .id(label)
+        .value(Some(gpui::SharedString::from(picked)))
+        .on_value_change(move |value, _, _, cx| {
+            if let Some(value) = value.as_deref() {
+                set(value, cx);
+            }
+        })
+        .child(SelectLabel::new().child(label))
+        .child(
+            SelectTrigger::new()
+                .px_2()
+                .py_1()
+                .border_1()
+                .border_color(colors.line)
+                .rounded_md()
+                .child(SelectValue::new())
+                .child(" ⌄"),
+        )
+        .child(
+            SelectContent::new()
+                .bg(colors.paper)
+                .rounded_md()
+                .shadow_lg()
+                .p_1()
+                .children(
+                    names
+                        .iter()
+                        .map(|name| SelectItem::new(*name).px_2().py_1().child(*name)),
+                ),
+        )
+}
+
+fn profile(person: (&'static str, &'static str, &'static str), rtl: bool, compact: bool) -> Div {
     let colors = crate::shared::styles::colors();
     div()
         .flex()
@@ -142,7 +205,7 @@ fn profile(person: (&'static str, &'static str, &'static str), rtl: bool) -> Div
         .border_color(colors.line)
         .rounded_md()
         .bg(colors.paper)
-        .child(div().rounded_full().p(px(8.)).child(person.2))
+        .children((!compact).then(|| div().rounded_full().p(px(8.)).child(person.2)))
         .child(
             div()
                 .flex()
@@ -154,8 +217,14 @@ fn profile(person: (&'static str, &'static str, &'static str), rtl: bool) -> Div
                         .debug_selector(|| "profile-name".into())
                         .child(person.1),
                 )
-                .child("Design engineer on the payments team. Writes about forms and motion.")
-                .child("Joined March 2021"),
+                .child(if rtl {
+                    "مهندس تصميم في فريق المدفوعات."
+                } else if compact {
+                    "Product designer. Leads the checkout redesign."
+                } else {
+                    "Design engineer on the payments team. Writes about forms and motion."
+                })
+                .children((!compact).then_some("Joined March 2021")),
         )
 }
 
@@ -179,12 +248,16 @@ mod tests {
 
     #[gpui::test]
     fn hover_card_demos_preview_the_profile_from_keyboard_focus(cx: &mut TestAppContext) {
-        for (demo, label) in [("basic", "@hollis"), ("side", "@ines"), ("rtl", "@hollis")] {
+        for (demo, label) in [
+            ("basic", "@hollis"),
+            ("side", "@ines"),
+            ("rtl", "هوليس غرانت"),
+        ] {
             let clock = cx.executor();
             let cx = mount(&format!("hover-card/{demo}"), cx);
             assert!(nodes("Link", cx).iter().any(|node| node["label"] == label));
             assert!(cx.debug_bounds("profile-name").is_none());
-            press("tab", cx);
+            press(if demo == "side" { "tab tab tab" } else { "tab" }, cx);
             assert_eq!(focused(cx)["label"], label);
             clock.advance_clock(Duration::from_millis(600));
             cx.run_until_parked();

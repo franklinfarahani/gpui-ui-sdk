@@ -3,28 +3,27 @@ use gpui::{App, Window, div, prelude::*, px};
 use gpui_ui_sdk::command::*;
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
-
-    let items = vec![
-        CommandDataItem {
-            value: "theme".into(),
-            label: "Change theme…".into(),
-            items: Some(vec!["Light".into(), "Dark".into(), "System".into()]),
-            ..Default::default()
-        }
-        .into(),
-        CommandDataItem {
-            value: "teams".into(),
-            label: "Switch team…".into(),
-            items: Some(vec![
-                "Design".into(),
-                "Engineering".into(),
-                "Marketing".into(),
-            ]),
-            ..Default::default()
-        }
-        .into(),
-    ];
-    let command = cx.new(|cx| {
+    let command = window.use_state(cx, |window, cx| {
+        let items = vec![
+            CommandDataItem {
+                value: "theme".into(),
+                label: "Change theme…".into(),
+                items: Some(vec!["Light".into(), "Dark".into(), "System".into()]),
+                ..Default::default()
+            }
+            .into(),
+            CommandDataItem {
+                value: "teams".into(),
+                label: "Switch team…".into(),
+                items: Some(vec![
+                    "Design".into(),
+                    "Engineering".into(),
+                    "Marketing".into(),
+                ]),
+                ..Default::default()
+            }
+            .into(),
+        ];
         Command::new(
             "Search commands…",
             CommandOptions {

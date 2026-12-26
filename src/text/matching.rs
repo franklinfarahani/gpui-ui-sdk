@@ -38,24 +38,30 @@ pub struct MatchSegment<'a> {
 #[doc(alias = "matchRanges")]
 pub fn match_ranges(text: &str, query: &str, mode: MatchMode) -> Vec<MatchRange> {
     let folder = Folder::user();
+    match_ranges_with_folder(text, query, mode, &folder)
+}
+
+fn match_ranges_with_folder(
+    text: &str,
+    query: &str,
+    mode: MatchMode,
+    folder: &Folder,
+) -> Vec<MatchRange> {
     let query = folder.fold(query.trim());
     if query.is_empty() || mode == MatchMode::Unfiltered {
         return Vec::new();
     }
 
-    let mut folded = String::new();
+    let folded = folder.fold(text);
     let mut offsets = Vec::new();
-    for (start, grapheme) in text.grapheme_indices(true) {
-        let part = folder.fold(grapheme);
-        offsets.extend(std::iter::repeat_n(
-            start..start + grapheme.len(),
-            part.len(),
-        ));
-        folded.push_str(&part);
-    }
-    let original = |start: usize, end: usize| MatchRange {
-        start: offsets[start].start,
-        end: offsets[end - 1].end,
+    let mut original = |start: usize, end: usize| {
+        if offsets.is_empty() {
+            offsets = grapheme_offsets(text, folder);
+        }
+        MatchRange {
+            start: offsets[start].start,
+            end: offsets[end - 1].end,
+        }
     };
     if mode == MatchMode::StartsWith {
         let trimmed = folded.trim_start_matches(|ch: char| ch <= ' ');
@@ -103,6 +109,18 @@ pub fn match_ranges(text: &str, query: &str, mode: MatchMode) -> Vec<MatchRange>
         }
     }
     ranges
+}
+
+fn grapheme_offsets(text: &str, folder: &Folder) -> Vec<std::ops::Range<usize>> {
+    let mut offsets = Vec::with_capacity(text.len());
+    for (start, grapheme) in text.grapheme_indices(true) {
+        let folded_len = folder.fold(grapheme).len();
+        offsets.extend(std::iter::repeat_n(
+            start..start + grapheme.len(),
+            folded_len,
+        ));
+    }
+    offsets
 }
 
 /// Splits a label into matched and unmatched slices. Invalid ranges are ignored.
@@ -226,5 +244,92 @@ mod tests {
                 !ranges(text, query, MatchMode::Fuzzy).is_empty()
             );
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn matching_uses_the_native_user_locale() {
+        const CHILD: &str = "UI_SDK_MATCH_USER_LOCALE_TEST_CHILD";
+        if let Some(locale) = std::env::var_os(CHILD) {
+            let locale = locale.to_str().unwrap();
+            assert_eq!(crate::text::user_locale().as_deref(), Some(locale));
+            let matched = |label, query, mode| !match_ranges(label, query, mode).is_empty();
+            assert_eq!(
+                matched("Älmhult", "alm", MatchMode::StartsWith),
+                locale == "en"
+            );
+            assert!(matched("Älmhult", "älm", MatchMode::StartsWith));
+            if locale == "en" {
+                assert!(matched("Łódź", "lodz", MatchMode::Contains));
+            }
+            return;
+        }
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test = format!("{module}::matching_uses_the_native_user_locale");
+        for locale in ["en", "sv"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env(CHILD, locale)
+                .env("LC_ALL", locale)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stdout.contains("running 1 test"), "{stdout}{stderr}");
+            assert!(output.status.success(), "{stdout}{stderr}");
+        }
+    }
+
+    #[test]
+    fn filters_and_marks_ten_thousand_localized_labels() {
+        let words = [
+            "Café",
+            "Crème",
+            "Zürich",
+            "São Paulo",
+            "Łódź",
+            "Smørrebrød",
+            "Ångström",
+            "Málaga",
+        ];
+        let labels: Vec<_> = (0..10_000)
+            .map(|index| format!("{} {index}", words[index % words.len()]))
+            .collect();
+        let folder = Folder::new(Some("en"));
+        let marked: Vec<_> = labels
+            .iter()
+            .filter_map(|label| {
+                let ranges = match_ranges_with_folder(label, "lodz", MatchMode::Contains, &folder);
+                (!ranges.is_empty()).then_some((label, ranges))
+            })
+            .collect();
+        assert_eq!(marked.len(), 1250);
+        for (label, ranges) in marked {
+            assert_eq!(ranges.len(), 1);
+            assert_eq!(&label[ranges[0].start..ranges[0].end], "Łódź");
+        }
+    }
+
+    #[test]
+    fn list_announcements_report_counts_loading_and_removals() {
+        use crate::lists::{ListAnnouncement, describe_list};
+
+        for (count, loading, expected) in [
+            (3, false, "3 results"),
+            (1, false, "1 result"),
+            (0, false, "No results"),
+            (0, true, "Loading"),
+        ] {
+            let update = ListAnnouncement::Results {
+                count,
+                query: "a".into(),
+                loading,
+            };
+            assert_eq!(describe_list(&update).as_deref(), Some(expected));
+        }
+        let removed = ListAnnouncement::Removed {
+            label: "Pear".into(),
+        };
+        assert_eq!(describe_list(&removed).as_deref(), Some("Pear removed"));
     }
 }

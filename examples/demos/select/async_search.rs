@@ -2,6 +2,7 @@ use crate::shared::styles::{self, check_icon, trigger_icon};
 use gpui::{App, Context, SharedString, Task, Window, prelude::*};
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
+    lists::{AsyncOptionsStatus, ListFilter, ListItem},
     select::*,
 };
 use std::time::Duration;
@@ -107,7 +108,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .child(
             Select::new()
                 .items(items.iter().cloned())
-                .filter(SelectFilter::Off)
+                .filter(ListFilter::Off)
                 .status(*status)
                 .query(query.clone())
                 .on_query_change(move |next, _, _, cx| {

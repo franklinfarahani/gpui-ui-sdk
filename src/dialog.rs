@@ -302,10 +302,14 @@ pub struct DialogOptions<P = (), R = String> {
     /// Cancelable payload proposal.
     #[doc(alias = "onPayloadChange")]
     pub on_payload_change: Option<PayloadChanged<P>>,
-    /// How long to retain exiting parts for native animation.
+    /// The native content's exit animation duration.
     pub exit_duration: Duration,
-    /// Native entrance animation length before reporting completion.
+    /// The native content's entrance animation duration.
     pub enter_duration: Duration,
+    /// The backdrop's entrance duration. Completion waits for both parts.
+    pub backdrop_enter_duration: Duration,
+    /// The backdrop's exit duration. Both parts stay mounted until the longer exit finishes.
+    pub backdrop_exit_duration: Duration,
     /// Block the page, only trap focus, or leave it usable.
     pub modal: Modal,
     /// Defaults to true unless non-modal.
@@ -331,6 +335,8 @@ impl<P, R> Default for DialogOptions<P, R> {
             on_payload_change: None,
             exit_duration: Duration::ZERO,
             enter_duration: Duration::ZERO,
+            backdrop_enter_duration: Duration::ZERO,
+            backdrop_exit_duration: Duration::ZERO,
             modal: Modal::Full,
             close_on_outside_press: None,
             presentation: Presentation::Dialog,
@@ -406,10 +412,14 @@ pub struct AlertDialogOptions<P = (), R = String> {
     /// Cancelable payload proposal.
     #[doc(alias = "onPayloadChange")]
     pub on_payload_change: Option<PayloadChanged<P>>,
-    /// How long to retain exiting parts for native animation.
+    /// The native content's exit animation duration.
     pub exit_duration: Duration,
-    /// Native entrance animation length before reporting completion.
+    /// The native content's entrance animation duration.
     pub enter_duration: Duration,
+    /// The backdrop's entrance duration. Completion waits for both parts.
+    pub backdrop_enter_duration: Duration,
+    /// The backdrop's exit duration. Both parts stay mounted until the longer exit finishes.
+    pub backdrop_exit_duration: Duration,
 }
 impl<P, R> Default for AlertDialogOptions<P, R> {
     fn default() -> Self {
@@ -428,6 +438,8 @@ impl<P, R> Default for AlertDialogOptions<P, R> {
             on_payload_change: None,
             exit_duration: Duration::ZERO,
             enter_duration: Duration::ZERO,
+            backdrop_enter_duration: Duration::ZERO,
+            backdrop_exit_duration: Duration::ZERO,
         }
     }
 }
@@ -630,8 +642,8 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Dialog<P, R> {
             o.close_on_outside_press.unwrap_or(modal != Modal::None),
             o.on_open_change,
             o.on_payload_change,
-            o.enter_duration,
-            o.exit_duration,
+            o.enter_duration.max(o.backdrop_enter_duration),
+            o.exit_duration.max(o.backdrop_exit_duration),
             window,
             cx,
         );
@@ -683,8 +695,8 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> AlertDialog<P, R> {
             false,
             o.on_open_change,
             o.on_payload_change,
-            o.enter_duration,
-            o.exit_duration,
+            o.enter_duration.max(o.backdrop_enter_duration),
+            o.exit_duration.max(o.backdrop_exit_duration),
             window,
             cx,
         );
@@ -811,12 +823,12 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
                     local.errors.borrow_mut().clear();
                 }
             }),
-            accept: Rc::new(move |open, options, value| {
+            accept: Some(Rc::new(move |open, options, value| {
                 let reason = options.reason.unwrap_or(ChangeReason::Imperative);
                 if !open {
                     let modal = drawer.as_ref().map_or(modal, |sheet| sheet.modal());
                     let outside = drawer.as_ref().map_or(outside, |sheet| sheet.outside());
-                    let dismissal = DismissAttemptReason::try_from(reason).ok();
+                    use crate::popups::dismissal::{self, Refusal};
                     let blocked = pending.pending.borrow().is_some()
                         && !matches!(
                             reason,
@@ -824,21 +836,28 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
                                 | ChangeReason::Imperative
                                 | ChangeReason::ParentClose
                         );
-                    if blocked
-                        || dismissal.is_some()
-                            && (!shared.dismissible
-                                || reason == ChangeReason::OutsidePress && !outside)
-                    {
-                        if let Some(reason) = dismissal
-                            && (reason != DismissAttemptReason::OutsidePress
-                                || modal == Modal::Full)
-                            && let Some(callback) = &shared.on_dismiss_attempt
-                        {
+                    let outside_press = reason == ChangeReason::OutsidePress;
+                    let refusal = if blocked || outside_press && (!outside || !shared.dismissible) {
+                        Some(
+                            if crate::kernel::is_dismissal(reason)
+                                && (!outside_press || modal == Modal::Full)
+                            {
+                                Refusal::Attempt
+                            } else {
+                                Refusal::Silent
+                            },
+                        )
+                    } else {
+                        None
+                    };
+                    if !dismissal::allows(reason, shared.dismissible, refusal, |reason| {
+                        if let Some(callback) = &shared.on_dismiss_attempt {
                             callback(DismissAttemptDetails {
                                 reason,
                                 event: options.event.clone(),
                             });
                         }
+                    }) {
                         return false;
                     }
                 }
@@ -858,7 +877,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static, const A: bool> DialogRo
                     return !details.canceled();
                 }
                 true
-            }),
+            })),
         }));
         let on_payload_change = payload.map(|callback| {
             Rc::new(

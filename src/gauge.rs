@@ -1,15 +1,15 @@
 //! Upstream `foundation/gauge/gauge.ts`.
 //!
-//! Use `gauge_settings(GaugeOptions::default())` for a 0–100 range. Native
+//! Use `GaugeOptions::default()` for a 0–100 range. Native
 //! gauges pass numeric values and labels to GPUI accessibility. Widths use
 //! GPUI layout values in place of CSS declarations.
 
 use crate::{
     number::{NumberFormatOptions, NumberStyle, clamp, format_number},
-    text::locale_of,
+    text::{locale_of, user_locale},
 };
 
-pub use crate::number::NumberFormat;
+use crate::number::NumberFormat;
 
 /// What a gauge passes alongside the value to a custom value label.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,7 +55,7 @@ impl<Value> std::fmt::Debug for GaugeOptions<'_, Value> {
 
 /// Resolved gauge options used by the parts during rendering.
 #[derive(Clone, Copy)]
-pub struct GaugeSettings<'a> {
+pub(crate) struct GaugeSettings<'a> {
     /// Resolved lower bound.
     pub min: f64,
     /// Resolved upper bound.
@@ -84,14 +84,14 @@ impl std::fmt::Debug for GaugeSettings<'_> {
 
 /// Returns the value if it is finite, or the fallback otherwise.
 #[must_use]
-pub fn finite(value: Option<f64>, fallback: f64) -> f64 {
+pub(crate) fn finite(value: Option<f64>, fallback: f64) -> f64 {
     value.filter(|value| value.is_finite()).unwrap_or(fallback)
 }
 
 /// Resolves default bounds and collapses an inverted range to its minimum.
 #[must_use]
 #[doc(alias = "gaugeSettings")]
-pub fn gauge_settings(options: GaugeOptions<'_>) -> GaugeSettings<'_> {
+pub(crate) fn gauge_settings(options: GaugeOptions<'_>) -> GaugeSettings<'_> {
     let min = finite(options.min, 0.0);
     GaugeSettings {
         min,
@@ -106,7 +106,7 @@ pub fn gauge_settings(options: GaugeOptions<'_>) -> GaugeSettings<'_> {
 /// Returns the value's clamped position between the bounds as a percentage.
 #[must_use]
 #[doc(alias = "percentBetween")]
-pub fn percent_between(value: f64, min: f64, max: f64) -> f64 {
+pub(crate) fn percent_between(value: f64, min: f64, max: f64) -> f64 {
     fraction_between(value, min, max) * 100.0
 }
 
@@ -120,11 +120,19 @@ pub(crate) fn fraction_between(value: f64, min: f64, max: f64) -> f64 {
 /// Formats the value for display. An indeterminate gauge displays an empty string.
 #[must_use]
 #[doc(alias = "formatGaugeValue")]
-pub fn format_gauge_value(value: Option<f64>, settings: &GaugeSettings<'_>) -> String {
+pub(crate) fn format_gauge_value(value: Option<f64>, settings: &GaugeSettings<'_>) -> String {
     let Some(value) = value else {
         return String::new();
     };
-    let locale = Some(locale_of(settings.locale, settings.page_locale));
+    let fallback = if settings.locale.is_none() && settings.page_locale.is_none() {
+        user_locale()
+    } else {
+        None
+    };
+    let locale = Some(locale_of(
+        settings.locale,
+        settings.page_locale.or(fallback.as_deref()),
+    ));
     match settings.format {
         Some(NumberFormat::Custom(format)) => format(value),
         Some(NumberFormat::Options(options)) if options.style != NumberStyle::Percent => {
@@ -147,7 +155,7 @@ pub fn format_gauge_value(value: Option<f64>, settings: &GaugeSettings<'_>) -> S
 
 /// The gauge's range and value for native accessibility.
 #[derive(Clone, Debug, PartialEq)]
-pub struct GaugeAria {
+pub(crate) struct GaugeAria {
     /// Minimum value.
     pub min: f64,
     /// Maximum value.
@@ -161,7 +169,7 @@ pub struct GaugeAria {
 /// Computes the properties conveyed by the root to assistive technology.
 #[must_use]
 #[doc(alias = "gaugeAria")]
-pub fn gauge_aria(value: Option<f64>, settings: &GaugeSettings<'_>) -> GaugeAria {
+pub(crate) fn gauge_aria(value: Option<f64>, settings: &GaugeSettings<'_>) -> GaugeAria {
     let formatted = format_gauge_value(value, settings);
     let GaugeSettings { min, max, .. } = *settings;
     let text = match settings.get_value_label {
@@ -187,7 +195,7 @@ pub fn gauge_aria(value: Option<f64>, settings: &GaugeSettings<'_>) -> GaugeAria
 /// Rounds an indicator percentage to four decimal places.
 #[must_use]
 #[doc(alias = "roundPercent")]
-pub fn round_percent(percent: f64) -> f64 {
+fn round_percent(percent: f64) -> f64 {
     let scaled = percent * 1e4;
     let floor = scaled.floor();
     (if scaled - floor >= 0.5 {
@@ -200,43 +208,8 @@ pub fn round_percent(percent: f64) -> f64 {
 /// Returns the native indicator width relative to the available track.
 #[must_use]
 #[doc(alias = "indicatorStyle")]
-pub fn indicator_style(percent: Option<f64>) -> Option<gpui::DefiniteLength> {
+pub(crate) fn indicator_style(percent: Option<f64>) -> Option<gpui::DefiniteLength> {
     percent.map(|percent| gpui::relative((round_percent(percent) / 100.0) as f32))
-}
-
-/// Returns the identifier assigned to a gauge label.
-#[must_use]
-#[doc(alias = "labelId")]
-pub fn label_id(id: &str) -> String {
-    format!("{id}-label")
-}
-
-/// Returns the label identifier when mounted labels name the gauge or binding is pending.
-#[must_use]
-#[doc(alias = "labelledBy")]
-pub fn labelled_by(labels: usize, bound: bool, id: &str) -> Option<String> {
-    (labels != 0 || !bound).then(|| label_id(id))
-}
-
-/// Returns a label registration function for a gauge store.
-///
-/// Each registration returns its own idempotent release function.
-#[doc(alias = "gaugeApi")]
-pub fn gauge_api(
-    get_labels: impl Fn() -> usize + Clone + 'static,
-    set_labels: impl Fn(usize) + Clone + 'static,
-) -> impl Fn() -> Box<dyn FnMut()> {
-    move || {
-        set_labels(get_labels() + 1);
-        let get_labels = get_labels.clone();
-        let set_labels = set_labels.clone();
-        let mut bound = true;
-        Box::new(move || {
-            if std::mem::take(&mut bound) {
-                set_labels(get_labels().saturating_sub(1));
-            }
-        })
-    }
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "gauge")))]
@@ -272,6 +245,7 @@ mod tests {
     fn formats_the_share_of_the_range_as_a_percent_by_default() {
         let settings = gauge_settings(GaugeOptions {
             max: Some(60.),
+            locale: Some("en-US"),
             ..Default::default()
         });
         assert_eq!(format_gauge_value(Some(30.), &settings), "50%");
@@ -305,6 +279,24 @@ mod tests {
     }
 
     #[test]
+    fn gauge_locale_prefers_explicit_locale_over_the_inherited_locale() {
+        let settings = GaugeSettings {
+            page_locale: Some("de-DE"),
+            ..gauge_settings(GaugeOptions::default())
+        };
+        let localized = format_gauge_value(Some(50.), &settings);
+        assert_eq!(
+            localized.split_whitespace().collect::<Vec<_>>(),
+            ["50", "%"]
+        );
+        let settings = GaugeSettings {
+            locale: Some("en-US"),
+            ..settings
+        };
+        assert_eq!(format_gauge_value(Some(50.), &settings), "50%");
+    }
+
+    #[test]
     fn formats_with_a_function() {
         let format = |value| format!("{value} of 12");
         let settings = gauge_settings(GaugeOptions {
@@ -313,39 +305,6 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(format_gauge_value(Some(3.), &settings), "3 of 12");
-    }
-
-    #[test]
-    fn label_registration_releases_once_per_binding() {
-        let labels = std::rc::Rc::new(std::cell::Cell::new(0));
-        let register = gauge_api(
-            {
-                let labels = labels.clone();
-                move || labels.get()
-            },
-            {
-                let labels = labels.clone();
-                move |value| labels.set(value)
-            },
-        );
-        assert_eq!(
-            labelled_by(labels.get(), false, "p").as_deref(),
-            Some("p-label")
-        );
-        let mut first = register();
-        let mut second = register();
-        assert_eq!(
-            labelled_by(labels.get(), true, "p").as_deref(),
-            Some("p-label")
-        );
-        first();
-        first();
-        assert_eq!(
-            labelled_by(labels.get(), true, "p").as_deref(),
-            Some("p-label")
-        );
-        second();
-        assert_eq!(labelled_by(labels.get(), true, "p"), None);
     }
 
     #[test]
@@ -359,6 +318,7 @@ mod tests {
         let settings = gauge_settings(GaugeOptions {
             max: Some(12.),
             get_value_label: Some(&label),
+            locale: Some("en-US"),
             ..Default::default()
         });
         let aria = gauge_aria(Some(15.), &settings);

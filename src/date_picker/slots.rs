@@ -3,8 +3,8 @@ use crate::{
     input::{Input, InputController, create_input_controller},
     platform::{Align, Anchor, Side, VirtualAnchor},
     popups::{
-        PopupContentProps, PopupFocusTarget, PopupTriggerProps, popup_content, popup_trigger,
-        popup_viewport,
+        PopupContentProps, PopupFocusTarget, PopupTriggerProps, TriggerInteraction,
+        popup_content_with_focus, popup_trigger_with_options, popup_viewport,
     },
 };
 use gpui::{
@@ -214,7 +214,7 @@ impl DatePickerTrigger {
         cx: &mut App,
         render: impl FnOnce(DatePickerTriggerState) -> E,
     ) -> AnyElement {
-        popup_trigger(
+        popup_trigger_with_options(
             &card.api.popup,
             id,
             focus,
@@ -236,6 +236,10 @@ impl DatePickerTrigger {
                         .into()
                     },
                 )),
+                ..Default::default()
+            },
+            TriggerInteraction {
+                press: true,
                 ..Default::default()
             },
             window,
@@ -337,7 +341,7 @@ impl DatePickerContent {
                 }));
             });
         }
-        popup_content(
+        popup_content_with_focus(
             &popup,
             focus,
             PopupContentProps {

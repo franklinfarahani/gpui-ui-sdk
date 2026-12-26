@@ -17,24 +17,18 @@ type Panel = Box<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 /// A proposed state change that can be canceled before it is applied.
 #[derive(Debug)]
-pub struct ChangeRequest<'a, T> {
+pub(crate) struct ChangeRequest<'a, T> {
     /// Proposed value or change event.
-    pub next: &'a T,
+    pub(crate) next: &'a T,
     /// Input that triggered the request, when applicable.
-    pub source: Option<&'a ClickEvent>,
+    pub(crate) source: Option<&'a ClickEvent>,
     canceled: bool,
 }
 
 impl<T> ChangeRequest<'_, T> {
     /// Rejects the proposed change and its default activation.
-    pub fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self) {
         self.canceled = true;
-    }
-
-    /// Reports whether a handler has already rejected this request.
-    #[must_use]
-    pub fn is_canceled(&self) -> bool {
-        self.canceled
     }
 
     fn allows(
@@ -99,10 +93,10 @@ fn disclosure_agent_trigger(
 
 /// A user opened or closed a collapsible.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CollapsibleChanged(pub bool);
+pub(crate) struct CollapsibleChanged(pub(crate) bool);
 
 /// A focusable trigger and a body shown only while open.
-pub struct Collapsible {
+pub(crate) struct Collapsible {
     label: SharedString,
     open: bool,
     disabled: bool,
@@ -132,7 +126,7 @@ impl std::fmt::Debug for Collapsible {
 
 impl Collapsible {
     /// Creates a disclosure. The body factory runs while the panel is open.
-    pub fn new<E: IntoElement>(
+    pub(crate) fn new<E: IntoElement>(
         label: impl Into<SharedString>,
         open: bool,
         body: impl Fn(&mut Window, &mut App) -> E + 'static,
@@ -154,7 +148,7 @@ impl Collapsible {
 
     /// Intercepts requested changes. In controlled mode, the owner applies the new value.
     #[must_use]
-    pub fn with_change_handler(
+    pub(crate) fn with_change_handler(
         mut self,
         controlled: bool,
         handler: impl Fn(&mut ChangeRequest<'_, CollapsibleChanged>, &mut App) + 'static,
@@ -166,38 +160,33 @@ impl Collapsible {
 
     /// Retains the panel while closed and hides it from layout and assistive technology.
     #[must_use]
-    pub fn keep_mounted(mut self) -> Self {
+    pub(crate) fn keep_mounted(mut self) -> Self {
         self.keep_mounted = true;
         self
     }
 
     /// Reports whether the panel is open.
     #[must_use]
-    pub fn is_open(&self) -> bool {
+    pub(crate) fn is_open(&self) -> bool {
         self.open
     }
 
     /// Opens or closes the panel programmatically.
-    pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.open = open;
         cx.notify();
     }
 
     /// Disables activation while retaining trigger focusability.
-    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         self.disabled = disabled;
         self.space_down = false;
         cx.notify();
     }
 
     /// Requests an imperative open or close. Disabling the trigger still permits programmatic changes.
-    pub fn change_open(&mut self, open: bool, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn change_open(&mut self, open: bool, cx: &mut Context<Self>) -> bool {
         open != self.is_open() && self.request_open(open, None, cx)
-    }
-
-    /// Proposes the opposite of the current open state.
-    pub fn toggle(&mut self, cx: &mut Context<Self>) -> bool {
-        self.change_open(!self.is_open(), cx)
     }
 
     fn keyboard_press(
@@ -333,7 +322,7 @@ impl Render for Collapsible {
 }
 
 /// A keyed disclosure panel in an accordion.
-pub struct AccordionItem {
+pub(crate) struct AccordionItem {
     key: SharedString,
     label: SharedString,
     disabled: bool,
@@ -355,7 +344,7 @@ impl std::fmt::Debug for AccordionItem {
 
 impl AccordionItem {
     /// Creates a panel whose body factory runs while the panel is open.
-    pub fn new<E: IntoElement>(
+    pub(crate) fn new<E: IntoElement>(
         key: impl Into<SharedString>,
         label: impl Into<SharedString>,
         body: impl Fn(&mut Window, &mut App) -> E + 'static,
@@ -370,37 +359,23 @@ impl AccordionItem {
         }
     }
 
-    /// Keeps the panel body in the element tree when closed, hidden from display and focus.
-    #[must_use]
-    pub fn keep_mounted(mut self, keep: bool) -> Self {
-        self.keep_mounted = keep;
-        self
-    }
-
     /// Intercepts the item's change before the parent group's change handler.
     #[must_use]
-    pub fn with_on_open_change(
+    pub(crate) fn with_on_open_change(
         mut self,
         handler: impl Fn(&mut ChangeRequest<'_, CollapsibleChanged>, &mut App) + 'static,
     ) -> Self {
         self.on_open_change = Some(Box::new(handler));
         self
     }
-
-    /// Keeps the trigger focusable and prevents user activation.
-    #[must_use]
-    pub fn disabled(mut self) -> Self {
-        self.disabled = true;
-        self
-    }
 }
 
 /// A user changed the open panels, in opening order.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AccordionChanged(pub Vec<SharedString>);
+pub(crate) struct AccordionChanged(pub(crate) Vec<SharedString>);
 
 /// A vertical set of disclosure panels supporting exclusive or multiple opening.
-pub struct Accordion {
+pub(crate) struct Accordion {
     name: SharedString,
     model: AccordionModel<SharedString>,
     mode: AccordionMode,
@@ -429,7 +404,7 @@ impl std::fmt::Debug for Accordion {
 
 impl Accordion {
     /// Creates an accordion with all panels closed. Item keys must be unique.
-    pub fn new(
+    pub(crate) fn new(
         name: impl Into<SharedString>,
         items: Vec<AccordionItem>,
         mode: AccordionMode,
@@ -452,35 +427,10 @@ impl Accordion {
         }
     }
 
-    /// Intercepts requested changes. In controlled mode, the owner applies the new value.
-    #[must_use]
-    pub fn with_change_handler(
-        mut self,
-        controlled: bool,
-        handler: impl Fn(&mut ChangeRequest<'_, AccordionChanged>, &mut App) + 'static,
-    ) -> Self {
-        self.controlled = controlled;
-        self.on_change = Some(Box::new(handler));
-        self
-    }
-
     /// Returns the open panel keys in opening order.
     #[must_use]
-    pub fn open_items(&self) -> &[SharedString] {
+    pub(crate) fn open_items(&self) -> &[SharedString] {
         self.model.open_items()
-    }
-
-    /// Replaces the open keys. Unrecognized keys are ignored.
-    pub fn set_open_items(
-        &mut self,
-        keys: impl IntoIterator<Item = SharedString>,
-        cx: &mut Context<Self>,
-    ) {
-        let model = self.model_with(keys);
-        if model.open_items() != self.model.open_items() {
-            self.model = model;
-            cx.notify();
-        }
     }
 
     fn model_with(
@@ -493,28 +443,6 @@ impl Accordion {
                 .filter(|key| self.items.iter().any(|item| item.key == *key)),
         );
         model
-    }
-
-    /// Proposes a replacement to item handlers and then the group. Returns false for
-    /// a veto or unchanged selection. Controlled owners apply requests with [`Self::set_open_items`].
-    pub fn change_open_items(
-        &mut self,
-        keys: impl IntoIterator<Item = SharedString>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let model = self.model_with(keys);
-        self.request_open_items(model, None, cx)
-    }
-
-    /// Requests a specific panel state. Explicit requests can address disabled triggers.
-    pub fn change_open(&mut self, key: &str, open: bool, cx: &mut Context<Self>) -> bool {
-        let Some(item) = self.items.iter().find(|item| item.key.as_ref() == key) else {
-            return false;
-        };
-        let Some(model) = self.next_item_value(item.key.clone(), open) else {
-            return false;
-        };
-        self.request_open_items(model, None, cx)
     }
 
     fn next_item_value(
@@ -533,7 +461,7 @@ impl Accordion {
     }
 
     /// Requests that every enabled panel open in registration order, after those already open.
-    pub fn open_all(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn open_all(&mut self, cx: &mut Context<Self>) -> bool {
         if self.mode != AccordionMode::Multiple || self.disabled {
             return false;
         }
@@ -547,7 +475,7 @@ impl Accordion {
     }
 
     /// Requests closure of every enabled panel that can collapse.
-    pub fn close_all(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn close_all(&mut self, cx: &mut Context<Self>) -> bool {
         if self.disabled || self.mode == (AccordionMode::Single { collapsible: false }) {
             return false;
         }
@@ -558,12 +486,6 @@ impl Accordion {
         });
         let model = self.model_with(keep.cloned());
         self.request_open_items(model, None, cx)
-    }
-
-    /// Disables activation while keeping triggers in the tab order.
-    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
-        self.disabled = disabled;
-        cx.notify();
     }
 
     fn request_toggle(

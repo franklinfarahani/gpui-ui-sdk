@@ -341,6 +341,8 @@ fn refused_dismissals_and_nested_parent_close_follow_the_open_session(cx: &mut T
             ChangeReason::Swipe,
             ChangeReason::OutsidePress,
             ChangeReason::EscapeKey,
+            ChangeReason::FocusOut,
+            ChangeReason::WindowBlur,
         ] {
             assert!(!root.api().close(
                 PopupChangeOptions {
@@ -353,14 +355,30 @@ fn refused_dismissals_and_nested_parent_close_follow_the_open_session(cx: &mut T
             ));
         }
         assert_eq!(attempts.borrow().len(), 4);
+        let log = attempts.clone();
         let child = AlertDialog::<()>::new(
             AlertDialogOptions {
                 default_open: true,
+                dismissible: false,
+                on_dismiss_attempt: Some(Rc::new(move |d| log.borrow_mut().push(d.reason))),
                 ..Default::default()
             },
             w,
             cx,
         );
+        for reason in [ChangeReason::FocusOut, ChangeReason::WindowBlur] {
+            assert!(!child.api().close(
+                PopupChangeOptions {
+                    reason: Some(reason),
+                    event: None
+                },
+                None,
+                w,
+                cx,
+            ));
+        }
+        assert!(root.api().is_open() && child.api().is_open());
+        assert_eq!(attempts.borrow().len(), 4);
         let grandchild = Dialog::<()>::new(
             DialogOptions {
                 default_open: true,
@@ -1143,4 +1161,469 @@ async fn committed_native_back_requests_dismissal_and_cancelled_back_does_not(
     }
     assert!(!api.is_open());
     assert_eq!(result.await.reason, ChangeReason::Back);
+}
+
+#[gpui::test]
+fn dialog_content_and_backdrop_finish_together_and_reopening_cancels_the_exit(
+    cx: &mut TestAppContext,
+) {
+    for content_exit in [Duration::ZERO, Duration::from_millis(30)] {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let events = seen.clone();
+        let mut view = mount(cx, move |window, cx| {
+            surface(
+                Dialog::new(
+                    DialogOptions {
+                        enter_duration: Duration::from_millis(20),
+                        backdrop_enter_duration: Duration::from_millis(300),
+                        exit_duration: content_exit,
+                        backdrop_exit_duration: Duration::from_millis(300),
+                        on_open_change_complete: Some(Rc::new(move |open| {
+                            events.borrow_mut().push(open)
+                        })),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                ),
+                cx,
+            )
+        });
+        let api = view.read(|v, _, _| v.root.api().clone());
+        let advance = |view: &mut crate::testing::Mounted<Surface<false>>, millis| {
+            view.context()
+                .executor()
+                .advance_clock(Duration::from_millis(millis));
+            view.settle();
+        };
+        let trigger = view.part("open").unwrap();
+        view.click(trigger, Default::default());
+        view.settle();
+        advance(&mut view, 20);
+        assert!(seen.borrow().is_empty());
+        advance(&mut view, 300);
+        assert_eq!(*seen.borrow(), [true]);
+
+        view.keys("escape");
+        view.settle();
+        advance(&mut view, 40);
+        assert!(!api.is_open() && api.state().mounted);
+        assert!(view.part("veil").is_some() && view.part("sheet-content").is_some());
+        assert_eq!(*seen.borrow(), [true]);
+        let trigger = view.part("open").unwrap();
+        view.click(trigger, Default::default());
+        view.settle();
+        advance(&mut view, 300);
+        assert!(api.is_open() && api.state().mounted);
+        assert_eq!(*seen.borrow(), [true, true]);
+
+        view.keys("escape");
+        view.settle();
+        advance(&mut view, 100);
+        assert!(view.part("veil").is_some() && view.part("sheet-content").is_some());
+        assert_eq!(*seen.borrow(), [true, true]);
+        advance(&mut view, 250);
+        assert!(view.part("veil").is_none() && view.part("sheet-content").is_none());
+        assert_eq!(*seen.borrow(), [true, true, false]);
+    }
+}
+
+#[gpui::test]
+async fn a_withdrawal_from_the_queue_cannot_close_a_replacement_alert_dialog_owner(
+    cx: &mut TestAppContext,
+) {
+    let (_, cx) = cx.add_window_view(|_, _| Empty);
+    for replace_owner in [false, true] {
+        let confirm = create_confirm::<&str>(Some(create_overlays()));
+        let root = |window: &mut Window, cx: &mut App| {
+            AlertDialog::new(
+                AlertDialogOptions {
+                    controller: Some(confirm.controller.clone()),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        };
+        let first_owner = cx.update(root);
+        let (abort_first, first_signal) = oneshot::channel();
+        let (abort_queued, queued_signal) = oneshot::channel();
+        let (first, queued) = cx.update(|window, cx| {
+            (
+                confirm.ask(Some("first"), Some(first_signal), window, cx),
+                confirm.ask(Some("never shown"), Some(queued_signal), window, cx),
+            )
+        });
+        abort_queued.send(()).unwrap();
+        cx.run_until_parked();
+        assert!(!queued.await);
+        assert_eq!(first_owner.api().get_payload(), Some("first"));
+
+        let (replacement, answer) = cx.update(|window, cx| {
+            // Ready the old abort, then settle and replace the popup before it dispatches.
+            abort_first.send(()).unwrap();
+            assert!(first_owner.api().close(
+                Default::default(),
+                Some("confirm".into()),
+                window,
+                cx
+            ));
+            let replacement = replace_owner.then(|| root(window, cx));
+            let owner = replacement.as_ref().unwrap_or(&first_owner);
+            let answer = owner.api().open(
+                PopupOpenOptions {
+                    payload: Some("replacement"),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            (replacement, answer)
+        });
+        let replacement = replacement.unwrap_or(first_owner);
+        cx.run_until_parked();
+        assert!(first.await);
+        assert!(replacement.api().is_open());
+        assert_eq!(replacement.api().get_payload(), Some("replacement"));
+        cx.update(|window, cx| {
+            assert!(
+                replacement
+                    .api()
+                    .close(Default::default(), Some("cancel".into()), window, cx)
+            );
+        });
+        assert_eq!(answer.await.return_value.as_deref(), Some("cancel"));
+    }
+}
+
+#[gpui::test]
+async fn dialog_uses_the_live_icon_trigger_name_and_submits_a_native_form(cx: &mut TestAppContext) {
+    use crate::{
+        button::{Button, ButtonType},
+        form::Form,
+        input::{Input, InputController},
+    };
+
+    struct IconDialog {
+        dialog: DialogRoot<&'static str, String, false>,
+        triggers: [FocusHandle; 2],
+        content: FocusHandle,
+        input: InputController,
+    }
+
+    impl Render for IconDialog {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let dialog = &self.dialog;
+            let trigger = |id: &'static str, label, focus, window: &mut Window, cx: &mut App| {
+                DialogTrigger::bind(
+                    dialog,
+                    id.into(),
+                    focus,
+                    DialogTriggerProps {
+                        label: Some(label),
+                        payload: Some(id),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                    |_| div().size(px(30.)).debug_selector(move || id.into()),
+                )
+            };
+            let first = trigger(
+                "edit",
+                "Edit record".into(),
+                self.triggers[0].clone(),
+                window,
+                cx,
+            );
+            let second = trigger(
+                "copy",
+                "Copy record".into(),
+                self.triggers[1].clone(),
+                window,
+                cx,
+            );
+            let input = self.input.clone();
+            let panel = DialogContent::bind(
+                dialog,
+                self.content.clone(),
+                DialogContentProps::default(),
+                window,
+                cx,
+                move |state, _, _| {
+                    let api = dialog.api().clone();
+                    let payload = state.payload;
+                    div().w(px(240.)).child(
+                        Form::new()
+                            .on_submit(move |data, window, cx| {
+                                let text = data
+                                    .get("record")
+                                    .and_then(|value| value.as_text())
+                                    .unwrap();
+                                api.close(
+                                    PopupChangeOptions {
+                                        reason: Some(ChangeReason::ClosePress),
+                                        event: None,
+                                    },
+                                    Some(format!("{}:{text}", payload.unwrap())),
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .child(
+                                Input::new()
+                                    .controller(&input)
+                                    .name("record")
+                                    .required(true),
+                            )
+                            .child(
+                                div().w(px(100.)).debug_selector(|| "submit".into()).child(
+                                    Button::new()
+                                        .r#type(ButtonType::Submit)
+                                        .w(px(100.))
+                                        .h(px(28.))
+                                        .child("Save"),
+                                ),
+                            ),
+                    )
+                },
+            );
+            div().size_full().child(first).child(second).children(panel)
+        }
+    }
+
+    let mut view = mount(cx, |window, cx| IconDialog {
+        dialog: Dialog::new(DialogOptions::default(), window, cx),
+        triggers: [cx.focus_handle(), cx.focus_handle()],
+        content: cx.focus_handle(),
+        input: InputController::default(),
+    });
+    let api = view.read(|view, _, _| view.dialog.api().clone());
+    let assert_dialog_name = |view: &mut crate::testing::Mounted<IconDialog>, expected: &str| {
+        let tree = view.accessibility_tree().unwrap();
+        assert!(
+            tree["nodes"].as_object().unwrap().values().any(|node| {
+                node["aria"]["role"] == "Dialog" && node["aria"]["label"] == expected
+            }),
+            "{tree}"
+        );
+    };
+    let edit = view.part("edit").unwrap();
+    view.click(edit, Default::default());
+    assert_dialog_name(&mut view, "Edit record");
+    view.keys("escape");
+    assert!(!api.is_open());
+
+    let copy = view.part("copy").unwrap();
+    view.click(copy, Default::default());
+    assert_dialog_name(&mut view, "Copy record");
+    let response = view
+        .context()
+        .update(|w, cx| api.open(Default::default(), w, cx));
+    let submit = view.part("submit").unwrap();
+    view.click(submit, Default::default());
+    assert!(api.is_open());
+    view.context().simulate_input("Ada");
+    view.click(submit, Default::default());
+    assert!(!api.is_open());
+    let result = response.await;
+    assert_eq!(result.reason, ChangeReason::ClosePress);
+    assert_eq!(result.return_value.as_deref(), Some("copy:Ada"));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn dialog_keeps_a_select_panel_in_its_focus_tree_after_scrolling(cx: &mut TestAppContext) {
+    use crate::select::{Select, SelectContent, SelectItem, SelectTrigger, SelectValue};
+
+    struct ScrollDialog {
+        root: DialogRoot<(), String, false>,
+        focus: FocusHandle,
+        scroll: gpui::ScrollHandle,
+        picked: Rc<RefCell<Option<String>>>,
+    }
+
+    impl Render for ScrollDialog {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let picked = self.picked.clone();
+            let scroll = self.scroll.clone();
+            DialogContent::bind(
+                &self.root,
+                self.focus.clone(),
+                DialogContentProps {
+                    label: Some("Edit fruit".into()),
+                    initial_focus: DialogInitialFocus::Content,
+                    ..Default::default()
+                },
+                window,
+                cx,
+                move |_, _, _| {
+                    div().child(
+                        div()
+                            .id("fruit-scroll")
+                            .w(px(200.))
+                            .h(px(88.))
+                            .track_scroll(&scroll)
+                            .overflow_y_scroll()
+                            .child(div().h(px(110.)))
+                            .child(
+                                Select::new()
+                                    .on_value_change(move |value, _, _, _| {
+                                        picked.replace(value.as_deref().map(str::to_owned));
+                                    })
+                                    .child(
+                                        SelectTrigger::new()
+                                            .aria_label("Fruit")
+                                            .w(px(120.))
+                                            .h(px(24.))
+                                            .child(SelectValue::new()),
+                                    )
+                                    .child(
+                                        SelectContent::new().child(
+                                            SelectItem::new("pear").h(px(24.)).child("Pear"),
+                                        ),
+                                    ),
+                            ),
+                    )
+                },
+            )
+            .unwrap()
+        }
+    }
+
+    let mut view = mount(cx, |window, cx| ScrollDialog {
+        root: Dialog::new(
+            DialogOptions {
+                default_open: true,
+                ..Default::default()
+            },
+            window,
+            cx,
+        ),
+        focus: cx.focus_handle(),
+        scroll: gpui::ScrollHandle::new(),
+        picked: Rc::default(),
+    });
+    let (scroll, picked) = view.read(|view, _, _| (view.scroll.clone(), view.picked.clone()));
+    let before = view.part("select-trigger").unwrap();
+    view.context().update(|window, _| {
+        scroll.set_offset(point(px(0.), px(-46.)));
+        window.refresh();
+    });
+    view.settle();
+    let trigger = view.part("select-trigger").unwrap();
+    assert!(trigger.y < before.y);
+    view.click(trigger, Modifiers::default());
+
+    let tree = view.accessibility_tree().unwrap();
+    let nodes = tree["nodes"].as_object().unwrap();
+    let dialog = nodes
+        .values()
+        .find(|node| node["aria"]["role"] == "Dialog" && node["aria"]["label"] == "Edit fruit")
+        .unwrap();
+    let mut descendants = vec![dialog];
+    let mut found = false;
+    while let Some(node) = descendants.pop() {
+        found |= node["aria"]["role"] == "ListBoxOption" && node["aria"]["label"] == "Pear";
+        descendants.extend(
+            node["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|child| child.as_str().and_then(|id| nodes.get(id))),
+        );
+    }
+    assert!(found, "{tree}");
+    let pear = view.part("select-item-pear").unwrap();
+    view.click(pear, Modifiers::default());
+    assert_eq!(picked.borrow().as_deref(), Some("pear"));
+    assert!(view.read(|view, _, _| view.root.api().is_open()));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn modal_dialog_tabs_through_its_radio_groups_without_visiting_the_checked_page_radio(
+    cx: &mut TestAppContext,
+) {
+    use crate::{
+        button::Button,
+        radio::{Radio, RadioGroup},
+    };
+
+    struct RadioDialog {
+        dialog: DialogRoot<(), String, false>,
+        panel: FocusHandle,
+        close: FocusHandle,
+    }
+
+    impl Render for RadioDialog {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let radio = |label| Radio::new(label).aria_label(label).child(label);
+            let panel = DialogContent::bind(
+                &self.dialog,
+                self.panel.clone(),
+                DialogContentProps {
+                    label: Some("Rename".into()),
+                    initial_focus: DialogInitialFocus::Content,
+                    ..Default::default()
+                },
+                window,
+                cx,
+                |_, _, _| {
+                    div()
+                        .child(DialogClose::bind(
+                            &self.dialog,
+                            "close".into(),
+                            self.close.clone(),
+                            DialogCloseProps {
+                                label: Some("Close".into()),
+                                ..Default::default()
+                            },
+                            |_| div().child("Close"),
+                        ))
+                        .child(
+                            RadioGroup::new()
+                                .child(radio("Standard"))
+                                .child(radio("Express")),
+                        )
+                        .child(
+                            RadioGroup::new()
+                                .child(radio("Small"))
+                                .child(radio("Large")),
+                        )
+                        .child(Button::new().aria_label("Save").child("Save"))
+                },
+            );
+            div()
+                .child(
+                    RadioGroup::new()
+                        .default_value("Page speed")
+                        .child(radio("Page speed")),
+                )
+                .children(panel)
+        }
+    }
+
+    let mut view = mount(cx, |window, cx| RadioDialog {
+        dialog: Dialog::new(
+            DialogOptions {
+                default_open: true,
+                ..Default::default()
+            },
+            window,
+            cx,
+        ),
+        panel: cx.focus_handle(),
+        close: cx.focus_handle(),
+    });
+    view.context().update(|window, _| window.activate_window());
+    view.settle();
+    let close = view.read(|view, _, _| view.close.clone());
+    view.context().update(|window, cx| close.focus(window, cx));
+    for label in ["Standard", "Small", "Save", "Close"] {
+        view.keys("tab");
+        let tree = view.accessibility_tree().unwrap();
+        let focus = tree["gpui_focus"].as_str().unwrap();
+        assert_eq!(tree["nodes"][focus]["aria"]["label"], label, "{tree}");
+    }
 }

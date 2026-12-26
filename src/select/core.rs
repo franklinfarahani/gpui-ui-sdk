@@ -1,6 +1,7 @@
 //! Select without elements: options, state, API and slots. Values and opening
 //! live here, keys and the pointer in `input.rs`, and parts in `slots.rs`.
 
+use super::slots::SelectTriggerProps;
 use crate::{
     field::FieldProps,
     foundation::{
@@ -38,30 +39,10 @@ pub(crate) type Interaction = EventDetails<ChangeReason, InputEvent>;
 pub(super) type OnChange<T> = Rc<dyn Fn(&T, &mut SelectDetails, &mut Window, &mut App)>;
 pub(super) type IconRender = Rc<dyn Fn() -> AnyElement>;
 
-/// How a `SelectInput` narrows the list.
-#[derive(Clone, Default)]
-pub enum SelectFilter {
-    /// The label contains the text.
-    #[default]
-    Contains,
-    /// The label starts with the text.
-    StartsWith,
-    /// A function of the label and the text.
-    Custom(Matches),
-    /// Every item stays, for results a server already filtered.
-    Off,
-}
-
-impl std::fmt::Debug for SelectFilter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Contains => "Contains",
-            Self::StartsWith => "StartsWith",
-            Self::Custom(_) => "Custom(..)",
-            Self::Off => "Off",
-        })
-    }
-}
+use crate::kernel::TextChangeDetails;
+use crate::lists::{ListFilter, ListHighlightDetails};
+use crate::motion::{Presence, PresenceMotion, PresencePhase, animate_in, animate_out};
+use gpui::AppContext as _;
 
 /// What an outside press does while the list is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -93,6 +74,25 @@ pub enum SelectPresentation {
     Auto,
 }
 
+type ResolveFocus = dyn Fn(&Window, &App) -> Option<FocusHandle>;
+
+/// A target looked up after the content has mounted, or when it closes.
+#[derive(Clone)]
+pub struct SelectFocusResolver(Rc<ResolveFocus>);
+
+impl SelectFocusResolver {
+    /// Read the current target each time focus is requested.
+    pub fn new(resolve: impl Fn(&Window, &App) -> Option<FocusHandle> + 'static) -> Self {
+        Self(Rc::new(resolve))
+    }
+}
+
+impl std::fmt::Debug for SelectFocusResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SelectFocusResolver(..)")
+    }
+}
+
 /// Where focus goes when the list opens.
 #[derive(Clone, Debug, Default)]
 pub enum SelectInitialFocus {
@@ -109,27 +109,31 @@ pub enum SelectInitialFocus {
     None,
     /// A specific element.
     Handle(FocusHandle),
+    /// Resolve the current target when focus moves.
+    Resolve(SelectFocusResolver),
 }
 
 /// Where focus goes when the list closes while focus is inside it.
 #[derive(Clone, Debug, Default)]
 pub enum SelectFinalFocus {
-    /// Back to the trigger.
+    /// Back to the trigger, or to the next tab stop if the trigger is disabled.
     #[default]
     Trigger,
     /// Nowhere.
     None,
     /// A specific element.
     Handle(FocusHandle),
+    /// Resolve the current target when focus moves.
+    Resolve(SelectFocusResolver),
 }
 
 /// A dismissal that `dismissible(false)` refused.
 pub type SelectDismissAttempt = EventDetails<ChangeReason, InputEvent>;
 
-type OnHighlight = Rc<dyn Fn(Option<&Value>, SelectHighlight, &mut Window, &mut App)>;
+type OnHighlight = Rc<dyn Fn(Option<&Value>, ListHighlightDetails, &mut Window, &mut App)>;
 type OnComplete = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 type OnLoadMore = Rc<dyn Fn(&mut Window, &mut App)>;
-type Matches = Rc<dyn Fn(&str, &str) -> bool>;
+type OnQuery = Rc<dyn Fn(&SharedString, &mut TextChangeDetails, &mut Window, &mut App)>;
 type OnDismissAttempt = Rc<dyn Fn(&SelectDismissAttempt, &mut Window, &mut App)>;
 
 /// The select's options. `Select` takes each as a method.
@@ -163,9 +167,9 @@ pub struct SelectSharedOptions {
     pub default_query: SharedString,
     /// Runs when the search field's text wants to change: typing, or closing the list, which empties it.
     #[doc(alias = "onQueryChange")]
-    pub on_query_change: Option<OnChange<SharedString>>,
+    pub on_query_change: Option<OnQuery>,
     /// How a `SelectInput` narrows the list: `"contains"`, `"startsWith"`, a function of the item and the text, whose numeric result also sorts data items, or `false` to keep every item, for results a server already filtered.
-    pub filter: SelectFilter,
+    pub filter: ListFilter,
     pub(super) multiple: bool,
     /// The items as data. Renders the list for you, and lets the trigger show labels and find items by typing before the list has ever opened.
     pub items: Option<ListData>,
@@ -179,6 +183,8 @@ pub struct SelectSharedOptions {
     pub on_load_more: Option<OnLoadMore>,
     /// What the value shows while nothing is selected.
     pub placeholder: Option<SharedString>,
+    /// Inherited page language for localized selection summaries. GPUI has no DOM lang.
+    pub locale: Option<SharedString>,
     /// Runs when the highlight moves, with the item's index among the visible items, so a virtualized list can scroll to it.
     #[doc(alias = "onHighlight")]
     pub on_highlight: Option<OnHighlight>,
@@ -290,13 +296,14 @@ impl Default for SelectOptions {
             query: None,
             default_query: SharedString::default(),
             on_query_change: None,
-            filter: SelectFilter::default(),
+            filter: ListFilter::default(),
             multiple: false,
             items: None,
             empty_items: None,
             status: AsyncOptionsStatus::default(),
             on_load_more: None,
             placeholder: None,
+            locale: None,
             on_highlight: None,
             r#loop: true,
             virtual_focus: false,
@@ -325,6 +332,8 @@ pub struct SelectState {
     /// The text in the search field, which filters the list. Pass it to control it. Closing the list empties it.
     pub query: SharedString,
     pub(super) highlighted: Option<SharedString>,
+    // Only mounted option keys participate in scoped part notifications.
+    pub(super) listing: Rc<BTreeMap<SharedString, bool>>,
     // Labels the list taught, which stay once their items leave.
     pub(super) labels: Rc<BTreeMap<SharedString, SharedString>>,
 }
@@ -340,6 +349,8 @@ pub enum SelectKey {
     Query,
     /// The highlighted item.
     Highlighted,
+    /// Visibility and selection of each mounted option.
+    Listing,
     /// The labels learned from items.
     Labels,
 }
@@ -366,6 +377,7 @@ pub struct SelectContentProps {
     pub(super) initial_focus: SelectInitialFocus,
     pub(super) final_focus: SelectFinalFocus,
     pub(super) keep_mounted: bool,
+    pub(super) motion: Option<PresenceMotion>,
     pub(super) scroll_padding: Pixels,
 }
 
@@ -399,10 +411,14 @@ pub struct SelectApi {
     pub(super) icons: RefCell<HashMap<SharedString, IconRender>>,
     // What each item says, and which items each group has, searched or not.
     pub(super) texts: RefCell<HashMap<SharedString, SharedString>>,
-    pub(super) members: RefCell<HashMap<SharedString, BTreeMap<SharedString, SharedString>>>,
+    pub(super) members:
+        RefCell<HashMap<SharedString, BTreeMap<SharedString, crate::lists::ListItem>>>,
     pub(super) near_trigger: Cell<bool>,
     pub(super) inspecting: Cell<bool>,
     pub(super) shows_icon: Cell<bool>,
+    composing_from: RefCell<Option<SharedString>>,
+    pub(super) sheet_swipe: RefCell<Option<super::swipe::SwipeGesture>>,
+    aborts: RefCell<Vec<gpui::Task<()>>>,
     pub(super) field: RefCell<Option<SearchField>>,
     touched: Cell<bool>,
     pub(super) sheet: Cell<bool>,
@@ -414,7 +430,10 @@ pub struct SelectApi {
     started: Cell<Option<web_time::Instant>>,
     pending: Cell<Option<InitialHighlight>>,
     closing: RefCell<Option<Closing>>,
+    presence: RefCell<Option<(Entity<Presence>, Subscription)>>,
     settled_open: Cell<bool>,
+    // Highlight, focus and completion callbacks may close and reopen synchronously.
+    open_session: Cell<u64>,
     ready: Cell<bool>,
     reveal: Cell<bool>,
     // The list's height and scroll offset when it last revealed the highlight.
@@ -486,6 +505,12 @@ impl Primitive for SelectApi {
         options.controller.clone()
     }
 
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("open", o.open.is_some(), o.default_open);
+        visit("value", o.value.is_some(), !o.default_value.is_empty());
+        visit("query", o.query.is_some(), !o.default_query.is_empty());
+    }
+
     fn state(options: &SelectOptions) -> SelectState {
         SelectState {
             value: options
@@ -499,6 +524,7 @@ impl Primitive for SelectApi {
                 .unwrap_or_else(|| options.default_query.clone()),
             highlighted: None,
             labels: Rc::default(),
+            listing: Rc::default(),
         }
     }
 
@@ -538,6 +564,9 @@ impl Primitive for SelectApi {
             near_trigger: Cell::default(),
             inspecting: Cell::default(),
             shows_icon: Cell::default(),
+            composing_from: RefCell::default(),
+            sheet_swipe: RefCell::default(),
+            aborts: RefCell::default(),
             field: RefCell::default(),
             touched: Cell::default(),
             sheet: Cell::default(),
@@ -549,7 +578,9 @@ impl Primitive for SelectApi {
             started: Cell::default(),
             pending: Cell::default(),
             closing: RefCell::default(),
+            presence: RefCell::default(),
             settled_open: Cell::default(),
+            open_session: Cell::default(),
             ready: Cell::default(),
             reveal: Cell::default(),
             revealed: Cell::default(),
@@ -600,12 +631,12 @@ impl SelectApi {
     }
 
     /// The selected values, in the order they were selected.
-    pub fn value(&self) -> Vec<Value> {
+    pub(super) fn value(&self) -> Vec<Value> {
         self.value.get()
     }
 
     /// The text in the search field.
-    pub fn query(&self) -> SharedString {
+    pub(super) fn query(&self) -> SharedString {
         self.query.get()
     }
 
@@ -619,7 +650,7 @@ impl SelectApi {
     }
 
     pub(super) fn is_virtual(&self) -> bool {
-        self.is_searchable() || self.options().virtual_focus
+        self.is_searchable() || (self.options().virtual_focus && !self.touched.get())
     }
 
     /// Whether the list has a search field.
@@ -654,36 +685,26 @@ impl SelectApi {
         let unknown = rows.is_empty() && (!self.is_open() || !self.listing.is_fresh());
         match self.shown_items() {
             Some(items) if unknown || renders_some(&rows) => {
-                let mut rows = flatten_data(&items, |value| self.to_key(value));
-                rows.retain(|row| self.matches(&row.label));
-                rows
+                flatten_data(&items, |value| self.to_key(value))
             }
             _ => rows,
         }
     }
 
-    /// Whether an item passes the search.
-    pub(super) fn matches(&self, label: &str) -> bool {
-        if !self.is_searching() {
-            return true;
-        }
-        let query = self.query();
-        let query = query.trim();
-        match &self.options().filter {
-            SelectFilter::Off => true,
-            SelectFilter::Contains => {
-                crate::text::fold_text(label).contains(&crate::text::fold_text(query))
-            }
-            SelectFilter::StartsWith => {
-                crate::text::fold_text(label).starts_with(&crate::text::fold_text(query))
-            }
-            SelectFilter::Custom(matches) => matches(label, query),
-        }
+    fn filter_query(&self) -> SharedString {
+        self.composing_from
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| self.query())
+    }
+
+    pub(super) fn matches(&self, item: &crate::lists::ListItem) -> bool {
+        !self.is_searching() || self.options().filter.scorer(&self.filter_query())(item) > 0.
     }
 
     /// Whether text in the search field narrows the list.
     pub(super) fn is_searching(&self) -> bool {
-        self.is_searchable() && self.is_open() && !self.query().trim().is_empty()
+        self.is_searchable() && self.is_open() && !self.filter_query().trim().is_empty()
     }
 
     /// The data items to show: `empty_items` until someone searches.
@@ -692,7 +713,15 @@ impl SelectApi {
         let empty = options.empty_items.clone();
         empty
             .filter(|_| self.is_searchable() && !self.is_searching())
-            .or_else(|| options.items.clone())
+            .or_else(|| {
+                options.items.as_ref().map(|items| {
+                    if self.is_searching() {
+                        options.filter.filter(items, &self.filter_query())
+                    } else {
+                        items.clone()
+                    }
+                })
+            })
     }
 
     /// Whether a group has an item that passes the search.
@@ -708,7 +737,7 @@ impl SelectApi {
         if !self.is_searching() {
             return vec![(label, false)];
         }
-        let ranges = match_ranges(&label, self.query().trim(), MatchMode::Contains);
+        let ranges = match_ranges(&label, self.filter_query().trim(), MatchMode::Contains);
         match_segments(&label, &ranges)
             .into_iter()
             .map(|segment| (SharedString::from(segment.text.to_owned()), segment.r#match))
@@ -766,7 +795,7 @@ impl SelectApi {
     /// items know, or for typing on the trigger to find them.
     pub(super) fn needs_list(&self) -> bool {
         let options = self.options();
-        if self.content.borrow().keep_mounted {
+        if self.content.borrow().keep_mounted || self.value().iter().any(Value::is_restored_key) {
             return true;
         }
         // A controller can be registered with an agent after this frame.
@@ -822,12 +851,52 @@ impl SelectApi {
         }
         let rows = self.rows();
         let mut changed = self.listing.changed() | self.remember(&rows);
+        if self.options().value.is_none() && self.value().iter().any(Value::is_restored_key) {
+            let available = self.agent_rows();
+            let mut values = self.value();
+            let mut resolved = false;
+            for value in &mut values {
+                if value.is_restored_key()
+                    && let Some(row) = available
+                        .iter()
+                        .find(|row| row.key == self.to_key(value) && !row.disabled && !row.pinned)
+                {
+                    *value = row.value.clone();
+                    resolved = true;
+                }
+            }
+            if resolved {
+                self.context
+                    .store()
+                    .update(vec![SelectKey::Value], false, |state| state.value = values);
+                self.notify_bindings(cx);
+                changed = true;
+            }
+        }
+        let value = self.value();
+        let listing = self
+            .listing
+            .rows()
+            .into_iter()
+            .filter(|row| !row.pinned)
+            .map(|row| (row.key, self.selected(&value, &row.value)))
+            .collect();
+        self.context
+            .store()
+            .update(vec![SelectKey::Listing], false, |state| {
+                state.listing = Rc::new(listing);
+            });
         if shown && self.is_open() {
+            let session = self.open_session.get();
+            let current = || self.is_open() && self.open_session.get() == session;
             let first_frame = !self.ready.get();
             if let Some(initial) = self.pending.take() {
                 self.highlight_initial(initial, &rows, window, cx);
             } else {
                 self.keep_highlight(&rows, window, cx);
+            }
+            if !current() {
+                return;
             }
             changed |= first_frame;
             let scroller = self.scroller();
@@ -842,10 +911,22 @@ impl SelectApi {
             let ends = (self.can_scroll(false), self.can_scroll(true));
             changed |= self.ends.replace(ends) != ends;
             self.ready.set(true);
-            if first_frame && let Some(complete) = &self.options().on_open_change_complete {
-                complete(true, window, cx);
+            if first_frame {
+                let focus = self.content.borrow().initial_focus.clone();
+                if let SelectInitialFocus::Resolve(resolve) = focus
+                    && let Some(handle) = (resolve.0)(window, cx)
+                    && current()
+                {
+                    handle.focus(window, cx);
+                }
+                if !current() {
+                    return;
+                }
+                self.transition(true, window, cx);
             }
-            self.load_more(None, &rows, window, cx);
+            if current() {
+                self.load_more(None, &rows, window, cx);
+            }
         }
         if changed {
             self.context.notify(cx);
@@ -935,6 +1016,7 @@ impl SelectApi {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let session = self.open_session.get();
         let target = self.initial_target(initial, rows);
         let focus = self.content.borrow().initial_focus.clone();
         let auto = matches!(focus, SelectInitialFocus::Auto);
@@ -946,11 +1028,12 @@ impl SelectApi {
             window,
             cx,
         );
+        if !self.is_open() || session != self.open_session.get() {
+            return;
+        }
         self.reveal.set(true);
         // On a phone, focusing the field would cover the list with a keyboard.
-        if matches!(focus, SelectInitialFocus::Search)
-            || (auto && !self.touched.get() && !self.options().virtual_focus)
-        {
+        if matches!(focus, SelectInitialFocus::Search) || (auto && !self.touched.get()) {
             self.focus_field(window, cx);
         }
     }
@@ -1035,7 +1118,7 @@ impl SelectApi {
             });
             heard(
                 row.map(|row| &row.value),
-                SelectHighlight { index, event },
+                ListHighlightDetails { index, event },
                 window,
                 cx,
             );
@@ -1176,7 +1259,7 @@ impl SelectApi {
 
     /// Chooses an item: selects it and closes, or toggles it with `multiple`.
     pub(super) fn choose(&self, key: &str, how: Interaction, window: &mut Window, cx: &mut App) {
-        if self.is_locked() {
+        if !self.is_open() || self.is_locked() {
             return;
         }
         if let Some(covered) = key.strip_prefix(SELECT_ALL) {
@@ -1246,7 +1329,7 @@ impl SelectApi {
     }
 
     /// Returns the value to its default, unless the app controls it without one.
-    pub fn reset(&self, window: &mut Window, cx: &mut App) {
+    pub(super) fn reset(&self, window: &mut Window, cx: &mut App) {
         let options = self.options();
         if options.value.is_none() || options.has_default {
             let how = how(ChangeReason::Reset, None);
@@ -1264,25 +1347,62 @@ impl SelectApi {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        self.edit_query(query, how, false, window, cx)
+    }
+
+    pub(super) fn edit_query(
+        &self,
+        query: SharedString,
+        how: Interaction,
+        composing: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let previous = self.query();
+        let held = self.composing_from.borrow().is_some();
+        if composing && !held {
+            self.composing_from.replace(Some(previous.clone()));
+        }
+        let committed = held && !composing;
+        if committed {
+            self.composing_from.take();
+        }
         let callback = self.options().on_query_change.clone();
-        let changed = self.query.request_for(
-            &self.context,
-            "query",
-            query,
-            how,
-            cx,
-            |query, details, cx| {
-                if let Some(callback) = callback {
-                    callback(query, details, window, cx)
-                }
-            },
-        );
-        if changed {
-            if self.is_open() {
-                // The matches are known once the list lays out with the text.
-                self.pending.set(Some(InitialHighlight::First));
+        // Unmarking does not necessarily change the editor's text.
+        let changed = if committed && previous == query {
+            if let Some(callback) = callback {
+                TextChangeDetails::dispatch(how, false, |details| {
+                    callback(&query, details, window, cx)
+                });
             }
-            self.announce_later(cx);
+            false
+        } else {
+            self.query.request_for(
+                &self.context,
+                "query",
+                query,
+                how,
+                cx,
+                |query, details, cx| {
+                    if let Some(callback) = callback
+                        && TextChangeDetails::dispatch(
+                            details.interaction.clone(),
+                            composing,
+                            |text| callback(query, text, window, cx),
+                        )
+                    {
+                        details.cancel();
+                    }
+                },
+            )
+        };
+        if changed || committed {
+            if !composing {
+                if self.is_open() {
+                    self.pending.set(Some(InitialHighlight::First));
+                }
+                self.announce_later(cx);
+            }
             self.context.notify(cx);
         }
         if changed {
@@ -1374,21 +1494,22 @@ impl SelectApi {
             return false;
         }
         let options = self.options();
-        if crate::kernel::is_dismissal(how.reason) && !options.dismissible {
-            let tried = !matches!(
-                how.reason,
-                ChangeReason::FocusOut | ChangeReason::WindowBlur
-            );
-            if tried && let Some(attempt) = &options.on_dismiss_attempt {
+        if !crate::popups::dismissal::allows(how.reason, options.dismissible, None, |_| {
+            if let Some(attempt) = &options.on_dismiss_attempt {
                 attempt(&how, window, cx);
             }
+        }) {
             return false;
         }
         self.closing.replace(Some(Closing {
             how: how.clone(),
             return_focus,
         }));
-        self.request_open(false, how, window, cx)
+        let accepted = self.request_open(false, how, window, cx);
+        if !accepted && self.is_open() {
+            self.closing.take();
+        }
+        accepted
     }
 
     fn request_open(
@@ -1447,6 +1568,70 @@ impl SelectApi {
         }
     }
 
+    fn transition(&self, open: bool, window: &mut Window, cx: &mut App) {
+        let motion = self.content.borrow().motion;
+        let Some(motion) =
+            motion.filter(|motion| !motion.duration.is_zero() && !cx.reduce_motion())
+        else {
+            self.presence.take();
+            if let Some(complete) = &self.options().on_open_change_complete {
+                complete(open, window, cx);
+            }
+            return;
+        };
+        let weak = self.this.borrow().clone();
+        let mut state = self.presence.borrow_mut();
+        let (presence, _) = state.get_or_insert_with(|| {
+            let presence = cx.new(|_| Presence::new(!open));
+            let owner = weak.clone();
+            let watch = window.observe(&presence, cx, move |_, _, cx| {
+                if let Some(select) = owner.upgrade() {
+                    select.context.notify(cx);
+                }
+            });
+            (presence, watch)
+        });
+        let animate = if open { animate_in } else { animate_out };
+        animate(
+            presence,
+            motion,
+            Some(Box::new(move |window, cx| {
+                if let Some(select) = weak.upgrade()
+                    && open == select.is_open()
+                    && let Some(complete) = &select.options().on_open_change_complete
+                {
+                    complete(open, window, cx);
+                }
+            })),
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn exiting(&self, cx: &App) -> bool {
+        self.presence
+            .borrow()
+            .as_ref()
+            .is_some_and(|(state, _)| state.read(cx).phase() == PresencePhase::Exiting)
+    }
+
+    pub(super) fn opacity(&self, cx: &App) -> Option<f32> {
+        self.content
+            .borrow()
+            .motion
+            .filter(|motion| !motion.duration.is_zero() && !cx.reduce_motion())?;
+        Some(self.presence.borrow().as_ref().map_or_else(
+            || {
+                if self.is_ready() && self.is_open() {
+                    1.
+                } else {
+                    0.
+                }
+            },
+            |(state, _)| state.read(cx).progress(cx),
+        ))
+    }
+
     fn opened(&self, window: &mut Window, cx: &mut App) {
         if self.inspecting.get() {
             return;
@@ -1471,12 +1656,17 @@ impl SelectApi {
         if self.pending.get().is_none() {
             self.pending.set(Some(InitialHighlight::Selected));
         }
+        let session = self.open_session.get().wrapping_add(1);
+        self.open_session.set(session);
         self.predict_highlight(window, cx);
+        if !self.is_open() || self.open_session.get() != session {
+            return;
+        }
         let initial = self.content.borrow().initial_focus.clone();
         match initial {
             SelectInitialFocus::None => {}
             SelectInitialFocus::Handle(focus) => focus.focus(window, cx),
-            SelectInitialFocus::Auto if self.options().virtual_focus => {
+            SelectInitialFocus::Auto if self.options().virtual_focus && !self.touched.get() => {
                 self.focus_of("trigger", "", cx).focus(window, cx)
             }
             _ => self.focus_of("content", "", cx).focus(window, cx),
@@ -1499,6 +1689,9 @@ impl SelectApi {
         self.layer.take();
         self.focus_out.take();
         self.field.take();
+        self.composing_from.take();
+        self.sheet_swipe.take();
+        self.aborts.borrow_mut().clear();
         self.typeahead.borrow_mut().reset();
         self.context
             .store()
@@ -1513,19 +1706,36 @@ impl SelectApi {
         if closing.return_focus && inside {
             let focus = self.content.borrow().final_focus.clone();
             match focus {
-                SelectFinalFocus::Trigger => self.focus(window, cx),
+                SelectFinalFocus::Trigger => self.restore_trigger_focus(&content, window, cx),
                 SelectFinalFocus::None => {}
                 SelectFinalFocus::Handle(focus) => focus.focus(window, cx),
+                SelectFinalFocus::Resolve(resolve) => {
+                    if let Some(handle) = (resolve.0)(window, cx) {
+                        handle.focus(window, cx);
+                    } else {
+                        self.restore_trigger_focus(&content, window, cx);
+                    }
+                }
             }
         }
         for waiter in self.results.take() {
             let _ = waiter.send(closing.how.clone());
         }
-        if let Some(complete) = &self.options().on_open_change_complete {
-            complete(false, window, cx);
-        }
+        self.transition(false, window, cx);
         if !self.query().is_empty() {
             self.request_query(SharedString::default(), closing.how, window, cx);
+        }
+    }
+
+    fn restore_trigger_focus(&self, content: &FocusHandle, window: &mut Window, cx: &mut App) {
+        let trigger_disabled = self.is_disabled()
+            || self
+                .context
+                .props::<SelectTriggerProps>("trigger", "")
+                .is_some_and(|props| props.disabled);
+        self.focus(window, cx);
+        if trigger_disabled {
+            crate::focus::focus_past_closing_surface(content, window, cx);
         }
     }
 
@@ -1534,8 +1744,20 @@ impl SelectApi {
         self.focus_of("trigger", "", cx).focus(window, cx);
     }
 
-    /// An opening veto returns the request immediately. Only a mounted, open
-    /// list retains a sender until dismissal or unmount.
+    pub(super) fn abort_on(&self, signal: Receiver<()>, window: &mut Window, cx: &mut App) {
+        let weak = self.this.borrow().clone();
+        let task = window.spawn(cx, async move |cx| {
+            if signal.await.is_ok()
+                && let Some(select) = weak.upgrade()
+            {
+                let _ = cx.update(|window, cx| {
+                    select.hide(how(ChangeReason::Imperative, None), true, window, cx);
+                });
+            }
+        });
+        self.aborts.borrow_mut().push(task);
+    }
+
     pub(super) fn wait(&self, request: Interaction) -> Receiver<Interaction> {
         let (send, receive) = channel();
         if self.is_open() {
@@ -1678,7 +1900,6 @@ fn row_slot(key: &str) -> &'static str {
     }
 }
 
-pub use crate::lists::ListHighlightDetails as SelectHighlight;
 pub(super) use crate::lists::SELECT_ALL;
 
 impl Control for PrimitiveInstance<SelectApi> {

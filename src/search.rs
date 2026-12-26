@@ -149,11 +149,21 @@ impl<'a, K> CommandSelectEvent<'a, K> {
     }
 }
 
-type CommandSelectListener<K> = Box<dyn Fn(&mut CommandSelectEvent<'_, K>)>;
+type CommandSelectListener<K> = Box<dyn Fn(&mut CommandSelectEvent<'_, K>) -> Option<ActionFuture>>;
 
 type Filter<K> = dyn Fn(&SearchItem<K>, &str) -> f64;
 
 type ActionFuture = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
+
+type QueryProposal = Box<dyn Fn(&str, bool, bool) -> bool>;
+type PagesProposal<K> = Box<dyn Fn(&[K]) -> bool>;
+type HighlightProposal<K> = Box<dyn Fn(Option<&K>, Option<usize>) -> bool>;
+
+pub(crate) struct CommandProposals<K> {
+    pub(crate) query: QueryProposal,
+    pub(crate) pages: PagesProposal<K>,
+    pub(crate) highlight: HighlightProposal<K>,
+}
 
 /// Unstyled command list and editor behavior.
 pub(crate) struct Command<K = String> {
@@ -168,6 +178,7 @@ pub(crate) struct Command<K = String> {
     auto_highlight: AutoHighlight,
     items: Vec<SearchItem<K>>,
     pages: Vec<K>,
+    proposals: Option<CommandProposals<K>>,
     previous_queries: Vec<String>,
     query: String,
     pub(crate) highlighted: Option<K>,
@@ -176,6 +187,7 @@ pub(crate) struct Command<K = String> {
     pub(crate) controlled_pages: bool,
     controlled_query: bool,
     composing_query: Option<String>,
+    marked_query: Option<String>,
     proposed_query: Option<String>,
     proposed_highlight: Option<Option<K>>,
     status: AsyncOptionsStatus,
@@ -223,18 +235,33 @@ impl<K: Clone + Eq + 'static> Command<K> {
             }
             field
         });
-        let input_subscription = cx.observe(&input, |this: &mut Self, input, cx| {
-            let editor = input.read(cx);
-            if editor.is_composing() {
-                return;
-            }
-            let text = editor.value().to_owned();
-            if let Some(query) = this.composing_query.take() {
-                this.change_query(query, cx);
-            }
-            if text != this.query {
-                this.typed(text, cx);
-            }
+        let owner = cx.weak_entity();
+        let input_subscription = window.observe(&input, cx, move |input, window, cx| {
+            let text = input.read(cx).value().to_owned();
+            let composing = crate::lists::defer_marked_text(&input, &text, window, cx);
+            let _ = owner.update(cx, |this, cx| {
+                if composing {
+                    if this.marked_query.as_deref() != Some(text.as_str())
+                        && this.accepts_query(&text, true, true)
+                    {
+                        this.marked_query = Some(text);
+                        cx.notify();
+                    }
+                    return;
+                }
+                if let Some(query) = this.composing_query.take() {
+                    this.change_query(query, cx);
+                }
+                let was_marked = this.marked_query.take().is_some();
+                if text != this.query {
+                    this.typed(text, was_marked, cx);
+                } else if was_marked {
+                    // An acknowledged composition is reported at the boundary
+                    // without issuing a second state request for the same query.
+                    this.accepts_query(&text, false, true);
+                    cx.notify();
+                }
+            });
         });
         let mut pages = options.pages;
         let mut level = items.as_slice();
@@ -265,6 +292,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
             options: options.search,
             items,
             pages,
+            proposals: None,
             previous_queries: vec![String::new(); depth],
             query,
             highlighted: None,
@@ -273,6 +301,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
             controlled_pages: false,
             controlled_query: false,
             composing_query: None,
+            marked_query: None,
             proposed_query: None,
             proposed_highlight: None,
             status: AsyncOptionsStatus::Idle,
@@ -285,6 +314,22 @@ impl<K: Clone + Eq + 'static> Command<K> {
         };
         engine.highlighted = engine.reconciled_highlight().map(|(_, key)| key);
         engine
+    }
+
+    pub(crate) fn set_proposals(&mut self, proposals: CommandProposals<K>) {
+        self.proposals = Some(proposals);
+    }
+
+    fn accepts_query(&self, text: &str, composing: bool, from_editor: bool) -> bool {
+        self.proposals
+            .as_ref()
+            .is_none_or(|callbacks| (callbacks.query)(text, composing, from_editor))
+    }
+
+    fn accepts_pages(&self, pages: &[K]) -> bool {
+        self.proposals
+            .as_ref()
+            .is_none_or(|callbacks| (callbacks.pages)(pages))
     }
 
     pub(crate) fn sync_pages(&mut self, pages: &[K], cx: &mut Context<Self>) {
@@ -312,12 +357,12 @@ impl<K: Clone + Eq + 'static> Command<K> {
                 }
             })
             .count();
-        if self.controlled_pages && self.pages.len() > valid_depth {
+        if self.proposals.is_none() && self.controlled_pages && self.pages.len() > valid_depth {
             cx.emit(SearchEvent::PagesChanged(
                 self.pages[..valid_depth].to_vec(),
             ));
         } else {
-            while self.pages.len() > valid_depth {
+            while self.proposals.is_none() && self.pages.len() > valid_depth {
                 self.pop(cx);
             }
         }
@@ -334,28 +379,32 @@ impl<K: Clone + Eq + 'static> Command<K> {
         self.change_query(query, cx);
     }
 
-    fn typed(&mut self, query: String, cx: &mut Context<Self>) {
-        if !self.editable() {
+    fn typed(&mut self, query: String, composition_ended: bool, cx: &mut Context<Self>) {
+        if !self.editable() || (!self.accepts_query(&query, false, true) && !composition_ended) {
             self.write_input(&self.query.clone(), cx);
             return;
         }
         if self.controlled_query {
             self.write_input(&self.query.clone(), cx);
-            self.proposed_query = Some(query.clone());
-            cx.emit(SearchEvent::QueryChanged(query.clone()));
-            if self.controlled_highlight
-                && self.filters_command()
-                && self.auto_highlight != AutoHighlight::None
-            {
-                let highlight = self
-                    .filter_rows(&query)
-                    .into_iter()
-                    .find(|item| self.can_highlight(item))
-                    .map(|item| item.key.clone());
-                self.highlight(highlight, cx);
-            }
+            self.propose_controlled_query(query, cx);
         } else {
             self.change_query(query, cx);
+        }
+    }
+
+    fn propose_controlled_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.proposed_query = Some(query.clone());
+        cx.emit(SearchEvent::QueryChanged(query.clone()));
+        if self.controlled_highlight
+            && self.filters_command()
+            && self.auto_highlight != AutoHighlight::None
+        {
+            let highlight = self
+                .filter_rows(&query)
+                .into_iter()
+                .find(|item| self.can_highlight(item))
+                .map(|item| item.key.clone());
+            self.highlight(highlight, cx);
         }
     }
 
@@ -491,12 +540,16 @@ impl<K: Clone + Eq + 'static> Command<K> {
             {
                 self.navigate(key, cx);
             }
-            "enter" if !event.is_held => {
-                if let Some(key) = self.highlighted.clone() {
+            "enter" => {
+                if !event.is_held
+                    && let Some(key) = self.highlighted.clone()
+                {
                     self.choose(&key, cx);
                 }
             }
-            "escape" if !self.query.is_empty() => self.request_query(String::new(), cx),
+            "escape" if !self.query.is_empty() => {
+                self.request_query(String::new(), cx);
+            }
             "escape" | "backspace" if self.query.is_empty() && !self.pages.is_empty() => {
                 self.pop(cx);
             }
@@ -581,19 +634,29 @@ impl<K: Clone + Eq + 'static> Command<K> {
             .collect()
     }
 
-    pub(crate) fn replace_pages(&mut self, next: &[K], cx: &mut Context<Self>) {
+    pub(crate) fn replace_pages(&mut self, next: &[K], cx: &mut Context<Self>) -> bool {
+        if self.pages == next || !self.accepts_pages(next) {
+            return false;
+        }
         if !self.controlled_pages {
             self.sync_pages(next, cx);
         }
         cx.emit(SearchEvent::PagesChanged(next.to_vec()));
+        true
     }
 
-    pub(crate) fn request_query(&mut self, query: String, cx: &mut Context<Self>) {
+    pub(crate) fn request_query(&mut self, query: String, cx: &mut Context<Self>) -> bool {
+        let query = query.replace(['\r', '\n'], " ");
+        if self.query() == query || !self.accepts_query(&query, false, false) {
+            return false;
+        }
         if self.controlled_query {
-            cx.emit(SearchEvent::QueryChanged(query));
+            self.propose_controlled_query(query, cx);
         } else {
+            self.marked_query = None;
             self.set_query(query, cx);
         }
+        true
     }
 
     pub(crate) fn set_controlled_highlight(&mut self, key: Option<K>, cx: &mut Context<Self>) {
@@ -653,7 +716,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
 
     pub(crate) fn set_select_listener(
         &mut self,
-        listener: impl Fn(&mut CommandSelectEvent<'_, K>) + 'static,
+        listener: impl Fn(&mut CommandSelectEvent<'_, K>) -> Option<ActionFuture> + 'static,
     ) {
         self.command_select_listener = Some(Box::new(listener));
     }
@@ -680,7 +743,11 @@ impl<K: Clone + Eq + 'static> Command<K> {
     }
 
     pub(crate) fn query(&self) -> &str {
-        &self.query
+        if self.controlled_query {
+            &self.query
+        } else {
+            self.marked_query.as_deref().unwrap_or(&self.query)
+        }
     }
 
     pub(crate) fn highlighted(&self) -> Option<&K> {
@@ -718,19 +785,29 @@ impl<K: Clone + Eq + 'static> Command<K> {
         self.editable() && !item.disabled && !self.is_pending(&item.key)
     }
 
-    pub(crate) fn highlight(&mut self, key: Option<K>, cx: &mut Context<Self>) {
-        if self.highlighted != key {
-            if self.controlled_highlight {
-                if self.proposed_highlight.as_ref() != Some(&key) {
-                    self.proposed_highlight = Some(key.clone());
-                    cx.emit(SearchEvent::HighlightChanged(key));
-                }
-                return;
-            }
+    pub(crate) fn highlight(&mut self, key: Option<K>, cx: &mut Context<Self>) -> bool {
+        if self.highlighted == key
+            || (self.controlled_highlight && self.proposed_highlight.as_ref() == Some(&key))
+        {
+            return false;
+        }
+        let index = key
+            .as_ref()
+            .and_then(|key| self.visible().iter().position(|row| &row.key == key));
+        if let Some(callbacks) = &self.proposals
+            && !(callbacks.highlight)(key.as_ref(), index)
+        {
+            return false;
+        }
+        if self.controlled_highlight {
+            self.proposed_highlight = Some(key.clone());
+            cx.emit(SearchEvent::HighlightChanged(key));
+        } else {
             self.highlighted = key;
             cx.emit(SearchEvent::HighlightChanged(self.highlighted.clone()));
             cx.notify();
         }
+        true
     }
 
     fn navigate(&mut self, key: &str, cx: &mut Context<Self>) {
@@ -786,13 +863,16 @@ impl<K: Clone + Eq + 'static> Command<K> {
 
     fn push(&mut self, key: K, cx: &mut Context<Self>) -> bool {
         let mut path = self.page_keys().to_vec();
-        if child_page(self.current_items(), &key).is_some() {
+        if self.proposals.is_some() || child_page(self.current_items(), &key).is_some() {
             path.push(key);
         } else {
             path.clear();
             if !page_path(&self.items, &key, &mut path) {
                 return false;
             }
+        }
+        if path == self.pages || !self.accepts_pages(&path) {
+            return false;
         }
         let (pages, previous_queries) = (&mut self.pages, &mut self.previous_queries);
         let common = path
@@ -801,6 +881,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
             .take_while(|(a, b)| a == b)
             .count();
         if common == pages.len() && path.len() == common + 1 {
+            previous_queries.truncate(common);
             previous_queries.push(self.query.clone());
         } else {
             previous_queries.truncate(common + 1);
@@ -818,17 +899,21 @@ impl<K: Clone + Eq + 'static> Command<K> {
     }
 
     fn pop(&mut self, cx: &mut Context<Self>) -> bool {
-        let (pages, previous_queries) = (&mut self.pages, &mut self.previous_queries);
-        if pages.is_empty() {
+        let Some((_, next)) = self.pages.split_last() else {
+            return false;
+        };
+        if !self.accepts_pages(next) {
             return false;
         }
+        let len = next.len();
         if self.controlled_pages {
-            cx.emit(SearchEvent::PagesChanged(pages[..pages.len() - 1].to_vec()));
+            cx.emit(SearchEvent::PagesChanged(next.to_vec()));
         } else {
-            pages.pop();
-            cx.emit(SearchEvent::PagesChanged(pages.clone()));
+            self.pages.pop();
+            cx.emit(SearchEvent::PagesChanged(self.pages.clone()));
         }
-        let query = previous_queries.pop().unwrap_or_default();
+        let query = self.previous_queries.get(len).cloned().unwrap_or_default();
+        self.previous_queries.truncate(len);
         self.apply_page_query(query, cx);
         cx.notify();
         true
@@ -836,48 +921,63 @@ impl<K: Clone + Eq + 'static> Command<K> {
 
     fn apply_page_query(&mut self, query: String, cx: &mut Context<Self>) {
         self.highlight_moved = false;
-        if !self.controlled_highlight {
-            self.highlight(None, cx);
-        }
-        if self.controlled_query {
-            if self.query != query {
-                cx.emit(SearchEvent::QueryChanged(query));
-            }
-        } else {
-            self.set_query(query, cx);
-        }
+        self.request_query(query, cx);
         self.reconcile(cx);
     }
 
     fn run_item(&mut self, item: SearchItem<K>, cx: &mut Context<Self>) -> bool {
         let key = item.key;
-        if let Some(listener) = &self.command_select_listener {
-            let mut event = CommandSelectEvent {
-                key: &key,
-                default_prevented: false,
-            };
-            listener(&mut event);
-            if event.default_prevented() {
-                return false;
-            }
-        }
-        if item.page.is_some() {
-            self.push(key, cx);
-            return true;
-        }
         if self
             .action_error
             .as_ref()
             .is_some_and(|(failed, _)| *failed == key)
         {
             self.action_error = None;
+            cx.notify();
         }
-        cx.emit(SearchEvent::Action(key.clone()));
-        if let Some(action) = &self.action {
-            let request = action(key.clone());
+        let mut event = CommandSelectEvent {
+            key: &key,
+            default_prevented: false,
+        };
+        let selection = self
+            .command_select_listener
+            .as_ref()
+            .and_then(|select| select(&mut event));
+        let mut action = None;
+        let accepted = if event.default_prevented() {
+            false
+        } else if item.page.is_some() {
+            self.push(key.clone(), cx)
+        } else {
+            cx.emit(SearchEvent::Action(key.clone()));
+            action = self.action.as_ref().map(|run| run(key.clone()));
+            true
+        };
+        // Canceling the default action does not cancel work started by onSelect.
+        if selection.is_some() || action.is_some() {
             let running = key.clone();
             let task = cx.spawn(async move |entity, cx| {
-                let result = request.await;
+                let result = match (selection, action) {
+                    (Some(select), Some(run)) => {
+                        use futures_util::future::{Either, select as first};
+                        // Both operations have started. A rejection clears pending immediately
+                        // without dropping the other operation before it can finish.
+                        let (result, other) = match first(select, run).await {
+                            Either::Left(pair) | Either::Right(pair) => pair,
+                        };
+                        if result.is_err() {
+                            cx.spawn(async move |_| {
+                                let _ = other.await;
+                            })
+                            .detach();
+                            result
+                        } else {
+                            other.await
+                        }
+                    }
+                    (Some(work), None) | (None, Some(work)) => work.await,
+                    (None, None) => unreachable!(),
+                };
                 let _ = entity.update(cx, |state, cx| {
                     state.pending.retain(|(current, _)| *current != running);
                     if let Err(error) = result {
@@ -891,7 +991,7 @@ impl<K: Clone + Eq + 'static> Command<K> {
         }
         self.reconcile(cx);
         cx.notify();
-        true
+        accepted
     }
 
     fn matches_shortcut(&self, item: &SearchItem<K>, stroke: &Keystroke) -> bool {

@@ -4,6 +4,87 @@ use gpui::{Context, IntoElement, Render, TestAppContext, prelude::*};
 use std::cell::Cell;
 
 #[gpui::test]
+fn canceled_key_capture_prevents_both_disclosure_activations(cx: &mut TestAppContext) {
+    struct Capture(CollapsibleController);
+    impl Render for Capture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .capture_key_down(|event, window, _| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        window.prevent_default();
+                    }
+                })
+                .child(
+                    Collapsible::new()
+                        .controller(self.0.clone())
+                        .child(CollapsibleTrigger::new().child("Details")),
+                )
+        }
+    }
+    let controller = create_collapsible_controller();
+    let (_, cx) = cx.add_window_view(|_, _| Capture(controller.clone()));
+    cx.update(|window, cx| controller.focus(window, cx));
+    for key in ["enter", "space"] {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        assert!(!controller.is_open());
+    }
+}
+
+#[gpui::test]
+fn kept_disclosure_returns_focus_and_restores_its_natural_height(cx: &mut TestAppContext) {
+    struct Kept {
+        controller: CollapsibleController,
+        content: gpui::FocusHandle,
+    }
+    impl Render for Kept {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Collapsible::new()
+                .default_open(true)
+                .controller(self.controller.clone())
+                .child(CollapsibleTrigger::new().child("Details"))
+                .child(
+                    CollapsiblePanel::new().hidden_until_found(true).child(
+                        gpui::div()
+                            .id("kept-details")
+                            .debug_selector(|| "kept-details".into())
+                            .h(gpui::px(41.))
+                            .track_focus(&self.content)
+                            .child("Kept content"),
+                    ),
+                )
+        }
+    }
+    let controller = create_collapsible_controller();
+    let (view, cx) = cx.add_window_view(|_, cx| Kept {
+        controller: controller.clone(),
+        content: cx.focus_handle().tab_stop(true),
+    });
+    let height = cx.debug_bounds("kept-details").unwrap().size.height;
+    cx.update(|window, cx| {
+        view.read(cx).content.clone().focus(window, cx);
+        assert!(controller.close(Default::default(), cx));
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, cx| {
+        let root = controller.0.instance().unwrap();
+        assert!(
+            root.context
+                .element("trigger", None)
+                .unwrap()
+                .focus()
+                .is_focused(window)
+        );
+        assert!(!view.read(cx).content.is_focused(window));
+        assert!(controller.open(Default::default(), cx));
+    });
+    crate::testing::settle(cx);
+    assert_eq!(cx.debug_bounds("kept-details").unwrap().size.height, height);
+}
+
+#[gpui::test]
 fn controlled_open_waits_and_uses_the_proposed_reason(cx: &mut TestAppContext) {
     let factory = define_primitive::<CollapsibleApi>();
     cx.update(|cx| {
@@ -158,4 +239,47 @@ fn controlled_completion_runs_after_delivery_and_veto_does_not_settle(cx: &mut T
     visual.run_until_parked();
     assert!(controller.is_open());
     assert_eq!(*changes.borrow(), [true]);
+}
+
+#[gpui::test]
+fn disclosure_space_activation_follows_the_authored_role(cx: &mut TestAppContext) {
+    struct Details(CollapsibleController, bool);
+    impl Render for Details {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let keep_link = self.1;
+            Collapsible::new()
+                .controller(self.0.clone())
+                .child(CollapsibleTrigger::new().render(move |mut props, _, _, _| {
+                    if keep_link {
+                        props.attrs_mut().role = Some(Role::Link);
+                    }
+                    props.apply(gpui::div().child("Details"))
+                }))
+                .child(CollapsiblePanel::new().child("More"))
+        }
+    }
+    for keep_link in [true, false] {
+        let controller = create_collapsible_controller();
+        let (_, cx) = cx.add_window_view(|_, _| Details(controller.clone(), keep_link));
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| controller.focus(window, cx));
+        crate::testing::settle(cx);
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let role = if keep_link { "Link" } else { "Button" };
+        assert!(
+            tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .any(|n| n["aria"]["role"] == role),
+            "{tree}"
+        );
+        cx.simulate_keystrokes("space");
+        assert!(!controller.is_open());
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("space").unwrap(),
+        });
+        assert_eq!(controller.is_open(), !keep_link);
+    }
 }

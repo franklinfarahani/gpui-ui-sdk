@@ -1,4 +1,4 @@
-use super::{CarouselAlign, CarouselSlidesPerPage, Page, group_ranges, page_target};
+use super::{CarouselAlign, CarouselSlidesPerPage, Page, page_target, physical_groups};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Slide {
@@ -16,9 +16,11 @@ pub(super) struct Track {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct LoopView {
     pub(super) extent: f32,
+    pub(super) padding_start: f32,
     pub(super) max: f32,
     pub(super) align: CarouselAlign,
     pub(super) per_page: CarouselSlidesPerPage,
+    pub(super) rtl: bool,
 }
 
 impl Track {
@@ -61,7 +63,7 @@ impl Track {
     }
 
     fn groups(&self, view: LoopView) -> Vec<std::ops::Range<usize>> {
-        group_ranges(&self.place(0), view.extent, view.per_page)
+        physical_groups(&self.place(0), view)
     }
 
     pub(super) fn length(&self) -> f32 {
@@ -94,7 +96,8 @@ impl Track {
         self.groups(view)
             .into_iter()
             .map(|range| {
-                let target = page_target(&boxes, &range, view.extent, view.align);
+                let target =
+                    page_target(&boxes, &range, view.extent, view.align) - view.padding_start;
                 (range, target)
             })
             .collect()
@@ -113,7 +116,7 @@ impl Track {
         let anchor = now
             .iter()
             .enumerate()
-            .filter(|(_, slide)| slide.start <= position + 0.5)
+            .filter(|(_, slide)| slide.start <= position + view.padding_start + 0.5)
             .max_by(|(_, a), (_, b)| a.start.total_cmp(&b.start))
             .map_or(first, |(index, _)| index);
         let mut best: Option<(usize, f32, f32)> = None;
@@ -131,7 +134,8 @@ impl Track {
             let at = position + delta;
             let mut room = at.min(view.max - at);
             if let Some((page, heading)) = to {
-                let target = page_target(&boxes, groups.get(page)?, view.extent, view.align);
+                let target = page_target(&boxes, groups.get(page)?, view.extent, view.align)
+                    - view.padding_start;
                 if (target - at) * heading < -0.5 {
                     continue;
                 }

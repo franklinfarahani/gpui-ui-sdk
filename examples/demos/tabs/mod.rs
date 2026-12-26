@@ -10,6 +10,7 @@ demos!(
     r#loop,
     indicator,
     keep_mounted,
+    find_in_page,
     controlled,
     render,
     animation

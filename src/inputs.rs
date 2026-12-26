@@ -6,7 +6,7 @@ use unicode_normalization::UnicodeNormalization;
 
 /// A horizontal navigation command for the OTP slots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SlotKey {
+pub(crate) enum SlotKey {
     /// Select the slot visually to the left.
     Left,
     /// Select the slot visually to the right.
@@ -97,18 +97,18 @@ fn bounded(range: Range<usize>, len: usize) -> Range<usize> {
 
 /// One display slot of an OTP editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OtpSlot {
+pub(crate) struct OtpSlot {
     /// The character occupying the slot.
-    pub character: Option<char>,
+    pub(crate) character: Option<char>,
     /// Whether the focused selection occupies this slot.
-    pub active: bool,
+    pub(crate) active: bool,
     /// Whether the slot needs a drawn caret.
-    pub caret: bool,
+    pub(crate) caret: bool,
 }
 
 /// A fixed-capacity one-time code and the slot selection used to edit it.
 #[derive(Debug, Clone)]
-pub struct OtpInput {
+pub(crate) struct OtpInput {
     value: Vec<char>,
     capacity: usize,
     pattern: OtpPattern,
@@ -119,7 +119,7 @@ pub struct OtpInput {
 impl OtpInput {
     /// Creates an empty, unfocused editor.
     #[must_use]
-    pub fn new(capacity: usize, pattern: OtpPattern) -> Self {
+    pub(crate) fn new(capacity: usize, pattern: OtpPattern) -> Self {
         Self {
             value: Vec::new(),
             capacity,
@@ -135,19 +135,19 @@ impl OtpInput {
 
     /// Returns the current code.
     #[must_use]
-    pub fn value(&self) -> String {
+    pub(crate) fn value(&self) -> String {
         self.value.iter().collect()
     }
 
     /// Returns whether every slot has a character.
     #[must_use]
-    pub fn is_complete(&self) -> bool {
+    pub(crate) fn is_complete(&self) -> bool {
         self.capacity != 0 && self.value.len() == self.capacity
     }
 
     /// Returns the current selection in slot offsets.
     #[must_use]
-    pub fn selection(&self) -> Range<usize> {
+    pub(crate) fn selection(&self) -> Range<usize> {
         self.selection.clone()
     }
 
@@ -161,18 +161,18 @@ impl OtpInput {
     }
 
     /// Focuses the next available slot or the last slot when complete.
-    pub fn focus(&mut self) {
+    pub(crate) fn focus(&mut self) {
         self.focused = true;
         self.selection = self.end_selection();
     }
 
     /// Hides the active slot and caret.
-    pub fn blur(&mut self) {
+    pub(crate) fn blur(&mut self) {
         self.focused = false;
     }
 
     /// Focuses and selects the pressed character or the next available slot.
-    pub fn press_slot(&mut self, index: usize) {
+    pub(crate) fn press_slot(&mut self, index: usize) {
         self.focused = true;
         self.selection = if index < self.value.len() {
             index..index + 1
@@ -182,7 +182,7 @@ impl OtpInput {
     }
 
     /// Selects a range. A collapsed range inside the code selects its slot.
-    pub fn select(&mut self, range: Range<usize>) {
+    pub(crate) fn select(&mut self, range: Range<usize>) {
         let range = bounded(range, self.value.len());
         self.selection = if !range.is_empty() {
             range
@@ -198,7 +198,7 @@ impl OtpInput {
     }
 
     /// Moves by one slot or to an endpoint, with visual arrows reversed in RTL.
-    pub fn navigate(&mut self, key: SlotKey, rtl: bool) {
+    pub(crate) fn navigate(&mut self, key: SlotKey, rtl: bool) {
         let start = self.selection.start;
         let index = match key {
             SlotKey::Home => 0,
@@ -212,7 +212,7 @@ impl OtpInput {
     }
 
     /// Replaces the code if its length and characters fit.
-    pub fn set_value(&mut self, text: &str) -> bool {
+    pub(crate) fn set_value(&mut self, text: &str) -> bool {
         if text.chars().count() > self.capacity || !self.pattern.accepts(text) {
             return false;
         }
@@ -238,7 +238,7 @@ impl OtpInput {
 
     /// Inserts valid text over the selection and advances to the next slot.
     /// An entire code replaces the old code wherever the selection is.
-    pub fn insert(&mut self, text: &str) -> bool {
+    pub(crate) fn insert(&mut self, text: &str) -> bool {
         if self.capacity == 0 || text.is_empty() || !self.pattern.accepts(text) {
             return false;
         }
@@ -258,14 +258,14 @@ impl OtpInput {
     }
 
     /// Normalizes clipboard text before inserting it.
-    pub fn paste(&mut self, text: &str) -> bool {
+    pub(crate) fn paste(&mut self, text: &str) -> bool {
         self.pattern
             .pasted_code(text)
             .is_some_and(|code| self.insert(&code))
     }
 
     /// Deletes the selection or the adjacent character in the chosen direction.
-    pub fn delete(&mut self, backward: bool) -> bool {
+    pub(crate) fn delete(&mut self, backward: bool) -> bool {
         let range = deletion_range(self.selection.clone(), self.value.len(), backward);
         if range.is_empty() {
             return false;
@@ -277,7 +277,7 @@ impl OtpInput {
     }
 
     /// Returns the slot data used to render the code.
-    pub fn slots(&self) -> impl Iterator<Item = OtpSlot> + '_ {
+    pub(crate) fn slots(&self) -> impl Iterator<Item = OtpSlot> + '_ {
         (0..self.capacity).map(|index| {
             let character = self.value.get(index).copied();
             let active = self.focused
@@ -318,7 +318,7 @@ use crate::token_input::TokenDeletion;
 
 /// The outcome of a token editor deletion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeleteResult {
+pub(crate) enum DeleteResult {
     /// The caret was at the boundary and there was nothing to delete.
     Unchanged,
     /// The selection now covers the adjacent token.
@@ -335,7 +335,7 @@ enum Unit {
 
 /// A mixed text and token editor with atomic range edits.
 #[derive(Debug, Clone, Default)]
-pub struct TokenInput {
+pub(crate) struct TokenInput {
     units: Vec<Unit>,
     selection: Range<usize>,
     focused: bool,
@@ -344,7 +344,7 @@ pub struct TokenInput {
 impl TokenInput {
     /// Constructs an editor with the caret after its initial content.
     #[must_use]
-    pub fn new(segments: Vec<TokenSegment>) -> Self {
+    pub(crate) fn new(segments: Vec<TokenSegment>) -> Self {
         let mut editor = Self::default();
         editor.replace_selection(segments);
         editor
@@ -352,7 +352,7 @@ impl TokenInput {
 
     /// Returns the current value, merging adjacent text and omitting empty text.
     #[must_use]
-    pub fn value(&self) -> Vec<TokenSegment> {
+    pub(crate) fn value(&self) -> Vec<TokenSegment> {
         let mut segments = Vec::new();
         for unit in &self.units {
             match unit {
@@ -371,28 +371,28 @@ impl TokenInput {
 
     /// Returns the selection in text and token offsets.
     #[must_use]
-    pub fn selection(&self) -> Range<usize> {
+    pub(crate) fn selection(&self) -> Range<usize> {
         self.selection.clone()
     }
 
     /// Moves the selection, ordering and clamping its endpoints.
-    pub fn select(&mut self, range: Range<usize>) {
+    pub(crate) fn select(&mut self, range: Range<usize>) {
         self.selection = bounded(range, self.units.len());
     }
 
     /// Updates focus while retaining the current selection.
-    pub fn set_focused(&mut self, focused: bool) {
+    pub(crate) fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
     }
 
     /// Returns whether the editor has focus.
     #[must_use]
-    pub fn is_focused(&self) -> bool {
+    pub(crate) fn is_focused(&self) -> bool {
         self.focused
     }
 
     /// Replaces the selection and moves the caret after the inserted content.
-    pub fn replace_selection(&mut self, segments: Vec<TokenSegment>) {
+    pub(crate) fn replace_selection(&mut self, segments: Vec<TokenSegment>) {
         let mut units = Vec::new();
         for segment in segments {
             match segment {
@@ -406,96 +406,14 @@ impl TokenInput {
     }
 
     /// Pastes plain text. Empty clipboard content keeps the selection.
-    pub fn paste(&mut self, text: &str) {
+    pub(crate) fn paste(&mut self, text: &str) {
         if !text.is_empty() {
             self.replace_selection(vec![TokenSegment::Text(text.into())]);
         }
     }
 
-    /// Parses nonempty clipboard text with an application-provided token codec.
-    pub fn paste_with(&mut self, text: &str, parse: impl FnOnce(&str) -> Vec<TokenSegment>) {
-        if !text.is_empty() {
-            let content = parse(text);
-            if content.iter().any(|segment| match segment {
-                TokenSegment::Text(text) => !text.is_empty(),
-                TokenSegment::Token(_) => true,
-            }) {
-                self.replace_selection(content);
-            }
-        }
-    }
-
-    /// Pastes delimiter-separated text. Each terminated field is offered to the
-    /// token factory after trimming. Rejected fields and the trailing draft stay text.
-    pub fn paste_delimited(
-        &mut self,
-        text: &str,
-        delimiters: &[char],
-        mut make_token: impl FnMut(&str) -> Option<Token>,
-    ) {
-        self.paste_with(text, |text| {
-            let mut start = 0;
-            let mut content = Vec::new();
-            for (index, delimiter) in text
-                .char_indices()
-                .filter(|(_, ch)| delimiters.contains(ch))
-            {
-                let field = &text[start..index];
-                let end = index + delimiter.len_utf8();
-                let trimmed = field.trim();
-                let token = if trimmed.is_empty() {
-                    None
-                } else {
-                    make_token(trimmed)
-                };
-                content.push(match token {
-                    Some(token) => TokenSegment::Token(token),
-                    None => TokenSegment::Text(text[start..end].into()),
-                });
-                start = end;
-            }
-            content.push(TokenSegment::Text(text[start..].into()));
-            content
-        });
-    }
-
-    /// Commits the text before the caret since the nearest token or delimiter.
-    /// Inserts the delimiter literally when the field is empty or rejected.
-    pub fn type_delimiter(
-        &mut self,
-        delimiter: char,
-        delimiters: &[char],
-        make_token: impl FnOnce(&str) -> Option<Token>,
-    ) -> bool {
-        let end = self.selection.start;
-        let start = self.units[..end]
-            .iter()
-            .rposition(|unit| match unit {
-                Unit::Token(_) => true,
-                Unit::Text(ch) => *ch == delimiter || delimiters.contains(ch),
-            })
-            .map_or(0, |index| index + 1);
-        let text: String = self.units[start..end]
-            .iter()
-            .filter_map(|unit| match unit {
-                Unit::Text(ch) => Some(*ch),
-                Unit::Token(_) => None,
-            })
-            .collect();
-        let trimmed = text.trim();
-        if !trimmed.is_empty()
-            && let Some(token) = make_token(trimmed)
-        {
-            self.selection.start = start;
-            self.replace_selection(vec![TokenSegment::Token(token)]);
-            return true;
-        }
-        self.paste(&delimiter.to_string());
-        false
-    }
-
     /// Removes the first token with this ID and collapses the selection at its old position.
-    pub fn remove_token(&mut self, id: &str) -> Option<Token> {
+    pub(crate) fn remove_token(&mut self, id: &str) -> Option<Token> {
         let at = self
             .units
             .iter()
@@ -509,7 +427,12 @@ impl TokenInput {
 
     /// Deletes the selection or adjacent unit. A collapsed caret next to a
     /// token uses the configured deletion policy.
-    pub fn delete(&mut self, backward: bool, policy: TokenDeletion, trigger: &str) -> DeleteResult {
+    pub(crate) fn delete(
+        &mut self,
+        backward: bool,
+        policy: TokenDeletion,
+        trigger: &str,
+    ) -> DeleteResult {
         let range = deletion_range(self.selection.clone(), self.units.len(), backward);
         if range.is_empty() {
             return DeleteResult::Unchanged;
@@ -639,7 +562,7 @@ mod tests {
         editor.select(1..2);
         editor.paste("");
         assert_eq!(editor.selection(), 1..2);
-        editor.paste_with("two", |text| vec![TokenSegment::Token(token(text))]);
+        editor.replace_selection(vec![TokenSegment::Token(token("two"))]);
         assert_eq!(editor.selection(), 2..2);
         assert_eq!(editor.remove_token("two"), Some(token("two")));
         assert_eq!(editor.value(), vec![TokenSegment::Text("éb".into())]);
@@ -665,29 +588,5 @@ mod tests {
             DeleteResult::Edited
         );
         assert_eq!(editor.value(), vec![TokenSegment::Text("@two".into())]);
-    }
-
-    #[test]
-    fn delimiter_editing_preserves_uncommitted_and_rejected_text() {
-        let mut editor = TokenInput::default();
-        editor.paste_delimited(" one ;bad, two", &[',', ';'], |text| {
-            (text != "bad").then(|| token(text))
-        });
-        assert_eq!(
-            editor.value(),
-            vec![
-                TokenSegment::Token(token("one")),
-                TokenSegment::Text("bad, two".into())
-            ]
-        );
-        assert!(editor.type_delimiter(',', &[',', ';'], |text| Some(token(text))));
-        assert_eq!(
-            editor.value(),
-            vec![
-                TokenSegment::Token(token("one")),
-                TokenSegment::Text("bad,".into()),
-                TokenSegment::Token(token("two"))
-            ]
-        );
     }
 }

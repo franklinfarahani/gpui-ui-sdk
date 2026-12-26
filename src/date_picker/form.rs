@@ -55,14 +55,10 @@ impl Control for Member {
         let candidate = if model.options.mode == DatePickerMode::Single {
             endpoint(0).map(|date| date.map_or(DatePickerValue::None, DatePickerValue::Single))
         } else {
-            endpoint(0).and_then(|start| {
-                endpoint(1).map(|end| {
-                    start
-                        .zip(end)
-                        .map_or(DatePickerValue::None, |(start, end)| {
-                            DatePickerValue::Range([start, end]).sorted()
-                        })
-                })
+            endpoint(0).and_then(|start| match start.zip(endpoint(1)?) {
+                Some((start, end)) if start <= end => Ok(DatePickerValue::Range([start, end])),
+                Some(_) => Err(()),
+                None => Ok(DatePickerValue::None),
             })
         };
         if model.invalid.contains(&true)
@@ -175,7 +171,7 @@ struct NativeRoot {
 
 impl RenderOnce for NativeRoot {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scope = Scope::current();
+        let scope = Scope::for_window(window);
         let name = self
             .api
             .model

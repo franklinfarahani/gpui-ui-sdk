@@ -33,31 +33,92 @@ use gpui::{
     Window,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
+
+use crate::forms::InputValueChangeReason;
+
+/// Options for a text value proposal.
+///
+/// A controller write can carry the event that initiated it.
+///
+/// ```
+/// # use gpui::{App, Window};
+/// # use gpui_ui_sdk::{forms::InputValueChangeReason, input::{InputChangeOptions, InputController}, kernel::InputEvent};
+/// # fn write(controller: &InputController, event: InputEvent, window: &mut Window, cx: &mut App) {
+/// controller.set_value("draft", InputChangeOptions {
+///     reason: Some(InputValueChangeReason::Imperative),
+///     event: Some(event),
+/// }, window, cx);
+/// # }
+/// ```
+///
+/// Only reasons for this value channel are accepted.
+///
+/// ```compile_fail
+/// # use gpui::{App, Window};
+/// # use gpui_ui_sdk::{input::TextareaController, kernel::{ChangeOptions, ChangeReason}};
+/// # fn clear(controller: &TextareaController, window: &mut Window, cx: &mut App) {
+/// controller.clear(ChangeOptions {
+///     reason: Some(ChangeReason::EscapeKey),
+///     event: None,
+/// }, window, cx);
+/// # }
+/// ```
+pub type InputChangeOptions = ChangeOptions<InputValueChangeReason>;
 
 /// The details an input's change handler receives: why, and the event behind
 /// it. `cancel` stops it.
 ///
 /// ```
-/// # use gpui_ui_sdk::{input::Input, kernel::{ChangeDetails, ChangeReason, InputEvent}};
-/// let field = Input::new().on_value_change(|_, details: &mut ChangeDetails<ChangeReason, InputEvent>, _, _| {
-///     if details.reason == ChangeReason::ClearPress {
+/// # use gpui_ui_sdk::{forms::InputValueChangeReason, input::{Input, InputDetails}};
+/// let field = Input::new().on_value_change(|_, details: &mut InputDetails, _, _| {
+///     if details.reason == InputValueChangeReason::ClearPress {
 ///         details.cancel();
 ///     }
 /// });
 /// ```
-pub type InputDetails = ChangeDetails<ChangeReason, InputEvent>;
-type Interaction = EventDetails<ChangeReason, InputEvent>;
+pub type InputDetails = ChangeDetails<InputValueChangeReason, InputEvent>;
+type Interaction = EventDetails<InputValueChangeReason, InputEvent>;
 type OnChange = Rc<dyn Fn(&SharedString, &mut InputDetails, &mut Window, &mut App)>;
 
-fn how(reason: ChangeReason, event: Option<InputEvent>) -> Interaction {
-    ChangeOptions {
-        event,
-        ..Default::default()
+pub(crate) fn input_interaction(options: InputChangeOptions) -> Interaction {
+    how(
+        options.reason.unwrap_or(InputValueChangeReason::Imperative),
+        options.event,
+    )
+}
+
+impl InputValueChangeReason {
+    /// The corresponding upstream change reason.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        ChangeReason::from(self).as_str()
     }
-    .resolve(reason)
+}
+
+impl From<InputValueChangeReason> for ChangeReason {
+    fn from(reason: InputValueChangeReason) -> Self {
+        match reason {
+            InputValueChangeReason::InputChange => Self::InputChange,
+            InputValueChangeReason::ClearPress => Self::ClearPress,
+            InputValueChangeReason::Reset => Self::Reset,
+            InputValueChangeReason::Imperative => Self::Imperative,
+        }
+    }
+}
+
+fn how(reason: InputValueChangeReason, event: Option<InputEvent>) -> Interaction {
+    let source = ChangeReason::from(reason).source(
+        event.as_ref().map(InputEvent::source),
+        crate::kernel::Cause::default(),
+    );
+    EventDetails {
+        reason,
+        event,
+        source,
+    }
 }
 
 /// What kind of text the input takes, as a native input's `type`.
@@ -143,6 +204,7 @@ pub struct InputState {
 pub struct InputApi {
     context: PrimitiveContext<Self>,
     value: Change<InputStore, (), SharedString>,
+    observed_edit: Cell<u64>,
     text: RefCell<Option<(Entity<TextInput>, Subscription)>>,
     form: RefCell<Weak<PrimitiveInstance<FormApi>>>,
 }
@@ -185,6 +247,10 @@ impl Primitive for InputApi {
             .map(|controller| controller.0.clone())
     }
 
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+    }
+
     fn state(options: &InputOptions) -> InputStore {
         let value = options
             .value
@@ -206,6 +272,7 @@ impl Primitive for InputApi {
                 |state| &state.value,
                 |state, value| state.value = value,
             ),
+            observed_edit: Cell::default(),
             text: RefCell::default(),
             form: RefCell::default(),
         };
@@ -294,6 +361,16 @@ impl InputApi {
     #[doc(alias = "setValue")]
     pub fn set_value(
         &self,
+        value: impl Into<SharedString>,
+        options: InputChangeOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        self.request(value.into(), input_interaction(options), window, cx)
+    }
+
+    fn request(
+        &self,
         value: SharedString,
         how: Interaction,
         window: &mut Window,
@@ -331,18 +408,25 @@ impl InputApi {
                 .native_editor
                 .clone()
                 .unwrap_or_else(|| cx.new(|cx| TextInput::new("", window, cx).bare()));
+            this.observed_edit.set(input.read(cx).edit_revision());
             let api = Rc::downgrade(this);
             let changes = window.observe(&input, cx, move |input, window, cx| {
                 let Some(api) = api.upgrade() else {
                     return;
                 };
                 let editor = input.read(cx);
+                api.observed_edit.set(editor.edit_revision());
                 if editor.has_preview() {
                     return;
                 }
                 let text = SharedString::from(editor.value().to_owned());
                 if text != api.value.get() {
-                    api.set_value(text, how(ChangeReason::InputChange, None), window, cx);
+                    api.request(
+                        text,
+                        how(InputValueChangeReason::InputChange, None),
+                        window,
+                        cx,
+                    );
                 }
             });
             this.text.replace(Some((input, changes)));
@@ -359,10 +443,16 @@ impl InputApi {
             .unwrap_or_default();
         let described = described(this, &options);
         input.update(cx, |input, cx| {
-            if !input.is_composing() && input.committed_value() != value.as_ref() {
+            // GPUI can draw between key-down and key-up, before the editor
+            // observer delivers the edit to the value channel.
+            if this.observed_edit.get() == input.edit_revision()
+                && !input.is_composing()
+                && input.committed_value() != value.as_ref()
+            {
                 input.set_controlled_value(Some(value.as_ref()), cx);
                 input.set_controlled_value(None, cx);
             }
+            input.form = Some(crate::text::FormSubmission(this.form.borrow().clone()));
             input.set_placeholder(options.placeholder.clone().unwrap_or_default(), cx);
             input.set_disabled(disabled, cx);
             input.set_read_only(!editable && !disabled, cx);
@@ -373,8 +463,8 @@ impl InputApi {
     }
 
     /// Requests an empty value.
-    pub fn clear(&self, how: Interaction, window: &mut Window, cx: &mut App) -> bool {
-        self.set_value(SharedString::default(), how, window, cx)
+    pub fn clear(&self, options: InputChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+        self.set_value(SharedString::default(), options, window, cx)
     }
 
     /// Moves focus to the native field.
@@ -467,7 +557,20 @@ impl Control for PrimitiveInstance<InputApi> {
             return;
         }
         let initial = self.context.store().get().initial;
-        self.set_value(initial, how(ChangeReason::Reset, None), window, cx);
+        self.request(
+            initial.clone(),
+            how(InputValueChangeReason::Reset, None),
+            window,
+            cx,
+        );
+        // An unchanged default can be a recalled entry. Only discard the
+        // draft if the reset actually left the editor at its default.
+        if options.value.is_none()
+            && self.get_value() == initial
+            && let Some(editor) = self.text()
+        {
+            editor.update(cx, |editor, _| editor.reset_recall());
+        }
     }
 }
 
@@ -516,7 +619,10 @@ impl RootPart for InputPart {
     ) {
         let options = input.context.options();
         let around = Around::find(scope, options.form.as_ref(), None);
-        let props = around.props();
+        let mut props = around.props();
+        if let Some(label) = scope.find::<crate::parts::RootLabel>() {
+            props.label = Some(label.0.clone());
+        }
         if props != options.field {
             let mut next = (*options).clone();
             next.field = props;
@@ -686,19 +792,18 @@ impl InputController {
     pub fn set_value(
         &self,
         value: impl Into<SharedString>,
+        options: InputChangeOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
-        let input = self.0.instance();
-        let how = how(ChangeReason::Imperative, None);
-        input.is_some_and(|input| input.set_value(value.into(), how, window, cx))
+        self.0
+            .instance()
+            .is_some_and(|input| input.set_value(value, options, window, cx))
     }
 
     /// Empties the field, as if the user deleted the text.
-    pub fn clear(&self, window: &mut Window, cx: &mut App) -> bool {
-        let input = self.0.instance();
-        let how = how(ChangeReason::Imperative, None);
-        input.is_some_and(|input| input.clear(how, window, cx))
+    pub fn clear(&self, options: InputChangeOptions, window: &mut Window, cx: &mut App) -> bool {
+        self.set_value("", options, window, cx)
     }
 
     pub(crate) fn is_focused(&self, window: &Window, cx: &App) -> bool {
@@ -806,7 +911,14 @@ impl InputGroupApi {
             && !state.disabled
             && !state.read_only
         {
-            input.clear(how(ChangeReason::ClearPress, event), window, cx);
+            input.clear(
+                InputChangeOptions {
+                    reason: Some(InputValueChangeReason::ClearPress),
+                    event,
+                },
+                window,
+                cx,
+            );
             input.focus(window, cx);
         }
     }
@@ -957,3 +1069,6 @@ pub use agent::TextAgentBinding;
 
 mod textarea;
 pub use textarea::*;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "input")))]
+mod tests;

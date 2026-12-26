@@ -6,6 +6,7 @@ use gpui::{App, SharedString, Window, prelude::*};
 use gpui_ui_sdk::{
     button::Button,
     field::{Field, FieldLabel},
+    lists::{ListItem},
     select::*,
 };
 

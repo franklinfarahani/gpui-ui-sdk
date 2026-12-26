@@ -7,6 +7,7 @@ mod inline_edit;
 mod scroll_picker;
 mod stick_to_bottom;
 mod virtualizer;
+pub use crate::scroll::ScrollAxis;
 pub use inline_edit::*;
 pub use scroll_picker::*;
 pub use stick_to_bottom::*;
@@ -485,29 +486,8 @@ pub(crate) fn reveal_in_list(
     target.clamp(px(0.), max_scroll)
 }
 
-/// Labels joined for one line: `Apple, Banana, and 2 more` past `max`.
-pub(crate) fn join_labels(
-    labels: &[SharedString],
-    max: Option<usize>,
-    more: impl Fn(usize) -> SharedString,
-) -> SharedString {
-    let mut shown = labels.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>();
-    let Some(max) = max else {
-        return shown.join(", ").into();
-    };
-    let overflow;
-    if shown.len() > max {
-        overflow = more(shown.len() - max);
-        shown.truncate(max);
-        shown.push(&overflow);
-    }
-    match shown.as_slice() {
-        [] => "".into(),
-        [one] => (*one).to_owned().into(),
-        [one, two] => format!("{one} and {two}").into(),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")).into(),
-    }
-}
+mod labels;
+pub(crate) use labels::join_labels;
 
 /// What a list says to screen readers: how many items match after typing.
 #[derive(Clone, Debug, PartialEq)]
@@ -652,4 +632,26 @@ pub struct ListSelectAllState {
     pub highlighted: bool,
     /// Whether it covers nothing that can be chosen.
     pub disabled: bool,
+}
+
+// Hold the previous list projection while an IME converts a phrase. Android
+// keyboards mark ordinary words and Hangul IMEs mark each syllable.
+pub(crate) fn defer_marked_text(
+    editor: &gpui::Entity<crate::text::TextInput>,
+    value: &str,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> bool {
+    use gpui::EntityInputHandler as _;
+    if cx.platform_info().os == gpui::OperatingSystem::Android {
+        return false;
+    }
+    let Some(marked) = editor.update(cx, |editor, cx| editor.marked_text_range(window, cx)) else {
+        return false;
+    };
+    !value
+        .encode_utf16()
+        .skip(marked.start)
+        .take(marked.len())
+        .any(|unit| matches!(unit, 0x1100..=0x11ff | 0x3130..=0x318f | 0xac00..=0xd7af))
 }

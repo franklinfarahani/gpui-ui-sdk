@@ -39,7 +39,7 @@ impl Render for Preview {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    cx.new(|cx| {
+    window.use_state(cx, |window, cx| {
         let editor = cx.new(|cx| {
             TokenInput::new("Message", Vec::new(), window, cx).with_placeholder("Type @ or /…")
         });
@@ -97,8 +97,9 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     on_open_change_complete: Some(Rc::new(|open| {
                         crate::shared::log(if open { "Open" } else { "Closed" })
                     })),
-                    on_query_change: Some(Rc::new(|query, _, argument, _| {
-                        let tail = argument
+                    on_query_change: Some(Rc::new(|query, details| {
+                        let tail = details
+                            .argument
                             .map_or_else(String::new, |argument| format!(" for {argument}"));
                         crate::shared::log(format!("Query “{query}”{tail}"));
                     })),

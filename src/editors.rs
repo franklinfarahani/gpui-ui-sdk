@@ -1,9 +1,9 @@
 //! Native GPUI verification code editor and shared text geometry.
 
 use gpui::{
-    AccessibleAction, AnyElement, App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, Pixels,
-    Point, Render, Role, SharedString, UTF16Selection, Window, canvas, div, prelude::*, px,
+    AccessibleAction, App, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, KeyDownEvent, Pixels, Point, Render, Role,
+    SharedString, UTF16Selection, Window, canvas, div, prelude::*,
 };
 use std::ops::Range;
 
@@ -184,4 +184,4 @@ macro_rules! native_input {
 mod otp;
 
 pub(crate) use native_input;
-pub use otp::*;
+pub(crate) use otp::{OtpEdit, OtpInput};

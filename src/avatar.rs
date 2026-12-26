@@ -90,15 +90,14 @@ pub struct AvatarStore {
 pub struct AvatarPrimitive {
     context: PrimitiveContext<Self>,
     image: RefCell<Option<Arc<RenderImage>>>,
+    observed: RefCell<Option<(Option<Resource>, AvatarLoadingStatus)>>,
     timer: RefCell<Option<Task<()>>>,
 }
 impl AvatarPrimitive {
     /// The primitive's option schema.
     #[must_use]
     pub fn options() -> PropSchema {
-        PropSchema::default()
-            .with("onLoadingStatusChange", PropKind::Callback)
-            .with("fallbackDelay", PropKind::Number)
+        PropSchema::default().with("onLoadingStatusChange", PropKind::Callback)
     }
     /// Slot definitions for this primitive.
     #[must_use]
@@ -127,17 +126,21 @@ impl Primitive for AvatarPrimitive {
         Self {
             context: c.clone(),
             image: Default::default(),
+            observed: Default::default(),
             timer: Default::default(),
         }
     }
 }
 impl AvatarPrimitive {
-    fn report(&self, status: AvatarLoadingStatus, cx: &mut App) {
+    fn report(&self, status: AvatarLoadingStatus, cx: &mut App) -> bool {
         use AvatarLoadingStatus::*;
         use AvatarLoadingStatusChangeReason::*;
         let current = self.context.store().get().state.loading_status;
-        if current == status || current == Loaded && status == Loading {
-            return;
+        if current == status {
+            return true;
+        }
+        if current == Loaded && status == Loading {
+            return false;
         }
         let (reason, source) = match status {
             Loaded => (ImageLoad, ChangeReason::ImageLoad),
@@ -149,16 +152,18 @@ impl AvatarPrimitive {
             event: None,
             source: source.source(None, Cause::current()),
         };
-        if !dispatch(&status, details, |s, d| {
+        if dispatch(&status, details, |s, d| {
             if let Some(cb) = &self.context.options().on_loading_status_change {
                 cb(*s, d)
             }
         }) {
-            self.context
-                .store()
-                .update(vec![()], false, |s| s.state.loading_status = status);
-            self.context.notify(cx);
+            return false;
         }
+        self.context
+            .store()
+            .update(vec![()], false, |s| s.state.loading_status = status);
+        self.context.notify(cx);
+        true
     }
 }
 impl PartSpec for AvatarPrimitive {
@@ -171,15 +176,16 @@ impl PartSpec for AvatarPrimitive {
 }
 impl RootPart for AvatarPrimitive {
     fn rendered(instance: &Rc<PrimitiveInstance<Self>>, _: &Scope, _: &mut Window, cx: &mut App) {
-        if instance.get().state.loading_status != AvatarLoadingStatus::Idle {
+        if instance.observed.borrow().is_some() {
             let instance = Rc::downgrade(instance);
             cx.defer(move |cx| {
                 if let Some(i) = instance.upgrade()
                     && !i.is_destroyed()
                     && i.context().parts().get("image", "").is_none()
                 {
+                    i.observed.take();
                     i.image.take();
-                    i.report(AvatarLoadingStatus::Idle, cx)
+                    i.report(AvatarLoadingStatus::Idle, cx);
                 }
             });
         }
@@ -228,23 +234,23 @@ impl PartSpec for AvatarImagePart {
         cx: &mut App,
     ) {
         let api = &p.instance;
-        let status = match p
-            .props
+        let source = p.props.as_ref();
+        let asset = source
             .as_ref()
-            .as_ref()
-            .map(|src| w.use_asset::<ImageAssetLoader>(src, cx))
-        {
-            Some(Some(Ok(image))) => {
-                api.image.replace(Some(image));
-                AvatarLoadingStatus::Loaded
-            }
-            Some(None) => AvatarLoadingStatus::Loading,
-            _ => {
-                api.image.take();
-                AvatarLoadingStatus::Error
-            }
+            .map(|src| w.use_asset::<ImageAssetLoader>(src, cx));
+        let (status, image) = match asset {
+            Some(Some(Ok(image))) => (AvatarLoadingStatus::Loaded, Some(image)),
+            Some(None) => (AvatarLoadingStatus::Loading, None),
+            _ => (AvatarLoadingStatus::Error, None),
         };
-        api.report(status, cx);
+        let observation = (source.clone(), status);
+        if api.observed.borrow().as_ref() == Some(&observation) {
+            return;
+        }
+        api.observed.replace(Some(observation));
+        if api.report(status, cx) && status != AvatarLoadingStatus::Loading {
+            api.image.replace(image);
+        }
     }
     fn children(
         p: &PartContext<AvatarPrimitive, Self::Props>,
@@ -363,6 +369,65 @@ mod tests {
         clock.advance_clock(Duration::from_millis(1));
         cx.run_until_parked();
         assert!(cx.debug_bounds("avatar-fallback").is_some());
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn avatar_ignores_a_replaced_load_and_reuses_the_cached_result(cx: &mut TestAppContext) {
+        use futures_channel::oneshot;
+        use gpui::http_client::{AsyncBody, FakeHttpClient, Response};
+        use std::sync::Mutex;
+
+        let (finish, pending) = oneshot::channel::<()>();
+        let pending = Mutex::new(Some(pending));
+        let image = include_bytes!("../examples/demos/image_cropper/photo.png");
+        cx.update(|cx| {
+            cx.set_http_client(FakeHttpClient::create(move |request| {
+                let pending = (request.uri().path() == "/pending.png")
+                    .then(|| pending.lock().unwrap().take().unwrap());
+                async move {
+                    if let Some(pending) = pending {
+                        let _ = pending.await;
+                        Ok(Response::builder().status(404).body(AsyncBody::default())?)
+                    } else {
+                        Ok(Response::new(AsyncBody::from(image.to_vec())))
+                    }
+                }
+            }));
+        });
+        let replacement = Resource::Uri("https://example.com/avatar.png".into());
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|_, _| Profile {
+            src: Some(Resource::Uri("https://example.com/pending.png".into())),
+            events: events.clone(),
+            delay: Duration::ZERO,
+        });
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), [AvatarLoadingStatus::Loading]);
+        view.update(cx, |profile, cx| {
+            profile.src = Some(replacement.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(events.borrow().last(), Some(&Loaded));
+        let _ = finish.send(());
+        cx.run_until_parked();
+        assert!(!events.borrow().contains(&Error));
+
+        view.update(cx, |profile, cx| {
+            profile.src = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(events.borrow().last(), Some(&Idle));
+        view.update(cx, |profile, cx| {
+            profile.src = Some(replacement);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(events.borrow().ends_with(&[Idle, Loaded]), "{events:?}");
     }
     #[gpui::test]
     fn avatar_reads_asset_completion_and_preserves_image_during_source_change(

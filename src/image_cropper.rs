@@ -10,7 +10,37 @@ mod parts;
 pub use api::*;
 pub use parts::*;
 
-use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+fn configured_image_url(source: &Path) -> Option<&str> {
+    source.to_str().filter(|source| {
+        source.split_once("://").is_some_and(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+        })
+    })
+}
+
+fn same_configured_source(previous: Option<&Path>, current: Option<&Path>) -> bool {
+    match (previous, current) {
+        (Some(previous), Some(current)) => {
+            match (
+                configured_image_url(previous),
+                configured_image_url(current),
+            ) {
+                (None, None) => previous == current,
+                (previous, current) => previous == current,
+            }
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
 
 use ::image::{DynamicImage, Frame, ImageError};
 use geometry::Layout;
@@ -77,7 +107,8 @@ pub enum ImageCropperFlipDirection {
 /// Behavior and presentation settings for the native cropper.
 #[derive(Clone)]
 pub struct ImageCropperOptions {
-    /// Local image source in place of a browser object URL.
+    /// Local image path or an HTTP(S) URL passed as a native path string.
+    /// An HTTP(S) source loads through the app's HTTP client.
     pub src: Option<PathBuf>,
     /// Controller attached to this cropper.
     pub controller: Option<ImageCropperController>,
@@ -245,8 +276,8 @@ pub struct ImageCropper {
     crop: Option<ImageCrop>,
     drag: Option<Drag>,
     zoom_input_change: Option<(ImageCrop, ImageCrop)>,
-    wheel_change: Option<(ImageCrop, ImageCrop)>,
-    pinch_change: Option<(ImageCrop, ImageCrop)>,
+    wheel_change: Option<(ImageCrop, ImageCrop, ScrollEvent)>,
+    pinch_change: Option<(ImageCrop, ImageCrop, PinchEvent)>,
     wheel_commit: Option<Task<()>>,
     activation: Option<Subscription>,
 }
@@ -323,6 +354,14 @@ impl ImageCropper {
         cropper.attach_controller(cx);
         cropper.load_configured_source(cx);
         cropper
+    }
+
+    /// Replaces the current source with an HTTP or HTTPS URL loaded through
+    /// the application's HTTP client. A subsequent replacement cancels this load.
+    pub fn set_source_url(&mut self, url: impl Into<String>, cx: &mut Context<Self>) {
+        self.clear(cx);
+        let decode = image::load_image_url(url.into(), cx);
+        self.finish_source_load(decode, cx);
     }
 
     /// Loads a native image, clears the crop on failure, and returns the decode result.
@@ -433,7 +472,7 @@ impl ImageCropper {
             }
             self.attach_controller(cx);
         }
-        if previous.src != self.options.src {
+        if !same_configured_source(previous.src.as_deref(), self.options.src.as_deref()) {
             self.load_configured_source(cx);
         }
         let options = self.options.clone();
@@ -660,8 +699,14 @@ impl ImageCropper {
 
     fn finish_wheel(&mut self, cx: &mut Context<Self>) {
         self.wheel_commit = None;
-        if let Some((previous, latest)) = self.wheel_change.take() {
-            self.commit(previous, latest, Reason::Wheel, cx);
+        self.commit_wheel(cx);
+    }
+
+    fn commit_wheel(&mut self, cx: &mut Context<Self>) {
+        if let Some((previous, latest, event)) = self.wheel_change.take() {
+            self.with_event(Some(InputEvent::Scroll(event)), |owner| {
+                owner.commit(previous, latest, Reason::Wheel, cx)
+            });
         }
     }
 
@@ -869,7 +914,8 @@ impl ImageCropper {
     fn pinch(&mut self, event: &PinchEvent, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         match event.phase {
             TouchPhase::Cancelled | TouchPhase::Ended => {
-                if self.pinch_change.is_some() {
+                if let Some((_, _, last)) = &mut self.pinch_change {
+                    *last = event.clone();
                     self.finish_pinch(event.phase == TouchPhase::Cancelled, cx);
                     cx.stop_propagation();
                 }
@@ -879,9 +925,14 @@ impl ImageCropper {
                 if let Some((crop, target)) = self.zoom_at_pointer(factor, event.position, bounds) {
                     self.zoom_commit(cx);
                     self.finish_wheel(cx);
-                    let (first, latest) = self.pinch_change.unwrap_or((crop, crop));
-                    if self.change(latest, target, Reason::Pinch, cx) {
-                        self.pinch_change = Some((first, target));
+                    let (first, latest) = self
+                        .pinch_change
+                        .as_ref()
+                        .map_or((crop, crop), |(first, latest, _)| (*first, *latest));
+                    if self.with_event(Some(InputEvent::Pinch(event.clone())), |owner| {
+                        owner.change(latest, target, Reason::Pinch, cx)
+                    }) {
+                        self.pinch_change = Some((first, target, event.clone()));
                     }
                     cx.stop_propagation();
                 }
@@ -890,12 +941,14 @@ impl ImageCropper {
     }
 
     fn finish_pinch(&mut self, cancel: bool, cx: &mut Context<Self>) {
-        if let Some((first, latest)) = self.pinch_change.take() {
-            if cancel {
-                self.change(latest, first, Reason::Pinch, cx);
-            } else {
-                self.commit(first, latest, Reason::Pinch, cx);
-            }
+        if let Some((first, latest, event)) = self.pinch_change.take() {
+            self.with_event(Some(InputEvent::Pinch(event)), |owner| {
+                if cancel {
+                    owner.change(latest, first, Reason::Pinch, cx);
+                } else {
+                    owner.commit(first, latest, Reason::Pinch, cx);
+                }
+            });
         }
     }
 
@@ -907,19 +960,22 @@ impl ImageCropper {
         };
         self.zoom_commit(cx);
         self.finish_pinch(false, cx);
-        let (first, latest) = self.wheel_change.unwrap_or((crop, crop));
-        if self.change(latest, next, Reason::Wheel, cx) {
-            self.wheel_change = Some((first, next));
+        let (first, latest) = self
+            .wheel_change
+            .as_ref()
+            .map_or((crop, crop), |(first, latest, _)| (*first, *latest));
+        if self.with_event(Some(InputEvent::Scroll(event.clone())), |owner| {
+            owner.change(latest, next, Reason::Wheel, cx)
+        }) {
+            self.wheel_change = Some((first, next, event.clone()));
+        } else if let Some((_, _, last)) = &mut self.wheel_change {
+            *last = event.clone();
         }
         if self.wheel_change.is_some() {
             let timer = cx.background_executor().timer(Duration::from_millis(300));
             self.wheel_commit = Some(cx.spawn(async move |this, cx| {
                 timer.await;
-                let _ = this.update(cx, |this, cx| {
-                    if let Some((previous, latest)) = this.wheel_change.take() {
-                        this.commit(previous, latest, Reason::Wheel, cx);
-                    }
-                });
+                let _ = this.update(cx, Self::commit_wheel);
             }));
         }
         cx.stop_propagation();
@@ -1101,6 +1157,161 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
 
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn mounted_configured_url_load_reports_decode_error_and_recovers(cx: &mut TestAppContext) {
+        use gpui::http_client::{AsyncBody, FakeHttpClient, Response};
+        use std::io::Cursor;
+
+        let mut encoded = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(100, 80)
+            .write_to(&mut encoded, ::image::ImageFormat::Png)
+            .unwrap();
+        let bytes = encoded.into_inner();
+        cx.update(|cx| {
+            cx.set_http_client(FakeHttpClient::create(move |request| {
+                let bytes = bytes.clone();
+                async move {
+                    assert_eq!(request.uri().host(), Some("example.com"));
+                    let body = if request.uri().path() == "/photo.png" {
+                        bytes
+                    } else {
+                        b"invalid image".to_vec()
+                    };
+                    Ok(Response::new(AsyncBody::from(body)))
+                }
+            }));
+        });
+        let (cropper, cx) = cx.add_window_view(|_, cx| {
+            let view = mounted_cropper(
+                "Photo",
+                ImageCropperOptions {
+                    src: Some("https://example.com/bad.png".into()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert!(view.state().loading);
+            assert!(view.state().crop.is_none());
+            view
+        });
+        cx.run_until_parked();
+        cropper.update(cx, |view, cx| {
+            assert!(view.state().error);
+            assert!(!view.state().loading);
+            assert!(view.state().crop.is_none());
+            let mut options = view.options();
+            options.src = Some("https://example.com/photo.png".into());
+            view.set_options(options, cx);
+            assert!(view.state().loading);
+            assert!(!view.state().error);
+        });
+        cx.run_until_parked();
+        cropper.read_with(cx, |view, _| {
+            assert!(!view.state().loading);
+            assert!(!view.state().error);
+            assert_eq!(view.state().crop, Some(rect(10., 8., 80., 64.)));
+        });
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[gpui::test]
+    fn configured_url_replacement_preserves_repeated_slashes(cx: &mut TestAppContext) {
+        use gpui::http_client::{AsyncBody, FakeHttpClient, Response};
+        use std::io::Cursor;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut encoded = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(100, 80)
+            .write_to(&mut encoded, ::image::ImageFormat::Png)
+            .unwrap();
+        let bytes = encoded.into_inner();
+        let first_started = Arc::new(AtomicBool::new(false));
+        cx.update(|cx| {
+            let first_started = first_started.clone();
+            cx.set_http_client(FakeHttpClient::create(move |request| {
+                let bytes = bytes.clone();
+                let first_started = first_started.clone();
+                async move {
+                    match request.uri().path() {
+                        "/a/photo.png" => {
+                            first_started.store(true, Ordering::Relaxed);
+                            std::future::pending().await
+                        }
+                        "/a//photo.png" => Ok(Response::new(AsyncBody::from(bytes))),
+                        path => panic!("unexpected image path: {path}"),
+                    }
+                }
+            }));
+        });
+        let (cropper, cx) = cx.add_window_view(|_, cx| {
+            mounted_cropper(
+                "Photo",
+                ImageCropperOptions {
+                    src: Some("https://example.com/a/photo.png".into()),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(first_started.load(Ordering::Relaxed));
+        cropper.update(cx, |view, cx| {
+            assert!(view.state().loading);
+            let mut options = view.options();
+            options.src = Some("https://example.com/a//photo.png".into());
+            view.set_options(options, cx);
+        });
+        cx.run_until_parked();
+        cropper.read_with(cx, |view, _| {
+            assert!(!view.state().loading);
+            assert!(!view.state().error);
+            assert_eq!(view.state().crop, Some(rect(10., 8., 80., 64.)));
+        });
+    }
+
+    #[gpui::test]
+    fn configured_source_replacement_discards_stale_load_and_recovers_after_error(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui::AppContext;
+
+        let photo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("examples/demos/image_cropper/photo.png");
+        let missing = photo.join("missing.png");
+        let cropper = cx.new(|cx| {
+            let mut cropper = ImageCropper::new(
+                "Photo",
+                ImageCropperOptions {
+                    src: Some(photo.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            let mut options = cropper.options();
+            options.src = Some(missing);
+            cropper.set_options(options, cx);
+            cropper
+        });
+        cx.run_until_parked();
+        cropper.update(cx, |cropper, cx| {
+            assert!(cropper.load_error);
+            assert!(cropper.loading.is_none());
+            assert!(cropper.crop().is_none());
+            let mut options = cropper.options();
+            options.src = Some(photo);
+            cropper.set_options(options, cx);
+            assert!(!cropper.load_error);
+            assert!(cropper.loading.is_some());
+        });
+        cx.run_until_parked();
+        cropper.read_with(cx, |cropper, _| {
+            assert!(!cropper.load_error);
+            assert!(cropper.loading.is_none());
+            assert!(cropper.crop().is_some());
+        });
+    }
+
     #[gpui::test]
     fn controller_proposals_use_native_reason_and_can_be_vetoed(cx: &mut TestAppContext) {
         use gpui::AppContext;
@@ -1162,6 +1373,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn controller_crop_exports_turned_pixels_with_the_actual_media_type(cx: &mut TestAppContext) {
+        let controller = create_image_cropper_controller();
+        let source = DynamicImage::ImageRgba8(::image::RgbaImage::from_fn(4, 3, |x, y| {
+            ::image::Rgba([x as u8 * 31, y as u8 * 47, 0, 255])
+        }));
+        let (_view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = mounted_cropper(
+                "Photo",
+                ImageCropperOptions {
+                    controller: Some(controller.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            view.set_source(ImageSource::Decoded(&source), cx).unwrap();
+            view
+        });
+        let crop = ImageCrop {
+            rotation: ImageRotation::Deg90,
+            ..rect(1., 2., 2., 2.)
+        };
+        let actual = cx.update(|_, cx| {
+            assert!(controller.set_crop(crop, Default::default(), cx));
+            controller.get_crop(cx).unwrap()
+        });
+        assert_eq!(actual, crop);
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        source
+            .write_to(&mut bytes, ::image::ImageFormat::Png)
+            .unwrap();
+        let file = image::crop_image(
+            ImageSource::Bytes(bytes.get_ref(), Some("source.original.png")),
+            actual,
+            image::CropImageOptions {
+                r#type: Some("image/unavailable".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            (file.name.as_str(), file.r#type),
+            ("source.original.png", "image/png")
+        );
+        let output = ::image::load_from_memory(&file.bytes).unwrap().to_rgba8();
+        assert_eq!(output.dimensions(), (2, 2));
+        assert_eq!(output.get_pixel(0, 0).0, [62, 47, 0, 255]);
+        assert_eq!(output.get_pixel(1, 1).0, [93, 0, 0, 255]);
+    }
+
+    #[gpui::test]
     fn keyboard_moves_zooms_rotates_and_resizes(cx: &mut TestAppContext) {
         let (cropper, cx) =
             cx.add_window_view(|_, cx| make_cropper(ImageCropperOptions::default(), cx));
@@ -1214,12 +1475,103 @@ mod tests {
 
     #[gpui::test]
     #[cfg(debug_assertions)]
-    fn frame_pinch_keeps_the_selection_still_and_cancellation_restores_the_crop(
-        cx: &mut TestAppContext,
-    ) {
+    fn frame_wheel_keeps_its_anchor_and_commits_with_the_last_event(cx: &mut TestAppContext) {
+        let clock = cx.executor();
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let changes = events.clone();
+        let commits = events.clone();
         let options = ImageCropperOptions {
             mode: ImageCropperMode::Frame,
             aspect_ratio: Some(1.7),
+            on_crop_change: Some(Rc::new(move |crop, details| {
+                if details.reason == Reason::Wheel {
+                    changes
+                        .borrow_mut()
+                        .push((false, crop, (**details).clone()));
+                }
+            })),
+            on_crop_commit: Some(Rc::new(move |crop, details| {
+                if details.reason == Reason::Wheel {
+                    commits.borrow_mut().push((true, crop, details.clone()));
+                }
+            })),
+            ..ImageCropperOptions::default()
+        };
+        let (cropper, cx) = cx.add_window_view(|_, cx| make_cropper(options.clone(), cx));
+        let viewport = cx.debug_bounds("image-cropper-viewport").unwrap();
+        let initial = cropper.read_with(cx, |cropper, _| cropper.crop().unwrap());
+        let layout = geometry::layout(initial, (100, 80), &options, viewport);
+        let at = point(
+            layout.selection.left() + layout.selection.size.width * 0.25,
+            layout.selection.center().y,
+        );
+        let image_x = |layout: Layout| f64::from(at.x - layout.image.left()) / layout.scale;
+        let expected_x = image_x(layout);
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        for (delta, pause) in [(20., 150), (31., 299)] {
+            cx.simulate_event(ScrollEvent {
+                position: at,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            clock.advance_clock(Duration::from_millis(pause));
+            cx.run_until_parked();
+            assert!(events.borrow().iter().all(|(committed, _, _)| !committed));
+        }
+        let latest = cropper.read_with(cx, |cropper, _| cropper.crop().unwrap());
+        assert!(latest.width < initial.width);
+        let layout = geometry::layout(latest, (100, 80), &options, viewport);
+        assert!((image_x(layout) - expected_x).abs() < 1., "{latest:?}");
+        clock.advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        let events = events.borrow();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[2].1, latest);
+        for ((committed, _, details), (expected_commit, expected_delta)) in
+            events.iter().zip([(false, 20.), (false, 31.), (true, 31.)])
+        {
+            assert_eq!(*committed, expected_commit);
+            assert_eq!(details.source, ChangeSource::Mouse);
+            let Some(InputEvent::Scroll(event)) = &details.event else {
+                panic!("expected wheel event: {details:?}");
+            };
+            assert_eq!(event.position, at);
+            assert_eq!(event.delta.pixel_delta(px(16.)).y, px(expected_delta));
+        }
+    }
+
+    #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn frame_pinch_keeps_the_selection_still_and_cancellation_restores_the_crop(
+        cx: &mut TestAppContext,
+    ) {
+        let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let proposals = events.clone();
+        let commits = events.clone();
+        let options = ImageCropperOptions {
+            mode: ImageCropperMode::Frame,
+            aspect_ratio: Some(1.7),
+            on_crop_change: Some(Rc::new(move |_, details| {
+                if details.reason == Reason::Pinch {
+                    let Some(InputEvent::Pinch(event)) = &details.event else {
+                        panic!("missing pinch event");
+                    };
+                    proposals
+                        .borrow_mut()
+                        .push((false, event.phase, details.source));
+                }
+            })),
+            on_crop_commit: Some(Rc::new(move |_, details| {
+                if details.reason == Reason::Pinch {
+                    let Some(InputEvent::Pinch(event)) = &details.event else {
+                        panic!("missing pinch event");
+                    };
+                    commits
+                        .borrow_mut()
+                        .push((true, event.phase, details.source));
+                }
+            })),
             ..ImageCropperOptions::default()
         };
         let (cropper, cx) = cx.add_window_view(|_, cx| make_cropper(options.clone(), cx));
@@ -1247,6 +1599,23 @@ mod tests {
         assert_eq!(
             cropper.read_with(cx, |cropper, _| cropper.crop()),
             Some(initial)
+        );
+        for phase in [TouchPhase::Started, TouchPhase::Ended] {
+            cx.simulate_event(PinchEvent {
+                position: at,
+                delta: 0.3,
+                phase,
+                ..PinchEvent::default()
+            });
+        }
+        assert_eq!(
+            events.borrow().as_slice(),
+            [
+                (false, TouchPhase::Started, ChangeSource::Touch),
+                (false, TouchPhase::Cancelled, ChangeSource::Touch),
+                (false, TouchPhase::Started, ChangeSource::Touch),
+                (true, TouchPhase::Ended, ChangeSource::Touch),
+            ]
         );
     }
 

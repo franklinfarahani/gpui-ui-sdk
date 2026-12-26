@@ -73,7 +73,14 @@ pub(super) fn keydown(
     if result != MoveKeyResult::Unhandled {
         let announcement = model.borrow().announcement().map(str::to_owned);
         if let Some(announcement) = announcement {
-            crate::platform::announce(announcement, Default::default(), cx);
+            crate::platform::announce(
+                announcement,
+                crate::platform::AnnounceOptions {
+                    window: Some(window.window_handle()),
+                    ..Default::default()
+                },
+                cx,
+            );
         }
         part.instance.context.notify(cx);
         result.apply(window, cx);

@@ -148,6 +148,9 @@ impl Element for Scoped {
         cx: &mut App,
     ) {
         let child = &mut self.child;
+        // All roots have been laid out by paint. GPUI can draw again in
+        // the same input dispatch, before deferred app effects run.
+        finish_draw();
         self.scope.enter(|| child.paint(window, cx));
     }
 }
@@ -532,7 +535,24 @@ impl<S: PartSpec> Mount<S> {
     /// among them join the frame.
     #[must_use]
     pub fn hidden(self) -> AnyElement {
-        S::provide(&self.context).wrap(div().hidden().absolute().children(self.element.children))
+        // GPUI keys descendant state by the entire path. Keep the same scope
+        // and host ids as build() even while the part is absent from the tree.
+        let id = self.element.id.unwrap_or_else(|| {
+            ElementId::Name(crate::kernel::part_name::<S::Primitive>(
+                self.declared.name(),
+                self.context.handle.key(),
+            ))
+        });
+        wrap(
+            S::provide(&self.context),
+            div()
+                .id(id.clone())
+                .hidden()
+                .absolute()
+                .children(self.element.children),
+            Some(id),
+            Vec::new(),
+        )
     }
 }
 
@@ -554,14 +574,18 @@ thread_local! {
     static TRAVERSAL_ORDER: Cell<usize> = const { Cell::new(0) };
 }
 
-// A number that stays the same until GPUI has finished drawing.
+fn finish_draw() {
+    if DRAWING.replace(false) {
+        TRAVERSAL_ORDER.set(0);
+        DRAW.set(DRAW.get() + 1);
+    }
+}
+
+// Keep a single index through layout and prepaint, including loop siblings.
 fn this_draw(cx: &mut App) -> u64 {
     if !DRAWING.replace(true) {
-        cx.defer(|_| {
-            DRAWING.set(false);
-            TRAVERSAL_ORDER.set(0);
-            DRAW.set(DRAW.get() + 1);
-        });
+        // Hidden roots can finish layout without ever painting.
+        cx.defer(|_| finish_draw());
     }
     DRAW.get()
 }
@@ -752,6 +776,28 @@ impl<S: RootPart> StatefulInteractiveElement for Root<S> {
     }
 }
 
+/// The root's explicit accessible name for an editor hosted inside it.
+/// Only the root's rendered hook sees this scope, never a descendant.
+pub(crate) struct RootLabel(pub SharedString);
+
+/// Native counterpart of the owner document used for explicit form IDs.
+pub(crate) struct FormWindow(pub gpui::WindowId);
+
+impl Scope {
+    pub(crate) fn for_window(window: &Window) -> Self {
+        let scope = Self::current();
+        let id = window.window_handle().window_id();
+        if scope
+            .find::<FormWindow>()
+            .is_some_and(|owner| owner.0 == id)
+        {
+            scope
+        } else {
+            scope.with(Rc::new(FormWindow(id)))
+        }
+    }
+}
+
 /// GPUI element names are local to their window.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct NamedRoot(pub gpui::WindowId, pub SharedString);
@@ -767,16 +813,19 @@ impl NamedRoot {
 
 impl<S: RootPart> RenderOnce for Root<S> {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let scope = Scope::current();
+        let scope = Scope::for_window(window);
         S::prepare(&mut self.options, &scope);
         let (instance, id) = use_instance::<S::Primitive>(self.id, self.options, window, cx);
         // A sibling label can refer to the root by its explicit GPUI name.
         // Keep the id local to this hook so descendants never inherit it.
+        let mut local = scope.clone();
         if let Some(target) = NamedRoot::from_id(window, &id) {
-            S::rendered(&instance, &scope.clone().with(Rc::new(target)), window, cx);
-        } else {
-            S::rendered(&instance, &scope, window, cx);
+            local = local.with(Rc::new(target));
         }
+        if let Some(label) = self.part.attrs.label.clone() {
+            local = local.with(Rc::new(RootLabel(label)));
+        }
+        S::rendered(&instance, &local, window, cx);
         let part = self.part.id(id).children(S::extra(&instance));
         scope.with(instance).wrap(part)
     }

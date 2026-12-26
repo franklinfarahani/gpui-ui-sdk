@@ -75,7 +75,9 @@ impl Render for Example {
                     .on_submit(|data, _, _| {
                         log(format!(
                             "Submitted {}",
-                            data.get("prompt").map_or("", |value| value.as_ref())
+                            data.get("prompt")
+                                .and_then(gpui_ui_sdk::forms::FormValue::as_text)
+                                .map_or("", |value| value.as_ref())
                         ));
                     })
                     .child(

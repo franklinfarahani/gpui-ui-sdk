@@ -3,7 +3,7 @@
 //! Rust represents the boolean-or-indeterminate state as an enum.
 
 use super::TreeCollection;
-use crate::controls::CheckState;
+use crate::forms::CheckedState;
 use gpui::SharedString;
 use std::collections::HashSet;
 
@@ -50,8 +50,8 @@ pub fn tree_checked_states(
     };
     let states = tree.tree.checked_states(value, strategy);
     move |key| match states.get(key) {
-        Some(CheckState::Checked) => TreeCheckedState::Checked,
-        Some(CheckState::Mixed) => TreeCheckedState::Indeterminate,
+        Some(CheckedState::Checked) => TreeCheckedState::Checked,
+        Some(CheckedState::Indeterminate) => TreeCheckedState::Indeterminate,
         None if independent.contains(key) => TreeCheckedState::Checked,
         _ => TreeCheckedState::Unchecked,
     }

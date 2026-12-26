@@ -1,22 +1,20 @@
 //! Regression tests for bugs found in mounted components.
 
 use gpui::{
-    AppContext, Bounds, Focusable, KeyUpEvent, Keystroke, TestAppContext, VisualContext, point, px,
-    size,
+    AppContext, Bounds, KeyUpEvent, Keystroke, TestAppContext, VisualContext, point, px, size,
 };
 use gpui_ui_sdk::{
     agent::{Observation, RequestedChange},
+    direct_manipulation::Point,
     direct_manipulation::{
         Pointer, ResizeBox, ResizeHandle, ResizeLimits, ResizeOptions, create_resize,
     },
     direct_manipulation::{Span, SpanTrack, SpansOptions, create_spans},
-    forms::{Field, Form, FormValue},
+    forms::FormValue,
     image::{CropImageOptions, ImageCrop, ImageSource, crop_image},
     input::editor::{Textarea, TextareaOptions},
-    layout::Point,
     motion::{Presence, PresenceMotion, PresencePhase, animate_in},
     slider::{SliderBinding, SliderControl, SliderOptions, SliderThumb},
-    text::PasswordEditor,
 };
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -131,29 +129,70 @@ fn placeholder_never_becomes_a_document_offset(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn password_keyboard_reveal_submit_and_reset(cx: &mut TestAppContext) {
-    let (input, cx) = cx.add_window_view(|window, cx| {
-        PasswordEditor::new("Passphrase", window, cx).with_default_value("initial")
+    use gpui::{ParentElement, Styled};
+    use gpui_ui_sdk::{
+        form::{Form, FormController},
+        password_input::*,
+    };
+    use std::cell::RefCell;
+
+    struct Page {
+        input: PasswordInputController,
+        form: FormController,
+        submitted: Rc<RefCell<Option<FormValue>>>,
+    }
+    impl gpui::Render for Page {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let submitted = self.submitted.clone();
+            Form::new()
+                .controller(&self.form)
+                .on_submit(move |data, _, _| {
+                    submitted.replace(data.get("pass").cloned());
+                })
+                .child(
+                    PasswordInput::new()
+                        .with_options(PasswordInputOptions {
+                            default_value: Some("initial".into()),
+                            name: Some("pass".into()),
+                            ..Default::default()
+                        })
+                        .controller(&self.input)
+                        .child(PasswordInputControl::new().w(px(150.)).h(px(26.)))
+                        .child(PasswordInputToggle::new().size(px(26.)).child("Reveal")),
+                )
+        }
+    }
+    let input = create_password_input_controller();
+    let form = FormController::new();
+    let submitted = Rc::new(RefCell::new(None));
+    let (_, cx) = cx.add_window_view(|_, _| Page {
+        input: input.clone(),
+        form: form.clone(),
+        submitted: submitted.clone(),
     });
-    let field = cx.new(|cx| Field::new("pass", "Passphrase", input.clone(), cx));
-    let mut form = Form::new();
-    form.register(field);
-    cx.focus(&input);
-    cx.update(|window, cx| window.focus_next(cx));
+    cx.update(|window, cx| {
+        input.focus(window, cx);
+        window.focus_next(cx);
+    });
     cx.simulate_keystrokes("space");
     cx.simulate_event(KeyUpEvent {
         keystroke: Keystroke::parse("space").unwrap(),
     });
     cx.update(|window, cx| {
-        assert!(input.read(cx).is_revealed());
-        assert!(!input.read(cx).focus_handle(cx).is_focused(window));
-        input.update(cx, |field, cx| field.set_value("changed", cx));
-        assert_eq!(
-            form.submit(window, cx).unwrap()[0].1,
-            FormValue::Text("changed".into())
-        );
-        assert!(!input.read(cx).is_revealed());
-        form.reset(cx);
-        assert_eq!(input.read(cx).value(), "initial");
+        assert!(input.is_visible());
+        let toggle = window.focused(cx).unwrap();
+        input.focus(window, cx);
+        assert!(!toggle.is_focused(window));
+        assert!(input.set_value("changed", Default::default(), window, cx));
+        form.submit(window, cx);
+        assert_eq!(*submitted.borrow(), Some(FormValue::Text("changed".into())));
+        assert!(!input.is_visible());
+        form.reset(window, cx);
+        assert_eq!(input.get_value().as_ref(), "initial");
     });
 }
 
@@ -329,22 +368,29 @@ fn multiple_calendar_toggles_in_sorted_order_and_validates_agent_writes(cx: &mut
 
 #[gpui::test]
 fn checkbox_group_tabs_past_disabled_options_and_toggles_once(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::forms::{CheckboxGroup, CheckboxOption};
-    let (view, cx) = cx.add_window_view(|_, cx| {
-        let mut skipped = CheckboxOption::new("b", "B");
-        skipped.disabled = true;
-        CheckboxGroup::new(
-            "Letters",
-            vec![
-                CheckboxOption::new("a", "A"),
-                skipped,
-                CheckboxOption::new("c", "C"),
-            ],
-            Default::default(),
-            cx,
-        )
-    });
-    cx.focus(&view);
+    use gpui::ParentElement;
+    use gpui_ui_sdk::checkbox::{Checkbox, CheckboxGroup, CheckboxGroupController};
+
+    struct GroupView(CheckboxGroupController);
+
+    impl gpui::Render for GroupView {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            CheckboxGroup::new()
+                .controller(&self.0)
+                .child(Checkbox::new().value("a").aria_label("A"))
+                .child(Checkbox::new().value("b").aria_label("B").disabled(true))
+                .child(Checkbox::new().value("c").aria_label("C"))
+        }
+    }
+
+    let group = CheckboxGroupController::new();
+    let (_, cx) = cx.add_window_view(|_, _| GroupView(group.clone()));
+    cx.run_until_parked();
+    cx.update(|window, cx| group.focus(window, cx));
     for _ in 0..2 {
         cx.simulate_keystrokes("space");
         cx.simulate_event(KeyUpEvent {
@@ -352,13 +398,12 @@ fn checkbox_group_tabs_past_disabled_options_and_toggles_once(cx: &mut TestAppCo
         });
         cx.update(|window, cx| window.focus_next(cx));
     }
-    view.read_with(cx, |view, _| {
-        assert_eq!(
-            view.value()
-                .iter()
-                .map(|s| s.as_ref())
-                .collect::<Vec<&str>>(),
-            ["a", "c"]
-        )
-    });
+    assert_eq!(
+        group
+            .get_value()
+            .iter()
+            .map(|s| s.as_ref())
+            .collect::<Vec<&str>>(),
+        ["a", "c"]
+    );
 }

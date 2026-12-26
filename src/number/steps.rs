@@ -158,7 +158,7 @@ impl GridArithmetic {
         let base = step_base(range);
         let count = (value - base) / range.step;
         if matches!(self, Self::Upstream) {
-            return format!("{count:.14e}").parse().unwrap_or(count);
+            return step_count(count);
         }
 
         // Native controls must recognize both grid points and ties after
@@ -183,6 +183,35 @@ impl GridArithmetic {
             .unwrap_or(value);
         rounded.max(range.min).min(range.max)
     }
+}
+
+// JavaScript toPrecision and Rust scientific formatting round real decimal
+// ties differently. At these 15-digit ties the scaling factor is exact.
+fn step_count(value: f64) -> f64 {
+    let formatted = format!("{value:.14e}");
+    let rounded = formatted.parse().unwrap_or(value);
+    let Some(exponent) = formatted
+        .split_once('e')
+        .and_then(|(_, exponent)| exponent.parse::<i32>().ok())
+    else {
+        return rounded;
+    };
+    let power = 14 - exponent;
+    let absolute = value.abs();
+    if (0..=22).contains(&power) {
+        let scale = 10f64.powi(power);
+        let scaled = absolute * scale;
+        if scaled.fract() == 0.5 && absolute.mul_add(scale, -scaled) == 0.0 {
+            return (scaled.ceil() / scale).copysign(value);
+        }
+    } else if (-22..0).contains(&power) {
+        let scale = 10f64.powi(-power);
+        let scaled = absolute / scale;
+        if scaled.fract() == 0.5 && scaled.mul_add(scale, -absolute) == 0.0 {
+            return (scaled.ceil() * scale).copysign(value);
+        }
+    }
+    rounded
 }
 
 fn step_base(range: StepRange) -> f64 {

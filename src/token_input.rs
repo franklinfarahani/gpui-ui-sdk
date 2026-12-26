@@ -8,6 +8,7 @@ mod form;
 pub use codec::{DEFAULT_CODEC, TokenCodec};
 mod api;
 use crate::editors::{input_surface, native_input, scalar_offset, scalar_range, utf16_offset};
+pub use crate::inputs::TokenSegment;
 pub use api::*;
 use gpui::{
     AccessibleAction, AnyElement, App, Bounds, ClipboardItem, Context, Entity, EntityInputHandler,
@@ -32,7 +33,7 @@ pub enum TokenDeletion {
 
 use crate::text::{Token, TokenPatch};
 use crate::{
-    inputs::{TokenInput as Model, TokenSegment},
+    inputs::TokenInput as Model,
     kernel::{Cause, ChangeSource},
 };
 use std::{
@@ -1016,19 +1017,18 @@ impl TokenInput {
                 .canceled
                 .as_ref()
                 .is_some_and(|edit| edit.change.value == change.value);
+        let mut details = TokenInputValueChangeDetails::new(&change, self.write_options.as_ref());
         let cause = Cause {
-            source: Some(change.source),
+            source: Some(details.source),
             ..Cause::current()
         };
-        let details = TokenInputValueChangeDetails::new(&change, self.write_options.as_ref());
-        if self
-            .value_handler
+        if self.value_handler.as_ref().is_some_and(|handler| {
+            cause.run(|| handler(&change.value, &mut details));
+            details.canceled()
+        }) || self
+            .on_change
             .as_ref()
-            .is_some_and(|handler| !cause.run(|| handler(&change.value, &details)))
-            || self
-                .on_change
-                .as_ref()
-                .is_some_and(|handler| !cause.run(|| handler(&change)))
+            .is_some_and(|handler| !cause.run(|| handler(&change)))
         {
             self.canceled = Some(CanceledEdit {
                 model: std::mem::replace(&mut self.model, before.clone()),
@@ -1261,27 +1261,34 @@ impl TokenInput {
             }
             "enter" if editable => {
                 let form = self.form.as_ref().and_then(std::rc::Weak::upgrade);
+                let submit_modifier = if crate::platform::is_apple(cx) {
+                    modifiers.platform
+                } else {
+                    modifiers.control
+                };
                 let submit = (!self.submit_requires_handler
                     || form.is_some()
                     || self.submit_handler.is_some())
                     && !modifiers.shift
-                    && !modifiers.alt
                     && match self.submit {
                         TokenSubmitShortcut::None => false,
-                        TokenSubmitShortcut::Enter => !command,
-                        TokenSubmitShortcut::ModEnter => command,
+                        TokenSubmitShortcut::Enter => !submit_modifier && !modifiers.alt,
+                        TokenSubmitShortcut::ModEnter => submit_modifier,
                     };
                 if submit {
-                    if !self.required || !self.value().is_empty() {
-                        if let Some(handler) = &self.submit_handler {
-                            handler(
-                                &self.value(),
-                                &TokenInputSubmitDetails {
-                                    event: event.clone(),
-                                },
-                            );
+                    let value = self.value();
+                    if let Some(handler) = &self.submit_handler {
+                        handler(
+                            &value,
+                            &TokenInputSubmitDetails {
+                                event: event.clone(),
+                            },
+                        );
+                        cx.emit(TokenSubmitted(value));
+                    } else {
+                        if !self.required || !value.is_empty() {
+                            cx.emit(TokenSubmitted(value));
                         }
-                        cx.emit(TokenSubmitted(self.value()));
                         if let Some(form) = form {
                             window.defer(cx, move |window, cx| form.request_submit(window, cx));
                         }
@@ -1564,6 +1571,7 @@ impl Focusable for TokenInput {
 impl Render for TokenInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ink = window.text_style().color;
+        let line_height = window.line_height();
         let value = self.value();
         let selection = self.selection();
         let focused = !self.disabled && self.focus.is_focused(window);
@@ -1586,7 +1594,7 @@ impl Render for TokenInput {
                             .relative()
                             .flex()
                             .items_center()
-                            .h(px(28.))
+                            .min_h(line_height)
                             .flex_none()
                             .when(selected && focused, |div| div.bg(ink.opacity(0.2)))
                             .when(composing, |div| div.border_b_1().border_color(ink))
@@ -1594,7 +1602,7 @@ impl Render for TokenInput {
                                 focused && selection.is_empty() && offset == self.head,
                                 |div| div.child(caret(ink)),
                             )
-                            .when(newline, |div| div.min_w(px(6.)).flex_grow(1.))
+                            .when(newline, |div| div.min_w(line_height / 4.).flex_grow(1.))
                             .child(
                                 if newline {
                                     ""
@@ -1696,7 +1704,7 @@ impl Render for TokenInput {
                             .relative()
                             .flex()
                             .items_center()
-                            .h(px(28.))
+                            .min_h(line_height)
                             .flex_none()
                             .when(
                                 focused && selection.is_empty() && offset == self.head,
@@ -1715,7 +1723,7 @@ impl Render for TokenInput {
                 .relative()
                 .flex_none()
                 .w(px(2.))
-                .h(px(28.))
+                .min_h(line_height)
                 .when(
                     focused && selection.is_empty() && self.head == offset,
                     |div| div.child(caret(ink)),
@@ -1820,9 +1828,9 @@ impl Render for TokenInput {
 fn caret(ink: gpui::Hsla) -> impl IntoElement {
     div()
         .absolute()
-        .top(px(4.))
-        .left(px(0.))
-        .h(px(20.))
+        .top_0()
+        .bottom_0()
+        .left_0()
         .w(px(1.))
         .bg(ink)
 }
@@ -2002,6 +2010,7 @@ impl crate::forms::FormControl for TokenInput {
         }
     }
 
+    #[cfg(test)]
     fn form_values(&self) -> Vec<crate::forms::FormValue> {
         if self.disabled {
             return Vec::new();
@@ -2009,6 +2018,7 @@ impl crate::forms::FormControl for TokenInput {
         vec![crate::forms::FormValue::Text(self.text().into())]
     }
 
+    #[cfg(test)]
     fn violations(&self) -> Vec<crate::forms::Violation> {
         if self.required && !self.disabled && !self.read_only && self.value().is_empty() {
             vec![crate::forms::Violation::new(
@@ -2029,6 +2039,141 @@ impl crate::forms::FormControl for TokenInput {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+    use std::{cell::RefCell, rc::Rc};
+
+    struct TokenForm {
+        editor: Entity<TokenInput>,
+        invalid: Rc<std::cell::Cell<bool>>,
+        submitted: Rc<RefCell<Vec<crate::form::FormData>>>,
+    }
+
+    impl Render for TokenForm {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use crate::{
+                field::{Field, FieldError},
+                form::Form,
+            };
+
+            let invalid = self.invalid.clone();
+            let submitted = self.submitted.clone();
+            Form::new()
+                .on_submit(move |data, _, _| submitted.borrow_mut().push(data.clone()))
+                .child(
+                    Field::new()
+                        .name("prompt")
+                        .with_state(move |element, state| {
+                            invalid.set(state.invalid);
+                            element
+                        })
+                        .child(TokenInputEditor(self.editor.clone()))
+                        .child(FieldError::new()),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn token_submit_routes_required_validation_and_form_values(cx: &mut TestAppContext) {
+        let mut page = crate::testing::mount(cx, |window, cx| TokenForm {
+            editor: cx.new(|cx| {
+                TokenInput::bind(
+                    "Prompt",
+                    TokenInputOptions {
+                        required: true,
+                        ..Default::default()
+                    },
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            }),
+            invalid: Rc::default(),
+            submitted: Rc::default(),
+        });
+        let (editor, invalid, submitted) = page.read(|host, _, _| {
+            (
+                host.editor.clone(),
+                host.invalid.clone(),
+                host.submitted.clone(),
+            )
+        });
+        page.context()
+            .update(|window, cx| editor.read(cx).focus_handle(cx).focus(window, cx));
+        assert!(!invalid.get());
+
+        page.keys("enter");
+        assert!(invalid.get());
+        assert!(submitted.borrow().is_empty());
+
+        page.context().simulate_input("draft");
+        page.keys("enter");
+        let submitted = submitted.borrow();
+        assert_eq!(submitted.len(), 1);
+        assert_eq!(
+            submitted[0].iter().next(),
+            Some((
+                &SharedString::from("prompt"),
+                &crate::forms::FormValue::Text("draft".into())
+            ))
+        );
+    }
+
+    #[gpui::test]
+    fn token_submit_callback_overrides_required_form_submission(cx: &mut TestAppContext) {
+        let submissions = Rc::new(RefCell::new(Vec::new()));
+        let observed = submissions.clone();
+        let mut page = crate::testing::mount(cx, |window, cx| TokenForm {
+            editor: cx.new(|cx| {
+                TokenInput::bind(
+                    "Prompt",
+                    TokenInputOptions {
+                        required: true,
+                        submit_shortcut: Some(TokenSubmitShortcut::ModEnter),
+                        on_submit: Some(Rc::new(move |value, details| {
+                            observed
+                                .borrow_mut()
+                                .push((value.to_vec(), details.event.clone()));
+                        })),
+                        ..Default::default()
+                    },
+                    Default::default(),
+                    window,
+                    cx,
+                )
+            }),
+            invalid: Rc::default(),
+            submitted: Rc::default(),
+        });
+        let (editor, invalid, form_submissions) = page.read(|host, _, _| {
+            (
+                host.editor.clone(),
+                host.invalid.clone(),
+                host.submitted.clone(),
+            )
+        });
+        let shortcut = page.context().update(|window, cx| {
+            editor.read(cx).focus_handle(cx).focus(window, cx);
+            if crate::platform::is_apple(cx) {
+                "cmd-alt-enter"
+            } else {
+                "ctrl-alt-enter"
+            }
+        });
+
+        editor.update(page.context(), |editor, _| editor.set_completion_open(true));
+        page.keys(shortcut);
+        assert!(submissions.borrow().is_empty());
+
+        editor.update(page.context(), |editor, _| {
+            editor.set_completion_open(false)
+        });
+        page.keys(shortcut);
+        let submissions = submissions.borrow();
+        assert_eq!(submissions.len(), 1);
+        assert!(submissions[0].0.is_empty());
+        assert_eq!(submissions[0].1.keystroke.key, "enter");
+        assert!(!invalid.get());
+        assert!(form_submissions.borrow().is_empty());
+    }
 
     fn ada() -> Token {
         Token {
@@ -2091,6 +2236,68 @@ mod tests {
             assert!(controller.redo(cx));
             assert_eq!(controller.get_label(cx), "");
         });
+    }
+
+    #[gpui::test]
+    fn token_controller_writes_are_distinct_and_allow_a_details_veto(cx: &mut TestAppContext) {
+        use crate::kernel::InputEvent;
+
+        let controller = create_token_input_controller();
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            let proposals = proposals.clone();
+            TokenInput::bind(
+                "Prompt",
+                TokenInputOptions {
+                    controller: Some(controller.clone()),
+                    on_value_change: Some(Rc::new(move |value, details| {
+                        if value == [TokenSegment::Text("blocked".into())] {
+                            details.cancel();
+                        }
+                        proposals.borrow_mut().push(details.clone());
+                    })),
+                    ..Default::default()
+                },
+                Default::default(),
+                window,
+                cx,
+            )
+        });
+        let event = InputEvent::Key(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        let options = TokenInputChangeOptions {
+            event: Some(event),
+            reason: Some(TokenInputValueChangeReason::Imperative),
+        };
+        cx.update(|_, cx| {
+            let value = vec![TokenSegment::Token(ada())];
+            assert!(controller.set_value(value.clone(), options.clone(), cx));
+            assert!(!controller.set_value(value.clone(), options.clone(), cx));
+            assert!(!controller.set_value(
+                vec![TokenSegment::Text("blocked".into())],
+                options.clone(),
+                cx
+            ));
+            assert_eq!(controller.get_value(cx), value);
+            assert!(controller.clear(options.clone(), cx));
+            assert!(!controller.clear(options, cx));
+            editor.update(cx, |editor, cx| assert!(editor.paste("hello", cx)));
+            assert_eq!(controller.get_label(cx), "hello");
+        });
+        let proposals = proposals.borrow();
+        assert_eq!(proposals.len(), 4);
+        assert!(!proposals[0].canceled());
+        assert!(
+            matches!(&proposals[0].event, Some(InputEvent::Key(event)) if event.keystroke.key == "enter")
+        );
+        assert_eq!(proposals[0].source, ChangeSource::Programmatic);
+        assert!(proposals[1].canceled());
+        assert_eq!(proposals[2].removed, [ada()]);
+        assert_eq!(proposals[3].reason, TokenInputValueChangeReason::Paste);
+        assert_eq!(proposals[3].input_type, Some("insertFromPaste"));
     }
 
     #[gpui::test]

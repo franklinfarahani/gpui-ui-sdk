@@ -2,9 +2,24 @@
 
 This inventory maps the public entry points of [vercel-labs/ui at 21c25165](https://github.com/vercel-labs/ui/tree/21c25165af8272747d029c06a98a1269ea0db729) to Rust.
 It tracks the React component pages, core behavior pages and remaining public package
-exports. The web renderer's private interface and stylesheets are excluded. A row
+exports, including the public renderer entry. Controls expose unstyled parts.
+The demo palette and styles live in `examples/demos`. A row
 identifies a starting point, with no guarantee of identical options, events or interaction details.
 Use the Rust documentation to follow the links. Enable the `test-support` feature for the testing helpers.
+
+### Public routes
+
+Use the component modules for controls and editors. For tree data and virtual
+scrolling use `lists::TreeCollectionNode`, `lists::MeasuredVirtualizer` and
+`lists::VirtualAlign`. The public geometry type for gestures is
+`direct_manipulation::Point`. Keyboard navigation uses `focus::Orientation` and
+`focus::GridNavigation`. Persistent automation controls live in `agent` and
+use `forms::CheckedState` for the indeterminate checkbox value.
+
+A Menu or Trigger Menu controller resolves with
+`popups::PopupResultReason::Closed(reason)` or
+`popups::PopupResultReason::Unmount`. The enum keeps the unmount outcome
+out of close requests and preserves each component's allowed reasons in Rust.
 
 ### Components
 
@@ -127,15 +142,16 @@ Use the Rust documentation to follow the links. Enable the `test-support` featur
 | `observe` | [`page::observe`] |
 | `overlays` | [`page::create_overlays`] |
 | `primitive` | [`kernel::Primitive`] |
+| `renderer` | [`renderer`] |
 | `testing` | [`testing::mount`](#testing-support) |
 | `text-match` | [`text::match_ranges`] |
 
 ### Known differences
 
 - **Platform integration.** The host supplies the GPUI window, Tab traversal, safe-area and keyboard insets, and custom drag previews. The port uses AccessKit and GPUI styling. It has no DOM, CSS, server renderer, browser autofill or JavaScript framework bindings. Virtual lists can search unmounted rows with Ctrl/Cmd+F. They count one result per matching row.
-- **Forms and files.** Files can come from the native picker, drops, a host camera callback or the clipboard. The native form submits a path for each file. For a pasted image it submits a memory key. Read the bytes with `FileInputApi::in_memory_file` while the image is selected. MIME inference uses common file extensions. Text and textarea submission require binding a form. The clipboard API does not supply HTML for mixed image and rich text decisions.
+- **Forms and files.** Files can come from the native picker, drops, a host camera callback or the clipboard. The native form retains local selections in `forms::FormValue::File` and in-memory contents in `forms::FormValue::FileBytes`. A submitted clipboard image remains readable after the field resets. MIME inference uses common file extensions. Text and textarea submission require binding a form. The clipboard API does not supply HTML for mixed image and rich text decisions.
 - **Automation.** Hosts explicitly register views, section relationships and approval rules. There is no automatic browser discovery. Immediate actions and window tasks have different timing. Pending work can outlive the caller. An unacknowledged controlled update can time out. `seek_in` waits up to one second for each owner acknowledgment. Synchronous selective undo requires immediate acceptance. Observers report applied changes by default. Checkboxes, switches and sliders supply request timing and input details. Password observation requires explicit redacted registration. A replacement view can reuse a retired ref. It cannot inherit a pending approval or an undo request from the original view.
-- **Language and input.** Parsing uses a 33-locale lexicon. Display patterns cover 56 locales. Named time zones use Jiff and its available time zone database. Numeric and date formatting cover a subset of Intl calendars, eras, units, currency names and plurals. Caret behavior in mixed-direction text and platform IME composition need testing outside GPUI's simulated environment.
+- **Language and input.** Parsing uses a 33-locale lexicon. Display patterns cover 949 locale profiles, including localized midnight fields for date-only values. Named time zones use Jiff and its available time zone database. Numeric and date formatting cover a subset of Intl calendars, eras, units, currency names and plurals. Caret behavior in mixed-direction text and platform IME composition need testing outside GPUI's simulated environment.
 - **Interaction.** The host supplies relative deltas and lock-loss notifications for pointer lock. GPUI sets a minimum touch hold delay. The immediate touch handle consumes short taps. Use `DragBinding::touch_hold_handle` to allow clicks and scrolling before pickup. Drawer handles and sheet surfaces track native pointer gestures. Pass the scroll handle for a scrolling panel. Browser scroll snapping uses native GPUI gesture handling here. The OS owns edge navigation and GPUI has no Safari toolbar. Canvas edits use one touch at a time. Zoom uses GPUI pinch events. The desktop portal eyedropper requires a Linux portal or a host callback. Screen reader announcements, hardware gestures and camera capture still need device testing.
 - **Component options.** A mapped control can expose fewer event hooks than its web counterpart. Resizable reports changes and commits separately. Popup triggers register their measured bounds with their controller. Applications using `OverlayHost` supply sibling trigger bounds themselves. Menu, Menubar and Select panels render alongside the dialog’s scrolling content, including submenus beyond its edge. Independently deferred descendants can still escape the modal’s accessibility subtree.
 

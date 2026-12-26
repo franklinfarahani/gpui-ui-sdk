@@ -165,6 +165,9 @@ pub struct AccordionTriggerProps {
 /// Panel configuration. Absent values inherit from the root.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AccordionPanelProps {
+    /// Native height transition, in place of a CSS transition on the panel.
+    /// The unstyled default is immediate.
+    pub motion: Option<crate::motion::PresenceMotion>,
     /// Retain the panel while closed.
     #[doc(alias = "keepMounted")]
     pub keep_mounted: Option<bool>,
@@ -226,7 +229,7 @@ pub(crate) fn next_value(
 #[derive(Debug)]
 pub struct AccordionApi {
     context: PrimitiveContext<Self>,
-    pending: Rc<RefCell<PendingReason<PanelOpening>>>,
+    pending: Rc<RefCell<PendingReason<Option<Vec<SharedString>>>>>,
     opened: Rc<RefCell<HashMap<SharedString, PanelOpening>>>,
     change: Change<AccordionState, &'static str, Vec<SharedString>>,
 }
@@ -245,6 +248,10 @@ impl Primitive for AccordionApi {
     fn controller(o: &Self::Options) -> Option<Controller<Self>> {
         o.controller.as_ref().map(|controller| controller.0.clone())
     }
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), !o.default_value.is_empty());
+    }
+
     fn state(o: &Self::Options) -> Self::State {
         AccordionState {
             value: o.value.clone().unwrap_or_else(|| o.default_value.clone()),
@@ -281,7 +288,7 @@ impl Primitive for AccordionApi {
             |s, value| s.value = value,
         );
         change.sync(context.options().value.clone());
-        let pending = Rc::new(RefCell::new(create_pending_reason(PanelOpening::Animate)));
+        let pending = Rc::new(RefCell::new(create_pending_reason(None)));
         let opened = Rc::new(RefCell::new(HashMap::new()));
         let reason = pending.clone();
         let modes = opened.clone();
@@ -291,7 +298,12 @@ impl Primitive for AccordionApi {
             if update.previous.value == state.value {
                 return;
             }
-            let why = reason.borrow_mut().take();
+            let search_value = reason.borrow_mut().take();
+            let why = if search_value.as_ref() == Some(&state.value) {
+                PanelOpening::Instant
+            } else {
+                PanelOpening::Animate
+            };
             let mut modes = modes.borrow_mut();
             for (key, open) in open_changes(&update.previous.value, &state.value) {
                 if open {
@@ -426,11 +438,7 @@ impl AccordionApi {
         }
         self.pending
             .borrow_mut()
-            .set(if reason == AccordionValueChangeReason::FindInPage {
-                PanelOpening::Instant
-            } else {
-                PanelOpening::Animate
-            });
+            .set((reason == AccordionValueChangeReason::FindInPage).then(|| value.clone()));
         let accepted = self.change.request(value, details, |value, details| {
             if let Some(callback) = &root.on_value_change {
                 callback(value, details);
@@ -965,6 +973,14 @@ impl PartSpec for PanelPart {
         }
         let key = part.handle.key();
         let open = api.is_open(key);
+        let animated = part.props.motion.is_some();
+        let motion = part
+            .props
+            .motion
+            .unwrap_or_else(|| crate::motion::PresenceMotion {
+                duration: std::time::Duration::ZERO,
+                ..Default::default()
+            });
         let retain = part
             .props
             .keep_mounted
@@ -984,11 +1000,7 @@ impl PartSpec for PanelPart {
             bind_panel(
                 open,
                 PanelOptions {
-                    // Unstyled GPUI parts have no implicit CSS animation.
-                    motion: crate::motion::PresenceMotion {
-                        duration: std::time::Duration::ZERO,
-                        ..Default::default()
-                    },
+                    motion,
                     trigger: api
                         .context
                         .element("trigger", Some(&key))
@@ -1015,6 +1027,7 @@ impl PartSpec for PanelPart {
             trigger.focus().focus(window, cx);
         }
         panel.update(cx, |panel, cx| {
+            panel.set_motion(motion);
             if panel.is_open(cx) != open {
                 let mode = if open {
                     api.opened
@@ -1028,10 +1041,7 @@ impl PartSpec for PanelPart {
                 panel.set_open(open, mode, window, cx);
             }
         });
-        if !open && retain {
-            return mount.hidden();
-        }
-        mount.build(window, cx)
+        crate::disclosure::render_panel(mount, &panel, retain, animated, window, cx)
     }
     fn slot() -> SlotDefinition<AccordionApi, Self::Props, Self::State> {
         SlotDefinition::<AccordionApi, AccordionPanelProps, _>::new("panel", |_, p| {
@@ -1057,6 +1067,7 @@ impl PartSpec for PanelPart {
         .present(|_, p| {
             let o = p.instance.options();
             p.instance.is_open(p.handle.key())
+                || p.props.motion.is_some()
                 || p.props.keep_mounted.unwrap_or(o.keep_mounted)
                 || p.props.hidden_until_found.unwrap_or(o.hidden_until_found)
         })

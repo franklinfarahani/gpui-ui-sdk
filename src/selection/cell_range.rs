@@ -20,7 +20,7 @@ pub struct CellRange {
 impl CellRange {
     /// Returns normalized, inclusive bounds.
     #[must_use]
-    pub fn bounds(self) -> CellBounds {
+    fn bounds(self) -> CellBounds {
         CellBounds {
             top: self.anchor.row.min(self.end.row),
             bottom: self.anchor.row.max(self.end.row),
@@ -46,7 +46,7 @@ pub struct CellBounds {
 impl CellBounds {
     /// Checks whether a location lies in the rectangle.
     #[must_use]
-    pub fn contains(self, cell: GridCell) -> bool {
+    fn contains(self, cell: GridCell) -> bool {
         (self.top..=self.bottom).contains(&cell.row) && (self.left..=self.right).contains(&cell.col)
     }
 }
@@ -396,20 +396,6 @@ impl CellRangeSelection {
         grid.bind(handle, cell, window)
     }
 
-    /// Sets a callback that can veto a proposed selection.
-    pub fn on_change(
-        &mut self,
-        callback: impl FnMut(Option<CellRange>, EventDetails<CellRangeReason, InputEvent>) -> bool
-        + 'static,
-    ) {
-        self.on_change = Some(Box::new(callback));
-    }
-
-    /// Overrides the announcement text used after accepted keyboard changes.
-    pub fn set_message(&mut self, message: impl Fn(CellBounds) -> String + 'static) {
-        self.message = Box::new(message);
-    }
-
     /// Returns the explicitly selected range.
     #[must_use]
     pub fn range(&self) -> Option<CellRange> {
@@ -744,6 +730,7 @@ impl CellRangeSelection {
         )
     }
 
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid", sdk_focus = "selection")))]
     pub(crate) fn dragging(&self) -> bool {
         self.drag.is_some()
     }
@@ -822,7 +809,10 @@ mod tests {
             get: Rc::new(move || get.get()),
             set: Rc::new(move |value| set.set(value)),
         });
-        let mut selection = create_cell_range(options);
+        let mut selection = create_cell_range(CellRangeOptions {
+            key: options.key.clone(),
+            ..CellRangeOptions::new(GridNavigation::new(4), 5)
+        });
         let first = range(cell(0, 0), cell(2, 2));
         field.set(Some(first));
         assert_eq!(selection.range(), Some(first));
@@ -831,7 +821,8 @@ mod tests {
         assert!(selection.select(Some(second), CellRangeReason::Imperative));
         assert_eq!(field.get(), Some(second));
 
-        selection.on_change(|_, _| true);
+        options.set = Some(Box::new(|_, _| true));
+        let mut selection = create_cell_range(options);
         assert!(selection.select(None, CellRangeReason::Imperative));
         assert_eq!(selection.range(), Some(second));
     }
@@ -962,7 +953,13 @@ mod tests {
             assert!(selection.keydown(&key(input), &items).handled);
             assert_eq!(selection.bounds(), Some(wanted.bounds()));
         }
-        selection.on_change(|_, details| details.reason != CellRangeReason::ListNavigation);
+        let mut options = CellRangeOptions::new(GridNavigation::new(4), 5);
+        options.set = Some(Box::new(|_, details| {
+            details.reason != CellRangeReason::ListNavigation
+        }));
+        let mut selection = create_cell_range(options);
+        selection.set_active(Some(cell(1, 1)));
+        assert!(selection.select_all(CellRangeReason::Imperative));
         assert!(
             selection
                 .keydown(&key("escape"), &items)

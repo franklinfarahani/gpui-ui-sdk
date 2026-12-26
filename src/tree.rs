@@ -107,6 +107,9 @@ pub type TreeValue = Vec<SharedString>;
 /// Why an expansion change was requested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeExpandedChangeReason {
+    /// An application search revealed a retained panel.
+    #[doc(alias = "find-in-page")]
+    FindInPage,
     /// The row was pressed.
     #[doc(alias = "item-press")]
     ItemPress,
@@ -166,6 +169,9 @@ pub struct TreeOptions {
     /// Retains children of collapsed groups.
     #[doc(alias = "keepMounted")]
     pub keep_mounted: bool,
+    /// Retain descendants while hidden for application search.
+    #[doc(alias = "hiddenUntilFound")]
+    pub hidden_until_found: bool,
     /// Keeps disabled rows in keyboard navigation.
     #[doc(alias = "focusableWhenDisabled")]
     pub focusable_when_disabled: bool,
@@ -246,6 +252,7 @@ impl Default for TreeOptions {
             activation: TreeActivation::Manual,
             rtl: false,
             keep_mounted: false,
+            hidden_until_found: false,
             focusable_when_disabled: true,
             on_action: None,
             load_children: None,
@@ -354,6 +361,9 @@ pub struct TreeGroupProps {
     /// Keep a collapsed group's children mounted.
     #[doc(alias = "keepMounted")]
     pub keep_mounted: Option<bool>,
+    /// Retain descendants while hidden for application search.
+    #[doc(alias = "hiddenUntilFound")]
+    pub hidden_until_found: Option<bool>,
     /// Optional native animation for changes in the group's measured height.
     pub motion: Option<crate::motion::PresenceMotion>,
 }
@@ -413,6 +423,7 @@ pub struct TreeApi {
     typeahead: RefCell<crate::text::Typeahead>,
     range: RefCell<Option<TreeRange>>,
     pending_focus: RefCell<Option<deferred_focus::PendingFocus>>,
+    find_opening: RefCell<HashSet<SharedString>>,
     deep_open: RefCell<Vec<(SharedString, HashSet<SharedString>)>>,
     expand_all: RefCell<Option<ExpandAll>>,
 }
@@ -444,6 +455,24 @@ impl Primitive for TreeApi {
             .controller
             .as_ref()
             .map(|controller| controller.0.clone())
+    }
+
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), !o.default_value.is_empty());
+        visit(
+            "expanded",
+            o.expanded.is_some(),
+            !o.default_expanded.is_empty(),
+        );
+        visit(
+            "checked",
+            o.checked.is_some(),
+            !o.default_checked.is_empty(),
+        );
     }
 
     fn state(options: &Self::Options) -> TreeStore {
@@ -508,6 +537,7 @@ impl Primitive for TreeApi {
             typeahead: RefCell::default(),
             range: RefCell::default(),
             pending_focus: RefCell::default(),
+            find_opening: RefCell::default(),
             deep_open: RefCell::default(),
             expand_all: RefCell::default(),
             checked: create_change(
@@ -527,7 +557,11 @@ impl Primitive for TreeApi {
             crate::kernel::warn(message, Some(("Tree", Some(context.id()))));
         });
         self.value.sync(options.value.clone());
-        self.expanded.sync(options.expanded.clone());
+        let before = self.expanded.get();
+        let proposal_source = self.expanded.sync(options.expanded.clone());
+        if proposal_source.is_none() && before != self.expanded.get() {
+            self.find_opening.borrow_mut().clear();
+        }
         self.checked.sync(options.checked.clone());
         if options.disabled || options.read_only {
             self.cancel_reorder();
@@ -772,6 +806,7 @@ impl TreeApi {
             "checkable",
             "expandOnPress",
             "keepMounted",
+            "hiddenUntilFound",
             "focusableWhenDisabled",
             "debug",
         ] {
@@ -1137,7 +1172,14 @@ impl TreeApi {
             }
         };
         if let Some(message) = message {
-            crate::platform::announce(message, crate::platform::AnnounceOptions::default(), cx);
+            crate::platform::announce(
+                message,
+                crate::platform::AnnounceOptions {
+                    window: self.window.get(),
+                    ..Default::default()
+                },
+                cx,
+            );
         }
     }
 
@@ -1313,7 +1355,7 @@ impl TreeApi {
             let Some(tree) = notify.upgrade() else {
                 return;
             };
-            let _ = cx.update(|_, cx| {
+            let _ = cx.update(|window, cx| {
                 if tree.actions.borrow().contains_key(&pending_key) {
                     let text = tree
                         .context
@@ -1323,7 +1365,10 @@ impl TreeApi {
                         .unwrap_or_else(|| "Loading".into());
                     crate::platform::announce(
                         text,
-                        crate::platform::AnnounceOptions::default(),
+                        crate::platform::AnnounceOptions {
+                            window: Some(window.window_handle()),
+                            ..Default::default()
+                        },
                         cx,
                     );
                 }
@@ -1555,12 +1600,23 @@ impl TreeApi {
         if options.disabled {
             return false;
         }
+        let opening = if how.reason == TreeExpandedChangeReason::FindInPage {
+            let previous = self.expanded.get();
+            value
+                .iter()
+                .filter(|key| !previous.contains(key))
+                .cloned()
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let accepted = self.expanded.request(value, how, |value, details| {
             if let Some(callback) = &options.on_expanded_change {
                 callback(value, details, window, cx);
             }
         });
         if accepted {
+            self.find_opening.replace(opening);
             self.repair_collapsed_focus(window, cx);
             self.context.notify(cx);
         }
@@ -1824,10 +1880,25 @@ impl PartSpec for TreeGroupPart {
         let part = mount.context();
         let parent = parent(part);
         let open = part.instance.is_expanded(&parent.value);
+        let opening = if open
+            && part
+                .instance
+                .find_opening
+                .borrow_mut()
+                .remove(&parent.value)
+        {
+            PanelOpening::Instant
+        } else {
+            PanelOpening::Animate
+        };
         let keep = part
             .props
             .keep_mounted
-            .unwrap_or(part.instance.context.options().keep_mounted);
+            .unwrap_or(part.instance.context.options().keep_mounted)
+            || part
+                .props
+                .hidden_until_found
+                .unwrap_or(part.instance.context.options().hidden_until_found);
         let Some(motion) = part.props.motion else {
             return if keep && !open {
                 mount.hidden()
@@ -1857,7 +1928,7 @@ impl PartSpec for TreeGroupPart {
                 row.focus().focus(window, cx);
             }
             panel.update(cx, |panel, cx| {
-                panel.set_open(open, PanelOpening::Animate, window, cx);
+                panel.set_open(open, opening, window, cx);
             });
         }
         if panel.read(cx).phase(cx) == PresencePhase::Hidden {
@@ -1980,6 +2051,8 @@ impl PartSpec for TreeCheckboxPart {
             part.instance.row_state(&parent(part))
         })
         .role(Role::CheckBox)
+        // The enclosing tree item owns roving focus.
+        .focusable(|_, _| crate::kernel::Focusable::No)
         .present(|_, part| part.instance.context.options().checkable)
         .attrs(|_, part| Attrs {
             toggled: Some(match part.instance.checked_state(&parent(part).value) {
@@ -2476,9 +2549,13 @@ mod tests {
             crate::form::Form::new()
                 .controller(&self.form)
                 .on_submit(move |data, _, _| {
-                    submitted
-                        .borrow_mut()
-                        .push(data.get_all("files").into_iter().cloned().collect());
+                    submitted.borrow_mut().push(
+                        data.get_all("files")
+                            .into_iter()
+                            .filter_map(crate::forms::FormValue::as_text)
+                            .cloned()
+                            .collect(),
+                    );
                 })
                 .child(
                     crate::field::Field::new().name("files").child(
@@ -2823,6 +2900,62 @@ mod tests {
     }
 
     #[gpui::test]
+    fn native_tree_reparent_keeps_the_pending_load_with_the_branch(cx: &mut TestAppContext) {
+        let controller = create_tree_controller();
+        let started = Rc::new(Cell::new(0));
+        let loads = started.clone();
+        let delay = Duration::from_millis(100);
+        let (host, cx) = cx.add_window_view(|_, _| {
+            DataTree(TreeOptions {
+                controller: Some(controller.clone()),
+                items: lazy_items(false),
+                load_children: Some(Rc::new(move |key, window, cx| {
+                    assert_eq!(key.as_ref(), "remote");
+                    loads.set(loads.get() + 1);
+                    let timer = cx.background_executor().timer(delay);
+                    window.spawn(cx, async move |_| {
+                        timer.await;
+                        Ok(())
+                    })
+                })),
+                ..Default::default()
+            })
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            assert!(controller.expand("remote".into(), TreeChangeOptions::default(), window, cx));
+        });
+        assert!(controller.get_expanded().is_empty());
+        host.update(cx, |host, cx| {
+            let mut branch = host.0.items.remove(0);
+            branch.children = Some(vec![TreeItemData {
+                value: "child".into(),
+                label: "Child".into(),
+                ..Default::default()
+            }]);
+            host.0.items[0].children = Some(vec![branch]);
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        assert!(controller.get_expanded().is_empty());
+        cx.executor().advance_clock(delay);
+        crate::testing::settle(cx);
+        assert_eq!(controller.get_expanded(), [SharedString::from("remote")]);
+        let api = controller.0.instance().unwrap();
+        assert_eq!(api.roving().as_ref(), [SharedString::from("sibling")]);
+
+        cx.update(|window, cx| {
+            assert!(controller.expand("sibling".into(), TreeChangeOptions::default(), window, cx));
+        });
+        crate::testing::settle(cx);
+        assert_eq!(
+            api.roving().as_ref(),
+            ["sibling", "remote", "child"].map(SharedString::from),
+        );
+        assert_eq!(started.get(), 1);
+    }
+
+    #[gpui::test]
     fn native_controlled_tree_reveal_waits_for_owner_expansion(cx: &mut TestAppContext) {
         let controller = create_tree_controller();
         let requests = Rc::new(RefCell::new(Vec::new()));
@@ -3016,6 +3149,61 @@ mod tests {
                 )
                 .child(item("sibling", false))
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn native_tree_search_reveal_opens_controlled_group_without_animation(cx: &mut TestAppContext) {
+        let controller = create_tree_controller();
+        let requested = Rc::new(Cell::new(0));
+        let calls = requested.clone();
+        let (host, cx) = cx.add_window_view(|_, _| {
+            AnimatedTree(TreeOptions {
+                controller: Some(controller.clone()),
+                items: lazy_items(true),
+                hidden_until_found: true,
+                expanded: Some(Vec::new()),
+                on_expanded_change: Some(Rc::new(move |value, details, _, _| {
+                    assert_eq!(value, ["remote"]);
+                    assert_eq!(details.reason, TreeExpandedChangeReason::FindInPage);
+                    if calls.replace(calls.get() + 1) == 0 {
+                        details.cancel();
+                    }
+                })),
+                ..Default::default()
+            })
+        });
+        crate::testing::settle(cx);
+        let closed = cx.debug_bounds("tree-item-sibling").unwrap().top();
+        for accepted in [false, true] {
+            cx.update(|window, cx| {
+                assert_eq!(
+                    controller.expand(
+                        "remote".into(),
+                        TreeChangeOptions {
+                            reason: Some(TreeExpandedChangeReason::FindInPage),
+                            event: None,
+                        },
+                        window,
+                        cx,
+                    ),
+                    accepted
+                );
+            });
+            crate::testing::settle(cx);
+            assert_eq!(cx.debug_bounds("tree-item-sibling").unwrap().top(), closed);
+        }
+        assert_eq!(requested.get(), 2);
+        host.update(cx, |host, cx| {
+            host.0.expanded = Some(vec!["remote".into()]);
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        let opened = cx.debug_bounds("tree-item-sibling").unwrap().top();
+        assert!(opened > closed);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        crate::testing::settle(cx);
+        assert_eq!(cx.debug_bounds("tree-item-sibling").unwrap().top(), opened);
     }
 
     #[cfg(debug_assertions)]

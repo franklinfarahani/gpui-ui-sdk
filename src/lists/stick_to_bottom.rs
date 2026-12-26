@@ -354,6 +354,27 @@ mod tests {
     }
 
     #[test]
+    fn prepend_after_row_insertion_keeps_the_old_first_visible_row() {
+        let mut log = StickToBottom::new(false, 0.);
+        let mut rows: Vec<_> = (0..10).collect();
+        log.resize(rows.len() as f64 * 50., 100., 0.);
+        log.scrolled(200.);
+        let first_visible = rows[4];
+
+        rows.splice(..0, [-3, -2, -1]);
+        log.prepend();
+        let offset = log.resize(rows.len() as f64 * 50., 100., 0.);
+        let row_index = rows.iter().position(|row| *row == first_visible).unwrap();
+        assert_eq!(row_index as f64 * 50. - offset, 0.);
+        assert!(!log.get().unseen);
+
+        rows.push(10);
+        let offset = log.resize(rows.len() as f64 * 50., 100., 0.);
+        assert_eq!(row_index as f64 * 50. - offset, 0.);
+        assert!(log.get().unseen);
+    }
+
+    #[test]
     fn prepend_uses_last_measured_extent() {
         for (new_extent, expected) in [(800., 400.), (820., 420.)] {
             let mut log = StickToBottom::new(false, 0.);

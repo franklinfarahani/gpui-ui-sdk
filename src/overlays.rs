@@ -15,7 +15,7 @@ use gpui::{
     Entity, EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId,
     KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString, Subscription, Task, WeakEntity,
-    Window, accesskit, anchored, canvas, deferred, div, point, prelude::*, px, rgb, rgba,
+    Window, accesskit, anchored, canvas, deferred, div, point, prelude::*, px,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -1069,7 +1069,6 @@ impl RenderOnce for PanelLayer {
 
 impl Render for Popup {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = crate::theme::Palette::get(cx);
         let mounted = self
             .mounted
             .as_ref()
@@ -1136,19 +1135,6 @@ impl Render for Popup {
             .max_h((viewport.height - px(16.)).max(px(0.)))
             .flex()
             .flex_col()
-            .when(
-                matches!(self.presentation, Presentation::Anchored(_)),
-                |panel| {
-                    panel
-                        .bg(rgb(palette.surface))
-                        .text_color(rgb(palette.text))
-                        .shadow_lg()
-                },
-            )
-            .when(
-                matches!(self.presentation, Presentation::Anchored(_)),
-                |panel| panel.rounded_lg().p_4(),
-            )
             .child(
                 canvas(move |area, _, _| bounds.set(Some(area)), |_, _, _, _| {})
                     .absolute()
@@ -1202,15 +1188,7 @@ impl Render for Popup {
             .inset_0()
             .opacity(opacity)
             .when(modality == Modality::Modal, |root| {
-                root.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .when(!matches!(self.presentation, Presentation::Center), |el| {
-                            el.bg(rgba(crate::theme::SCRIM))
-                        })
-                        .occlude(),
-                )
+                root.child(div().absolute().inset_0().occlude())
             })
             .child(surface)
     }
@@ -1254,7 +1232,6 @@ struct HoverLayer {
 struct ExitLayer {
     id: LayerId,
     presence: Entity<Presence>,
-    backdrop: bool,
     surface: Option<(Bounds<Pixels>, ExitPaint)>,
 }
 
@@ -1263,7 +1240,6 @@ impl std::fmt::Debug for ExitLayer {
         f.debug_struct("ExitLayer")
             .field("id", &self.id)
             .field("presence", &self.presence)
-            .field("backdrop", &self.backdrop)
             .finish_non_exhaustive()
     }
 }
@@ -1929,7 +1905,6 @@ impl OverlayHost {
                     ExitLayer {
                         id: entry.id,
                         presence: mounted.presence.clone()?,
-                        backdrop: backdrop && !matches!(popup.presentation, Presentation::Center),
                         surface,
                     },
                     motion,
@@ -2651,18 +2626,11 @@ impl Render for OverlayHost {
             }))
             .children(self.exiting.iter().map(|exit| {
                 let progress = exit.presence.read(cx).progress(cx);
-                let backdrop = exit.backdrop;
                 let surface = exit.surface.clone();
                 deferred(
                     canvas(
                         |_, _, _| (),
-                        move |bounds, _, window, cx| {
-                            if backdrop {
-                                window.paint_quad(gpui::fill(
-                                    bounds,
-                                    rgba(crate::theme::SCRIM).opacity(progress),
-                                ));
-                            }
+                        move |_, _, window, cx| {
                             if let Some((bounds, paint)) = &surface {
                                 paint(*bounds, progress, window, cx);
                             }

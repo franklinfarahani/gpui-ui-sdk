@@ -2,6 +2,7 @@ use crate::shared::styles::{self, trigger_icon};
 use gpui::{App, ScrollStrategy, UniformListScrollHandle, Window, prelude::*, px, uniform_list};
 use gpui_ui_sdk::{
     field::{Field, FieldLabel},
+    lists::{ListItem},
     select::*,
 };
 use std::rc::Rc;

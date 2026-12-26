@@ -204,6 +204,10 @@ impl Primitive for PaginationApi {
     fn controller(o: &PaginationOptions) -> Option<Controller<Self>> {
         o.controller.as_ref().map(|c| c.0.clone())
     }
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("page", o.page.is_some(), o.default_page.is_some());
+    }
+
     fn state(o: &PaginationOptions) -> PaginationStore {
         PaginationStore {
             page: o.page.or(o.default_page).unwrap_or(1),

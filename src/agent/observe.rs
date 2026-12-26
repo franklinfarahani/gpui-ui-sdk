@@ -171,9 +171,10 @@ impl Agent {
 mod tests {
     use super::*;
     use crate::{
+        agent::AgentCheckbox,
         agent::{Access, Source, Step},
         basic::Collapsible,
-        checks::{AgentCheckbox, CheckState},
+        forms::CheckedState,
     };
     use gpui::{AppContext, Context, TestAppContext, VisualContext, div};
     use serde_json::json;
@@ -195,13 +196,13 @@ mod tests {
 
     #[gpui::test]
     fn observation_reports_controlled_requests_once_before_the_echo(cx: &mut TestAppContext) {
-        use crate::checks::ToggleOptions;
+        use crate::agent::ToggleOptions;
         let changes = Events::default();
         let (control, cx) = cx.add_window_view(|_, cx| {
             AgentCheckbox::new(
                 "Digest",
                 ToggleOptions {
-                    checked: Some(CheckState::Unchecked),
+                    checked: Some(CheckedState::Unchecked),
                     ..Default::default()
                 },
                 cx,
@@ -221,7 +222,7 @@ mod tests {
             keystroke: gpui::Keystroke::parse("space").unwrap(),
         });
         control.read_with(cx, |control, _| {
-            assert_eq!(control.checked(), CheckState::Unchecked)
+            assert_eq!(control.checked(), CheckedState::Unchecked)
         });
         assert_eq!(changes.0.borrow()[0].value, true);
         assert_eq!(changes.0.borrow()[0].input, Some(ChangeSource::Keyboard));
@@ -229,7 +230,7 @@ mod tests {
         control.update(cx, |control, cx| {
             control.set_options(
                 ToggleOptions {
-                    checked: Some(CheckState::Checked),
+                    checked: Some(CheckedState::Checked),
                     ..Default::default()
                 },
                 cx,
@@ -461,14 +462,14 @@ mod tests {
 
         agent.update(cx, |agent, cx| agent.place(&id, "Options", false, cx));
         control.update(cx, |control, cx| {
-            assert!(control.set_checked(CheckState::Checked, cx));
+            assert!(control.set_checked(CheckedState::Checked, cx));
         });
         assert!(scoped.0.borrow().is_empty());
         assert_eq!(changes.0.borrow().len(), 1);
 
         agent.update(cx, |agent, cx| agent.place(&id, "Options", true, cx));
         control.update(cx, |control, cx| {
-            assert!(control.set_checked(CheckState::Unchecked, cx));
+            assert!(control.set_checked(CheckedState::Unchecked, cx));
         });
         assert_eq!(scoped.0.borrow().as_slice(), &changes.0.borrow()[1..]);
         assert_eq!(scoped.0.borrow().len(), 1);

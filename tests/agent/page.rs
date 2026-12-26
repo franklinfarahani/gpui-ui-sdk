@@ -4,7 +4,7 @@ use super::*;
 fn marked_toggle_requires_approval_when_released_by_another_toggle(cx: &mut TestAppContext) {
     use gpui::{IntoElement, ParentElement, Render, Window};
     use gpui_ui_sdk::{
-        navigation::Item,
+        focus::Item,
         toggle::{
             Toggle, ToggleGroup, ToggleGroupAgentBinding, ToggleGroupOptions, ToggleOptions,
             create_toggle_group_controller,
@@ -296,8 +296,8 @@ fn page_number_commits_preserve_the_history_callers_source(cx: &mut TestAppConte
 
 #[gpui::test]
 fn missing_targets_report_only_public_closed_labels_and_remaining_steps(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{basic::Collapsible, checks::AgentSwitch};
-    let panel = cx.new(|cx| Collapsible::new("Delivery", false, |_, _| gpui::div(), cx));
+    use gpui_ui_sdk::agent::AgentSwitch;
+    let panel = cx.new(|_| Disclosure::new("Delivery", false));
     let fields = ["Ready", "Postal mail", "Private address", "Admin only"]
         .map(|label| cx.new(|cx| AgentSwitch::new(label, Default::default(), cx)));
     let agent = cx.new(|cx| {
@@ -498,8 +498,8 @@ fn agent_autocomplete_edits_free_text_even_when_the_suggestion_is_disabled(
 
 #[gpui::test]
 fn closed_rows_keep_their_refs_and_sample_three_distinct_rows(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::{basic::Collapsible, checks::AgentSwitch};
-    let panel = cx.new(|cx| Collapsible::new("Team", false, |_, _| gpui::div(), cx));
+    use gpui_ui_sdk::agent::AgentSwitch;
+    let panel = cx.new(|_| Disclosure::new("Team", false));
     let fields = (0..8)
         .map(|i| {
             cx.new(|cx| {
@@ -776,7 +776,7 @@ fn agent_refuses_malformed_slider_values_before_notifying_the_owner(cx: &mut Tes
 
 #[gpui::test]
 fn agent_snapshot_and_checkbox_steps_share_the_native_contract(cx: &mut TestAppContext) {
-    use gpui_ui_sdk::checks::{AgentCheckbox, CheckState};
+    use gpui_ui_sdk::{agent::AgentCheckbox, forms::CheckedState};
 
     let terms = cx.new(|cx| AgentCheckbox::new("Résumé terms", Default::default(), cx));
     let _spare = cx.new(|cx| AgentCheckbox::new("Spare", Default::default(), cx));
@@ -811,17 +811,17 @@ fn agent_snapshot_and_checkbox_steps_share_the_native_contract(cx: &mut TestAppC
                 .act(&[step("RESUME TERMS", "setChecked", json!("yes"))], cx)
                 .is_err()
         );
-        assert_eq!(terms.read(cx).checked(), CheckState::Unchecked);
+        assert_eq!(terms.read(cx).checked(), CheckedState::Unchecked);
         agent
             .act(&[step("RESUME TERMS", "setChecked", json!(true))], cx)
             .unwrap();
-        assert_eq!(terms.read(cx).checked(), CheckState::Checked);
+        assert_eq!(terms.read(cx).checked(), CheckedState::Checked);
     });
 }
 
 #[test]
 fn native_host_agent_tools_advertise_the_act_schema() {
-    let tools = gpui_ui_sdk::agent::agent_tools();
+    let tools = &*gpui_ui_sdk::page::AGENT_TOOLS;
     let tools = tools.as_array().unwrap();
     let names = tools
         .iter()

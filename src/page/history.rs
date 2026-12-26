@@ -251,6 +251,7 @@ pub fn create_history(agent: &PageAgent, options: HistoryOptions, cx: &mut App) 
             mode,
             options.within,
             true,
+            false,
             move |change, cx| {
                 if !options.keys.contains(&change.key) {
                     return;

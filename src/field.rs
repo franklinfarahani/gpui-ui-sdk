@@ -32,9 +32,9 @@ use crate::{
     parts::{NamedRoot, PartElement, PartSpec, Provide, use_instance},
 };
 use gpui::{
-    AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
-    accesskit::Role, div,
+    AnyElement, App, AppContext, Div, ElementId, InteractiveElement, Interactivity, IntoElement,
+    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Window, accesskit::Role, div,
 };
 use std::{
     cell::RefCell,
@@ -60,7 +60,6 @@ pub struct FieldOptions {
 /// What the field remembers between frames.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FieldStore {
-    label: Option<SharedString>,
     revealed: bool,
     focused: bool,
 }
@@ -287,7 +286,7 @@ impl FieldApi {
             let names = self.part_text("legend", Some(FieldSetList::Legends));
             return (!names.is_empty()).then(|| names.join(" ").into());
         }
-        self.context.store().get().label
+        self.part_text("label", None).pop()
     }
 
     /// Whether the field disables its control, by itself or by a [`FieldSet`].
@@ -407,23 +406,105 @@ impl FieldApi {
     }
 
     fn remember(&self, slot: &'static str, key: &SharedString, text: SharedString, cx: &mut App) {
-        let old = self
-            .texts
-            .borrow_mut()
-            .insert((slot, key.clone()), text.clone());
+        let key = (slot, key.clone());
+        let changed = if text.is_empty() {
+            self.texts.borrow_mut().remove(&key).is_some()
+        } else {
+            self.texts.borrow_mut().insert(key, text.clone()) != Some(text)
+        };
         // The control may have laid out before this part.
-        if old != Some(text) {
+        if changed {
             self.context.notify(cx);
         }
     }
 }
 
+fn keep_text<Props>(
+    part: &Part<Props>,
+    slot: &'static str,
+    cx: &mut App,
+) -> crate::kernel::Subscription {
+    let field = Rc::downgrade(&part.instance);
+    let key = part.handle.key().clone();
+    let lifetime = cx.new(|cx| {
+        cx.on_release(move |_: &mut (), cx| {
+            if let Some(field) = field.upgrade()
+                && !field
+                    .context
+                    .parts()
+                    .get(slot, &key)
+                    .is_some_and(|handle| handle.is_connected())
+                && field
+                    .texts
+                    .borrow_mut()
+                    .remove(&(slot, key.clone()))
+                    .is_some()
+            {
+                field.context.notify(cx);
+            }
+        })
+        .detach();
+    });
+    crate::kernel::Subscription::new(move || drop(lifetime))
+}
+
+struct FieldMembership {
+    control: Weak<dyn Control>,
+    field: Weak<PrimitiveInstance<FieldApi>>,
+    form: Weak<PrimitiveInstance<FormApi>>,
+    label: Weak<PrimitiveInstance<LabelApi>>,
+}
+
+thread_local! {
+    static FIELD_MEMBERSHIPS: RefCell<HashMap<*const (), FieldMembership>> = RefCell::default();
+}
+
 /// Puts a control in its field and its form, as it renders.
-pub(crate) fn join(
+fn join(
     field: Option<&Rc<PrimitiveInstance<FieldApi>>>,
     control: &Rc<dyn Control>,
     form: Option<&Rc<PrimitiveInstance<FormApi>>>,
+    label: Option<&Rc<PrimitiveInstance<LabelApi>>>,
 ) {
+    let key = Rc::as_ptr(control).cast::<()>();
+    FIELD_MEMBERSHIPS.with(|memberships| {
+        let mut memberships = memberships.borrow_mut();
+        memberships.retain(|_, old| old.control.strong_count() != 0);
+        let current = FieldMembership {
+            control: Rc::downgrade(control),
+            field: field.map_or_else(Weak::new, Rc::downgrade),
+            form: form.map_or_else(Weak::new, Rc::downgrade),
+            label: label.map_or_else(Weak::new, Rc::downgrade),
+        };
+        let Some(old) = memberships.insert(key, current) else {
+            return;
+        };
+        let current = &memberships[&key];
+        if !old.field.ptr_eq(&current.field)
+            && let Some(field) = old.field.upgrade()
+        {
+            field.controls.remove(control);
+        }
+        if !old.form.ptr_eq(&current.form)
+            && let Some(form) = old.form.upgrade()
+        {
+            form.controls.remove(control);
+        }
+        if (!old.form.ptr_eq(&current.form) || !old.field.ptr_eq(&current.field))
+            && !memberships.values().any(|membership| {
+                membership.field.ptr_eq(&old.field) && membership.form.ptr_eq(&old.form)
+            })
+            && let (Some(form), Some(field)) = (old.form.upgrade(), old.field.upgrade())
+        {
+            let owner: Rc<dyn Owner> = field;
+            form.owners.remove(&owner);
+        }
+        if !old.label.ptr_eq(&current.label)
+            && let Some(label) = old.label.upgrade()
+        {
+            label.remove_control(control);
+        }
+    });
     if let Some(field) = field {
         field.controls.join(control);
         if let Some(form) = form {
@@ -491,6 +572,7 @@ impl PartSpec for LabelPart {
     fn slot() -> SlotDefinition<FieldApi, (), FieldState> {
         SlotDefinition::new("label", |_, part: &Part<()>| part.instance.field_state())
             .role(Role::Label)
+            .bind_native(|part, _, cx| keep_text(part, "label", cx))
             .on_mouse_down(|part, _, window, cx| {
                 if !part.instance.own_controls().is_empty() {
                     // GPUI would otherwise take focus away from the control again.
@@ -501,14 +583,7 @@ impl PartSpec for LabelPart {
     }
 
     fn bind(part: &Part<()>, text: SharedString, _: &mut Window, cx: &mut App) {
-        let context = part.instance.context();
-        let named = context.store().update(vec![()], false, |store| {
-            store.label = (!text.is_empty()).then_some(text)
-        });
-        // The control may have laid out before its label.
-        if named {
-            context.notify(cx);
-        }
+        part.instance.remember("label", part.handle.key(), text, cx);
     }
 }
 
@@ -544,6 +619,7 @@ impl PartSpec for DescriptionPart {
         SlotDefinition::new("description", |_, part: &Part<FieldDescriptionProps>| {
             part.instance.field_state()
         })
+        .bind_native(|part, _, cx| keep_text(part, "description", cx))
     }
 
     fn bind(part: &Part<FieldDescriptionProps>, text: SharedString, _: &mut Window, cx: &mut App) {
@@ -606,10 +682,13 @@ impl PartSpec for ErrorPart {
         // screen reader reads an error that changes while it shows.
         .role(Role::Status)
         .present(|_, part| part.instance.error_shown(part.props.r#match))
+        .bind_native(|part, _, cx| keep_text(part, "error", cx))
     }
 
     fn bind(part: &Part<FieldErrorProps>, text: SharedString, _: &mut Window, cx: &mut App) {
-        let text = if text.is_empty() {
+        let text = if !part.instance.error_shown(part.props.r#match) {
+            SharedString::default()
+        } else if text.is_empty() {
             part.instance.validity().message
         } else {
             text
@@ -657,6 +736,7 @@ impl PartSpec for LegendPart {
         SlotDefinition::new("legend", |_, part: &Part<()>| FieldSetState {
             disabled: part.instance.disabled(),
         })
+        .bind_native(|part, _, cx| keep_text(part, "legend", cx))
     }
 
     fn bind(part: &Part<()>, text: SharedString, _: &mut Window, cx: &mut App) {
@@ -910,6 +990,9 @@ impl RenderOnce for FieldSet {
             host = restyle(host, &state);
         }
         let mut host = host.id(id).role(Role::Group);
+        if state.disabled {
+            host = host.a11y_synthetic_children(|builder| builder.parent_node().set_disabled());
+        }
         if let Some(label) = set.label() {
             host = host.aria_label(label);
         }
@@ -974,6 +1057,7 @@ pub(crate) struct Around {
     field: Option<Rc<PrimitiveInstance<FieldApi>>>,
     form: Option<Rc<PrimitiveInstance<FormApi>>>,
     labels: Vec<Rc<PrimitiveInstance<LabelApi>>>,
+    label_scope: Option<Rc<PrimitiveInstance<LabelApi>>>,
     id: Option<NamedRoot>,
     set_disabled: bool,
 }
@@ -982,10 +1066,12 @@ impl Around {
     /// Finds them. `form` is the control's own `form` option, `id` its id.
     pub(crate) fn find(scope: &Scope, form: Option<&SharedString>, id: Option<NamedRoot>) -> Self {
         let id = id.or_else(|| scope.find::<NamedRoot>().as_deref().cloned());
+        let label_scope = scope.find::<PrimitiveInstance<LabelApi>>();
         Self {
             field: field_around(scope),
             form: form_of(form, scope),
-            labels: labels_of(scope.find::<PrimitiveInstance<LabelApi>>(), id.as_ref()),
+            labels: labels_of(label_scope.clone(), id.as_ref()),
+            label_scope,
             id,
             set_disabled: set_disables(scope),
         }
@@ -993,7 +1079,7 @@ impl Around {
 
     pub(crate) fn props(&self) -> FieldProps {
         let field = self.field.as_ref();
-        let label = self.labels.iter().find_map(|label| label.text());
+        let label = crate::label::combined_text(&self.labels);
         FieldProps {
             label: label.or_else(|| field.and_then(|field| field.label())),
             description: field.and_then(|field| field.description()),
@@ -1005,14 +1091,24 @@ impl Around {
 
     /// Puts the control in its field, form and labels.
     pub(crate) fn join(&self, control: Rc<dyn Control>) {
-        join(self.field.as_ref(), &control, self.form.as_ref());
-        crate::label::join(&self.labels, &control, self.id.as_ref());
+        join(
+            self.field.as_ref(),
+            &control,
+            self.form.as_ref(),
+            self.label_scope.as_ref(),
+        );
+        crate::label::join(self.label_scope.as_ref(), &control, self.id.as_ref());
     }
 
     /// Associates a non-submitting control with its field and enclosing labels.
     pub(crate) fn join_field_only(&self, control: Rc<dyn Control>) {
-        join(self.field.as_ref(), &control, None);
-        crate::label::join(&self.labels, &control, self.id.as_ref());
+        join(
+            self.field.as_ref(),
+            &control,
+            None,
+            self.label_scope.as_ref(),
+        );
+        crate::label::join(self.label_scope.as_ref(), &control, self.id.as_ref());
     }
 
     pub(crate) fn names(&self, control: Rc<dyn Control>) -> FieldProps {
@@ -1141,6 +1237,7 @@ impl PartSpec for SetDescriptionPart {
         SlotDefinition::new("description", |_, part: &Part<Self::Props>| FieldSetState {
             disabled: part.instance.disabled(),
         })
+        .bind_native(|part, _, cx| keep_text(part, "description", cx))
     }
     fn key(props: &Self::Props, scope: &Scope) -> SharedString {
         DescriptionPart::key(props, scope)
@@ -1275,6 +1372,165 @@ impl Primitive for FieldGroupPrimitive {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "field")))]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn mounted_field_control_moves_between_form_registries(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            form::{Form, FormController},
+            input::Input,
+        };
+        use gpui::{Context, IntoElement, Render, prelude::*};
+
+        type Submissions = Rc<RefCell<Vec<(&'static str, Option<SharedString>)>>>;
+        struct Forms {
+            controllers: [FormController; 2],
+            association: &'static str,
+            submitted: Submissions,
+        }
+        impl Render for Forms {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let result = self.submitted.clone();
+                let forms =
+                    ["one", "two"]
+                        .into_iter()
+                        .zip(&self.controllers)
+                        .map(|(id, controller)| {
+                            let result = result.clone();
+                            Form::new().id(id).controller(controller).on_submit(
+                                move |data, _, _| {
+                                    result.borrow_mut().push((
+                                        id,
+                                        data.get("project")
+                                            .and_then(crate::forms::FormValue::as_text)
+                                            .cloned(),
+                                    ));
+                                },
+                            )
+                        });
+                div().children(forms).child(
+                    FieldSet::new()
+                        .child(FieldSetLegend::new().child("Project settings"))
+                        .child(
+                            Field::new()
+                                .name("project")
+                                .child(FieldLabel::new().child("Project"))
+                                .child(
+                                    Input::new()
+                                        .id("managed-project")
+                                        .default_value("Shared project")
+                                        .form(self.association),
+                                ),
+                        ),
+                )
+            }
+        }
+
+        let controllers = std::array::from_fn(|_| FormController::new());
+        let submitted = Rc::new(RefCell::new(Vec::new()));
+        let mut view = crate::testing::mount(cx, |_, _| Forms {
+            controllers: controllers.clone(),
+            association: "one",
+            submitted: submitted.clone(),
+        });
+        let submit_both = |window: &mut Window, cx: &mut App| {
+            controllers[0].submit(window, cx);
+            controllers[1].submit(window, cx);
+        };
+        view.context().update(submit_both);
+        let root = view.root().clone();
+        root.update(view.context(), |view, cx| {
+            view.association = "two";
+            cx.notify();
+        });
+        view.settle();
+        view.context().update(submit_both);
+        assert_eq!(
+            submitted.borrow().as_slice(),
+            &[
+                ("one", Some("Shared project".into())),
+                ("two", None),
+                ("one", None),
+                ("two", Some("Shared project".into()))
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn only_visible_and_mounted_errors_describe_the_control(cx: &mut gpui::TestAppContext) {
+        use crate::input::Input;
+        use gpui::{Context, IntoElement, Render};
+
+        struct WithError {
+            error: Option<bool>,
+            details: bool,
+        }
+
+        impl Render for WithError {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Field::new()
+                    .invalid(true)
+                    .children(self.details.then(|| FieldLabel::new().child("Email")))
+                    .child(Input::new())
+                    .children(
+                        self.details
+                            .then(|| FieldDescription::new().child("Use your work email")),
+                    )
+                    .children(self.error.map(|show| {
+                        FieldError::with_props(FieldErrorProps {
+                            r#match: FieldErrorMatch::Always(show),
+                            ..Default::default()
+                        })
+                        .child("Address already used")
+                    }))
+            }
+        }
+
+        let mut view = crate::testing::mount(cx, |_, _| WithError {
+            error: Some(false),
+            details: true,
+        });
+        let root = view.root().clone();
+        for (error, description) in [
+            (Some(false), "Use your work email"),
+            (Some(true), "Use your work email. Address already used"),
+            (Some(false), "Use your work email"),
+            (Some(true), "Use your work email. Address already used"),
+            (None, "Use your work email"),
+        ] {
+            root.update(view.context(), |view, cx| {
+                view.error = error;
+                cx.notify();
+            });
+            view.settle();
+            let tree = view.accessibility_tree().unwrap();
+            let control = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["role"] == "TextInput")
+                .unwrap();
+            assert_eq!(control["aria"]["label"], "Email");
+            assert_eq!(
+                control["aria"]["description"],
+                format!("Invalid. {description}")
+            );
+        }
+        root.update(view.context(), |view, cx| {
+            view.details = false;
+            cx.notify();
+        });
+        view.settle();
+        let tree = view.accessibility_tree().unwrap();
+        let control = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["role"] == "TextInput")
+            .unwrap();
+        assert!(control["aria"]["label"].is_null());
+        assert_eq!(control["aria"]["description"], "Invalid");
+    }
+
     #[test]
     fn standalone_field_parts_have_no_validation_and_only_explicit_errors_show() {
         assert_eq!(FIELD_OUTSIDE_STATE, FieldErrorState::default());

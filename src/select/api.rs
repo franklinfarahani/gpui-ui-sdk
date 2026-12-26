@@ -9,6 +9,17 @@ pub fn create_select_controller<T: 'static, M: 'static>() -> SelectController<T,
     SelectController::new()
 }
 
+/// Initiating input and optional cancellation for a single open request.
+#[derive(Debug, Default)]
+pub struct SelectOpenOptions {
+    /// Override the default imperative reason.
+    pub reason: Option<SelectOpenChangeReason>,
+    /// Input responsible for this request.
+    pub event: Option<InputEvent>,
+    /// Sending requests an imperative close. Dropping the sender does nothing.
+    pub signal: Option<futures_channel::oneshot::Receiver<()>>,
+}
+
 /// Overrides for an imperative write.
 #[derive(Clone, Debug)]
 pub struct SelectChangeOptions<R> {
@@ -231,7 +242,7 @@ impl SelectApi {
     ) -> bool {
         self.request_query(query.into(), options.interaction(), window, cx)
     }
-    /// Propose a selection, observing the root's lock and cancellation.
+    /// Propose a selection. Only Reset can write while locked. A listener may still cancel.
     #[doc(alias = "setValue")]
     pub fn set_value(
         &self,
@@ -277,7 +288,7 @@ impl SelectApi {
     /// Open now and resolve when the list closes or unmounts.
     pub fn open(
         &self,
-        options: SelectChangeOptions<SelectOpenChangeReason>,
+        options: SelectOpenOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> impl Future<Output = (ChangeReason, ChangeSource)> + ActionResult + use<> {
@@ -286,12 +297,30 @@ impl SelectApi {
 
     pub(super) fn open_result(
         &self,
-        options: SelectChangeOptions<SelectOpenChangeReason>,
+        options: SelectOpenOptions,
         window: &mut Window,
         cx: &mut App,
     ) -> SelectClosed {
-        let request = options.interaction();
+        let SelectOpenOptions {
+            reason,
+            event,
+            mut signal,
+        } = options;
+        if signal
+            .as_mut()
+            .is_some_and(|rx| matches!(rx.try_recv(), Ok(Some(()))))
+        {
+            let (send, receive) = futures_channel::oneshot::channel();
+            let _ = send.send(how(ChangeReason::Imperative, None));
+            return SelectClosed(Some(receive));
+        }
+        let request = SelectChangeOptions { reason, event }.interaction();
         self.show(InitialHighlight::Selected, request.clone(), window, cx);
+        if self.is_open()
+            && let Some(signal) = signal
+        {
+            self.abort_on(signal, window, cx);
+        }
         SelectClosed(Some(self.wait(request)))
     }
     /// Close and return focus to the trigger.

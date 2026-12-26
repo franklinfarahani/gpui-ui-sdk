@@ -17,7 +17,7 @@ impl AsRef<str> for Item {
 
 /// A key with a navigation meaning.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NavigationKey {
+pub(crate) enum NavigationKey {
     /// Up arrow.
     Up,
     /// Down arrow.
@@ -50,13 +50,13 @@ pub enum Orientation {
 
 /// Settings for moving a roving tab stop.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct RovingNavigation {
+pub(crate) struct RovingNavigation {
     /// Which arrow keys move focus.
-    pub orientation: Orientation,
+    pub(crate) orientation: Orientation,
     /// Whether movement wraps at the ends.
-    pub wrap: bool,
+    pub(crate) wrap: bool,
     /// Whether horizontal movement follows right-to-left order.
-    pub rtl: bool,
+    pub(crate) rtl: bool,
 }
 
 impl Item {
@@ -73,7 +73,7 @@ impl RovingNavigation {
     /// Returns the remembered stop, the enabled preferred item, the first enabled
     /// item, or the first item, in that order.
     #[must_use]
-    pub fn tab_stop(
+    pub(crate) fn tab_stop(
         items: &[Item],
         remembered: Option<usize>,
         preferred: Option<usize>,
@@ -82,7 +82,7 @@ impl RovingNavigation {
     }
 
     /// Chooses a tab stop from the items that can receive focus.
-    pub fn tab_stop_where(
+    fn tab_stop_where(
         items: &[Item],
         remembered: Option<usize>,
         preferred: Option<usize>,
@@ -100,41 +100,19 @@ impl RovingNavigation {
             .or_else(|| items.iter().position(can_focus))
     }
 
-    /// Moves among items that can take focus. Disabled items may still be
-    /// focusable when the caller's eligibility rule allows them.
-    pub fn navigate_focusable(
+    /// Returns the destination for a handled key. Disabled items can receive
+    /// focus. A bounded move at either end returns the current index.
+    #[cfg(all(
+        test,
+        any(not(sdk_focus), sdk_focus = "navigation", sdk_focus = "drag_and_drop")
+    ))]
+    #[must_use]
+    pub(crate) fn navigate(
         self,
         items: &[Item],
         current: usize,
         key: NavigationKey,
-        can_focus: impl Fn(&Item) -> bool,
     ) -> Option<usize> {
-        match key {
-            NavigationKey::Home => return items.iter().position(can_focus),
-            NavigationKey::End => return items.iter().rposition(can_focus),
-            _ => {}
-        }
-        let mut from = current;
-        for _ in items {
-            let next = self.navigate(items, from, key)?;
-            if next == from || next == current {
-                break;
-            }
-            if can_focus(&items[next]) {
-                return Some(next);
-            }
-            from = next;
-        }
-        items
-            .get(current)
-            .filter(|item| can_focus(item))
-            .map(|_| current)
-    }
-
-    /// Returns the destination for a handled key. Disabled items can receive
-    /// focus. A bounded move at either end returns the current index.
-    #[must_use]
-    pub fn navigate(self, items: &[Item], current: usize, key: NavigationKey) -> Option<usize> {
         self.destination(items.len(), current, key)
     }
 
@@ -190,7 +168,7 @@ impl GridNavigation {
 
     /// Returns the current stop if enabled, or the first enabled cell.
     #[must_use]
-    pub fn tab_stop(self, items: &[Item], current: Option<usize>) -> Option<usize> {
+    pub(crate) fn tab_stop(self, items: &[Item], current: Option<usize>) -> Option<usize> {
         if self.columns == 0 {
             return None;
         }
@@ -205,7 +183,7 @@ impl GridNavigation {
     /// ends. Pass either shortcut modifier as `control`. Page keys skip disabled
     /// cells in the direction of movement after reaching the target row.
     #[must_use]
-    pub fn navigate(
+    pub(crate) fn navigate(
         self,
         items: &[Item],
         current: Option<usize>,
@@ -227,169 +205,6 @@ impl GridNavigation {
                 .is_some_and(|index| enabled(items, index))
         })
         .map(|cell| cell.row * cols + cell.col)
-    }
-}
-
-/// How many items a selection can hold.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum SelectionMode {
-    /// At most one item.
-    #[default]
-    Single,
-    /// Any number of items.
-    Multiple,
-}
-
-/// Selection and the saved base for an in-progress Shift range.
-///
-/// The caller owns item ordering. Reset selection and anchor when indices
-/// change identity after reordering or replacing the collection.
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "navigation")))]
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Selection {
-    mode: SelectionMode,
-    selected: Vec<usize>,
-    anchor: Option<(usize, Vec<usize>)>,
-}
-
-#[cfg(all(test, any(not(sdk_focus), sdk_focus = "navigation")))]
-impl Selection {
-    /// Starts with an empty selection in the given mode.
-    #[must_use]
-    pub(crate) fn new(mode: SelectionMode) -> Self {
-        Self {
-            mode,
-            ..Self::default()
-        }
-    }
-
-    /// Returns selected indices in selection order.
-    #[must_use]
-    pub(crate) fn selected(&self) -> &[usize] {
-        &self.selected
-    }
-
-    /// Reports whether an index is selected.
-    #[must_use]
-    pub(crate) fn is_selected(&self, index: usize) -> bool {
-        self.selected.contains(&index)
-    }
-
-    /// Returns the starting index of the next Shift range.
-    #[must_use]
-    pub(crate) fn anchor(&self) -> Option<usize> {
-        self.anchor.as_ref().map(|(index, _)| *index)
-    }
-
-    /// Saves the selection as the range base, or clears the anchor with `None`.
-    pub(crate) fn set_anchor(&mut self, index: Option<usize>) {
-        self.anchor = index.map(|index| (index, self.selected.clone()));
-    }
-
-    /// Selects only the given item and sets the anchor there.
-    pub(crate) fn choose(&mut self, items: &[Item], index: usize) {
-        if enabled(items, index) {
-            self.selected.clear();
-            self.selected.push(index);
-            self.set_anchor(Some(index));
-        }
-    }
-
-    /// Applies Ctrl-click or Ctrl-Space. In single mode, selecting a new item
-    /// replaces the previous selection, and toggling the selected item clears it.
-    pub(crate) fn toggle(&mut self, items: &[Item], index: usize) {
-        if !enabled(items, index) {
-            return;
-        }
-        if let Some(position) = self.selected.iter().position(|&item| item == index) {
-            self.selected.remove(position);
-            self.set_anchor(Some(index));
-        } else if self.mode == SelectionMode::Single {
-            self.choose(items, index);
-        } else {
-            self.selected.push(index);
-            self.set_anchor(Some(index));
-        }
-    }
-
-    /// Selects the enabled items between the anchor and `to`, inclusive.
-    /// Without an anchor, uses `from` or `to`. Additive ranges keep the saved
-    /// base and replace the previous range. In single mode this chooses `to`.
-    ///
-    /// # Panics
-    ///
-    /// Only on a broken internal invariant: an anchor is set just before it's read.
-    pub(crate) fn extend(
-        &mut self,
-        items: &[Item],
-        to: usize,
-        from: Option<usize>,
-        additive: bool,
-    ) {
-        if self.mode == SelectionMode::Single {
-            self.choose(items, to);
-        } else {
-            self.extend_visible(
-                items,
-                &(0..items.len()).collect::<Vec<_>>(),
-                to,
-                from,
-                additive,
-            );
-        }
-    }
-
-    pub(crate) fn extend_visible(
-        &mut self,
-        items: &[Item],
-        order: &[usize],
-        to: usize,
-        from: Option<usize>,
-        additive: bool,
-    ) {
-        let position = |index: usize| order.iter().position(|&i| i == index);
-        let Some(end) = position(to) else { return };
-        let start = self.anchor().and_then(position).unwrap_or_else(|| {
-            let start = from.and_then(position).unwrap_or(end);
-            self.set_anchor(Some(order[start]));
-            start
-        });
-        let base = &self.anchor.as_ref().unwrap().1;
-        self.selected = crate::selection::range_selection(
-            order,
-            &order[start],
-            &order[end],
-            if additive { base } else { &[] },
-            |&key| enabled(items, key),
-        );
-    }
-
-    pub(crate) fn toggle_visible(&mut self, items: &[Item], order: &[usize]) {
-        let selectable: Vec<_> = order
-            .iter()
-            .copied()
-            .filter(|&index| enabled(items, index))
-            .collect();
-        self.selected = crate::selection::all_toggled(&self.selected, &selectable);
-    }
-
-    /// Selects every enabled item in multiple mode, preserving existing selections.
-    pub(crate) fn select_all(&mut self, items: &[Item]) {
-        if self.mode == SelectionMode::Multiple {
-            let members: std::collections::HashSet<_> = self.selected.iter().copied().collect();
-            self.selected
-                .extend(items.iter().enumerate().filter_map(|(index, item)| {
-                    (!item.disabled && !members.contains(&index)).then_some(index)
-                }));
-        }
-    }
-
-    /// Applies Ctrl+A in multiple mode. If all enabled items are selected,
-    /// deselects them. Any selected disabled items keep their selection.
-    pub(crate) fn toggle_all(&mut self, items: &[Item]) {
-        if self.mode == SelectionMode::Multiple {
-            self.toggle_visible(items, &(0..items.len()).collect::<Vec<_>>());
-        }
     }
 }
 
@@ -495,55 +310,5 @@ mod tests {
         assert_eq!(grid.navigate(&list, Some(4), PageUp, false), Some(0));
         assert_eq!(grid.navigate(&list, Some(4), Left, false), Some(5));
         assert_eq!(grid.navigate(&list, Some(4), Left, true), None);
-    }
-
-    #[test]
-    fn multiple_selection_ranges_replace_the_previous_range_and_keep_the_base() {
-        let list = items(&["0", "1", "2", "3", "4", "5"], &[3]);
-        let mut selection = Selection::new(SelectionMode::Multiple);
-        selection.choose(&list, 0);
-        selection.toggle(&list, 2);
-        assert_eq!(selection.anchor(), Some(2));
-        selection.extend(&list, 5, None, true);
-        assert_eq!(selection.selected(), &[0, 2, 4, 5]);
-        selection.extend(&list, 4, None, true);
-        assert_eq!(selection.selected(), &[0, 2, 4]);
-        selection.extend(&list, 1, None, false);
-        assert_eq!(selection.selected(), &[1, 2]);
-        selection.toggle(&list, 2);
-        assert!(!selection.is_selected(2));
-        selection.set_anchor(None);
-        selection.extend(&list, 0, Some(4), false);
-        assert_eq!(selection.selected(), &[0, 1, 2, 4]);
-        assert_eq!(selection.anchor(), Some(4));
-    }
-
-    #[test]
-    fn select_all_toggles_enabled_items_and_preserves_selected_disabled_items() {
-        let mut list = items(&["0", "1", "2"], &[]);
-        let mut selection = Selection::new(SelectionMode::Multiple);
-        selection.choose(&list, 1);
-        list[1].disabled = true;
-        selection.select_all(&list);
-        assert_eq!(selection.selected(), &[1, 0, 2]);
-        selection.toggle_all(&list);
-        assert_eq!(selection.selected(), &[1]);
-        selection.toggle_all(&list);
-        assert_eq!(selection.selected(), &[1, 0, 2]);
-    }
-
-    #[test]
-    fn single_selection_replaces_or_clears_and_ignores_disabled_items() {
-        let list = items(&["0", "1", "2"], &[1]);
-        let mut selection = Selection::default();
-        selection.choose(&list, 0);
-        selection.toggle(&list, 1);
-        assert_eq!(selection.selected(), &[0]);
-        selection.extend(&list, 2, Some(0), true);
-        assert_eq!(selection.selected(), &[2]);
-        selection.toggle_all(&list);
-        assert_eq!(selection.selected(), &[2]);
-        selection.toggle(&list, 2);
-        assert!(selection.selected().is_empty());
     }
 }

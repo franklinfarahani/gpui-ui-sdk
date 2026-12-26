@@ -25,6 +25,18 @@ impl Render for View {
     }
 }
 
+#[test]
+fn rating_subdivision_limit_keeps_every_four_decimal_score_distinct() {
+    for step in [0.0001, 0.00001, f64::MIN_POSITIVE] {
+        let scores = rating_item_values(2, step);
+        assert_eq!(scores.len(), 10_000);
+        assert_eq!(scores.first(), Some(&1.0001));
+        assert_eq!(scores.last(), Some(&2.));
+        assert!(scores.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+    assert_eq!(rating_item_values(1, 0.), [1.]);
+}
+
 #[gpui::test]
 fn rating_accepts_thirds_and_rejects_scores_between_its_radios(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -225,7 +237,11 @@ fn rating_form_reset_restores_the_initial_score(cx: &mut TestAppContext) {
             Form::new()
                 .controller(&self.form)
                 .on_submit(move |data, _, _| {
-                    submitted.replace(data.get("score").cloned());
+                    submitted.replace(
+                        data.get("score")
+                            .and_then(crate::forms::FormValue::as_text)
+                            .cloned(),
+                    );
                 })
                 .child(
                     Rating::new()

@@ -1,6 +1,8 @@
 use super::*;
 use crate::shortcuts::{SHORTCUTS, Shortcuts, bind_shortcuts};
-use gpui::{Context, Entity, IntoElement, Render, TestAppContext, div, px};
+use gpui::{
+    Context, Entity, IntoElement, Render, StatefulInteractiveElement, TestAppContext, div, px,
+};
 use std::cell::RefCell;
 
 struct Fixture {
@@ -11,6 +13,118 @@ struct Fixture {
     content_focus: FocusHandle,
     description: Rc<RefCell<Vec<PopoverOpenChangeReason>>>,
     show_trigger: bool,
+}
+
+struct LinkPopover {
+    root: Rc<Popover>,
+    trigger: FocusHandle,
+    content: FocusHandle,
+    titled: bool,
+    visits: Rc<std::cell::Cell<usize>>,
+}
+
+impl Render for LinkPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let visits = self.visits.clone();
+        let trigger = PopoverTrigger::bind(
+            Some(&self.root),
+            "profile-link".into(),
+            self.trigger.clone(),
+            None,
+            PopoverTriggerProps {
+                label: Some("Profile".into()),
+                ..Default::default()
+            },
+            window,
+            cx,
+            |_| {
+                div()
+                    .id("profile-popover-link")
+                    .role(gpui::Role::Link)
+                    .debug_selector(|| "profile-popover-link".into())
+                    .h(px(30.))
+                    .child("Profile")
+                    .on_key_down(move |event, _, _| {
+                        if event.keystroke.key == "enter" {
+                            visits.set(visits.get() + 1);
+                        }
+                    })
+            },
+        );
+        let titled = self.titled;
+        let root = self.root.clone();
+        let content_root = root.clone();
+        let content = PopoverContent::bind(
+            &root,
+            self.content.clone(),
+            PopoverContentProps::default(),
+            window,
+            cx,
+            move |_| {
+                div().w(px(120.)).h(px(55.)).children(titled.then(|| {
+                    PopoverTitle::bind(
+                        &content_root,
+                        "Account settings",
+                        div().child("Account settings"),
+                    )
+                }))
+            },
+        );
+        div().child(trigger).children(content)
+    }
+}
+
+#[gpui::test]
+fn popover_preserves_link_activation_and_follows_the_mounted_title(cx: &mut TestAppContext) {
+    let (view, cx) = cx.add_window_view(|window, cx| LinkPopover {
+        root: Rc::new(Popover::new(Default::default(), window, cx)),
+        trigger: cx.focus_handle().tab_stop(true),
+        content: cx.focus_handle(),
+        titled: false,
+        visits: Rc::default(),
+    });
+    cx.simulate_accessibility_activation();
+    crate::testing::settle(cx);
+    cx.update(|window, cx| view.read(cx).trigger.clone().focus(window, cx));
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.visits.get(), 1);
+        assert!(!view.root.api().is_open());
+    });
+    let link = cx.debug_bounds("profile-popover-link").unwrap().center();
+    cx.simulate_click(link, gpui::Modifiers::default());
+    for (titled, expected) in [
+        (false, "Profile"),
+        (true, "Account settings"),
+        (false, "Profile"),
+    ] {
+        view.update(cx, |view, cx| {
+            view.titled = titled;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        view.read_with(cx, |view, _| {
+            assert!(view.root.api().is_open());
+            assert_eq!(view.root.api().state().titled, Some(titled));
+        });
+        cx.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            assert!(
+                nodes.values().any(|node| {
+                    node["aria"]["role"] == "Link" && node["aria"]["label"] == "Profile"
+                }),
+                "{tree}"
+            );
+            assert!(
+                nodes.values().any(|node| {
+                    node["aria"]["role"] == "Dialog" && node["aria"]["label"] == expected
+                }),
+                "{tree}"
+            );
+        });
+    }
 }
 
 impl Render for Fixture {
@@ -45,6 +159,57 @@ impl Render for Fixture {
             |_, _| Default::default(),
         )
     }
+}
+
+#[gpui::test]
+async fn mounted_popover_close_value_reaches_typed_callback_and_waiter(cx: &mut TestAppContext) {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| Fixture {
+        root: Popover::new(
+            PopoverOptions {
+                on_open_change: Some(Rc::new({
+                    let heard = heard.clone();
+                    move |open, details| {
+                        if !open {
+                            assert_eq!(details.reason, PopoverOpenChangeReason::ClosePress);
+                            heard.borrow_mut().push(details.return_value.cloned());
+                            if details.return_value.is_some_and(|value| value == "refuse") {
+                                details.cancel();
+                            }
+                        }
+                    }
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ),
+        shortcut: None,
+        shortcuts: SHORTCUTS(window, cx),
+        focus: cx.focus_handle().tab_stop(true),
+        content_focus: cx.focus_handle(),
+        description: Rc::default(),
+        show_trigger: true,
+    });
+    let popup = view.read_with(cx, |view, _| view.root.api().clone());
+    let closed = cx.update(|window, cx| popup.open(Default::default(), window, cx));
+    crate::testing::settle(cx);
+    cx.update(|window, cx| {
+        let options = crate::popups::PopupChangeOptions {
+            reason: Some(ChangeReason::ClosePress),
+            event: None,
+        };
+        assert!(!popup.close(options.clone(), Some("refuse".to_owned()), window, cx));
+        assert!(popup.is_open());
+        assert!(popup.close(options, Some("accepted".to_owned()), window, cx));
+    });
+    let result = closed.await;
+    assert_eq!(result.reason, ChangeReason::ClosePress);
+    assert_eq!(result.return_value.as_deref(), Some("accepted"));
+    assert_eq!(
+        *heard.borrow(),
+        [Some("refuse".to_owned()), Some("accepted".to_owned())]
+    );
 }
 
 #[gpui::test]
@@ -108,6 +273,24 @@ fn shortcut_rebinds_and_releases_with_the_trigger(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| assert!(view.root.api().is_open()));
     cx.simulate_keystrokes("ctrl-y");
     view.read_with(cx, |view, _| assert!(!view.root.api().is_open()));
+
+    for keys in [None, Some("ctrl+y"), None, Some("ctrl+y")] {
+        view.update(cx, |view, cx| {
+            view.shortcut = keys.map(Into::into);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| {
+            assert_eq!(
+                view.shortcuts.read(cx).registration_count(),
+                usize::from(keys.is_some())
+            );
+        });
+        if keys.is_none() {
+            cx.simulate_keystrokes("ctrl-y");
+            view.read_with(cx, |view, _| assert!(!view.root.api().is_open()));
+        }
+    }
 
     view.update(cx, |view, cx| {
         view.show_trigger = false;
@@ -359,5 +542,242 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
         let geometry = seen.borrow().expect("positioned arrow");
         assert_eq!(geometry.side, placed);
         assert_eq!(geometry.arrow_offset, px(arrow_offset));
+    }
+}
+
+#[cfg(debug_assertions)]
+mod delayed_hover {
+    use super::*;
+    use gpui::{Modifiers, point};
+
+    struct HoverFixture {
+        popup: Popover,
+        disabled: bool,
+        trigger: FocusHandle,
+        content: FocusHandle,
+    }
+
+    impl Render for HoverFixture {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let trigger = PopoverTrigger::bind(
+                Some(&self.popup),
+                "share".into(),
+                self.trigger.clone(),
+                None,
+                PopoverTriggerProps {
+                    disabled: self.disabled,
+                    ..Default::default()
+                },
+                window,
+                cx,
+                |_| {
+                    div()
+                        .debug_selector(|| "hover-share".into())
+                        .w(px(80.))
+                        .h(px(32.))
+                        .child("Share")
+                },
+            );
+            let panel = PopoverContent::bind(
+                &self.popup,
+                self.content.clone(),
+                Default::default(),
+                window,
+                cx,
+                |_| div().w(px(120.)).h(px(40.)).child("Copy link"),
+            );
+            div().child(trigger).children(panel)
+        }
+    }
+
+    fn options(open_on_hover: bool) -> PopoverOptions {
+        PopoverOptions {
+            open_on_hover,
+            delay: Some(Duration::from_millis(200)),
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    async fn pre_aborted_open_preserves_the_pending_hover_deadline(cx: &mut TestAppContext) {
+        use crate::{kernel::ChangeSource, popups::PopupOpenOptions};
+        let clock = cx.background_executor.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| HoverFixture {
+            popup: Popover::new(options(true), window, cx),
+            disabled: false,
+            trigger: cx.focus_handle(),
+            content: cx.focus_handle(),
+        });
+        let controller = view.read_with(cx, |view, _| view.popup.api().clone());
+        let trigger = cx.debug_bounds("hover-share").unwrap().center();
+        cx.simulate_mouse_move(trigger, None, Modifiers::default());
+        clock.advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        let (abort, signal) = futures_channel::oneshot::channel();
+        abort.send(()).unwrap();
+        let result = cx
+            .update(|window, cx| {
+                controller.open(
+                    PopupOpenOptions {
+                        signal: Some(signal),
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            })
+            .await;
+        assert_eq!(result.reason, ChangeReason::Imperative);
+        assert_eq!(result.source, ChangeSource::Programmatic);
+        assert!(result.return_value.is_none());
+        assert!(!controller.is_open());
+        clock.advance_clock(Duration::from_millis(99));
+        cx.run_until_parked();
+        assert!(!controller.is_open());
+        clock.advance_clock(Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(controller.is_open());
+    }
+
+    #[gpui::test]
+    fn popover_checks_live_hover_policy_and_trigger_disable_during_delay(cx: &mut TestAppContext) {
+        let clock = cx.background_executor.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| HoverFixture {
+            popup: Popover::new(options(false), window, cx),
+            disabled: false,
+            trigger: cx.focus_handle(),
+            content: cx.focus_handle(),
+        });
+        let controller = view.read_with(cx, |view, _| view.popup.api().clone());
+        let trigger = cx.debug_bounds("hover-share").unwrap().center();
+        let outside = point(px(350.), px(120.));
+        cx.simulate_mouse_move(trigger, None, Modifiers::default());
+        clock.advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(!controller.is_open());
+
+        cx.simulate_mouse_move(outside, None, Modifiers::default());
+        view.update_in(cx, |view, window, cx| {
+            view.popup.configure(options(true), window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(trigger, None, Modifiers::default());
+        clock.advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!controller.is_open());
+
+        // Reenabling a disabled trigger does not revive an old hover.
+        for disabled in [true, false] {
+            view.update(cx, |view, cx| {
+                view.disabled = disabled;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        clock.advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(!controller.is_open());
+
+        cx.simulate_mouse_move(outside, None, Modifiers::default());
+        cx.simulate_mouse_move(trigger, None, Modifiers::default());
+        view.update_in(cx, |view, window, cx| {
+            view.popup.configure(options(false), window, cx)
+        });
+        clock.advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(!controller.is_open());
+
+        cx.simulate_mouse_move(outside, None, Modifiers::default());
+        view.update_in(cx, |view, window, cx| {
+            view.popup.configure(options(true), window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_move(trigger, None, Modifiers::default());
+        clock.advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert!(controller.is_open());
+    }
+}
+
+#[gpui::test]
+fn popover_restores_editor_focus_with_reversed_or_app_replaced_selection(cx: &mut TestAppContext) {
+    use crate::input::{Input, InputController};
+    use gpui::EntityInputHandler;
+    struct Editor {
+        root: Popover,
+        content: FocusHandle,
+        opener: InputController,
+        url: InputController,
+    }
+    impl Render for Editor {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let url = self.url.clone();
+            let content = PopoverContent::bind(
+                &self.root,
+                self.content.clone(),
+                Default::default(),
+                window,
+                cx,
+                move |_| {
+                    div()
+                        .w(px(180.))
+                        .h(px(35.))
+                        .child(Input::new().controller(&url))
+                },
+            );
+            div()
+                .child(
+                    Input::new()
+                        .controller(&self.opener)
+                        .default_value("Hello world"),
+                )
+                .children(content)
+        }
+    }
+    for replace in [false, true] {
+        let mut page = crate::testing::mount(cx, |window, cx| Editor {
+            root: Popover::new(Default::default(), window, cx),
+            content: cx.focus_handle(),
+            opener: InputController::new(),
+            url: InputController::new(),
+        });
+        let (popup, opener, url) = page.read(|view, _, _| {
+            (
+                view.root.api().clone(),
+                view.opener.clone(),
+                view.url.clone(),
+            )
+        });
+        page.context().update(|window, cx| opener.focus(window, cx));
+        page.keys("end");
+        if !replace {
+            page.keys("shift-left shift-left shift-left shift-left shift-left");
+        }
+        page.context()
+            .update(|window, cx| drop(popup.open(Default::default(), window, cx)));
+        page.settle();
+        page.context().update(|window, cx| {
+            url.focus(window, cx);
+            assert!(url.is_focused(window, cx));
+            if replace {
+                assert!(opener.set_value("Hello world link", Default::default(), window, cx));
+            }
+        });
+        page.settle();
+        let editor = opener.editor().unwrap();
+        if replace {
+            editor.update_in(page.context(), |editor, window, cx| {
+                editor.set_selected_text_range(16..16, window, cx)
+            });
+        }
+        page.keys("escape");
+        assert!(!popup.is_open());
+        page.context()
+            .update(|window, cx| assert!(opener.is_focused(window, cx)));
+        editor.update_in(page.context(), |editor, window, cx| {
+            let selection = editor.selected_text_range(false, window, cx).unwrap();
+            assert_eq!(selection.range, if replace { 16..16 } else { 6..11 });
+            assert_eq!(selection.reversed, !replace);
+        });
     }
 }

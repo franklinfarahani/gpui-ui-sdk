@@ -31,32 +31,36 @@ struct TrackFixture(ScrollAreaController);
 
 impl Render for TrackFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
-        let axis = gpui::Orientation::Vertical;
-        ScrollArea::new()
-            .controller(self.0.clone())
-            .r#type(ScrollAreaType::Always)
-            .relative()
-            .w(px(200.))
-            .h(px(180.))
-            .child(
-                ScrollAreaViewport::new().size_full().child(
-                    ScrollAreaContent::new()
-                        .flex_none()
-                        .w(px(180.))
-                        .h(px(900.))
-                        .child("Long content"),
-                ),
-            )
-            .child(
-                ScrollAreaScrollbar::new(axis)
-                    .absolute()
-                    .right_0()
-                    .top_0()
-                    .w(px(16.))
-                    .h_full()
-                    .child(ScrollAreaThumb::new(axis).w_full()),
-            )
+        track_area(&self.0, true)
     }
+}
+
+fn track_area(control: &ScrollAreaController, thumb: bool) -> ScrollArea {
+    let axis = gpui::Orientation::Vertical;
+    ScrollArea::new()
+        .controller(control.clone())
+        .r#type(ScrollAreaType::Always)
+        .relative()
+        .w(px(200.))
+        .h(px(180.))
+        .child(
+            ScrollAreaViewport::new().size_full().child(
+                ScrollAreaContent::new()
+                    .flex_none()
+                    .w(px(180.))
+                    .h(px(900.))
+                    .child("Long content"),
+            ),
+        )
+        .child(
+            ScrollAreaScrollbar::new(axis)
+                .absolute()
+                .right_0()
+                .top_0()
+                .w(px(16.))
+                .h_full()
+                .when(thumb, |bar| bar.child(ScrollAreaThumb::new(axis).w_full())),
+        )
 }
 
 fn handle(control: &ScrollAreaController) -> ScrollHandle {
@@ -113,6 +117,112 @@ fn two_axis_scroll_keeps_offsets_independent(cx: &mut TestAppContext) {
         );
     });
     assert_eq!(handle.offset(), point(px(-80.), -handle.max_offset().y));
+}
+
+#[gpui::test]
+fn two_axis_rails_leave_the_corner_and_rtl_offsets_follow_resize(cx: &mut TestAppContext) {
+    struct Geometry {
+        control: ScrollAreaController,
+        width: Pixels,
+        height: Pixels,
+    }
+
+    impl Render for Geometry {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            use gpui::Orientation::{Horizontal, Vertical};
+            ScrollArea::new()
+                .controller(self.control.clone())
+                .r#type(ScrollAreaType::Always)
+                .rtl(true)
+                .relative()
+                .w(px(200.))
+                .h(px(180.))
+                .child(
+                    ScrollAreaViewport::new().size_full().child(
+                        ScrollAreaContent::new()
+                            .flex_none()
+                            .w(self.width)
+                            .h(self.height),
+                    ),
+                )
+                .child(
+                    ScrollAreaScrollbar::new(Horizontal)
+                        .absolute()
+                        .left(px(12.))
+                        .right_0()
+                        .bottom_0()
+                        .h(px(12.))
+                        .child(ScrollAreaThumb::new(Horizontal).h_full()),
+                )
+                .child(
+                    ScrollAreaScrollbar::new(Vertical)
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom(px(12.))
+                        .w(px(12.))
+                        .child(ScrollAreaThumb::new(Vertical).w_full()),
+                )
+                .child(
+                    ScrollAreaCorner::new()
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .size(px(12.)),
+                )
+        }
+    }
+
+    let control = create_scroll_area_controller();
+    let (view, cx) = cx.add_window_view(|_, _| Geometry {
+        control: control.clone(),
+        width: px(500.),
+        height: px(600.),
+    });
+    crate::testing::settle(cx);
+    let api = control.0.instance().unwrap();
+    let bounds = |slot, key| api.context.element(slot, key).unwrap().bounds().unwrap();
+    let track = bounds("scrollbar", Some("horizontal"));
+    let corner = bounds("corner", None);
+    assert_eq!(track.bottom(), corner.bottom());
+    assert_eq!(track.left(), corner.right());
+    assert_eq!(bounds("scrollbar", Some("vertical")).bottom(), corner.top());
+    let horizontal = bounds("thumb", Some("horizontal"));
+    let vertical = bounds("thumb", Some("vertical"));
+
+    let handle = handle(&control);
+    handle.set_offset(point(px(-260.), px(-260.)));
+    cx.update(|window, cx| api.measure(window, cx));
+    view.update(cx, |view, cx| {
+        view.width = px(350.);
+        view.height = px(300.);
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_eq!(handle.max_offset(), point(px(150.), px(120.)));
+    assert_eq!(handle.offset(), point(px(-110.), px(-120.)));
+    assert!(bounds("thumb", Some("horizontal")).size.width > horizontal.size.width);
+    assert!(bounds("thumb", Some("vertical")).size.height > vertical.size.height);
+}
+
+#[gpui::test]
+fn smooth_edge_frame_clamps_a_stale_origin_and_keeps_current_cross_axis(cx: &mut TestAppContext) {
+    let control = create_scroll_area_controller();
+    let (_, cx) = cx.add_window_view(|_, _| Fixture {
+        control: control.clone(),
+        width: px(500.),
+        height: px(280.),
+        follow: false,
+        rtl: false,
+    });
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let handle = handle(&control);
+    assert_eq!(handle.max_offset().y, px(100.));
+    handle.set_offset(point(px(-70.), px(-100.)));
+
+    move_to_edge(&handle, false, false, 0.5, point(px(-20.), px(-400.)));
+
+    assert_eq!(handle.offset(), point(px(-70.), px(-50.)));
 }
 
 #[gpui::test]
@@ -262,8 +372,15 @@ fn held_track_pages_then_releases_without_a_stray_repeat(cx: &mut TestAppContext
 }
 
 #[gpui::test]
-fn escape_rolls_back_thumb_drag_and_window_blur_keeps_its_offset(cx: &mut TestAppContext) {
-    for cancel in [true, false] {
+fn thumb_drag_ends_on_escape_blur_or_a_move_without_the_button(cx: &mut TestAppContext) {
+    #[derive(Clone, Copy)]
+    enum End {
+        Escape,
+        Blur,
+        MissedRelease,
+    }
+
+    for end_kind in [End::Escape, End::Blur, End::MissedRelease] {
         let control = create_scroll_area_controller();
         let (_, cx) = cx.add_window_view(|_, _| TrackFixture(control.clone()));
         cx.update(|window, cx| {
@@ -287,13 +404,224 @@ fn escape_rolls_back_thumb_drag_and_window_blur_keeps_its_offset(cx: &mut TestAp
         let handle = handle(&control);
         let moved = handle.offset().y;
         assert!(moved < px(0.));
-        if cancel {
-            cx.simulate_keystrokes("escape");
-        } else {
-            cx.deactivate_window();
+        match end_kind {
+            End::Escape => cx.simulate_keystrokes("escape"),
+            End::Blur => cx.deactivate_window(),
+            End::MissedRelease => {
+                cx.simulate_mouse_move(end, None, Default::default());
+            }
         }
-        assert_eq!(handle.offset().y, if cancel { px(0.) } else { moved });
+        assert_eq!(
+            handle.offset().y,
+            if matches!(end_kind, End::Escape) {
+                px(0.)
+            } else {
+                moved
+            }
+        );
         assert!(api.drag.get().is_none());
+    }
+}
+
+#[gpui::test]
+fn removing_the_dragged_thumb_discards_pending_motion_and_keeps_the_offset(
+    cx: &mut TestAppContext,
+) {
+    struct Area {
+        control: ScrollAreaController,
+        thumb: bool,
+    }
+
+    impl Render for Area {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            track_area(&self.control, self.thumb)
+        }
+    }
+
+    let control = create_scroll_area_controller();
+    let (view, cx) = cx.add_window_view(|_, _| Area {
+        control: control.clone(),
+        thumb: true,
+    });
+    crate::testing::settle(cx);
+    let api = control.0.instance().unwrap();
+    let handle = handle(&control);
+    let start = api
+        .context
+        .element("thumb", Some("vertical"))
+        .unwrap()
+        .bounds()
+        .unwrap()
+        .center();
+    let moved = start + point(px(0.), px(40.));
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(moved, gpui::MouseButton::Left, Default::default());
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let offset = handle.offset();
+    assert!(offset.y < px(0.));
+    assert!(api.drag.get().is_some());
+
+    cx.simulate_mouse_move(
+        moved + point(px(0.), px(25.)),
+        gpui::MouseButton::Left,
+        Default::default(),
+    );
+    view.update(cx, |view, cx| {
+        view.thumb = false;
+        cx.notify();
+    });
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    crate::testing::settle(cx);
+    assert!(api.context.element("thumb", Some("vertical")).is_none());
+    assert!(api.drag.get().is_none());
+    cx.simulate_mouse_move(
+        moved + point(px(0.), px(40.)),
+        gpui::MouseButton::Left,
+        Default::default(),
+    );
+    cx.simulate_mouse_up(moved, gpui::MouseButton::Left, Default::default());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(handle.offset(), offset);
+}
+
+#[gpui::test]
+fn new_thumb_press_after_missed_release_preserves_the_accepted_offset(cx: &mut TestAppContext) {
+    let control = create_scroll_area_controller();
+    let (_, cx) = cx.add_window_view(|_, _| TrackFixture(control.clone()));
+    crate::testing::settle(cx);
+    let api = control.0.instance().unwrap();
+    let handle = handle(&control);
+    let thumb = api.context.element("thumb", Some("vertical")).unwrap();
+    let start = thumb.bounds().unwrap().center();
+    let moved = start + point(px(0.), px(40.));
+    cx.simulate_mouse_down(start, gpui::MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(moved, gpui::MouseButton::Left, Default::default());
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    crate::testing::settle(cx);
+    let offset = handle.offset();
+    assert!(offset.y < px(0.));
+    assert!(api.drag.get().is_some());
+    let replacement_press = thumb.bounds().unwrap().center();
+    cx.simulate_mouse_down(
+        replacement_press,
+        gpui::MouseButton::Left,
+        Default::default(),
+    );
+    assert_eq!(handle.offset(), offset);
+    assert_eq!(api.drag.get().unwrap().offset, offset.y);
+
+    let target = replacement_press + point(px(0.), px(25.));
+    cx.simulate_mouse_move(target, gpui::MouseButton::Left, Default::default());
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(handle.offset().y < offset.y);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(handle.offset(), offset);
+    assert!(api.drag.get().is_none());
+}
+
+#[gpui::test]
+fn focused_viewport_keys_release_following_while_a_nested_input_does_not(cx: &mut TestAppContext) {
+    struct Following {
+        control: ScrollAreaController,
+        input: crate::input::InputController,
+        visible: Rc<Cell<bool>>,
+        height: Pixels,
+    }
+
+    impl Render for Following {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let visible = self.visible.clone();
+            ScrollArea::new()
+                .controller(self.control.clone())
+                .stick_to_end(true)
+                .relative()
+                .w(px(200.))
+                .h(px(180.))
+                .child(
+                    ScrollAreaViewport::new().size_full().child(
+                        ScrollAreaContent::new()
+                            .flex_none()
+                            .h(self.height)
+                            .child(gpui::div().h(self.height - px(40.)))
+                            .child(crate::input::Input::new().controller(&self.input)),
+                    ),
+                )
+                .child(
+                    ScrollAreaScrollToEnd::new()
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .child("Jump to latest")
+                        .with_state(move |part, state| {
+                            visible.set(state.visible);
+                            part
+                        }),
+                )
+        }
+    }
+
+    let control = create_scroll_area_controller();
+    let input = crate::input::InputController::new();
+    let visible = Rc::new(Cell::new(true));
+    let (view, cx) = cx.add_window_view(|_, _| Following {
+        control: control.clone(),
+        input: input.clone(),
+        visible: visible.clone(),
+        height: px(900.),
+    });
+    crate::testing::settle(cx);
+    let api = control.0.instance().unwrap();
+    let handle = handle(&control);
+    let jump = api
+        .context
+        .element("scroll-to-end", None)
+        .unwrap()
+        .focus()
+        .clone();
+    let viewport = api
+        .context
+        .element("viewport", None)
+        .unwrap()
+        .focus()
+        .clone();
+    assert!(control.is_sticking());
+    assert!(control.is_at_end());
+    assert!(!visible.get());
+    cx.update(|window, cx| {
+        assert!(!jump.is_rendered(window));
+        input.focus(window, cx);
+    });
+    cx.simulate_keystrokes("up pageup shift-space");
+    cx.simulate_input("typed");
+    assert!(input.get_value().contains("typed"));
+    assert!(control.is_sticking());
+    assert_eq!(handle.offset().y, -handle.max_offset().y);
+
+    for key in ["up", "pageup", "shift-space"] {
+        cx.update(|window, cx| viewport.focus(window, cx));
+        cx.simulate_keystrokes(key);
+        crate::testing::settle(cx);
+        assert!(!control.is_sticking(), "{key}");
+        assert!(visible.get(), "{key}");
+        cx.update(|window, cx| {
+            assert!(jump.is_rendered(window));
+            control.scroll_to_end(ScrollAreaScrollOptions::default(), window, cx);
+            assert!(control.is_sticking());
+            assert!(!control.is_at_end());
+            window.draw(cx).clear(cx);
+            assert!(!jump.is_rendered(window));
+        });
+        assert!(!visible.get());
+        if key == "shift-space" {
+            view.update(cx, |view, cx| {
+                view.height -= px(120.);
+                cx.notify();
+            });
+        }
+        cx.executor().advance_clock(Duration::from_millis(300));
+        crate::testing::settle(cx);
+        assert_eq!(handle.offset().y, -handle.max_offset().y);
+        assert!(control.is_sticking());
     }
 }
 
@@ -606,10 +934,82 @@ fn wheel_on_sibling_scrollbar_reaches_viewport_and_bubbles_at_edge(cx: &mut Test
     cx.simulate_event(wheel.clone());
     assert_eq!(handle.offset().y, px(-30.));
     assert_eq!(outer_wheels.get(), 0);
+    let line_height = cx.update(|window, _| window.line_height());
+    handle.set_offset(point(px(0.), px(0.)));
+    cx.simulate_event(gpui::ScrollEvent {
+        delta: gpui::ScrollDelta::Lines(point(0., -3.)),
+        ..wheel.clone()
+    });
+    let line_offset = handle.offset();
+    assert_eq!(line_offset.y, -line_height * 3.);
+    handle.set_offset(point(px(0.), px(0.)));
+    cx.simulate_event(gpui::ScrollEvent {
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), -line_height * 3.)),
+        ..wheel.clone()
+    });
+    assert_eq!(handle.offset(), line_offset);
+    assert_eq!(outer_wheels.get(), 0);
     handle.set_offset(point(px(0.), -handle.max_offset().y));
-    cx.simulate_event(wheel);
+    cx.simulate_event(wheel.clone());
     assert_eq!(handle.offset().y, -handle.max_offset().y);
     assert_eq!(outer_wheels.get(), 1);
+    handle.set_offset(point(px(0.), px(0.)));
+    cx.simulate_event(gpui::ScrollEvent {
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(30.))),
+        ..wheel
+    });
+    assert_eq!(handle.offset().y, px(0.));
+    assert_eq!(outer_wheels.get(), 2);
+}
+
+#[gpui::test]
+fn nested_viewport_hands_unconsumed_wheel_motion_to_the_outer_viewport(cx: &mut TestAppContext) {
+    struct Nested {
+        outer: ScrollAreaController,
+        inner: ScrollAreaController,
+    }
+    impl Render for Nested {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            ScrollArea::new().controller(self.outer.clone()).child(
+                ScrollAreaViewport::new().w(px(200.)).h(px(180.)).child(
+                    ScrollAreaContent::new().flex_none().h(px(540.)).child(
+                        ScrollArea::new().controller(self.inner.clone()).child(
+                            ScrollAreaViewport::new().w(px(120.)).h(px(80.)).child(
+                                ScrollAreaContent::new()
+                                    .flex_none()
+                                    .h(px(240.))
+                                    .child("Nested"),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+    }
+
+    let outer = create_scroll_area_controller();
+    let inner = create_scroll_area_controller();
+    let (_, cx) = cx.add_window_view(|_, _| Nested {
+        outer: outer.clone(),
+        inner: inner.clone(),
+    });
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    let wheel = gpui::ScrollEvent {
+        position: point(px(20.), px(20.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-35.))),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    };
+    let outer = handle(&outer);
+    let inner = handle(&inner);
+    cx.simulate_event(wheel.clone());
+    assert_eq!(inner.offset().y, px(-35.));
+    assert_eq!(outer.offset().y, px(0.));
+    inner.set_offset(point(px(0.), -inner.max_offset().y));
+    cx.simulate_event(wheel);
+    assert_eq!(inner.offset().y, -inner.max_offset().y);
+    assert_eq!(outer.offset().y, px(-35.));
 }
 
 #[gpui::test]

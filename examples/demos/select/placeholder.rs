@@ -9,7 +9,12 @@ const SIZES: [&str; 5] = ["Extra small", "Small", "Medium", "Large", "Extra larg
 
 const WRAPS: [&str; 3] = ["Paper", "Ribbon", "Box"];
 
-fn field(label: &'static str, select: Select, items: &'static [&'static str]) -> Field {
+fn field(
+    label: &'static str,
+    select: Select,
+    value: SelectValue,
+    items: &'static [&'static str],
+) -> Field {
     Field::new()
         .id(label)
         .map(styles::field)
@@ -19,21 +24,18 @@ fn field(label: &'static str, select: Select, items: &'static [&'static str]) ->
                 .child(
                     SelectTrigger::new()
                         .map(styles::trigger)
-                        .child(SelectValue::new().map(styles::value))
+                        .child(value.map(styles::value))
                         .child(trigger_icon()),
                 )
                 .child(
                     SelectContent::new()
                         .map(styles::content)
                         .children(items.iter().map(|item| {
-                            SelectItem::new(*item)
-                                .map(styles::item)
-                                .child(*item)
-                                .child(
-                                    SelectItemIndicator::new()
-                                        .map(styles::item_indicator)
-                                        .child(check_icon()),
-                                )
+                            SelectItem::new(*item).map(styles::item).child(*item).child(
+                                SelectItemIndicator::new()
+                                    .map(styles::item_indicator)
+                                    .child(check_icon()),
+                            )
                         })),
                 ),
         )
@@ -44,7 +46,13 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         .child(field(
             "Size",
             Select::new().placeholder("Select a size"),
+            SelectValue::new(),
             &SIZES,
         ))
-        .child(field("Gift wrap", Select::new(), &WRAPS))
+        .child(field(
+            "Gift wrap",
+            Select::new(),
+            SelectValue::new().placeholder("None"),
+            &WRAPS,
+        ))
 }

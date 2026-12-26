@@ -24,16 +24,19 @@ ashpd = { version = "0.14.3", optional = true, default-features = false, feature
 webp = { version = "0.3.1", default-features = false }
 
 [dependencies]
+log = "0.4"
 gpui = "0.3"
 web-time = "1.1"
 time = "0.3.55"
 jiff = "0.2"
+unicode-bidi = "0.3"
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 futures-channel = "0.3"
+futures-util = { version = "0.3", features = ["io"] }
 
 [dev-dependencies]
 gpui = { version = "0.3", features = ["test-support"] }

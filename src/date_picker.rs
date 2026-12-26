@@ -498,6 +498,7 @@ impl DatePickerPrimitive {
 }
 
 const DATE_PICKER_PRESET: crate::popups::PopupPreset = crate::popups::PopupPreset {
+    press: false,
     hover: false,
     payload: false,
     role: Some(gpui::Role::Dialog),
@@ -1317,7 +1318,7 @@ impl DatePicker {
         }
         let changed = options.on_open_change.clone();
         let model = Rc::downgrade(&self.api.model);
-        let open_change = move |open, details: &mut ChangeDetails<ChangeReason, InputEvent>| {
+        let open_change = move |open, details: &mut crate::popups::PopupOpenChangeDetails<'_>| {
             let reason = DatePickerOpenChangeReason::from(details.reason);
             if let Some(callback) = &changed
                 && dispatch(&open, translate(reason, details), |open, details| {

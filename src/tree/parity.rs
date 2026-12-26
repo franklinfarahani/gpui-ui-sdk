@@ -1383,3 +1383,47 @@ fn deferred_tree_step_requests_controlled_selection_when_child_renders(cx: &mut 
     assert_eq!(controller.get_value(), keys(&["child"]));
     assert_eq!(requests.borrow().len(), 1);
 }
+
+#[gpui::test]
+fn hidden_tree_group_retains_children_for_a_search_expansion(cx: &mut TestAppContext) {
+    let controller = create_tree_controller();
+    let attempts = Rc::new(std::cell::Cell::new(0));
+    let calls = attempts.clone();
+    let (_, cx) = cx.add_window_view(|_, _| {
+        DataTree(TreeOptions {
+            items: files(),
+            controller: Some(controller.clone()),
+            hidden_until_found: true,
+            on_expanded_change: Some(Rc::new(move |expanded, details, _, _| {
+                assert_eq!(details.reason, TreeExpandedChangeReason::FindInPage);
+                assert_eq!(expanded, ["src"]);
+                if calls.replace(calls.get() + 1) == 0 {
+                    details.cancel();
+                }
+            })),
+            ..Default::default()
+        })
+    });
+    settle(cx);
+    let api = controller.0.instance().unwrap();
+    assert!(api.context.parts().get("item", "src/a").is_some());
+    for accept in [false, true] {
+        cx.update(|window, cx| {
+            assert_eq!(
+                controller.expand(
+                    "src".into(),
+                    TreeChangeOptions {
+                        reason: Some(TreeExpandedChangeReason::FindInPage),
+                        event: None
+                    },
+                    window,
+                    cx
+                ),
+                accept
+            )
+        });
+        settle(cx);
+        assert_eq!(api.is_expanded(&"src".into()), accept);
+    }
+    assert_eq!(attempts.get(), 2);
+}

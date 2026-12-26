@@ -161,6 +161,70 @@ fn segmented_items_join_toolbar_arrows_and_keep_activation_separate(cx: &mut Tes
 }
 
 #[gpui::test]
+fn toolbar_roves_across_nested_groups_with_repeated_local_segment_keys(cx: &mut TestAppContext) {
+    use crate::toolbar::{Toolbar, ToolbarGroup};
+
+    struct Groups([SegmentedControlController; 2]);
+    impl Render for Groups {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let group = |outer, controller| {
+                ToolbarGroup::new().id(outer).child(
+                    SegmentedControl::new()
+                        .id("tools")
+                        .controller(controller)
+                        .child(
+                            SegmentedControlItem::new("draw")
+                                .id("draw")
+                                .w(px(60.))
+                                .h(px(28.))
+                                .child("Draw"),
+                        ),
+                )
+            };
+            Toolbar::new()
+                .id("repeated-control-keys")
+                .flex()
+                .child(group("left-tools", &self.0[0]))
+                .child(
+                    ToolbarGroup::new()
+                        .id("nested-tools")
+                        .child(group("right-tools", &self.0[1])),
+                )
+        }
+    }
+
+    let controllers = std::array::from_fn(|_| create_segmented_control_controller());
+    let mut view = crate::testing::mount(cx, |_, _| Groups(controllers.clone()));
+    let handles = controllers.each_ref().map(|controller| {
+        controller
+            .0
+            .instance()
+            .unwrap()
+            .context
+            .parts()
+            .get("item", "draw")
+            .unwrap()
+            .focus()
+            .clone()
+    });
+    assert_ne!(handles[0], handles[1]);
+    view.context()
+        .update(|window, cx| handles[0].focus(window, cx));
+    view.keys("right");
+    assert!(
+        view.read(|_, window, _| handles[1].is_focused(window)),
+        "expected focus to advance to the second group after Right"
+    );
+    assert_eq!(
+        view.accessibility_tree().unwrap()["frame"]["tab_stop_count"],
+        1
+    );
+    view.keys("space");
+    assert_eq!(controllers[0].get_value(), None);
+    assert_eq!(controllers[1].get_value().as_deref(), Some("draw"));
+}
+
+#[gpui::test]
 fn segmented_items_remain_focusable_in_disabled_toolbar(cx: &mut TestAppContext) {
     let controller = create_segmented_control_controller();
     let toolbar = crate::toolbar::create_toolbar_controller();
@@ -276,7 +340,13 @@ fn segmented_rtl_and_unavailable_form_items(cx: &mut TestAppContext) {
             Control::entries(instance.as_ref(), &mut data);
             data
         };
-        assert_eq!(entries().get("choice").map(|v| v.as_str()), Some("c"));
+        assert_eq!(
+            entries()
+                .get("choice")
+                .and_then(crate::forms::FormValue::as_text)
+                .map(|v| v.as_str()),
+            Some("c")
+        );
         assert!(Control::validity(instance.as_ref()).is_valid());
         assert!(controller.set_value(Some("absent".into()), Default::default(), cx));
         assert!(entries().is_empty());
@@ -339,4 +409,58 @@ fn segmented_control_remembers_the_last_delivered_reset_default(cx: &mut TestApp
         Control::reset(instance.as_ref(), window, cx);
         assert_eq!(instance.get_value(), None);
     });
+}
+
+#[gpui::test]
+fn segmented_items_keep_arrow_navigation_when_the_toolbar_mounts_later(cx: &mut TestAppContext) {
+    struct LateToolbar {
+        controller: SegmentedControlController,
+        joined: bool,
+    }
+
+    impl Render for LateToolbar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let group = SegmentedControl::new()
+                .id("tools")
+                .controller(&self.controller)
+                .default_value("draw")
+                .children(
+                    ["select", "draw", "erase"]
+                        .map(|key| SegmentedControlItem::new(key).child(key)),
+                );
+            if self.joined {
+                crate::toolbar::Toolbar::new()
+                    .id("late-toolbar")
+                    .child(group)
+                    .into_any_element()
+            } else {
+                group.into_any_element()
+            }
+        }
+    }
+    let controller = create_segmented_control_controller();
+    let mut view = crate::testing::mount(cx, |_, _| LateToolbar {
+        controller: controller.clone(),
+        joined: false,
+    });
+    assert_eq!(controller.get_value().as_deref(), Some("draw"));
+    let root = view.root().clone();
+    root.update(view.context(), |view, cx| {
+        view.joined = true;
+        cx.notify();
+    });
+    view.settle();
+    let instance = controller.0.instance().unwrap();
+    let item = |key| instance.context.parts().get("item", key).unwrap();
+    view.context()
+        .update(|window, cx| item("select").focus().focus(window, cx));
+    view.keys("right");
+    assert!(view.read(|_, window, _| item("draw").focus().is_focused(window)));
+    assert_eq!(
+        view.accessibility_tree().unwrap()["frame"]["tab_stop_count"],
+        1
+    );
+    view.keys("right");
+    assert!(view.read(|_, window, _| item("erase").focus().is_focused(window)));
+    assert_eq!(controller.get_value().as_deref(), Some("draw"));
 }

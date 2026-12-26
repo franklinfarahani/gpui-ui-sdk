@@ -9,6 +9,9 @@ use gpui_ui_sdk::waterfall::{
 };
 use std::rc::Rc;
 
+const ROW_HEIGHT: u32 = 32;
+const VIEW_HEIGHT: u32 = 288;
+
 fn trace() -> Vec<WaterfallDataItem> {
     (1..=2000)
         .map(|job| {
@@ -59,6 +62,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         items,
         range: Some([0., 400.]),
         expanded: Some(open),
+        page_size: Some((VIEW_HEIGHT / ROW_HEIGHT - 1) as usize),
         on_expanded_change: Some(Rc::new(move |open, _, _, cx| {
             expanded.update(cx, |expanded, cx| {
                 expanded.clone_from(open);
@@ -73,6 +77,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         ..Default::default()
     })
     .aria_label("Build trace")
+    .aria_row_count(rows.len())
     .child(
         uniform_list("waterfall-trace", rows.len(), move |range, _, _| {
             range
@@ -81,7 +86,8 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     WaterfallRow::with_props(WaterfallRowProps {
                         value: value.clone(),
                     })
-                    .h(px(32.))
+                    .aria_row_index(index + 1)
+                    .h(px(ROW_HEIGHT as f32))
                     .flex()
                     .items_center()
                     .gap_2()
@@ -119,7 +125,42 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 })
                 .collect()
         })
-        .h(px(288.))
+        .h(px(VIEW_HEIGHT as f32))
         .track_scroll(&scroll),
     )
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use gpui::TestAppContext;
+    use serde_json::Value;
+
+    #[gpui::test]
+    fn waterfall_virtualized_page_keys_mount_and_focus_the_target_row(cx: &mut TestAppContext) {
+        let cx = crate::tests::mount("waterfall/virtualized", cx);
+        let focus_id = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                let tree: Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let focus = tree["gpui_focus"].as_str().unwrap();
+                tree["nodes"][focus]["element_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+        };
+
+        for (keys, row) in [
+            ("tab", "job-1"),
+            ("pagedown", "job-5"),
+            ("end", "job-2000"),
+            ("home", "job-1"),
+        ] {
+            crate::tests::press(keys, cx);
+            gpui_ui_sdk::testing::settle(cx);
+            let id = focus_id(cx);
+            assert!(id.contains(&format!("waterfall-row-{row}")), "{id}");
+        }
+        assert!(crate::tests::nodes("Row", cx).len() < 40);
+    }
 }

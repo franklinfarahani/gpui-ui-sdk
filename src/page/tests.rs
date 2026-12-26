@@ -33,6 +33,152 @@ fn set(target: &str, value: &str) -> AgentStep {
 }
 
 #[gpui::test]
+fn page_agent_preflight_cancellation_skips_dispatch_and_leaves_no_observation(
+    cx: &mut TestAppContext,
+) {
+    let (agent, city, seen, subscription) = cx.update(|cx| {
+        let agent = create_agent(cx);
+        let city = field(&agent, "City", Access::Interactive, cx);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let subscription = agent.subscribe(
+            {
+                let seen = seen.clone();
+                move |change, _| seen.borrow_mut().push(change.clone())
+            },
+            cx,
+        );
+        let (cancel, signal) = oneshot::channel();
+        cancel.send(()).unwrap();
+        let error = agent
+            .act_with_options(
+                &[set("City", "Rome")],
+                AgentActOptions {
+                    signal: Some(signal),
+                },
+                cx,
+            )
+            .unwrap_err();
+        assert_eq!(error.step, 0);
+        assert_eq!(error.message, "setValue on City was cancelled.");
+        assert_eq!(city.read(cx), "Paris");
+        assert_eq!(agent.tools(), &*AGENT_TOOLS);
+        (agent, city, seen, subscription)
+    });
+    assert!(seen.borrow().is_empty());
+    cx.update(|cx| {
+        agent.act(&[set("City", "Oslo")], cx).unwrap();
+    });
+    assert_eq!(seen.borrow().len(), 1);
+    assert_eq!(seen.borrow()[0].value, "Oslo");
+    assert_eq!(seen.borrow()[0].previous, "Paris");
+    drop(subscription);
+    cx.update(|cx| {
+        agent.act(&[set("City", "Rome")], cx).unwrap();
+        assert_eq!(city.read(cx), "Rome");
+    });
+    assert_eq!(seen.borrow().len(), 1);
+}
+
+#[gpui::test]
+async fn page_agent_cancels_queued_action_without_waiting_for_prior_approval(
+    cx: &mut TestAppContext,
+) {
+    let cx = cx.add_empty_window();
+    let (approval, decision) = oneshot::channel();
+    let (cancel, signal) = oneshot::channel();
+    let (agent, city, first, queued) = cx.update(|window, cx| {
+        let agent = create_agent(cx);
+        let city = field(&agent, "City", Access::Interactive, cx);
+        let decision = std::cell::RefCell::new(Some(decision));
+        let first = agent.entity().update(cx, |agent, cx| {
+            agent.call_in_with_approval(
+                "act",
+                &json!({"steps": [set("City", "Oslo")]}),
+                std::time::Duration::from_secs(30),
+                move |_, _| {
+                    let answer = decision.take().unwrap();
+                    async move { answer.await.unwrap_or(false) }
+                },
+                window,
+                cx,
+            )
+        });
+        let queued = agent.act_in(
+            &[set("City", "Rome")],
+            AgentActOptions {
+                signal: Some(signal),
+            },
+            window,
+            cx,
+        );
+        (agent, city, first, queued)
+    });
+    cx.run_until_parked();
+    cancel.send(()).unwrap();
+    let aborted = queued.await;
+    assert_eq!(aborted["ok"], false);
+    assert_eq!(
+        aborted["error"]["message"],
+        "setValue on City was cancelled."
+    );
+    assert_eq!(aborted["steps"], json!([]));
+    assert_eq!(aborted["appeared"], json!([]));
+    assert_eq!(aborted["values"], json!({}));
+    cx.update(|_, cx| assert_eq!(city.read(cx), "Paris"));
+    approval.send(true).unwrap();
+    assert_eq!(first.await["ok"], true);
+    cx.update(|_, cx| {
+        assert_eq!(city.read(cx), "Oslo");
+        agent.act(&[set("City", "Berlin")], cx).unwrap();
+        assert_eq!(city.read(cx), "Berlin");
+    });
+}
+
+#[gpui::test]
+async fn active_agent_cancellation_reports_completed_steps_and_current_values(
+    cx: &mut TestAppContext,
+) {
+    let cx = cx.add_empty_window();
+    let (cancel, signal) = oneshot::channel();
+    let (_agent, city, key, task) = cx.update(|window, cx| {
+        let agent = create_agent(cx);
+        let city = field(&agent, "City", Access::Interactive, cx);
+        let key = format!("{} City", agent.snapshot(cx)[0].r#ref);
+        let task = agent.entity().update(cx, |agent, cx| {
+            agent.call_in_with_signal(
+                "act",
+                &json!({"steps": [set("City", "Oslo"), set("City", "Rome"), set("City", "Berlin")]}),
+                (std::time::Duration::from_secs(30), Some(signal)),
+                |_, request| async move {
+                    if request.args == [json!("Oslo")] {
+                        return true;
+                    }
+                    std::future::pending().await
+                },
+                window,
+                cx,
+            )
+        });
+        (agent, city, key, task)
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(city.read(cx), "Oslo");
+        city.update(cx, |value, cx| {
+            *value = json!("Lisbon");
+            cx.notify();
+        });
+    });
+    cancel.send(()).unwrap();
+    let result = task.await;
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["error"]["step"], 1);
+    assert_eq!(result["steps"].as_array().unwrap().len(), 1);
+    assert_eq!(result["values"][key], "Lisbon");
+    cx.update(|_, cx| assert_eq!(city.read(cx), "Lisbon"));
+}
+
+#[gpui::test]
 fn staging_skips_rejections_and_restores_each_success_once(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let agent = create_agent(cx);
@@ -74,7 +220,24 @@ fn agency_requires_fresh_approval_and_tracks_only_mounted_refs(cx: &mut TestAppC
         let execute = register_tools(&agent, |action| {
             action.confirm.as_deref() == Some("Replace city?") && action.args == [json!("Rome")]
         });
-        assert_eq!(AGENT_TOOLS.as_array().unwrap().len(), 3);
+        let names: Vec<_> = AGENT_TOOLS
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(names, ["act", "query", "snapshot"]);
+        let snapshot = execute("snapshot", &json!({}), cx);
+        let queried = execute("query", &json!({"text": "City"}), cx);
+        for result in [snapshot, queried] {
+            assert!(
+                result
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["ref"] == id && item["label"] == "City")
+            );
+        }
         execute(
             "act",
             &json!({"steps":[set("City","Rome"),set("City","Oslo")]}),

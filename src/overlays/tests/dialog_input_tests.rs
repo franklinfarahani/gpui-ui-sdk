@@ -360,7 +360,9 @@ fn cancelling_a_candidate_keeps_the_previous_filter_after_row_removal(cx: &mut T
     cx.simulate_keystrokes("東");
     mark(&editor.search(), "きょう", cx);
     editor.picker.update(cx, |picker, cx| {
-        assert_eq!(picker.query(), "東");
+        // Marked text is observable while the list still matches the earlier 東.
+        assert_eq!(picker.query(), "東きょう");
+        assert_eq!(picker.visible_indices(), [0, 1, 2]);
         assert_eq!(picker.highlighted(), Some(0));
         picker.set_options(cities().split_off(1), cx);
     });

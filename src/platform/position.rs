@@ -145,7 +145,8 @@ impl Anchor {
     /// The anchor's box this frame, or `None` while an element renders none.
     pub(crate) fn rect(&self) -> Option<Bounds<Pixels>> {
         match self {
-            Self::Element(handle) => handle.bounds(),
+            Self::Element(handle) if handle.is_connected() => handle.bounds(),
+            Self::Element(_) => None,
             Self::Virtual(VirtualAnchor::Rect(rect)) => Some(rect()),
             Self::Virtual(VirtualAnchor::Point(origin)) => {
                 Some(Bounds::new(*origin, size(px(0.), px(0.))))
@@ -749,6 +750,7 @@ impl Element for Positioned {
                     .position
                     .update(None, placed.measured, view, &self.options);
                 if update.anchor_hidden
+                    && !matches!(&self.anchor, Anchor::Element(handle) if !handle.is_connected())
                     && let Some(hidden) = self.on_anchor_hidden.clone()
                 {
                     window.defer(cx, move |window, cx| hidden(window, cx));

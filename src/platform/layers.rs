@@ -28,7 +28,8 @@ pub enum LayerDismissReason {
 }
 
 /// Runs when Escape, a press outside or the window losing focus asks a layer to close.
-pub type OnDismiss = Rc<dyn Fn(LayerDismissReason, &mut Window, &mut App)>;
+/// GPUI delivers window deactivation through an observer, so that reason has no input event.
+pub type OnDismiss = Rc<dyn Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App)>;
 
 /// Whether a point counts as inside a layer, like its trigger.
 pub type Contains = Rc<dyn Fn(Point<Pixels>) -> bool>;
@@ -51,7 +52,9 @@ pub struct BindLayerOptions {
 
 impl BindLayerOptions {
     /// Options with `on_dismiss` and upstream's defaults for the rest.
-    pub fn new(on_dismiss: impl Fn(LayerDismissReason, &mut Window, &mut App) + 'static) -> Self {
+    pub fn new(
+        on_dismiss: impl Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App) + 'static,
+    ) -> Self {
         Self {
             on_dismiss: Rc::new(on_dismiss),
             contains: None,
@@ -75,8 +78,6 @@ impl std::fmt::Debug for BindLayerOptions {
 // One layer in the stack, alive while its element renders.
 type NativeHit = Box<dyn Fn(Point<Pixels>, &App) -> bool>;
 
-type LayerDismiss = Rc<dyn Fn(LayerDismissReason, Option<InputEvent>, &mut Window, &mut App)>;
-
 type OnBack = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Default)]
@@ -90,7 +91,7 @@ pub(crate) struct DialogLayer {
 
 struct LayerOptions {
     scope: Option<DialogLayer>,
-    on_dismiss: LayerDismiss,
+    on_dismiss: OnDismiss,
     contains: Option<Contains>,
     modal: bool,
     close_on_blur: bool,
@@ -247,7 +248,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
             modal,
             close_on_blur,
             dialog: false,
-            on_dismiss: Rc::new(move |reason, _, window, cx| on_dismiss(reason, window, cx)),
+            on_dismiss,
         },
     )
 }
@@ -329,6 +330,46 @@ fn dismiss(
         .map(|options| options.on_dismiss.clone());
     if let Some(on_dismiss) = on_dismiss {
         on_dismiss(reason, event, window, cx);
+    }
+}
+
+fn dismiss_on_press(entry: &Rc<Entry>, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
+    let layers = cx.default_global::<Stack>().live(entry.window);
+    let managed = layers
+        .iter()
+        .filter(|layer| !layer.persistent && layer.native.is_none());
+    if !managed
+        .clone()
+        .next()
+        .is_some_and(|first| Rc::ptr_eq(first, entry))
+    {
+        return;
+    }
+
+    // GPUI delivers capture in paint order. Decide against the open stack and
+    // call the topmost first, even when a callback changes what renders next.
+    let mut dismissed = Vec::new();
+    for layer in managed.rev() {
+        layer.pressed_outside.set(false);
+        if layer.holds(event.position, cx) || covered(layer, event.position, cx) {
+            continue;
+        }
+        if layer.is_dialog() {
+            layer
+                .pressed_outside
+                .set(event.button == gpui::MouseButton::Left);
+        } else {
+            dismissed.push(layer);
+        }
+    }
+    for layer in dismissed {
+        dismiss(
+            layer,
+            LayerDismissReason::OutsidePress,
+            Some(InputEvent::MouseDown(event.clone())),
+            window,
+            cx,
+        );
     }
 }
 
@@ -651,25 +692,8 @@ impl Element for Layer {
             });
         }
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Capture {
-                return;
-            }
-            entry.pressed_outside.set(false);
-            if entry.holds(event.position, cx) || covered(&entry, event.position, cx) {
-                return;
-            }
-            if entry.is_dialog() {
-                entry
-                    .pressed_outside
-                    .set(event.button == gpui::MouseButton::Left);
-            } else {
-                dismiss(
-                    &entry,
-                    LayerDismissReason::OutsidePress,
-                    Some(InputEvent::MouseDown(event.clone())),
-                    window,
-                    cx,
-                );
+            if phase == DispatchPhase::Capture {
+                dismiss_on_press(&entry, event, window, cx);
             }
         });
     }

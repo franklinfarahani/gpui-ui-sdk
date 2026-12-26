@@ -2,9 +2,11 @@ use crate::shared::{log, styles};
 use gpui::{App, Window, div, prelude::*};
 use gpui_ui_sdk::{
     button::Button,
-    inputs::TokenSegment,
     text::{Token, TokenPatch},
-    token_input::{TokenInput, TokenInputEditor, TokenInputOptions, create_token_input_controller},
+    token_input::{
+        TokenInput, TokenInputEditor, TokenInputOptions, TokenSegment,
+        create_token_input_controller,
+    },
 };
 use std::time::Duration;
 
@@ -16,9 +18,12 @@ fn action(label: &'static str) -> Button {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let controller = create_token_input_controller();
+    let controller = window
+        .use_state(cx, |_, _| create_token_input_controller())
+        .read(cx)
+        .clone();
     let line = styles::colors().line;
-    let editor = cx.new(|cx| {
+    let editor = window.use_state(cx, |window, cx| {
         TokenInput::bind(
             "Message",
             TokenInputOptions {

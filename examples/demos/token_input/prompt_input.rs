@@ -12,75 +12,77 @@ use gpui_ui_sdk::{
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let mut search = TriggerMenuDataItem::new("search", "search");
-    search.arguments = vec![TriggerArgument {
-        hint: Some("<query>".into()),
-        required: true,
-        ..TriggerArgument::new("query")
-    }];
-    let mut skills = TriggerDefinition::new(
-        "/",
-        vec![
-            search,
-            TriggerMenuDataItem::new("review", "review"),
-            TriggerMenuDataItem::new("summarize", "summarize"),
-        ],
-    );
-    skills.boundary = TriggerBoundary::Start;
-    skills.r#type = "skill".into();
+    window.use_state(cx, |window, cx| {
+        let mut search = TriggerMenuDataItem::new("search", "search");
+        search.arguments = vec![TriggerArgument {
+            hint: Some("<query>".into()),
+            required: true,
+            ..TriggerArgument::new("query")
+        }];
+        let mut skills = TriggerDefinition::new(
+            "/",
+            vec![
+                search,
+                TriggerMenuDataItem::new("review", "review"),
+                TriggerMenuDataItem::new("summarize", "summarize"),
+            ],
+        );
+        skills.boundary = TriggerBoundary::Start;
+        skills.r#type = "skill".into();
 
-    let controller = create_token_input_controller();
-    let asynchronous = window.to_async(cx);
-    let executor = cx.background_executor().clone();
-    let pending = Rc::new(RefCell::new(None::<Task<()>>));
-    let editor = cx.new(|cx| {
-        let editor = TokenInput::bind(
-            "Prompt",
-            TokenInputOptions {
-                controller: Some(controller.clone()),
-                on_submit: Some(Rc::new(move |value, _| {
-                    if pending.borrow().is_some() || to_label(value).trim().is_empty() {
-                        return;
-                    }
-                    let timer = executor.timer(Duration::from_millis(1500));
-                    let sent = to_text(value, TokenCodec::default());
-                    let controller = controller.clone();
-                    let completed = Rc::downgrade(&pending);
-                    pending.replace(Some(asynchronous.spawn(async move |cx| {
-                        timer.await;
-                        _ = cx.update(|_, cx| {
-                            log(format!("Sent {sent}"));
-                            controller.clear(Default::default(), cx);
-                        });
-                        if let Some(completed) = completed.upgrade() {
-                            completed.take();
+        let controller = create_token_input_controller();
+        let asynchronous = window.to_async(cx);
+        let executor = cx.background_executor().clone();
+        let pending = Rc::new(RefCell::new(None::<Task<()>>));
+        let editor = cx.new(|cx| {
+            let editor = TokenInput::bind(
+                "Prompt",
+                TokenInputOptions {
+                    controller: Some(controller.clone()),
+                    on_submit: Some(Rc::new(move |value, _| {
+                        if pending.borrow().is_some() || to_label(value).trim().is_empty() {
+                            return;
                         }
-                    })));
-                })),
-                ..Default::default()
-            },
-            TokenInputEditorProps {
-                placeholder: "Ask anything. Type @ or /".into(),
-            },
+                        let timer = executor.timer(Duration::from_millis(1500));
+                        let sent = to_text(value, TokenCodec::default());
+                        let controller = controller.clone();
+                        let completed = Rc::downgrade(&pending);
+                        pending.replace(Some(asynchronous.spawn(async move |cx| {
+                            timer.await;
+                            _ = cx.update(|_, cx| {
+                                log(format!("Sent {sent}"));
+                                controller.clear(Default::default(), cx);
+                            });
+                            if let Some(completed) = completed.upgrade() {
+                                completed.take();
+                            }
+                        })));
+                    })),
+                    ..Default::default()
+                },
+                TokenInputEditorProps {
+                    placeholder: "Ask anything. Type @ or /".into(),
+                },
+                window,
+                cx,
+            );
+            TokenInputTokenRemove::bind(editor, |_| "×")
+        });
+        let executor = cx.background_executor().clone();
+        show(
+            editor,
+            vec![files(), skills],
+            Some(Rc::new(move |details| {
+                if details.trigger == "@" {
+                    let timer = executor.timer(Duration::from_millis(800));
+                    details.wait_until(async move {
+                        timer.await;
+                        Ok(TokenPatch::default())
+                    });
+                }
+            })),
             window,
             cx,
-        );
-        TokenInputTokenRemove::bind(editor, |_| "×")
-    });
-    let executor = cx.background_executor().clone();
-    show(
-        editor,
-        vec![files(), skills],
-        Some(Rc::new(move |details| {
-            if details.trigger == "@" {
-                let timer = executor.timer(Duration::from_millis(800));
-                details.wait_until(async move {
-                    timer.await;
-                    Ok(TokenPatch::default())
-                });
-            }
-        })),
-        window,
-        cx,
-    )
+        )
+    })
 }

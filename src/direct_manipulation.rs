@@ -4,7 +4,7 @@
 //! parts and typed state readers and writers replace DOM hit testing and
 //! indexing an unknown owner by a string key.
 
-use crate::layout::Point;
+pub use crate::layout::Point;
 type DraftWriter<T> = std::rc::Rc<dyn Fn(Option<&T>)>;
 use gpui::{Keystroke, Modifiers};
 

@@ -139,7 +139,8 @@ impl From<ChangeReason> for PopoverPayloadChangeReason {
     }
 }
 
-type OpenChanged = Rc<dyn Fn(bool, &mut ChangeDetails<PopoverOpenChangeReason, InputEvent>)>;
+type OpenChanged<R> =
+    Rc<dyn Fn(bool, &mut crate::popups::PopupOpenChangeDetails<'_, R, PopoverOpenChangeReason>)>;
 type PayloadChanged<P> =
     Rc<dyn Fn(Option<&P>, &mut ChangeDetails<PopoverPayloadChangeReason, InputEvent>)>;
 
@@ -172,7 +173,7 @@ pub struct PopoverOptions<P = (), R = String> {
     pub on_dismiss_attempt: Option<Rc<dyn Fn(crate::kernel::DismissAttemptDetails)>>,
     /// Receives a cancelable open state proposal.
     #[doc(alias = "onOpenChange")]
-    pub on_open_change: Option<OpenChanged>,
+    pub on_open_change: Option<OpenChanged<R>>,
     /// Receives the state once opening or closing settles.
     #[doc(alias = "onOpenChangeComplete")]
     pub on_open_change_complete: Option<Rc<dyn Fn(bool)>>,
@@ -293,9 +294,11 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Popover<P, R> {
 
     /// Reconciles the options and controlled open state on a subsequent render.
     pub fn configure(&self, options: PopoverOptions<P, R>, window: &mut Window, cx: &mut App) {
+        self.api
+            .reconcile_trigger_policy(false, options.open_on_hover, window);
         let on_open_change = options.on_open_change.map(|callback| {
             Rc::new(
-                move |open: bool, details: &mut ChangeDetails<ChangeReason, InputEvent>| {
+                move |open: bool, details: &mut crate::popups::PopupOpenChangeDetails<'_, R>| {
                     if dispatch(
                         &open,
                         EventDetails {
@@ -303,12 +306,20 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> Popover<P, R> {
                             event: details.event.clone(),
                             source: details.source,
                         },
-                        |open, typed| callback(*open, typed),
+                        |open, typed| {
+                            callback(
+                                *open,
+                                &mut crate::popups::PopupOpenChangeDetails::new(
+                                    typed,
+                                    details.return_value,
+                                ),
+                            )
+                        },
                     ) {
                         details.cancel();
                     }
                 },
-            ) as Rc<crate::popups::OnOpenChange>
+            ) as Rc<crate::popups::OnOpenChange<R>>
         });
         let on_payload_change = options.on_payload_change.map(|callback| {
             Rc::new(

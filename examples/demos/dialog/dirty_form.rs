@@ -80,7 +80,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         styles::button(Button::new().id("discard").child("Discard"), true)
                             .on_click(move |_, window, cx| {
                                 if discard.close(Default::default(), None, window, cx) {
-                                    discard_draft.clear(window, cx);
+                                    discard_draft.clear(Default::default(), window, cx);
                                 }
                             }),
                     )

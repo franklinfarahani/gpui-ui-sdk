@@ -17,6 +17,7 @@ mod history;
 mod locale;
 mod matching;
 mod typeahead;
+pub(crate) mod visual;
 
 pub use editor::*;
 pub(crate) use editor::{NativeEditor, Snapshot as EditorSnapshot, text_diff};
@@ -37,7 +38,7 @@ use gpui::{
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, KeyDownEvent,
     LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role,
     ShapedLine, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
-    div, fill, point, prelude::*, px, relative, rgb,
+    div, fill, point, prelude::*, px, relative,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -58,9 +59,6 @@ pub(crate) fn normalize(text: &str) -> String {
 
 /// An editable single-line text field.
 pub type TextInput = TextField<false>;
-
-/// An editable single-line text field.
-pub type Input = TextInput;
 
 /// A single-line field with a password visibility toggle.
 pub type PasswordEditor = TextField<true>;
@@ -84,43 +82,18 @@ pub enum TextChangeReason {
     Imperative,
 }
 
-type FormResult = Result<crate::forms::FormEntries, crate::forms::FormErrors>;
-type FormSubmitHandler = std::rc::Rc<dyn Fn(FormResult, &mut Window, &mut App)>;
-
-pub(crate) struct FormSubmission {
-    form: std::rc::Weak<crate::forms::Form>,
-    on_result: FormSubmitHandler,
-}
-
-impl std::fmt::Debug for FormSubmission {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FormSubmission")
-            .field("form", &self.form)
-            .finish_non_exhaustive()
-    }
-}
+/// An editor can outlive its enclosing form. Resolve the current weak owner
+/// and let the editor update finish before validation reads it.
+#[derive(Debug)]
+pub(crate) struct FormSubmission(
+    pub(crate) std::rc::Weak<crate::kernel::PrimitiveInstance<crate::form::FormApi>>,
+);
 
 impl FormSubmission {
-    pub(crate) fn new(
-        form: &std::rc::Rc<crate::forms::Form>,
-        on_result: impl Fn(FormResult, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self {
-            form: std::rc::Rc::downgrade(form),
-            on_result: std::rc::Rc::new(on_result),
+    pub(crate) fn request(&self, window: &Window, cx: &mut App) {
+        if let Some(form) = self.0.upgrade() {
+            window.defer(cx, move |window, cx| form.request_submit(window, cx));
         }
-    }
-
-    pub(crate) fn request(&self, window: &Window, cx: &mut App) -> bool {
-        let Some(form) = self.form.upgrade() else {
-            return false;
-        };
-        let on_result = self.on_result.clone();
-        window.defer(cx, move |window, cx| {
-            let result = form.submit(window, cx);
-            on_result(result, window, cx);
-        });
-        true
     }
 }
 
@@ -183,7 +156,7 @@ struct Composition {
 
 type Validator = Box<dyn Fn(&str) -> Result<(), SharedString>>;
 
-/// The shared editor behind [Input] and [`PasswordEditor`].
+/// The shared editor behind [`TextInput`] and [`PasswordEditor`].
 pub struct TextField<const PASSWORD: bool> {
     focus: FocusHandle,
     label: SharedString,
@@ -195,7 +168,7 @@ pub struct TextField<const PASSWORD: bool> {
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     recall: FieldRecall,
-    form: Option<FormSubmission>,
+    pub(crate) form: Option<FormSubmission>,
     geometry: Option<Geometry>,
     popup_expanded: bool,
     editor_edit: (u64, bool),
@@ -385,6 +358,13 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     #[must_use]
     pub fn value(&self) -> &str {
         &self.edit.text
+    }
+
+    /// Selects the field's current text.
+    pub fn select_all(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.edit.anchor = 0;
+        self.edit.caret = self.edit.text.len();
+        self.selection_changed(window, cx);
     }
 
     /// Replaces the value, moves the caret to the end, and resets edit history.
@@ -612,6 +592,10 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         cx.notify();
     }
 
+    pub(crate) fn edit_revision(&self) -> u64 {
+        self.editor_edit.0
+    }
+
     fn note_editor_edit(&mut self, user: bool) {
         self.editor_edit = (self.editor_edit.0.wrapping_add(1), user);
     }
@@ -750,9 +734,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             && !self.popup_expanded
             && !self.edit.text.is_empty()
         {
-            self.edit.anchor = 0;
-            self.edit.caret = self.edit.text.len();
-            self.selection_changed(window, cx);
+            self.select_all(window, cx);
         }
     }
 
@@ -817,6 +799,10 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         );
     }
 
+    pub(crate) fn reset_recall(&mut self) {
+        self.recall.reset();
+    }
+
     /// A filter can reject a recalled value and leave its arrow key unhandled.
     pub fn filter_history(&mut self, filter: impl Fn(&str, &gpui::Keystroke) -> bool + 'static) {
         self.recall.set_filter(filter);
@@ -825,16 +811,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     /// Leaves arrow keys to an open suggestion menu while suspended.
     pub fn suspend_history(&mut self, suspended: bool) {
         self.recall.suspend(suspended);
-    }
-
-    /// Routes plain Enter to a form and reports the result after key dispatch.
-    /// The owner keeps the registered form alive. A dropped form leaves Enter unhandled.
-    pub fn bind_form(
-        &mut self,
-        form: &std::rc::Rc<crate::forms::Form>,
-        on_result: impl Fn(FormResult, &mut Window, &mut App) + 'static,
-    ) {
-        self.form = Some(FormSubmission::new(form, on_result));
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -852,12 +828,13 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         }
         let stroke = &event.keystroke;
         let modifiers = stroke.modifiers;
-        let command = if cfg!(target_os = "macos") {
+        let apple = crate::platform::is_apple(cx);
+        let command = if apple {
             modifiers.platform
         } else {
             modifiers.control
         };
-        let word = if cfg!(target_os = "macos") {
+        let word = if apple {
             modifiers.alt
         } else {
             modifiers.control
@@ -868,15 +845,6 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             ("escape", false) if self.shows_clear_button() && !self.is_composing() => {
                 self.press_clear(InputEvent::Key(event.clone()), window, cx);
             }
-            ("enter", false)
-                if !modifiers.alt
-                    && !modifiers.shift
-                    && !modifiers.control
-                    && !modifiers.platform
-                    && self
-                        .form
-                        .as_ref()
-                        .is_some_and(|form| form.request(window, cx)) => {}
             ("up" | "down", _) if !PASSWORD && self.editable() => {
                 let Some(direction) = FieldRecall::direction(stroke) else {
                     return;
@@ -953,6 +921,12 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                     } else {
                         selection.end
                     }
+                } else if !word
+                    && let Some(visual) = self.geometry.as_ref().and_then(|g| g.visual.as_ref())
+                {
+                    visual
+                        .step(self.edit.caret, !backward)
+                        .unwrap_or(self.edit.caret)
                 } else {
                     self.boundary(backward, word)
                 };
@@ -1249,19 +1223,19 @@ impl<const PASSWORD: bool> EntityInputHandler for TextField<PASSWORD> {
     ) -> Option<Bounds<Pixels>> {
         let geometry = self.geometry.as_ref()?;
         let range = self.byte_range(range);
-        Some(geometry.rectangle(range))
+        geometry.rectangles(range).into_iter().next()
     }
 
     fn selection_bounds_for_range(
         &mut self,
         range: Range<usize>,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
-        self.bounds_for_range(range, bounds, window, cx)
-            .into_iter()
-            .collect()
+        self.geometry.as_ref().map_or_else(Vec::new, |geometry| {
+            geometry.rectangles(self.byte_range(range))
+        })
     }
 
     fn character_index_for_point(
@@ -1285,6 +1259,7 @@ struct Geometry {
     // The text color, which GPUI no longer has when it paints a deferred element.
     ink: gpui::Hsla,
     line: ShapedLine,
+    visual: Option<visual::VisualLine>,
     bounds: Bounds<Pixels>,
     scroll: Pixels,
     boundaries_including_end: Vec<usize>,
@@ -1303,7 +1278,11 @@ impl Geometry {
     }
 
     fn x(&self, offset: usize) -> Pixels {
-        self.bounds.left() - self.scroll + self.line.x_for_index(self.display_index(offset))
+        self.bounds.left() - self.scroll
+            + self.visual.as_ref().map_or_else(
+                || self.line.x_for_index(self.display_index(offset)),
+                |line| line.x(offset),
+            )
     }
 
     fn rectangle(&self, range: Range<usize>) -> Bounds<Pixels> {
@@ -1315,8 +1294,30 @@ impl Geometry {
         )
     }
 
+    fn rectangles(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        if !range.is_empty()
+            && let Some(visual) = &self.visual
+        {
+            let x = self.bounds.left() - self.scroll;
+            return visual
+                .spans(range)
+                .into_iter()
+                .map(|span| {
+                    Bounds::from_corners(
+                        point(x + span.start, self.bounds.top()),
+                        point(x + span.end, self.bounds.bottom()),
+                    )
+                })
+                .collect();
+        }
+        vec![self.rectangle(range)]
+    }
+
     fn index(&self, point: Point<Pixels>) -> usize {
         let local_x = point.x - self.bounds.left() + self.scroll;
+        if let Some(visual) = &self.visual {
+            return visual.hit(local_x);
+        }
         let index = self.line.closest_index_for_x(local_x);
         if self.masked {
             self.boundaries_including_end
@@ -1394,10 +1395,8 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         };
         let run = TextRun {
             len: display.len(),
-            color: if empty && input.bare {
+            color: if empty {
                 style.color.opacity(0.5)
-            } else if empty {
-                rgb(crate::theme::Palette::get(cx).muted).into()
             } else {
                 style.color
             },
@@ -1448,7 +1447,16 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
             None,
         );
         let width = (bounds.size.width - px(2.)).max(px(0.));
-        let caret = line.x_for_index(to_display(input.edit.caret));
+        let visual = if masked || empty {
+            None
+        } else {
+            visual::VisualParagraph::new(input.value(), &line.runs)
+                .and_then(|paragraph| paragraph.line(0..input.value().len(), line.width))
+        };
+        let caret = visual.as_ref().map_or_else(
+            || line.x_for_index(to_display(input.edit.caret)),
+            |line| line.x(input.edit.caret),
+        );
         let scroll = if empty {
             px(0.)
         } else {
@@ -1459,6 +1467,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         };
         Some(Geometry {
             ink: style.color,
+            visual,
             line,
             bounds,
             scroll,
@@ -1479,11 +1488,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
     ) {
         let geometry = state.take().expect("text was shaped during prepaint");
         let input = self.0.read(cx);
-        let accent = if input.bare {
-            geometry.ink
-        } else {
-            rgb(crate::theme::Palette::get(cx).accent).into()
-        };
+        let accent = geometry.ink;
         let focus = input.focus.clone();
         if !input.disabled() {
             window.handle_input(&focus, ElementInputHandler::new(bounds, self.0.clone()), cx);
@@ -1505,10 +1510,9 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         let focused = focus.is_focused(window) && !input.disabled();
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             if focused && !selection.is_empty() {
-                window.paint_quad(fill(
-                    geometry.rectangle(selection.clone()),
-                    accent.opacity(0.3),
-                ));
+                for rect in geometry.rectangles(selection.clone()) {
+                    window.paint_quad(fill(rect, accent.opacity(0.3)));
+                }
             }
             let _ = geometry.line.paint(
                 point(bounds.left() - geometry.scroll, bounds.top()),
@@ -1532,19 +1536,19 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
 }
 
 impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = !self.disabled() && self.focus.is_focused(window);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut editor = div()
             .id("text-editor")
             .flex_1()
             .min_w_0()
-            .when(!self.bare, |editor| editor.px_2().py_1())
             .role(if self.masked() {
                 Role::PasswordInput
             } else {
                 Role::TextInput
             })
-            .aria_label(self.label.clone())
+            .when(!self.label.is_empty(), |input| {
+                input.aria_label(self.label.clone())
+            })
             .aria_placeholder(self.placeholder.clone())
             .when(!self.masked(), |editor| {
                 editor.aria_value(self.value().to_owned())
@@ -1572,7 +1576,6 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
             return editor.w_full().into_any_element();
         }
 
-        let palette = crate::theme::Palette::get(cx);
         let toggle = if self.revealed {
             "Hide password"
         } else {
@@ -1586,19 +1589,6 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                 div()
                     .flex()
                     .items_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(if self.validation_message.is_some() {
-                        palette.danger
-                    } else if focused {
-                        palette.accent
-                    } else {
-                        palette.border
-                    }))
-                    .bg(rgb(palette.surface))
-                    .text_color(rgb(palette.text))
-                    .text_sm()
-                    .when(self.disabled(), |row| row.opacity(0.5))
                     .child(editor)
                     .when(self.shows_clear_button(), |row| {
                         row.child(
@@ -1609,8 +1599,6 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                                 .focusable()
                                 .tab_stop(true)
                                 .cursor_pointer()
-                                .px_2()
-                                .py_1()
                                 .child("Clear")
                                 .on_click(cx.listener(
                                     |field, event: &gpui::ClickEvent, window, cx| {
@@ -1631,8 +1619,6 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                                 .id("password-toggle")
                                 .role(Role::Button)
                                 .aria_label(toggle)
-                                .px_2()
-                                .py_1()
                                 .child(if self.revealed { "Hide" } else { "Show" })
                                 .when(!self.disabled(), |button| {
                                     button.focusable().tab_stop(true).cursor_pointer().on_click(
@@ -1658,12 +1644,7 @@ impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
                         )
                     }),
             )
-            .children(self.validation_message.clone().map(|message| {
-                div()
-                    .text_sm()
-                    .text_color(rgb(palette.danger))
-                    .child(message)
-            }))
+            .children(self.validation_message.clone())
             .into_any_element()
     }
 }
@@ -1744,6 +1725,7 @@ pub(crate) fn blur_disabled_control<C: 'static>(
     });
 }
 
+#[cfg(test)]
 impl<const PASSWORD: bool> crate::forms::FormControl for TextField<PASSWORD> {
     fn set_field_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.form_disabled == disabled {
@@ -1827,6 +1809,29 @@ mod tests {
     use gpui::{Modifiers, TestAppContext};
 
     use super::*;
+
+    #[gpui::test]
+    fn single_line_visual_movement_preserves_graphemes_in_both_directions(cx: &mut TestAppContext) {
+        let (field, cx) = cx.add_window_view(|window, cx| {
+            let input = TextInput::new("Title", window, cx).with_default_value("aאבגz");
+            input.focus.focus(window, cx);
+            input
+        });
+        crate::testing::settle(cx);
+        cx.simulate_keystrokes("home right right");
+        field.read_with(cx, |field, _| {
+            assert_eq!(field.edit.caret, 5);
+            let geometry = field.geometry.as_ref().unwrap();
+            assert_eq!(
+                geometry.index(point(geometry.x(5), geometry.bounds.center().y)),
+                5
+            );
+        });
+        cx.simulate_keystrokes("right shift-left");
+        field.read_with(cx, |field, _| {
+            assert_eq!(field.edit.selection(), 3..5);
+        });
+    }
 
     #[gpui::test]
     fn password_debug_output_leaves_out_the_value(cx: &mut TestAppContext) {
@@ -2121,7 +2126,7 @@ mod tests {
 
     #[gpui::test]
     fn handles_typing_clipboard_and_undo(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|window, cx| Input::new("Search", window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| TextInput::new("Search", window, cx));
         cx.update(|window, cx| view.read(cx).focus_handle(cx).focus(window, cx));
         view.update(cx, |input, cx| input.set_value("a👩‍👩‍👧‍👦b", cx));
 
@@ -2364,6 +2369,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn controlled_text_updates_are_quiet_and_leave_other_editors_observable(
+        cx: &mut TestAppContext,
+    ) {
+        struct Pair(Entity<TextInput>, Entity<TextInput>);
+        impl Render for Pair {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.clone()).child(self.1.clone())
+            }
+        }
+
+        let changes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (pair, cx) = cx.add_window_view(|window, cx| {
+            let editor = |label, window: &mut Window, cx: &mut Context<TextInput>| {
+                let changes = changes.clone();
+                let mut field = TextInput::new(label, window, cx);
+                field.on_value_change(move |value, details| {
+                    changes.borrow_mut().push((
+                        label,
+                        value.to_owned(),
+                        details.interaction.reason,
+                    ));
+                });
+                field
+            };
+            Pair(
+                cx.new(|cx| editor("First", window, cx)),
+                cx.new(|cx| editor("Second", window, cx)),
+            )
+        });
+        let (first, second) = pair.read_with(cx, |pair, _| (pair.0.clone(), pair.1.clone()));
+        first.update(cx, |field, cx| {
+            field.set_controlled_value(Some("owner update"), cx);
+        });
+        assert!(changes.borrow().is_empty());
+        cx.focus(&second);
+        cx.simulate_input("user edit");
+        let changes = changes.borrow();
+        assert_eq!(changes.len(), "user edit".len());
+        for (index, (label, value, reason)) in changes.iter().enumerate() {
+            assert_eq!(*label, "Second");
+            assert_eq!(value, &"user edit"[..=index]);
+            assert_eq!(*reason, TextChangeReason::InputChange);
+        }
+        first.read_with(cx, |field, _| assert_eq!(field.value(), "owner update"));
+        second.read_with(cx, |field, _| assert_eq!(field.value(), "user edit"));
+    }
+
+    #[gpui::test]
     fn composing_fields_leave_modified_candidate_keys_to_the_parent(cx: &mut TestAppContext) {
         fn check<const PASSWORD: bool>(cx: &mut TestAppContext) {
             let (parent, cx) = cx.add_window_view(|window, cx| HistoryParent {
@@ -2385,6 +2438,28 @@ mod tests {
         }
         check::<false>(cx);
         check::<true>(cx);
+    }
+
+    #[gpui::test]
+    fn marked_text_confirmation_does_not_submit_but_the_next_enter_does(cx: &mut TestAppContext) {
+        let (parent, cx) = cx.add_window_view(|window, cx| HistoryParent {
+            field: cx.new(|cx| TextInput::new("Name", window, cx)),
+            keys: Vec::new(),
+        });
+        let field = parent.read_with(cx, |parent, _| parent.field.clone());
+        cx.focus(&field);
+        field.update_in(cx, |field, window, cx| {
+            field.replace_and_mark_text_in_range(None, "未", None, window, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        parent.read_with(cx, |parent, _| assert!(parent.keys.is_empty()));
+        field.update_in(cx, |field, window, cx| {
+            field.replace_text_in_range(None, "未来", window, cx);
+            assert!(!field.is_composing());
+            assert_eq!(field.value(), "未来");
+        });
+        cx.simulate_keystrokes("enter");
+        parent.read_with(cx, |parent, _| assert_eq!(parent.keys, ["enter"]));
     }
 
     #[gpui::test]

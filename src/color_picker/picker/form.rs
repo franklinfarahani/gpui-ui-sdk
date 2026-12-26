@@ -84,7 +84,7 @@ struct NativeRoot {
 impl RenderOnce for NativeRoot {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let around = Around::find(
-            &Scope::current(),
+            &Scope::for_window(window),
             self.root.read(cx).options.form.as_ref(),
             None,
         );
@@ -219,7 +219,14 @@ mod tests {
             assert!(controller.set_value("lime", Default::default(), cx));
             form.submit(w, cx);
             assert_eq!(data.borrow().get_all("paint").len(), 1);
-            assert_eq!(data.borrow().get("paint").unwrap().as_str(), "#00ff00");
+            assert_eq!(
+                data.borrow()
+                    .get("paint")
+                    .and_then(crate::forms::FormValue::as_text)
+                    .unwrap()
+                    .as_str(),
+                "#00ff00"
+            );
             form.reset(w, cx);
             assert_eq!(controller.get_value(cx).as_deref(), Some("#ff0000"));
             assert_eq!(commits.get(), 0);
@@ -234,6 +241,11 @@ mod tests {
             w.draw(cx).clear(cx);
             form.submit(w, cx);
         });
-        assert!(data.borrow().get("paint").is_none());
+        assert!(
+            data.borrow()
+                .get("paint")
+                .and_then(crate::forms::FormValue::as_text)
+                .is_none()
+        );
     }
 }

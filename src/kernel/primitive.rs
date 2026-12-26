@@ -10,7 +10,10 @@ use std::{
 
 use super::{
     ChangeSource, Controller, Feature, PartHandle, PropSchema, SlotFactory, SlotName, StatePatch,
-    Store, Subscription, TypesOf, keep::Lifecycle, part::Parts, with_source,
+    Store, Subscription, TypesOf,
+    keep::{CleanupFailures, Lifecycle},
+    part::Parts,
+    with_source,
 };
 
 /// One component's options, state and behavior, without any elements.
@@ -42,6 +45,10 @@ pub trait Primitive: Sized + 'static {
     fn options() -> PropSchema {
         PropSchema::default()
     }
+
+    /// Reports each controlled key, whether its value is supplied and whether
+    /// its default is supplied. Rust cannot inspect the option fields by name.
+    fn controlled(_: &Self::Options, _: impl FnMut(&'static str, bool, bool)) {}
 
     /// The public slots, indexed by name.
     #[must_use]
@@ -320,6 +327,8 @@ pub struct PrimitiveInstance<P: Primitive> {
     pub(super) slots: Rc<SlotFactory<P>>,
     pub(super) features: RefCell<Vec<Rc<Feature<P>>>>,
     pending: RefCell<super::store::Listeners<()>>,
+    #[cfg(debug_assertions)]
+    controls: RefCell<super::dev::Controls>,
     context: PrimitiveContext<P>,
 }
 
@@ -363,9 +372,21 @@ impl<P: Primitive> PrimitiveInstance<P> {
             slots,
             features: RefCell::default(),
             pending: RefCell::default(),
+            #[cfg(debug_assertions)]
+            controls: RefCell::default(),
             api: OnceCell::new(),
             context,
         };
+        #[cfg(debug_assertions)]
+        instance
+            .controls
+            .borrow_mut()
+            .check::<P>(instance.id(), &instance.options());
+        #[cfg(debug_assertions)]
+        instance
+            .controls
+            .borrow()
+            .report::<P>(instance.id(), "create");
         if !P::asleep(&instance.options()) {
             instance.api();
         }
@@ -482,6 +503,8 @@ impl<P: Primitive> PrimitiveInstance<P> {
     #[doc(alias = "setOptions")]
     pub fn set_options(&self, options: P::Options) {
         if !self.is_destroyed() {
+            #[cfg(debug_assertions)]
+            self.controls.borrow_mut().check::<P>(self.id(), &options);
             let options = Rc::new(options);
             let previous = self.context.0.options.replace(options.clone());
             if !P::asleep(&options) {
@@ -526,26 +549,41 @@ impl<P: Primitive> PrimitiveInstance<P> {
     }
 
     /// Releases effects and runs instance cleanups once.
+    ///
+    /// # Panics
+    ///
+    /// Resumes the first callback panic after cleanup finishes, unless the
+    /// thread is already unwinding.
     pub fn destroy(&self) {
         if self.context.0.lifecycle.destroyed() {
             return;
         }
-        self.context.0.lifecycle.destroy();
-        self.pending.take();
-        self.context.0.listeners.take();
-        self.context.0.derivations.take();
+        let mut failures = CleanupFailures::default();
+        self.context.0.lifecycle.destroy(&mut failures);
+        let _ = failures.run(|| drop(self.pending.take()));
+        let _ = failures.run(|| drop(self.context.0.listeners.take()));
+        let _ = failures.run(|| drop(self.context.0.derivations.take()));
         struct Restore(bool);
         impl Drop for Restore {
             fn drop(&mut self) {
                 DESTROYING.set(self.0);
             }
         }
-        let _restore = Restore(DESTROYING.replace(true));
-        for cleanup in self.context.0.cleanups.take() {
-            cleanup();
+        {
+            let _restore = Restore(DESTROYING.replace(true));
+            for cleanup in self.context.0.cleanups.take() {
+                let _ = failures.run(cleanup);
+            }
         }
+        #[cfg(debug_assertions)]
+        let _ = failures.run(|| self.controls.borrow().report::<P>(self.id(), "destroy"));
+        failures.finish();
     }
 }
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "kernel")))]
+#[path = "primitive_cleanup_tests.rs"]
+mod cleanup_tests;
 
 impl<P: Primitive> Deref for PrimitiveInstance<P> {
     type Target = P;

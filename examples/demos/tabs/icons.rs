@@ -1,11 +1,14 @@
 use crate::shared::styles;
-use gpui::{App, Window, prelude::*};
+use gpui::{App, Window, div, prelude::*};
+use gpui_ui_sdk::button::Button;
 use gpui_ui_sdk::tabs::{
     Tabs, TabsList, TabsOptions, TabsPanel, TabsPanelProps, TabsTab, TabsTabIcon, TabsTabIconProps,
     TabsTabProps,
 };
 
-pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let direction = window.use_keyed_state("tabs-icon-direction", cx, |_, _| false);
+    let rtl = *direction.read(cx);
     let colors = styles::colors();
     let items = [
         (
@@ -30,7 +33,8 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
             "▣",
         ),
     ];
-    Tabs::with_options(TabsOptions {
+    let tabs = Tabs::with_options(TabsOptions {
+        rtl,
         default_value: Some(Some("inbox".into())),
 
         ..Default::default()
@@ -42,6 +46,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         TabsList::with_props(())
             .aria_label("Mail")
             .flex()
+            .when(rtl, |list| list.flex_row_reverse())
             .gap_1()
             .rounded_md()
             .bg(colors.surface_2)
@@ -53,12 +58,16 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                 })
                 .flex()
                 .items_center()
+                .when(rtl, |tab| tab.flex_row_reverse())
                 .gap_2()
                 .child(
                     TabsTabIcon::with_props(TabsTabIconProps {
                         mirror: value == "replies",
                     })
-                    .child(icon),
+                    .render(move |props, state, _, _| {
+                        let symbol = if rtl && state.mirror { "↪" } else { icon };
+                        props.apply(div().child(symbol))
+                    }),
                 )
                 .child(label)
                 .with_state(move |tab, state| {
@@ -74,9 +83,29 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         TabsPanel::with_props(TabsPanelProps {
             value: value.into(),
             keep_mounted: false,
+            ..Default::default()
         })
         .p_3()
         .text_color(colors.muted)
         .child(content)
-    }))
+    }));
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            styles::button(Button::new(), false)
+                .child(if rtl {
+                    "Left to right"
+                } else {
+                    "Right to left"
+                })
+                .on_click(move |_, _, cx| {
+                    direction.update(cx, |rtl, cx| {
+                        *rtl = !*rtl;
+                        cx.notify();
+                    })
+                }),
+        )
+        .child(tabs)
 }

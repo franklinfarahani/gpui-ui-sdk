@@ -4,7 +4,7 @@ use gpui_ui_sdk::token_input::*;
 use std::rc::Rc;
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let editor = cx.new(|cx| {
+    let editor = window.use_state(cx, |window, cx| {
         TokenInput::bind(
             "Message",
             TokenInputOptions {

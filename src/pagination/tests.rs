@@ -391,6 +391,70 @@ fn disabled_pagination_still_accepts_controller_changes(cx: &mut TestAppContext)
     assert_eq!(controller.get_page(), Some(3));
 }
 
+#[gpui::test]
+fn rtl_pagination_tabs_in_authored_order_and_opens_the_href_captured_before_change(
+    cx: &mut TestAppContext,
+) {
+    use gpui::prelude::*;
+
+    struct Rtl {
+        controller: PaginationController,
+        prefix: Rc<std::cell::Cell<&'static str>>,
+        count: usize,
+        page: usize,
+    }
+
+    impl Render for Rtl {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let read = self.prefix.clone();
+            let update = self.prefix.clone();
+            Pagination::new()
+                .controller(self.controller.clone())
+                .page_count(self.count)
+                .page(self.page)
+                .get_href(move |page| format!("https://example.com/{}/{page}", read.get()).into())
+                .on_page_change(move |_, _| update.set("after"))
+                .child(
+                    gpui::div()
+                        .flex()
+                        .flex_row_reverse()
+                        .child(PaginationPrevious::new().child("Previous"))
+                        .child(PaginationNext::new().child("Next")),
+                )
+        }
+    }
+
+    let app = cx.clone();
+    let controller = create_pagination_controller();
+    let (view, cx) = cx.add_window_view(|_, _| Rtl {
+        controller: controller.clone(),
+        prefix: Rc::new(std::cell::Cell::new("before")),
+        page: 3,
+        count: 5,
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, cx| window.focus_next(cx));
+    press_enter(cx);
+    assert_eq!(controller.get_page(), Some(3));
+    assert_eq!(
+        app.opened_url().as_deref(),
+        Some("https://example.com/before/2")
+    );
+    cx.update(|window, cx| window.focus_next(cx));
+    press_enter(cx);
+    assert_eq!(
+        app.opened_url().as_deref(),
+        Some("https://example.com/after/4")
+    );
+    view.update(cx, |view, cx| {
+        view.count = 2;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    assert_eq!(controller.get_page(), Some(2));
+    assert!(!cx.update(|_, cx| controller.next(Default::default(), cx)));
+}
+
 fn press_enter(cx: &mut gpui::VisualTestContext) {
     cx.simulate_keystrokes("enter");
     cx.simulate_event(gpui::KeyUpEvent {

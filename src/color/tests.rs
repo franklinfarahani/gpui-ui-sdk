@@ -349,6 +349,18 @@ mod formatting {
     }
 
     #[test]
+    fn hex_rounds_at_the_adjacent_channel_values_around_a_half_byte() {
+        for (midpoint, expected) in [
+            (0.5_f64.next_down(), "#7f7f7f7f"),
+            (0.5, "#80808080"),
+            (0.5_f64.next_up(), "#80808080"),
+        ] {
+            let color = opaque(Srgb, [midpoint; 3], midpoint);
+            assert_eq!(format(color, Some(ColorFormat::Hex)), expected);
+        }
+    }
+
+    #[test]
     fn rounds_to_the_precision() {
         assert_eq!(
             format_color(
@@ -419,6 +431,25 @@ mod gamut {
             ColorGamut::P3
         ));
         assert!(!is_in_gamut(color("oklch(0.7 0.4 150)"), ColorGamut::P3));
+    }
+
+    #[test]
+    fn gamut_checks_use_the_css_round_trip_tolerance() {
+        for (space, gamut) in [(Srgb, ColorGamut::Srgb), (DisplayP3, ColorGamut::P3)] {
+            for (channel, expected) in [
+                (-0.000075, true),
+                (1.000075, true),
+                ((-0.000075_f64).next_down(), false),
+                (1.000075_f64.next_up(), false),
+            ] {
+                let color = Color {
+                    space,
+                    coords: [Some(channel), Some(0.5), None],
+                    alpha: 0.4,
+                };
+                assert_eq!(is_in_gamut(color, gamut), expected, "{color:?}");
+            }
+        }
     }
 
     #[test]
@@ -546,6 +577,18 @@ mod mixing {
             some([0.7, 0.1, 120.0]),
             4,
         );
+    }
+
+    #[test]
+    fn mixing_two_fully_transparent_colors_keeps_interpolated_channels() {
+        let first = color("rgb(255 none 0 / 0)");
+        let second = color("rgb(0 none 255 / 0)");
+        let options = in_space(Srgb);
+        let midpoint = mix_color(first, second, 0.5, options);
+        assert_eq!(midpoint.alpha, 0.0);
+        assert_eq!(midpoint.coords, [Some(0.5), None, Some(0.5)]);
+        assert_eq!(mix_color(first, second, -1.0, options), first);
+        assert_eq!(mix_color(first, second, 2.0, options), second);
     }
 
     #[test]

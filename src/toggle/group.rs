@@ -48,6 +48,8 @@ pub struct ToggleGroupOptions {
     pub disabled: bool,
     /// Direction of arrow-key navigation.
     pub orientation: ToggleGroupOrientation,
+    /// Reverses horizontal arrow navigation for right-to-left layouts.
+    pub rtl: bool,
     /// Wraps arrow-key navigation at the group edges.
     pub r#loop: bool,
     /// External controller.
@@ -66,6 +68,7 @@ impl Default for ToggleGroupOptions {
             deselectable: true,
             disabled: false,
             orientation: ToggleGroupOrientation::Horizontal,
+            rtl: false,
             r#loop: true,
             controller: None,
             debug: false,
@@ -82,6 +85,7 @@ impl std::fmt::Debug for ToggleGroupOptions {
             .field("deselectable", &self.deselectable)
             .field("disabled", &self.disabled)
             .field("orientation", &self.orientation)
+            .field("rtl", &self.rtl)
             .field("loop", &self.r#loop)
             .field("controller", &self.controller)
             .finish_non_exhaustive()
@@ -133,6 +137,14 @@ impl Primitive for ToggleGroupApi {
             .controller
             .as_ref()
             .map(|controller| controller.0.clone())
+    }
+
+    fn options() -> crate::kernel::PropSchema {
+        Self::options()
+    }
+
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), !o.default_value.is_empty());
     }
 
     fn state(options: &ToggleGroupOptions) -> Vec<SharedString> {
@@ -189,6 +201,7 @@ impl ToggleGroupApi {
             .with("deselectable", Boolean)
             .with("disabled", Boolean)
             .with("orientation", String)
+            .with("rtl", Boolean)
             .with("loop", Boolean)
             .with("controller", Value)
             .with("debug", Boolean)
@@ -319,7 +332,12 @@ impl ToggleGroupApi {
         };
         let options = self.context.options();
         let last = members.len() - 1;
-        let target = match (event.keystroke.key.as_str(), options.orientation) {
+        let key = match (event.keystroke.key.as_str(), options.rtl) {
+            ("left", true) => "right",
+            ("right", true) => "left",
+            (key, _) => key,
+        };
+        let target = match (key, options.orientation) {
             ("home", _) => 0,
             ("end", _) => last,
             ("left", ToggleGroupOrientation::Horizontal)
@@ -520,13 +538,22 @@ impl RootPart for ToggleGroupPart {
         cx: &mut App,
     ) {
         let around = Around::find(scope, None, None);
-        group.inherited_disabled.set(around.props().disabled);
+        let toolbar = scope.find::<PrimitiveInstance<crate::toolbar::ToolbarApi>>();
+        group.inherited_disabled.set(
+            around.props().disabled
+                || toolbar
+                    .as_ref()
+                    .is_some_and(|toolbar| crate::toolbar::segmented_disabled(toolbar, scope)),
+        );
         around.join_field_only(group.clone());
         group.bindings.window.set(Some(window.window_handle()));
+        let in_toolbar = toolbar.is_some();
         let group = Rc::downgrade(group);
         window.defer(cx, move |_, cx| {
             if let Some(group) = group.upgrade() {
-                group.refresh_tab_stop();
+                if !in_toolbar {
+                    group.refresh_tab_stop();
+                }
                 group.bindings.notify(
                     || serde_json::json!([group.get_value(), group.disabled()]),
                     cx,
@@ -696,6 +723,41 @@ mod tests {
             key(cx, name);
         }
         assert_eq!(controller.get_value(), [SharedString::from("c")]);
+    }
+
+    #[gpui::test]
+    fn first_checked_member_takes_the_unvisited_native_group_tab_stop(cx: &mut TestAppContext) {
+        for initially_pressed in [false, true] {
+            let controller = create_toggle_group_controller();
+            let (_, cx) = cx.add_window_view(|_, _| View {
+                options: ToggleGroupOptions {
+                    controller: Some(controller.clone()),
+                    default_value: if initially_pressed {
+                        vec!["c".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                },
+                members: vec![("a", false), ("b", false), ("c", false)],
+            });
+            crate::testing::settle(cx);
+            let api = controller.api().unwrap();
+            if !initially_pressed {
+                assert_eq!(api.tab_stop().as_deref(), Some("a"));
+                cx.update(|window, cx| {
+                    assert!(controller.set_value(vec!["c".into()], Default::default(), window, cx));
+                });
+                crate::testing::settle(cx);
+            }
+            assert_eq!(api.tab_stop().as_deref(), Some("c"));
+            cx.update(|window, cx| window.focus_next(cx));
+            cx.update(|window, _| {
+                for (value, part) in api.members() {
+                    assert_eq!(part.focus().is_focused(window), value.as_ref() == "c");
+                }
+            });
+        }
     }
 
     #[gpui::test]

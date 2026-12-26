@@ -2,9 +2,8 @@ use super::*;
 use gpui::{IntoElement, ParentElement, Task};
 use gpui_ui_sdk::agent::Control;
 use gpui_ui_sdk::{
-    basic::Collapsible,
+    agent::AgentSwitch,
     button::AgentButton,
-    checks::AgentSwitch,
     overlays::{OverlayHost, Popup, PopupAgentButton, PopupControl},
 };
 use std::{cell::RefCell, rc::Rc};
@@ -151,8 +150,7 @@ async fn popup_snapshot_uses_public_title_text_and_named_buttons(cx: &mut TestAp
 
 #[gpui::test]
 fn closed_lookalikes_keep_their_sections_and_refs_until_one_is_revealed(cx: &mut TestAppContext) {
-    let panels = ["Email", "Slack"]
-        .map(|name| cx.new(|cx| Collapsible::new(name, false, |_, _| gpui::div(), cx)));
+    let panels = ["Email", "Slack"].map(|name| cx.new(|_| Disclosure::new(name, false)));
     let fields = [
         cx.new(|cx| AgentSwitch::new("Deploy failures", Default::default(), cx)),
         cx.new(|cx| AgentSwitch::new("Deploy failures", Default::default(), cx)),
@@ -365,7 +363,7 @@ fn closed_hint_names_inactive_page_and_disclosure_without_revealing_either(
             },
         )
     });
-    let more = cx.new(|cx| Collapsible::new("More options", false, |_, _| gpui::div(), cx));
+    let more = cx.new(|_| Disclosure::new("More options", false));
     let order = cx.new(|cx| AgentSwitch::new("Order 2", Default::default(), cx));
     let gift = cx.new(|cx| AgentSwitch::new("Gift wrap", Default::default(), cx));
     let registry = cx.new(|cx| {

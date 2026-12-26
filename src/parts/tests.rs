@@ -320,6 +320,10 @@ fn roots_made_in_one_place_keep_their_own_state(cx: &mut TestAppContext) {
     );
     page.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
+    cx.update(|window, app| {
+        window.draw(app).clear(app);
+        window.draw(app).clear(app);
+    });
     assert!(says(cx, "one/none/1"));
     assert!(says(cx, "two/none/0"));
 }

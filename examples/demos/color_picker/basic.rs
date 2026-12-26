@@ -78,9 +78,12 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .child(swatch(root, cx)),
                 )
                 .child(
-                    row()
-                        .child(options_menu)
-                        .child(ColorPickerInput::bind(root, window, cx).aria_label("Color")),
+                    row().child(options_menu).child(
+                        div()
+                            .id("css-color-demo-field")
+                            .debug_selector(|| "css-color-demo-field".into())
+                            .child(ColorPickerInput::bind(root, window, cx).aria_label("Color")),
+                    ),
                 )
                 .child(presets(root, cx)),
         )

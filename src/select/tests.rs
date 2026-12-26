@@ -1,3 +1,4 @@
+mod locale;
 use super::*;
 use crate::field::{Field, FieldLabel};
 use gpui::{
@@ -185,6 +186,45 @@ fn nodes<'a>(
 }
 
 // ---- Keyboard ----
+
+#[gpui::test]
+fn dismissal_skips_disabled_options_and_only_enter_commits(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select.default_value("Alpha").child(trigger()).child(
+            SelectContent::new()
+                .child(item("Alpha", "Alpha"))
+                .child(item("Beta", "Beta").disabled(true))
+                .child(item("Gamma", "Gamma")),
+        )
+    });
+    for key in ["tab", "escape", "enter"] {
+        page.focus_trigger();
+        page.press("down down");
+        assert_eq!(page.highlighted().as_deref(), Some("Gamma"));
+        assert!(
+            !page
+                .cx
+                .update(|window, cx| page.select.trigger_focused(window, cx))
+        );
+        page.press(key);
+        assert!(!page.select.is_open());
+        if key == "tab" {
+            assert!(page.cx.update(|window, _| page.after.is_focused(window)));
+        } else {
+            assert!(page.trigger_is_focused());
+        }
+        let committed = key == "enter";
+        assert_eq!(
+            page.value().as_deref(),
+            Some(if committed { "Gamma" } else { "Alpha" })
+        );
+        let events = page.take_log();
+        assert_eq!(
+            events.iter().filter(|s| s.starts_with("value ")).count(),
+            usize::from(committed)
+        );
+    }
+}
 
 #[gpui::test]
 fn keys_open_the_list_on_the_selected_item_or_an_end(cx: &mut TestAppContext) {
@@ -597,6 +637,62 @@ fn disabled_and_read_only_selects_keep_their_value(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn public_select_restore_respects_owner_and_form_guards(cx: &mut TestAppContext) {
+    for guard in ["disabled", "read-only", "form"] {
+        let single = SelectController::<SharedString>::new();
+        let multiple = SelectController::<SharedString, Multiple>::new();
+        let one = single.clone();
+        let many = multiple.clone();
+        let (cx, ..) = mount_any(cx, move |_| {
+            let select = || {
+                Select::new()
+                    .disabled(guard == "disabled")
+                    .read_only(guard == "read-only")
+            };
+            div()
+                .child(
+                    Field::new()
+                        .disabled(guard == "form")
+                        .child(select().controller(&one).child(trigger())),
+                )
+                .child(
+                    Field::new()
+                        .disabled(guard == "form")
+                        .child(select().multiple().controller(&many).child(trigger())),
+                )
+        });
+        cx.update(|window, cx| {
+            let options = SelectChangeOptions {
+                reason: Some(SelectValueChangeReason::Restore),
+                ..Default::default()
+            };
+            assert!(
+                !single.set_value(Some("b".into()), options.clone(), window, cx),
+                "{guard}"
+            );
+            assert!(
+                !multiple.set_value(vec!["b".into()], options, window, cx),
+                "{guard}"
+            );
+            assert_eq!(single.get_value(), None);
+            assert!(multiple.get_value().is_empty());
+            let reset = SelectChangeOptions {
+                reason: Some(SelectValueChangeReason::Reset),
+                event: None,
+            };
+            assert!(single.set_value(Some("b".into()), reset.clone(), window, cx));
+            assert!(multiple.set_value(vec!["b".into()], reset.clone(), window, cx));
+            assert_eq!(single.get_value().as_deref(), Some("b"));
+            assert_eq!(multiple.get_value(), ["b"]);
+            assert!(single.clear(reset.clone(), window, cx));
+            assert!(multiple.clear(reset, window, cx));
+            assert_eq!(single.get_value(), None);
+            assert!(multiple.get_value().is_empty());
+        });
+    }
+}
+
+#[gpui::test]
 fn multiple_toggles_items_and_stays_open(cx: &mut TestAppContext) {
     let select = SelectController::<SharedString, Multiple>::new();
     let controller = select.clone();
@@ -736,7 +832,13 @@ fn values_can_be_any_type(cx: &mut TestAppContext) {
     assert_eq!(instance.labels(), ["Member Grace"]);
     let mut data = crate::form::FormData::default();
     crate::foundation::forms::Control::entries(instance.as_ref(), &mut data);
-    assert_eq!(data.get("assignee").unwrap().as_str(), "2-Grace");
+    assert_eq!(
+        data.get("assignee")
+            .and_then(crate::forms::FormValue::as_text)
+            .unwrap()
+            .as_str(),
+        "2-Grace"
+    );
 }
 
 // ---- Composition ----
@@ -1154,6 +1256,43 @@ fn the_trigger_shows_the_selected_items_icon(cx: &mut TestAppContext) {
     page.press("down end enter");
     assert!(page.shows("icon-right") && !page.shows("icon-left"));
     assert_eq!(page.focused()["aria"]["value"], "right");
+}
+
+#[gpui::test]
+fn late_icon_appears_only_while_its_value_is_selected(cx: &mut TestAppContext) {
+    let loaded = Rc::new(std::cell::Cell::new(false));
+    let ready = loaded.clone();
+    let mut page = mount(cx, move |select| {
+        select
+            .default_value("apple")
+            .child(
+                SelectTrigger::new()
+                    .child(SelectValueIcon::new())
+                    .child(SelectValue::new()),
+            )
+            .child(
+                SelectContent::new()
+                    .child(
+                        SelectItem::new("apple")
+                            .children(ready.get().then(|| {
+                                SelectItemIcon::new(|| {
+                                    div().size(px(4.)).debug_selector(|| "apple-icon".into())
+                                })
+                            }))
+                            .child(SelectItemText::new().child("Apple")),
+                    )
+                    .child(item("pear", "Pear")),
+            )
+    });
+    assert!(!page.shows("apple-icon"));
+    loaded.set(true);
+    page.cx.update(|window, _| window.refresh());
+    crate::testing::settle(page.cx);
+    assert!(page.shows("apple-icon"));
+    page.focus_trigger();
+    page.press("down end enter");
+    assert_eq!(page.value().as_deref(), Some("pear"));
+    assert!(!page.shows("apple-icon"));
 }
 
 // ---- Search ----
@@ -1613,6 +1752,7 @@ fn kernel_item_parts_require_an_item_from_their_select(cx: &mut TestAppContext) 
         let scope = ItemPart::provide(&PartContext {
             instance: owner.clone(),
             props: Rc::new(SelectItemProps {
+                projected: false,
                 value: "chosen".into(),
                 label: None,
                 disabled: false,
@@ -1647,7 +1787,7 @@ fn select_and_custom_layer_share_escape_and_outside_order(cx: &mut TestAppContex
         let log = log.clone();
         bind_layer(
             roles(s),
-            BindLayerOptions::new(move |why, _, _| log.borrow_mut().push(why)),
+            BindLayerOptions::new(move |why, _, _, _| log.borrow_mut().push(why)),
         )
     });
     page.focus_trigger();
@@ -1903,7 +2043,8 @@ async fn refused_select_open_resolves_with_its_initiating_reason(cx: &mut TestAp
     });
     let result = page.cx.update(|window, cx| {
         page.select.open(
-            SelectChangeOptions {
+            SelectOpenOptions {
+                signal: None,
                 reason: Some(SelectOpenChangeReason::TriggerPress),
                 event: None,
             },
@@ -1985,4 +2126,710 @@ fn virtual_select_switches_from_pointer_to_keyboard_and_keeps_the_trigger_name(
     page.press("escape");
     assert!(nodes(&page.tree(), "ListBox").next().is_none());
     assert_eq!(page.focused()["aria"]["value"], "Viewer");
+}
+
+#[gpui::test]
+fn select_ranks_data_before_rendering_and_navigating(cx: &mut TestAppContext) {
+    let mut page = mount(cx, |select| {
+        select
+            .items(["JavaScript", "Lava", "Java"].map(|name| ListItem::new(name, name)))
+            .filter(ListFilter::Rank(Rc::new(|item, query| {
+                let score = crate::text::fuzzy_score(&item.label, query);
+                if score >= 0.6 { score } else { 0. }
+            })))
+            .child(trigger())
+            .child(
+                SelectContent::new()
+                    .w(px(120.))
+                    .child(SelectInput::new("Search"))
+                    .child(SelectList::new()),
+            )
+    });
+    page.focus_trigger();
+    page.press("down j a v a");
+    let rows = page.select.0.instance().unwrap().rows();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.label.as_ref())
+            .collect::<Vec<_>>(),
+        ["Java", "JavaScript"]
+    );
+    assert_eq!(page.highlighted().as_deref(), Some("Java"));
+    assert!(page.at("select-item-Java").y < page.at("select-item-JavaScript").y);
+    page.press("down enter");
+    assert_eq!(page.value().as_deref(), Some("JavaScript"));
+}
+
+#[gpui::test]
+fn committing_marked_search_releases_the_filter_and_highlight(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let heard = log.clone();
+    let mut page = mount(cx, move |select| {
+        let heard = heard.clone();
+        select
+            .on_query_change(move |query, details, _, _| {
+                heard
+                    .borrow_mut()
+                    .push((query.to_string(), details.composing));
+                if query == "no" {
+                    details.cancel();
+                }
+            })
+            .child(trigger())
+            .child(
+                SelectContent::new()
+                    .w(px(120.))
+                    .child(SelectInput::new("Search"))
+                    .child(
+                        SelectList::new()
+                            .child(item("a", "Alpha"))
+                            .child(item("b", "Beta")),
+                    ),
+            )
+    });
+    page.focus_trigger();
+    page.press("down");
+    let api = page.select.0.instance().unwrap();
+    let editor = api.field.borrow().as_ref().unwrap().input.clone();
+    editor.update_in(page.cx, |field, w, cx| {
+        field.replace_and_mark_text_in_range(None, "B", None, w, cx)
+    });
+    page.cx.run_until_parked();
+    assert_eq!(api.get_query(), "B");
+    assert_eq!(page.highlighted().as_deref(), Some("a"));
+    assert!(page.shows("select-item-a"));
+    editor.update_in(page.cx, |field, w, cx| field.unmark_text(w, cx));
+    page.cx.run_until_parked();
+    assert_eq!(page.highlighted().as_deref(), Some("b"));
+    assert!(!page.shows("select-item-a"));
+    assert_eq!(
+        *log.borrow(),
+        [("B".to_string(), true), ("B".to_string(), false)]
+    );
+    editor.update_in(page.cx, |field, w, cx| {
+        field.replace_text_in_range(Some(0..1), "no", w, cx)
+    });
+    page.cx.run_until_parked();
+    assert_eq!(api.get_query(), "B");
+    assert_eq!(page.highlighted().as_deref(), Some("b"));
+}
+
+#[gpui::test]
+fn marked_text_keeps_empty_items_until_commit(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let mut page = mount(cx, |select| {
+        select
+            .items(["Alpha", "Beta", "Gamma"].map(|name| ListItem::new(name, name)))
+            .empty_items([ListItem::new("Recent", "Recent")])
+            .child(trigger())
+            .child(
+                SelectContent::new()
+                    .w(px(120.))
+                    .child(SelectInput::new("Search"))
+                    .child(SelectList::new()),
+            )
+    });
+    page.focus_trigger();
+    page.press("down");
+    let api = page.select.0.instance().unwrap();
+    let editor = api.field.borrow().as_ref().unwrap().input.clone();
+    editor.update_in(page.cx, |field, w, cx| {
+        field.replace_and_mark_text_in_range(None, "が", None, w, cx)
+    });
+    page.cx.run_until_parked();
+    assert_eq!(api.get_query(), "が");
+    assert!(page.shows("select-item-Recent"));
+    assert_eq!(api.rows().len(), 1);
+    editor.update_in(page.cx, |field, w, cx| field.unmark_text(w, cx));
+    page.cx.run_until_parked();
+    assert!(!page.shows("select-item-Recent"));
+    assert!(api.rows().is_empty());
+}
+
+#[gpui::test]
+async fn select_abort_is_scoped_to_the_open_session_and_can_be_vetoed(cx: &mut TestAppContext) {
+    use futures_channel::oneshot::channel;
+    let veto = Rc::new(std::cell::Cell::new(true));
+    let guard = veto.clone();
+    let mut page = mount(cx, move |select| {
+        let guard = guard.clone();
+        roles(select.on_open_change(move |open, details, _, _| {
+            if !open && guard.get() {
+                details.cancel();
+            }
+        }))
+    });
+    let select = page.select.clone();
+    let open = |cx: &mut VisualTestContext, signal| {
+        cx.update(|w, cx| {
+            select.open(
+                SelectOpenOptions {
+                    signal: Some(signal),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            )
+        })
+    };
+    let (send, rx) = channel();
+    send.send(()).unwrap();
+    let aborted = (ChangeReason::Imperative, ChangeSource::Programmatic);
+    assert_eq!(open(page.cx, rx).await, aborted);
+    assert!(!page.select.is_open());
+    let (send, rx) = channel();
+    let first = open(page.cx, rx);
+    let (next, rx) = channel();
+    let second = open(page.cx, rx);
+    let (stale, rx) = channel();
+    let third = open(page.cx, rx);
+    send.send(()).unwrap();
+    page.cx.run_until_parked();
+    assert!(page.select.is_open());
+    veto.set(false);
+    next.send(()).unwrap();
+    page.cx.run_until_parked();
+    assert!(!page.select.is_open());
+    assert_eq!(first.await, aborted);
+    assert_eq!(second.await, aborted);
+    assert_eq!(third.await, aborted);
+    page.focus_trigger();
+    page.press("down");
+    let _ = stale.send(());
+    page.cx.run_until_parked();
+    assert!(page.select.is_open());
+}
+
+#[gpui::test]
+fn select_writers_distinguish_no_ops_and_observe_the_lock(cx: &mut TestAppContext) {
+    for locked in [false, true] {
+        let page = mount(cx, move |select| roles(select.read_only(locked)));
+        page.cx.update(|window, cx| {
+            let api = page.select.0.instance().unwrap();
+            let set = |window: &mut Window, cx: &mut App| {
+                api.set_value(vec!["a".into()], Default::default(), window, cx)
+            };
+            assert_eq!(set(window, cx), !locked);
+            assert!(!set(window, cx));
+            assert_eq!(api.clear(Default::default(), window, cx), !locked);
+            assert!(!api.clear(Default::default(), window, cx));
+            assert!(api.set_query("x", Default::default(), window, cx));
+            assert!(!api.set_query("x", Default::default(), window, cx));
+            if locked {
+                for reason in [
+                    SelectValueChangeReason::Restore,
+                    SelectValueChangeReason::Reset,
+                ] {
+                    assert_eq!(
+                        api.set_value(
+                            vec!["a".into()],
+                            SelectChangeOptions {
+                                reason: Some(reason),
+                                event: None
+                            },
+                            window,
+                            cx
+                        ),
+                        reason == SelectValueChangeReason::Reset
+                    );
+                }
+            }
+        });
+    }
+}
+
+#[gpui::test]
+fn select_resolves_focus_after_mount_and_again_when_closing(cx: &mut TestAppContext) {
+    let initial = Rc::new(RefCell::new(None::<FocusHandle>));
+    let target = initial.clone();
+    let after = Rc::new(RefCell::new(None::<FocusHandle>));
+    let final_target = after.clone();
+    let mut page = mount(cx, move |select| {
+        let first = target.clone();
+        let last = final_target.clone();
+        select.child(trigger()).child(
+            SelectContent::new()
+                .initial_focus(SelectInitialFocus::Resolve(SelectFocusResolver::new(
+                    move |_, _| first.borrow().clone(),
+                )))
+                .final_focus(SelectFinalFocus::Resolve(SelectFocusResolver::new(
+                    move |_, _| last.borrow().clone(),
+                )))
+                .child(item("a", "Alpha"))
+                .child(item("b", "Beta")),
+        )
+    });
+    let api = page.select.0.instance().unwrap();
+    let handle = page.cx.update(|_, cx| api.focus_of("item", "b", cx));
+    initial.replace(Some(handle.clone()));
+    page.focus_trigger();
+    page.press("down");
+    page.cx
+        .update(|window, _| assert!(handle.is_focused(window)));
+    after.replace(Some(page.after.clone()));
+    page.press("escape");
+    page.cx
+        .update(|window, _| assert!(page.after.is_focused(window)));
+}
+
+#[gpui::test]
+fn interrupted_select_motion_reports_only_the_settled_direction(cx: &mut TestAppContext) {
+    for reduced in [false, true] {
+        cx.update(|cx| cx.set_reduce_motion(reduced));
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let heard = log.clone();
+        let mut page = mount(cx, move |select| {
+            let heard = heard.clone();
+            select
+                .on_open_change_complete(move |open, _, _| heard.borrow_mut().push(open))
+                .child(trigger())
+                .child(
+                    SelectContent::new()
+                        .motion(crate::motion::PresenceMotion {
+                            duration: Duration::from_millis(150),
+                            ..Default::default()
+                        })
+                        .child(item("viewer", "Viewer")),
+                )
+        });
+        page.focus_trigger();
+        page.press("down");
+        page.cx.executor().advance_clock(Duration::from_millis(75));
+        page.cx.run_until_parked();
+        assert_eq!(log.borrow().len(), usize::from(reduced));
+        page.press("escape");
+        assert_eq!(page.shows("select-content"), !reduced);
+        page.press("down");
+        page.cx.executor().advance_clock(Duration::from_millis(200));
+        page.cx.run_until_parked();
+        if reduced {
+            assert_eq!(*log.borrow(), [true, false, true]);
+        } else {
+            assert_eq!(*log.borrow(), [true]);
+        }
+        page.press("escape");
+        page.cx.executor().advance_clock(Duration::from_millis(200));
+        page.cx.run_until_parked();
+        assert!(!page.shows("select-content"));
+        assert_eq!(log.borrow().last(), Some(&false));
+    }
+}
+
+#[gpui::test]
+fn saved_object_keys_resolve_in_order_as_select_pages_arrive(cx: &mut TestAppContext) {
+    use crate::agent::Control;
+    #[derive(Clone, Debug, PartialEq)]
+    struct Choice(&'static str, &'static str);
+    impl crate::kernel::ItemKey for Choice {
+        fn item_key(&self) -> SharedString {
+            self.0.into()
+        }
+    }
+    for reset in [false, true] {
+        let select = SelectController::<Choice>::new();
+        let controller = select.clone();
+        let loaded = Rc::new(std::cell::Cell::new(false));
+        let page = loaded.clone();
+        let (cx, ..) = mount_any(cx, move |_| {
+            let option = if page.get() {
+                Choice("2", "Second")
+            } else {
+                Choice("1", "First")
+            };
+            Select::of::<Choice>()
+                .controller(&controller)
+                .item_to_value(|v| v.0.into())
+                .item_to_label(|v| v.1.into())
+                .items([ListItem::new(option.clone(), option.1)])
+                .child(trigger())
+                .child(SelectContent::new().child(SelectList::new()))
+        });
+        let binding =
+            cx.update(|window, cx| cx.new(|cx| SelectBinding::new("Item", &select, window, cx)));
+        binding
+            .update(cx, |view, cx| {
+                view.restore(&serde_json::json!(["2", "1"]), cx)
+            })
+            .unwrap();
+        assert_eq!(select.get_value(), None);
+        assert_eq!(
+            binding.read_with(cx, |view, _| view.inspect().value),
+            serde_json::json!("2")
+        );
+        if reset {
+            cx.update(|window, cx| select.reset(window, cx));
+        }
+        loaded.set(true);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(
+            select.get_value(),
+            (!reset).then_some(Choice("2", "Second"))
+        );
+    }
+
+    for cancel in [false, true] {
+        let select = SelectController::<Choice, Multiple>::new();
+        let controller = select.clone();
+        let loaded = Rc::new(std::cell::Cell::new(false));
+        let page = loaded.clone();
+        let (cx, ..) = mount_any(cx, move |_| {
+            let option = if page.get() {
+                Choice("2", "Second")
+            } else {
+                Choice("1", "First")
+            };
+            Select::of::<Choice>()
+                .multiple()
+                .controller(&controller)
+                .name("choice")
+                .item_to_value(|v| v.0.into())
+                .item_to_label(|v| v.1.into())
+                .items([ListItem::new(option.clone(), option.1)])
+                .on_value_change(move |_, details, _, _| {
+                    if cancel && details.reason == ChangeReason::Restore {
+                        details.cancel();
+                    }
+                })
+                .child(trigger())
+                .child(SelectContent::new().child(SelectList::new()))
+        });
+        let binding =
+            cx.update(|window, cx| cx.new(|cx| SelectBinding::new("Items", &select, window, cx)));
+        let result = binding.update(cx, |view, cx| {
+            view.restore(&serde_json::json!(["1", "2"]), cx)
+        });
+        assert_eq!(result.is_err(), cancel);
+        if !cancel {
+            assert_eq!(select.get_value(), [Choice("1", "First")]);
+            assert_eq!(
+                binding.read_with(cx, |view, _| view.inspect().value),
+                serde_json::json!(["1", "2"])
+            );
+            let mut data = crate::foundation::forms::FormData::default();
+            crate::foundation::forms::Control::entries(&*select.0.instance().unwrap(), &mut data);
+            assert_eq!(
+                data.get_all("choice")
+                    .into_iter()
+                    .map(|v| v.as_text().unwrap())
+                    .collect::<Vec<_>>(),
+                ["1", "2"]
+            );
+        }
+        loaded.set(true);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        if cancel {
+            assert!(select.get_value().is_empty());
+        } else {
+            assert_eq!(
+                select.get_value(),
+                [Choice("1", "First"), Choice("2", "Second")]
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn scoped_select_items_hear_only_moved_highlights_and_changed_selections(cx: &mut TestAppContext) {
+    use crate::kernel::{BaseSlotProps, subscribe};
+    let controller = SelectController::<SharedString, Multiple>::new();
+    let root = controller.clone();
+    let (cx, ..) = mount_any(cx, move |_| {
+        Select::new()
+            .multiple()
+            .controller(&root)
+            .child(trigger())
+            .child(
+                SelectContent::new()
+                    .child(item("apple", "Apple"))
+                    .child(item("banana", "Banana"))
+                    .child(item("grape", "Grape")),
+            )
+    });
+    cx.update(|window, cx| controller.focus(window, cx));
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    let instance = controller.0.instance().unwrap();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let _listeners = cx.update(|_, cx| {
+        ["apple", "banana", "grape"].map(|key| {
+            let part = instance
+                .part::<SelectItemProps, SelectItemState>(
+                    "item",
+                    BaseSlotProps {
+                        id: Some(key.into()),
+                    },
+                    Rc::new(SelectItemProps {
+                        value: key.into(),
+                        label: None,
+                        disabled: false,
+                        index: None,
+                        agent_confirm: None,
+                        projected: false,
+                    }),
+                    cx,
+                )
+                .unwrap();
+            let heard = heard.clone();
+            subscribe(&part, move |_| heard.borrow_mut().push(key))
+        })
+    });
+    for (key, mut expected) in [
+        ("enter", vec!["apple"]),
+        ("down", vec!["apple", "banana"]),
+        ("enter", vec!["banana"]),
+        ("up", vec!["apple", "banana"]),
+        ("enter", vec!["apple"]),
+    ] {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        let mut got = heard.take();
+        got.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(got, expected, "{key}");
+    }
+    assert_eq!(controller.get_value(), ["banana"]);
+}
+
+#[gpui::test]
+fn sheet_blocks_background_presses_but_tab_moves_on_from_the_trigger(cx: &mut TestAppContext) {
+    let presses = Log::default();
+    let heard = presses.clone();
+    let mut page = mount(cx, move |select| {
+        beside_a_button(select.presentation(SelectPresentation::Sheet), &heard)
+    });
+    page.click("select-trigger");
+    page.click("button");
+    assert!(presses.borrow().is_empty());
+    if !page.select.is_open() {
+        page.click("select-trigger");
+    }
+    page.press("tab");
+    assert!(!page.select.is_open());
+    assert!(page.cx.update(|window, _| page.after.is_focused(window)));
+}
+
+#[gpui::test]
+fn select_option_subscriptions_follow_filtering_and_single_selection(cx: &mut TestAppContext) {
+    use crate::kernel::{BaseSlotProps, subscribe};
+    let mut page = mount(cx, |select| {
+        select.child(trigger()).child(
+            SelectContent::new()
+                .child(SelectInput::new("Search"))
+                .child(item("apple", "Apple"))
+                .child(item("banana", "Banana"))
+                .child(item("grape", "Grape").disabled(true))
+                .child(item("mango", "Mango")),
+        )
+    });
+    page.focus_trigger();
+    page.press("down");
+    let instance = page.select.0.instance().unwrap();
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let _listeners = page.cx.update(|_, cx| {
+        ["apple", "banana", "grape", "mango"].map(|key| {
+            let part = instance
+                .part::<SelectItemProps, SelectItemState>(
+                    "item",
+                    BaseSlotProps {
+                        id: Some(key.into()),
+                    },
+                    Rc::new(SelectItemProps {
+                        value: key.into(),
+                        label: None,
+                        disabled: key == "grape",
+                        index: None,
+                        agent_confirm: None,
+                        projected: false,
+                    }),
+                    cx,
+                )
+                .unwrap();
+            let heard = heard.clone();
+            subscribe(&part, move |_| heard.borrow_mut().push(key))
+        })
+    });
+
+    {
+        let _trigger = page.cx.update(|_, cx| {
+            let part = instance
+                .part::<SelectTriggerProps, SelectTriggerState>(
+                    "trigger",
+                    BaseSlotProps::default(),
+                    Rc::default(),
+                    cx,
+                )
+                .unwrap();
+            let heard = heard.clone();
+            subscribe(&part, move |_| heard.borrow_mut().push("trigger"))
+        });
+        for key in ["down", "up"] {
+            page.press(key);
+            let mut affected = heard.take();
+            affected.sort_unstable();
+            affected.dedup();
+            assert_eq!(affected, ["apple", "banana", "trigger"]);
+        }
+    }
+    let assert_changes = |expected: &[&str]| {
+        let mut got = heard.take();
+        got.sort_unstable();
+        // Like expectNoMissedUpdates, count each affected part once per step.
+        got.dedup();
+        assert_eq!(got, expected);
+    };
+    for (query, expected) in [
+        ("a", &[][..]),
+        ("an", &["apple", "banana", "grape"][..]),
+        ("p", &["apple", "banana", "grape", "mango"][..]),
+        ("", &["banana", "mango"][..]),
+    ] {
+        page.cx.update(|window, cx| {
+            assert!(page.select.set_query(query, Default::default(), window, cx))
+        });
+        page.cx.run_until_parked();
+        assert_changes(expected);
+    }
+    for (value, expected) in [
+        ("banana", &["banana"][..]),
+        ("apple", &["apple", "banana"][..]),
+    ] {
+        page.cx.update(|window, cx| {
+            assert!(
+                page.select
+                    .set_value(Some(value.into()), Default::default(), window, cx)
+            )
+        });
+        page.cx.run_until_parked();
+        assert_changes(expected);
+    }
+}
+
+#[gpui::test]
+fn select_disabled_while_open_returns_focus_to_the_next_stop(cx: &mut TestAppContext) {
+    for virtual_focus in [false, true] {
+        let disabled = Rc::new(std::cell::Cell::new(false));
+        let options = disabled.clone();
+        let mut page = mount(cx, move |select| {
+            select
+                .disabled(options.get())
+                .virtual_focus(virtual_focus)
+                .child(trigger())
+                .child(SelectContent::new().child(item("apple", "Apple")))
+        });
+        page.focus_trigger();
+        page.press("enter");
+        assert!(page.select.is_open());
+        disabled.set(true);
+        page.cx.update(|window, _| window.refresh());
+        crate::testing::settle(page.cx);
+        assert!(page.select.is_open());
+
+        page.press("escape");
+        assert!(!page.select.is_open());
+        let after = page.after.clone();
+        page.cx
+            .update(|window, _| assert!(after.is_focused(window)));
+        assert_eq!(
+            page.take_log(),
+            ["open true trigger-press", "open false escape-key"]
+        );
+    }
+}
+
+#[gpui::test]
+fn exiting_select_items_cannot_change_the_value(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let mut page = mount(cx, |select| {
+        select.child(trigger()).child(
+            SelectContent::new()
+                .motion(crate::motion::PresenceMotion {
+                    duration: Duration::from_millis(150),
+                    ..Default::default()
+                })
+                .child(item("viewer", "Viewer"))
+                .child(item("editor", "Editor")),
+        )
+    });
+    page.focus_trigger();
+    page.press("down");
+    page.cx.executor().advance_clock(Duration::from_millis(200));
+    page.cx.run_until_parked();
+    page.press("escape");
+    page.cx.executor().advance_clock(Duration::from_millis(75));
+    page.cx.run_until_parked();
+    assert!(page.shows("select-item-editor"));
+    page.take_log();
+    page.click("select-item-editor");
+    assert_eq!(page.value(), None);
+    assert!(page.take_log().is_empty());
+}
+
+#[gpui::test]
+fn closing_select_from_initial_highlight_cancels_focus_and_open_completion(
+    cx: &mut TestAppContext,
+) {
+    let controller = SelectController::new();
+    let control = controller.clone();
+    let (cx, _, _, events) = mount_any(cx, move |log| {
+        let closer = control.clone();
+        let completed = log.clone();
+        let resolved = log.clone();
+        Select::new()
+            .controller(&control)
+            .on_highlight(move |value, _, window, cx| {
+                if value.is_some() {
+                    closer.close(Default::default(), window, cx);
+                }
+            })
+            .on_open_change_complete(move |open, _, _| {
+                completed.borrow_mut().push(open.to_string())
+            })
+            .child(trigger())
+            .child(
+                SelectContent::new()
+                    .initial_focus(SelectInitialFocus::Resolve(SelectFocusResolver::new(
+                        move |_, _| {
+                            resolved.borrow_mut().push("focus".into());
+                            None
+                        },
+                    )))
+                    .with_state(|content, state| {
+                        content.when(state.open, |content| {
+                            content.child(item("viewer", "Viewer"))
+                        })
+                    }),
+            )
+    });
+    cx.update(|window, cx| controller.focus(window, cx));
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert!(!controller.is_open());
+    assert_eq!(*events.borrow(), ["false"]);
+}
+
+#[gpui::test]
+fn enabling_motion_preserves_a_visible_open_list(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let mut page = mount(cx, |select| {
+        select.child(trigger()).child(
+            SelectContent::new()
+                .motion(crate::motion::PresenceMotion {
+                    duration: Duration::from_millis(150),
+                    ..Default::default()
+                })
+                .child(item("a", "Alpha")),
+        )
+    });
+    page.focus_trigger();
+    page.press("down");
+    let api = page.select.0.instance().unwrap();
+    page.cx.update(|_, cx| {
+        assert!(api.is_ready());
+        assert_eq!(api.opacity(cx), None);
+        cx.set_reduce_motion(false);
+        assert_eq!(api.opacity(cx), Some(1.));
+    });
 }

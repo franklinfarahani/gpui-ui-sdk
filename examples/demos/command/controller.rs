@@ -3,28 +3,31 @@ use gpui::{App, Window, div, prelude::*, px};
 use gpui_ui_sdk::command::*;
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let colors = styles::colors();
-    let control = create_command_controller();
-    let items = vec![
-        CommandDataItem {
-            value: "theme".into(),
-            label: "Change theme…".into(),
-            items: Some(vec!["Light".into(), "Dark".into(), "System".into()]),
-            ..Default::default()
-        }
-        .into(),
-        CommandDataItem {
-            value: "teams".into(),
-            label: "Switch team…".into(),
-            items: Some(vec![
-                "Design".into(),
-                "Engineering".into(),
-                "Marketing".into(),
-            ]),
-            ..Default::default()
-        }
-        .into(),
-    ];
-    let command = cx.new(|cx| {
+    let control = window
+        .use_state(cx, |_, _| create_command_controller())
+        .read(cx)
+        .clone();
+    let command = window.use_state(cx, |window, cx| {
+        let items = vec![
+            CommandDataItem {
+                value: "theme".into(),
+                label: "Change theme…".into(),
+                items: Some(vec!["Light".into(), "Dark".into(), "System".into()]),
+                ..Default::default()
+            }
+            .into(),
+            CommandDataItem {
+                value: "teams".into(),
+                label: "Switch team…".into(),
+                items: Some(vec![
+                    "Design".into(),
+                    "Engineering".into(),
+                    "Marketing".into(),
+                ]),
+                ..Default::default()
+            }
+            .into(),
+        ];
         Command::new(
             "Search commands…",
             CommandOptions {
@@ -82,6 +85,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     let c = control.clone();
                     div()
                         .id(name)
+                        .debug_selector(move || name.into())
                         .px_2()
                         .py_1()
                         .border_1()
@@ -91,23 +95,46 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .child(name)
                         .on_click(move |_, _, cx| match name {
                             "Theme" => {
-                                c.push("theme", cx);
+                                c.push("theme", Default::default(), cx);
                             }
                             "Search" => {
-                                c.set_query("da", cx);
+                                c.set_query("da", Default::default(), cx);
                             }
                             "Dark" => {
-                                c.set_value(Some("Dark".into()), cx);
+                                c.set_value(Some("Dark".into()), Default::default(), cx);
                             }
                             "Run" => {
                                 if let Some(key) = c.get_value(cx) {
-                                    c.run(&key, cx);
+                                    c.run(Some(&key), cx);
                                 }
                             }
                             _ => {
-                                c.pop(cx);
+                                c.pop(Default::default(), cx);
                             }
                         })
                 })),
         )
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn command_controller_and_sibling_buttons_survive_full_window_refresh(
+    cx: &mut gpui::TestAppContext,
+) {
+    let view = crate::tests::mount("command/controller", cx);
+    crate::tests::click("Theme", view);
+    assert!(
+        crate::tests::nodes("ListBoxOption", view)
+            .iter()
+            .any(|row| row["label"] == "Dark")
+    );
+    view.update(|window, cx| {
+        window.refresh();
+        window.simulate_next_frame(cx);
+    });
+    view.run_until_parked();
+    crate::tests::click("Search", view);
+    let visible = crate::tests::nodes("ListBoxOption", view);
+    assert!(visible.iter().any(|row| row["label"] == "Dark"));
+    assert!(visible.iter().all(|row| row["label"] != "Light"));
 }

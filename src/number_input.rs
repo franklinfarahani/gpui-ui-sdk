@@ -6,9 +6,7 @@
 mod binding;
 mod parts;
 
-pub use binding::{
-    NumberInputBinding, NumberInputChanged, NumberInputCommitted, NumberInputUpdate,
-};
+pub use binding::{NumberInputBinding, NumberInputChanged};
 pub use parts::*;
 
 use crate::{
@@ -254,6 +252,10 @@ impl Primitive for NumberInputApi {
         Self::slots()
     }
 
+    fn controlled(o: &Self::Options, mut visit: impl FnMut(&'static str, bool, bool)) {
+        visit("value", o.value.is_some(), o.default_value.is_some());
+    }
+
     fn state(options: &Self::Options) -> Self::State {
         NumberInputState {
             value: options.value.or(options.default_value).flatten(),
@@ -314,7 +316,7 @@ impl NumberInputApi {
 
     /// Entity that implements native agent and form operations.
     #[must_use]
-    pub fn binding(&self) -> Option<Entity<NumberInputBinding>> {
+    fn binding(&self) -> Option<Entity<NumberInputBinding>> {
         self.native
             .borrow()
             .as_ref()
@@ -586,7 +588,11 @@ mod tests {
             crate::form::Form::new()
                 .controller(&self.form)
                 .on_submit(move |data, _, _| {
-                    submitted.replace(data.get("amount").cloned());
+                    submitted.replace(
+                        data.get("amount")
+                            .and_then(crate::forms::FormValue::as_text)
+                            .cloned(),
+                    );
                 })
                 .child(
                     NumberInput::new()
@@ -733,6 +739,98 @@ mod tests {
         let entity = controller.binding().unwrap();
         view.context()
             .update(|_, cx| assert_eq!(entity.read(cx).name(), ("number-input", "Tickets")));
+    }
+
+    #[gpui::test]
+    fn number_input_decimal_step_reports_keyboard_press_and_release(cx: &mut TestAppContext) {
+        type Sample = (
+            Option<f64>,
+            NumberInputValueChangeReason,
+            ChangeSource,
+            &'static str,
+        );
+        fn sample(value: Option<f64>, details: &Details) -> Sample {
+            let phase = match &details.event {
+                Some(NumberInputEvent::Input(InputEvent::Key(event)))
+                    if event.keystroke.key == "up" =>
+                {
+                    "down"
+                }
+                Some(NumberInputEvent::KeyUp(event)) if event.keystroke.key == "up" => "up",
+                _ => "other",
+            };
+            (value, details.reason, details.source, phase)
+        }
+
+        struct DecimalNumber {
+            controller: NumberInputController,
+            changes: Rc<RefCell<Vec<Sample>>>,
+            commits: Rc<RefCell<Vec<Sample>>>,
+        }
+        impl Render for DecimalNumber {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                let changes = self.changes.clone();
+                let commits = self.commits.clone();
+                NumberInput::new()
+                    .controller(self.controller.clone())
+                    .default_value(10.1)
+                    .min(10.)
+                    .max(10.25)
+                    .step(0.1)
+                    .on_value_change(move |value, details| {
+                        changes
+                            .borrow_mut()
+                            .push(sample(value, &details.interaction));
+                    })
+                    .on_value_commit(move |value, details| {
+                        commits.borrow_mut().push(sample(value, details));
+                    })
+                    .child(NumberInputControl::new().aria_label("Quantity"))
+            }
+        }
+
+        let controller = create_number_input_controller();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let commits = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| DecimalNumber {
+            controller: controller.clone(),
+            changes: changes.clone(),
+            commits: commits.clone(),
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| controller.focus(window, cx));
+        crate::testing::settle(cx);
+        cx.simulate_keystrokes("up");
+        assert_eq!(controller.get_value(), Some(10.2));
+        assert_eq!(
+            &*changes.borrow(),
+            &[(
+                Some(10.2),
+                NumberInputValueChangeReason::StepKey,
+                ChangeSource::Keyboard,
+                "down"
+            )]
+        );
+        assert!(commits.borrow().is_empty());
+
+        let release = gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("up").unwrap(),
+        };
+        cx.simulate_event(release.clone());
+        assert_eq!(
+            &*commits.borrow(),
+            &[(
+                Some(10.2),
+                NumberInputValueChangeReason::StepKey,
+                ChangeSource::Keyboard,
+                "up"
+            )]
+        );
+        cx.simulate_keystrokes("up");
+        cx.simulate_event(release);
+        assert_eq!(controller.get_value(), Some(10.2));
+        assert_eq!(changes.borrow().len(), 1);
+        assert_eq!(commits.borrow().len(), 1);
     }
 
     #[gpui::test]

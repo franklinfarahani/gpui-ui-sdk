@@ -96,3 +96,19 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         content: cx.focus_handle(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LABEL;
+    use crate::tests::{focused, mount, nodes, press};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn initial_tooltip_closes_on_escape_without_releasing_trigger_focus(cx: &mut TestAppContext) {
+        let view = mount("tooltip/basic", cx);
+        assert!(!nodes("Tooltip", view).is_empty());
+        press("tab escape", view);
+        assert_eq!(focused(view)["label"], LABEL);
+        assert!(nodes("Tooltip", view).is_empty());
+    }
+}

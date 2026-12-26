@@ -6,6 +6,7 @@ struct Fixture {
     trigger: FocusHandle,
     content: FocusHandle,
     mode: Option<TooltipType>,
+    name: Option<&'static str>,
     toggleable: bool,
     close_on_press: bool,
 }
@@ -29,7 +30,6 @@ impl Render for Fixture {
             self.trigger.clone(),
             None,
             TooltipTriggerProps {
-                label: Some("Open support".into()),
                 text: Some("Help".into()),
                 ..Default::default()
             },
@@ -39,6 +39,7 @@ impl Render for Fixture {
                 div()
                     .id("help")
                     .role(gpui::Role::Button)
+                    .when_some(self.name, |button, name| button.aria_label(name))
                     .debug_selector(|| "help-trigger".to_owned())
                     .h(px(35.))
                     .w(px(85.))
@@ -63,6 +64,7 @@ fn a_toggleable_tooltip_opens_and_closes_on_press(cx: &mut TestAppContext) {
         trigger: cx.focus_handle().tab_stop(true),
         content: cx.focus_handle(),
         mode: None,
+        name: Some("Open support"),
         toggleable: true,
         close_on_press: true,
     });
@@ -75,16 +77,18 @@ fn a_toggleable_tooltip_opens_and_closes_on_press(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_closed_tooltip_exposes_its_text_without_owning_expansion(cx: &mut TestAppContext) {
-    for mode in [
-        None,
-        Some(TooltipType::Label),
-        Some(TooltipType::Description),
+    for (mode, name) in [
+        (None, None),
+        (None, Some("Open support")),
+        (Some(TooltipType::Label), Some("Open support")),
+        (Some(TooltipType::Description), Some("Open support")),
     ] {
         let (_, cx) = cx.add_window_view(|window, cx| Fixture {
             tooltip: Tooltip::new(Default::default(), window, cx),
             trigger: cx.focus_handle().tab_stop(true),
             content: cx.focus_handle(),
             mode,
+            name,
             toggleable: false,
             close_on_press: true,
         });
@@ -102,7 +106,7 @@ fn a_closed_tooltip_exposes_its_text_without_owning_expansion(cx: &mut TestAppCo
             let aria = &button["aria"];
             assert!(aria["expanded"].is_null());
             assert_eq!(aria["keyboard_shortcut"], "Control+H");
-            if mode == Some(TooltipType::Label) {
+            if mode == Some(TooltipType::Label) || name.is_none() {
                 assert_eq!(aria["label"], "Help");
                 assert!(aria["description"].is_null());
             } else {
@@ -140,6 +144,8 @@ impl Render for TooltipPair {
                     |_| {
                         div()
                             .id(id)
+                            .role(gpui::Role::Button)
+                            .aria_label(payload)
                             .debug_selector(move || id.into())
                             .w(px(72.))
                             .h(px(30.))
@@ -159,6 +165,50 @@ impl Render for TooltipPair {
     }
 }
 
+#[gpui::test]
+fn tooltip_description_follows_its_active_trigger_even_after_visual_close(cx: &mut TestAppContext) {
+    let controller = create_tooltip_controller();
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        pair(
+            TooltipOptions {
+                delay: Some(Duration::ZERO),
+                controller: Some(controller.clone()),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    cx.simulate_accessibility_activation();
+    crate::testing::settle(cx);
+    let check = |cx: &mut gpui::VisualTestContext, expected: &str| {
+        cx.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            for name in ["Mon", "Tue"] {
+                let button = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == name)
+                    .unwrap();
+                let description = button["aria"]["description"].as_str();
+                assert_eq!(description, (name == expected).then_some("Day"), "{tree}");
+            }
+        });
+    };
+    check(cx, "Mon");
+    let button = cx.debug_bounds("tooltip-tue").unwrap().center();
+    cx.simulate_mouse_move(button, None, Modifiers::default());
+    crate::testing::settle(cx);
+    assert!(controller.is_open());
+    check(cx, "Tue");
+    cx.update(|window, cx| assert!(controller.close(Default::default(), None, window, cx)));
+    crate::testing::settle(cx);
+    assert!(!controller.is_open());
+    check(cx, "Tue");
+}
+
 fn pair(
     options: TooltipOptions<&'static str>,
     window: &mut Window,
@@ -169,6 +219,41 @@ fn pair(
         buttons: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         content: cx.focus_handle(),
     }
+}
+
+#[gpui::test]
+fn authored_tooltip_transition_delays_completion_and_retains_the_exit(cx: &mut TestAppContext) {
+    let duration = Duration::from_millis(150);
+    let completed = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        pair(
+            TooltipOptions {
+                transition_duration: duration,
+                on_open_change_complete: Some(Rc::new({
+                    let completed = completed.clone();
+                    move |open| completed.borrow_mut().push(open)
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let api = view.read_with(cx, |view, _| view.tip.api().clone());
+    cx.update(|window, cx| assert!(api.set_open(true, Default::default(), window, cx)));
+    crate::testing::settle(cx);
+    assert!(api.is_open());
+    assert!(completed.borrow().is_empty());
+    cx.executor().advance_clock(duration);
+    crate::testing::settle(cx);
+    assert_eq!(*completed.borrow(), [true]);
+    cx.update(|window, cx| assert!(api.close(Default::default(), None, window, cx)));
+    assert!(api.state().mounted);
+    assert_eq!(*completed.borrow(), [true]);
+    cx.executor().advance_clock(duration);
+    crate::testing::settle(cx);
+    assert!(!api.state().mounted);
+    assert_eq!(*completed.borrow(), [true, false]);
 }
 
 #[gpui::test]
@@ -248,6 +333,8 @@ fn tooltip_trigger_payload_arrives_before_the_open_event(cx: &mut TestAppContext
     let button = cx.debug_bounds("tooltip-mon").unwrap().center();
     cx.simulate_mouse_move(button, None, Modifiers::default());
     cx.run_until_parked();
+    assert!(controller.is_open());
+    assert_eq!(controller.get_payload(), Some("Mon"));
     assert_eq!(*events.borrow(), [(true, Some("Mon"))]);
     cx.update(|window, cx| {
         controller.close(Default::default(), None, window, cx);
@@ -560,4 +647,60 @@ fn nested_tooltip_restores_outer_on_leave_but_not_escape(cx: &mut TestAppContext
     cx.simulate_mouse_move(outer, None, Modifiers::default());
     cx.run_until_parked();
     assert!(view.read_with(cx, |view, _| view.tips[2].api().is_open()));
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn tooltip_disabled_during_hover_delay_stays_closed_until_a_fresh_hover(cx: &mut TestAppContext) {
+    let clock = cx.background_executor.clone();
+    let delay = Duration::from_millis(200);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        pair(
+            TooltipOptions {
+                delay: Some(delay),
+                ..Default::default()
+            },
+            window,
+            cx,
+        )
+    });
+    let tip = view.read_with(cx, |view, _| view.tip.api().clone());
+    let trigger = cx.debug_bounds("tooltip-mon").unwrap().center();
+    let outside = gpui::point(px(350.), px(120.));
+    cx.simulate_mouse_move(trigger, None, Modifiers::default());
+    clock.advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(!tip.is_open());
+    view.update_in(cx, |view, window, cx| {
+        view.tip.configure(
+            TooltipOptions {
+                disabled: true,
+                delay: Some(delay),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+    });
+    clock.advance_clock(delay);
+    cx.run_until_parked();
+    assert!(!tip.is_open());
+
+    view.update_in(cx, |view, window, cx| {
+        view.tip.configure(
+            TooltipOptions {
+                delay: Some(delay),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert!(!tip.is_open());
+    cx.simulate_mouse_move(outside, None, Modifiers::default());
+    cx.simulate_mouse_move(trigger, None, Modifiers::default());
+    clock.advance_clock(delay);
+    cx.run_until_parked();
+    assert!(tip.is_open());
 }

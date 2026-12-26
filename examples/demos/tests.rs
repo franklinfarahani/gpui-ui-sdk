@@ -102,6 +102,28 @@ fn unknown_ids_fail(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn registered_demos_mount_and_survive_a_stage_refresh(cx: &mut TestAppContext) {
+    let mut seen = std::collections::HashSet::new();
+    for id in shared::ids() {
+        assert!(seen.insert(id.clone()), "duplicate demo {id}");
+        let view = mount(&id, cx);
+        for pass in ["mount", "refresh"] {
+            if pass == "refresh" {
+                view.update(|window, _| window.refresh());
+                view.run_until_parked();
+            }
+            let tree = view.update(|window, _| window.debug_a11y_tree_json().unwrap());
+            let tree: Value = serde_json::from_str(&tree).unwrap();
+            let root = tree["root"].as_str().unwrap();
+            assert_eq!(tree["nodes"][root]["aria"]["label"], id, "{id} at {pass}");
+        }
+        view.update(|window, _| window.remove_window());
+        view.run_until_parked();
+    }
+    assert!(!seen.is_empty());
+}
+
+#[gpui::test]
 fn every_demo_names_its_select(cx: &mut TestAppContext) {
     for id in shared::ids()
         .into_iter()
@@ -262,6 +284,13 @@ fn searchable(cx: &mut TestAppContext) {
     assert_eq!(
         labels(cx),
         ["Finland", "Ireland", "Netherlands", "Switzerland"]
+    );
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(
+        nodes("Status", cx)
+            .iter()
+            .any(|node| node["label"] == "4 countries found")
     );
     press("down enter", cx);
     assert_eq!(value(cx), "Ireland");
@@ -470,7 +499,10 @@ fn options(cx: &mut TestAppContext) {
     let cx = mount("select/options", cx);
     assert_eq!(value(cx), "Medium");
     press("tab down", cx);
-    assert_eq!(nodes("Group", cx).len(), 2);
+    let groups = nodes("Group", cx);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0]["label"], "Common");
+    assert_eq!(groups[1]["label"], "Extended");
     press("down down enter", cx);
     assert_eq!(value(cx), "Extra small");
 }
@@ -597,10 +629,17 @@ fn image_cropper_avatar_zooms_and_saves_the_circular_crop(cx: &mut TestAppContex
 fn select_animation_reports_both_transitions(cx: &mut TestAppContext) {
     let cx = mount("select/animation", cx);
     press("tab enter", cx);
-    wait(200, cx);
+    wait(100, cx);
+    assert!(LOGGED.take().is_empty());
+    wait(60, cx);
+    assert_eq!(LOGGED.take(), ["Finished opening"]);
     press("escape", cx);
-    wait(200, cx);
-    assert_eq!(LOGGED.take(), ["Finished opening", "Finished closing"]);
+    wait(100, cx);
+    assert!(LOGGED.take().is_empty());
+    assert!(cx.debug_bounds("select-content").is_some());
+    wait(60, cx);
+    assert_eq!(LOGGED.take(), ["Finished closing"]);
+    assert!(cx.debug_bounds("select-content").is_none());
 }
 #[gpui::test]
 fn select_container_keeps_the_popup_interactive(cx: &mut TestAppContext) {
@@ -847,4 +886,1059 @@ fn drawer_action_sheet_logs_a_chosen_value(cx: &mut TestAppContext) {
     press("enter", demo);
     assert!(nodes("Dialog", demo).is_empty());
     assert!(LOGGED.take().iter().any(|line| line == "Chose share"));
+}
+
+#[gpui::test]
+fn mute_button_toggles_with_enter_space_and_click(cx: &mut TestAppContext) {
+    let cx = mount("core/mute-button", cx);
+    assert_eq!(nodes("Button", cx)[0]["label"], "Mute");
+    assert_eq!(nodes("Button", cx)[0]["toggled"], "False");
+    press("tab enter", cx);
+    assert_eq!(focused(cx)["toggled"], "True");
+    press("space", cx);
+    assert_eq!(focused(cx)["toggled"], "True");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
+    assert_eq!(focused(cx)["toggled"], "False");
+    click("mute-button", cx);
+    assert_eq!(nodes("Button", cx)[0]["toggled"], "True");
+}
+
+#[gpui::test]
+fn platform_page_stepper_reverses_arrow_direction(cx: &mut TestAppContext) {
+    let cx = mount("core/page-stepper", cx);
+    assert_eq!(nodes("SpinButton", cx)[0]["label"], "Page");
+    press("tab tab right", cx);
+    assert_eq!(focused(cx)["role"], "SpinButton");
+    assert_eq!(focused(cx)["numeric_value"], 2.0);
+    press("shift-tab space", cx);
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    press("tab left", cx);
+    assert_eq!(focused(cx)["numeric_value"], 3.0);
+}
+
+#[gpui::test]
+fn platform_bold_shortcut_works_in_note(cx: &mut TestAppContext) {
+    let cx = mount("core/bold-shortcut", cx);
+    cx.update(|_, cx| {
+        gpui_ui_sdk::platform::set_platform(cx, gpui_ui_sdk::platform::ShortcutPlatform::Other);
+    });
+    press("tab tab ctrl-b", cx);
+    assert_eq!(nodes("Button", cx)[0]["toggled"], "True");
+    press("ctrl-b", cx);
+    assert_eq!(nodes("Button", cx)[0]["toggled"], "False");
+}
+
+#[gpui::test]
+fn platform_copy_publishes_a_polite_announcement(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/announce", cx);
+    assert_eq!(nodes("Status", cx)[0]["label"], "");
+    press("tab enter", cx);
+    wait(100, cx);
+    assert_eq!(nodes("Status", cx)[0]["label"], "Copied");
+}
+
+#[gpui::test]
+fn platform_position_map_opens_and_dismisses_pin(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/position", cx);
+    assert!(cx.debug_bounds("pin-card").is_none());
+    click("pin-map", cx);
+    assert!(cx.debug_bounds("pin-card").is_some());
+    press("escape", cx);
+    assert!(cx.debug_bounds("pin-card").is_none());
+    assert_eq!(focused(cx)["label"], "Map, press to drop a pin");
+}
+
+#[gpui::test]
+fn platform_modal_layer_keeps_player_usable(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/layer-modal", cx);
+    press("tab tab enter", cx);
+    assert!(cx.debug_bounds("timer-panel").is_some());
+    press("escape", cx);
+    assert!(cx.debug_bounds("timer-panel").is_none());
+    assert!(
+        LOGGED
+            .take()
+            .iter()
+            .any(|message| message == "Dismissed by escape-key")
+    );
+}
+
+#[gpui::test]
+fn platform_chart_follows_keyboard_day(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/position-chart", cx);
+    press("tab end", cx);
+    assert_eq!(focused(cx)["numeric_value"], 7.0);
+    assert_eq!(focused(cx)["value"], "Sunday, 1,580 visitors");
+    let sunday = cx.debug_bounds("visitors-tooltip").unwrap();
+    press("home", cx);
+    assert_eq!(focused(cx)["numeric_value"], 1.0);
+    assert_eq!(focused(cx)["value"], "Monday, 820 visitors");
+    assert!(cx.debug_bounds("visitors-tooltip").unwrap().origin.x < sunday.origin.x);
+}
+
+#[gpui::test]
+fn platform_order_layer_dismissal_restores_its_opener(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/layer-details", cx);
+    click("order-1048", cx);
+    assert!(cx.debug_bounds("order-details").is_some());
+    click("ship-order", cx);
+    assert!(cx.debug_bounds("order-details").is_some());
+    assert_eq!(nodes("Dialog", cx)[0]["label"], "Order #1048, Shipped");
+    press("escape", cx);
+    assert!(cx.debug_bounds("order-details").is_none());
+    assert!(
+        focused(cx)["label"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("1048")
+    );
+}
+
+#[gpui::test]
+fn platform_share_escape_closes_menu_before_its_layer(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/layer", cx);
+    click("share-trigger", cx);
+    assert!(cx.debug_bounds("share-panel").is_some());
+    click("menu-trigger-0", cx);
+    assert!(!nodes("Menu", cx).is_empty());
+    press("escape", cx);
+    assert!(nodes("Menu", cx).is_empty());
+    assert!(cx.debug_bounds("share-panel").is_some());
+    press("escape", cx);
+    assert!(cx.debug_bounds("share-panel").is_none());
+    assert_eq!(focused(cx)["label"], "Share");
+}
+
+#[gpui::test]
+fn platform_position_options_starts_above_the_trigger(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/position-options", cx);
+    let target = cx.debug_bounds("position-options-target").unwrap();
+    let hint = cx.debug_bounds("position-options-hint").unwrap();
+    assert!(hint.bottom() <= target.origin.y);
+    click("position-options-target", cx);
+    assert!(cx.debug_bounds("position-options-hint").is_none());
+}
+
+#[gpui::test]
+fn platform_mentions_filters_and_inserts_into_the_reply(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/position-mentions", cx);
+    press("tab", cx);
+    cx.simulate_input("@m");
+    cx.run_until_parked();
+    let before = cx.debug_bounds("mention-people").unwrap();
+    cx.simulate_input("ay");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.debug_bounds("mention-people").unwrap().origin.x,
+        before.origin.x
+    );
+    let options = nodes("ListBoxOption", cx);
+    assert_eq!(options.len(), 1, "{options:?}");
+    assert_eq!(options[0]["label"], "Maya");
+    press("down enter", cx);
+    let editor = focused(cx);
+    assert!(
+        editor["value"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("@Maya"),
+        "{editor:?}"
+    );
+}
+
+#[gpui::test]
+fn platform_notifications_escape_reaches_the_item_menu_before_the_panel(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/layer-stack", cx);
+    click("notification-bell", cx);
+    assert!(cx.debug_bounds("notifications-panel").is_some());
+    click("notification-row-options-0", cx);
+    assert!(!nodes("Menu", cx).is_empty());
+    press("escape", cx);
+    assert!(nodes("Menu", cx).is_empty());
+    assert!(cx.debug_bounds("notifications-panel").is_some());
+    press("escape", cx);
+    assert!(cx.debug_bounds("notifications-panel").is_none());
+}
+
+#[gpui::test]
+fn platform_support_chat_stays_mounted_above_dialog(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/layer-support", cx);
+    click("support-delete-workspace", cx);
+    assert!(!nodes("Dialog", cx).is_empty());
+    assert!(
+        nodes("Log", cx)
+            .iter()
+            .any(|log| log["label"] == "Messages")
+    );
+    press("escape", cx);
+    assert!(nodes("Dialog", cx).is_empty());
+    assert!(
+        LOGGED
+            .take()
+            .iter()
+            .any(|message| message == "Dismissed by escape-key")
+    );
+}
+
+#[gpui::test]
+fn platform_selection_toolbar_follows_text_selection_and_returns_focus(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/position-selection", cx);
+    assert!(cx.debug_bounds("format-selection").is_none());
+    press("tab shift-right shift-right", cx);
+    assert!(cx.debug_bounds("format-selection").is_some());
+    press("alt-f10", cx);
+    assert_eq!(focused(cx)["label"], "Bold");
+    press("right", cx);
+    assert_eq!(focused(cx)["label"], "Italic");
+    press("escape", cx);
+    assert!(cx.debug_bounds("format-selection").is_none());
+    assert_eq!(focused(cx)["label"], "Weekend trip notes");
+}
+
+#[gpui::test]
+fn storage_demo_saves_and_clears_the_selected_session_note(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/storage", cx);
+    press("tab right tab", cx);
+    assert_eq!(focused(cx)["label"], "Note");
+    cx.simulate_input("Buy milk");
+    cx.run_until_parked();
+    let storage = gpui_ui_sdk::storage::create_session_storage("ui-sdk-note");
+    cx.update(|_, cx| assert_eq!(storage.get(cx).as_deref(), Some("Buy milk")));
+    click("clear-storage-note", cx);
+    cx.update(|_, cx| assert_eq!(storage.get(cx), None));
+}
+
+#[gpui::test]
+fn input_hints_show_the_native_email_field_and_return_description(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/input-hints", cx);
+    press("tab", cx);
+    let email = focused(cx);
+    assert_eq!(email["label"], "Email");
+    assert_eq!(email["description"], "Email keys · Return says next or ›");
+}
+
+#[gpui::test]
+fn input_hints_code_rejects_an_incomplete_code_and_accepts_six_digits(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/input-hints-code", cx);
+    press("tab", cx);
+    assert_eq!(focused(cx)["label"], "Phone number");
+    cx.simulate_input("5550142");
+    press("enter", cx);
+    click("hint-input-code", cx);
+    assert_eq!(focused(cx)["label"], "Verification code");
+    cx.simulate_input("123");
+    press("enter", cx);
+    assert!(
+        nodes("Status", cx)
+            .iter()
+            .any(|node| node["label"] == "Enter the 6 digits from the message.")
+    );
+    cx.simulate_input("456");
+    press("enter", cx);
+    assert!(
+        nodes("Status", cx)
+            .iter()
+            .any(|node| node["label"] == "You're signed in")
+    );
+}
+
+#[gpui::test]
+fn input_hints_checkout_mounts_the_payment_controls(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/input-hints-checkout", cx);
+    press("tab", cx);
+    assert_eq!(focused(cx)["label"], "Email");
+    assert!(
+        nodes("Button", cx)
+            .iter()
+            .any(|node| node["label"] == "Pay $48.00")
+    );
+}
+
+#[gpui::test]
+fn input_hints_shipping_mounts_the_delivery_controls(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/input-hints-contact", cx);
+    press("tab", cx);
+    assert_eq!(focused(cx)["label"], "Full name");
+    assert!(
+        nodes("Button", cx)
+            .iter()
+            .any(|node| node["label"] == "Save Address")
+    );
+}
+
+#[gpui::test]
+fn preferences_demo_saves_the_grid_view_and_restores_it(cx: &mut TestAppContext) {
+    let path = std::env::temp_dir().join(format!(
+        "gpui-sdk-preferences-demo-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    cx.update(|cx| gpui_ui_sdk::storage::set_storage_file(&path, cx).unwrap());
+    let view = mount("preferences/basic", cx);
+    assert_eq!(nodes("Status", view)[0]["label"], "List view");
+    press("tab right", view);
+    assert_eq!(nodes("Status", view)[0]["label"], "Grid view");
+    assert_eq!(LOGGED.take(), ["Saved the grid view"]);
+    let restored = mount("preferences/basic", cx);
+    assert_eq!(nodes("Status", restored)[0]["label"], "Grid view");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[gpui::test]
+fn preferences_demos_mount_their_native_choice_and_preview(cx: &mut TestAppContext) {
+    for (id, role, expected) in [
+        ("behaviors/color-scheme", "Status", "Preview"),
+        (
+            "behaviors/color-scheme-appearance",
+            "Status",
+            "Current appearance",
+        ),
+        (
+            "behaviors/color-scheme-editor",
+            "Status",
+            "Editor theme · Dark",
+        ),
+        ("behaviors/color-scheme-header", "Status", "Site theme"),
+        ("behaviors/preference-density", "Status", "rows"),
+        ("behaviors/preference-reader", "Status", "Text size"),
+        ("behaviors/preference-sidebar", "Status", "Sidebar"),
+        ("behaviors/skin-tone", "Image", "Waving hand"),
+    ] {
+        let view = mount(id, cx);
+        assert!(
+            nodes(role, view).iter().any(|node| {
+                node["label"]
+                    .as_str()
+                    .is_some_and(|label| label.contains(expected))
+            }),
+            "{id} missing {expected}"
+        );
+    }
+}
+
+#[gpui::test]
+fn text_demo_typeahead_moves_roving_focus_and_virtual_selection(cx: &mut TestAppContext) {
+    let roving = mount("behaviors/typeahead", cx);
+    press("tab p", roving);
+    assert_eq!(focused(roving)["label"], "Peach");
+    press("p", roving);
+    assert_eq!(focused(roving)["label"], "Pear");
+    let virtual_list = mount("core/fruit-picker", cx);
+    press("tab p p", virtual_list);
+    assert_eq!(focused(virtual_list)["label"], "Fruit");
+    assert!(
+        nodes("ListBoxOption", virtual_list)
+            .iter()
+            .any(|node| { node["label"] == "Pear" && node["selected"] == true })
+    );
+}
+
+#[gpui::test]
+fn text_demo_search_reports_native_edits(cx: &mut TestAppContext) {
+    let view = mount("core/search-as-you-type", cx);
+    press("tab tab", view);
+    view.simulate_input("Oslo");
+    view.run_until_parked();
+    assert!(LOGGED.take().iter().any(|line| line == "Search “Oslo”"));
+}
+
+#[gpui::test]
+fn text_demo_message_history_recalls_and_sends(cx: &mut TestAppContext) {
+    let view = mount("core/message-history", cx);
+    press("tab up", view);
+    assert_eq!(focused(view)["value"], "Ship it.");
+    press("enter", view);
+    assert!(LOGGED.take().iter().any(|line| line == "Sent “Ship it.”"));
+    assert_eq!(focused(view)["value"], "");
+}
+
+#[gpui::test]
+fn motion_demo_animates_a_notice_and_retains_its_exit(cx: &mut TestAppContext) {
+    let view = mount("behaviors/presence", cx);
+    press("tab enter", view);
+    assert!(view.debug_bounds("animated-item-0").is_some());
+    wait(200, view);
+    click("dismiss-animated-item-0", view);
+    assert!(view.debug_bounds("animated-item-0").is_some());
+    wait(200, view);
+    assert!(view.debug_bounds("animated-item-0").is_none());
+}
+
+#[gpui::test]
+fn motion_demo_panel_retains_visible_content_until_exit(cx: &mut TestAppContext) {
+    let view = mount("behaviors/panel", cx);
+    assert!(view.debug_bounds("panel-content-0").is_none());
+    click("panel-trigger-0", view);
+    wait(200, view);
+    assert!(view.debug_bounds("panel-content-0").is_some());
+    click("panel-trigger-0", view);
+    assert!(view.debug_bounds("panel-content-0").is_some());
+    wait(200, view);
+    assert!(view.debug_bounds("panel-content-0").is_none());
+}
+
+#[gpui::test]
+fn motion_demo_fan_speed_has_keyboard_equivalent(cx: &mut TestAppContext) {
+    let view = mount("behaviors/gestures", cx);
+    press("tab right right", view);
+    assert_eq!(focused(view)["label"], "Fan speed");
+    assert_eq!(focused(view)["value"], "Medium");
+    press("left", view);
+    assert_eq!(focused(view)["value"], "Low");
+}
+
+#[gpui::test]
+fn motion_demos_mount_all_native_examples(cx: &mut TestAppContext) {
+    for name in [
+        "findable",
+        "gesture-band",
+        "gesture-radial",
+        "gesture-refresh",
+        "gesture-sector",
+        "gesture-sheet",
+        "panel-faq",
+        "panel-filters",
+        "panel-findable",
+        "panel-order",
+        "presence-banner",
+        "presence-tasks",
+        "presence-toasts",
+    ] {
+        let view = mount(&format!("behaviors/{name}"), cx);
+        if name == "gesture-radial" {
+            press("tab enter", view);
+        }
+        assert!(
+            !nodes("Button", view).is_empty() || !nodes("Slider", view).is_empty(),
+            "{name}"
+        );
+    }
+}
+
+#[gpui::test]
+fn text_demos_mount_language_and_matching_fixtures(cx: &mut TestAppContext) {
+    for id in ["core/command-search", "core/command-highlights"] {
+        let view = mount(id, cx);
+        let matches = nodes("ListItem", view);
+        assert_eq!(matches.len(), 7);
+        assert!(
+            matches
+                .iter()
+                .any(|item| item["label"] == "Résumé template")
+        );
+    }
+    let view = mount("core/language-tag", cx);
+    assert_eq!(nodes("Status", view)[0]["label"], "Intl reads en-US");
+    let view = mount("core/price-list", cx);
+    assert!(
+        nodes("Status", view)[0]["label"]
+            .as_str()
+            .is_some_and(|label| label.contains('€'))
+    );
+}
+
+#[gpui::test]
+fn focus_demo_keeps_a_moved_checklist_item_under_the_keyboard(cx: &mut TestAppContext) {
+    let view = mount("behaviors/keep-focus", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Complete Write the intro");
+    let activate = |view: &mut VisualTestContext| {
+        press("enter", view);
+        view.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        view.run_until_parked();
+    };
+    activate(view);
+    assert_eq!(focused(view)["label"], "Undo Write the intro");
+    activate(view);
+    assert_eq!(focused(view)["label"], "Complete Write the intro");
+}
+
+#[gpui::test]
+fn focus_demos_mount_keyed_lists_and_boards(cx: &mut TestAppContext) {
+    for name in [
+        "keep-focus-todo",
+        "keep-focus-priorities",
+        "keep-focus-stages",
+    ] {
+        let view = mount(&format!("behaviors/{name}"), cx);
+        assert!(nodes("Button", view).len() >= 3, "{name}");
+    }
+}
+
+#[gpui::test]
+fn focus_demo_recovers_to_the_next_task_when_a_row_is_removed(cx: &mut TestAppContext) {
+    let view = mount("behaviors/focus-recovery", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Done Write the intro");
+    press("delete", view);
+    for _ in 0..2 {
+        view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        view.run_until_parked();
+    }
+    assert_eq!(focused(view)["label"], "Done Add examples");
+}
+
+#[gpui::test]
+fn focus_demos_mount_receivers_notifications_and_editor_tabs(cx: &mut TestAppContext) {
+    for (name, role) in [
+        ("focus-recovery-recipients", "Button"),
+        ("focus-recovery-notifications", "Button"),
+        ("focus-recovery-tabs", "Tab"),
+    ] {
+        let view = mount(&format!("behaviors/{name}"), cx);
+        assert!(!nodes(role, view).is_empty(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn focus_demo_roving_toolbar_moves_its_tab_stop(cx: &mut TestAppContext) {
+    let view = mount("behaviors/roving-focus", cx);
+    press("tab right", view);
+    assert_eq!(focused(view)["label"], "Italic");
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Underline");
+}
+
+#[gpui::test]
+fn focus_demos_mount_all_roving_examples(cx: &mut TestAppContext) {
+    for name in [
+        "disabled",
+        "focusable",
+        "items",
+        "labels",
+        "move",
+        "reactions",
+        "remember",
+        "ring",
+        "selected",
+        "toolbar",
+    ] {
+        let view = mount(&format!("behaviors/roving-focus-{name}"), cx);
+        assert!(!nodes("Button", view).is_empty(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn focus_demos_mount_all_grids(cx: &mut TestAppContext) {
+    for suffix in [
+        "",
+        "-access",
+        "-budget",
+        "-disabled",
+        "-month",
+        "-range",
+        "-reveal",
+    ] {
+        let view = mount(&format!("behaviors/grid-focus{suffix}"), cx);
+        assert_eq!(nodes("Grid", view).len(), 1, "{suffix}");
+        assert!(!nodes("Cell", view).is_empty(), "{suffix}");
+    }
+}
+
+#[gpui::test]
+fn focus_demo_grid_budget_commits_and_cancels_inline_edits(cx: &mut TestAppContext) {
+    let view = mount("behaviors/grid-focus-budget", cx);
+    press("tab 7", view);
+    view.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    view.run_until_parked();
+    assert_eq!(focused(view)["label"], "Edit amount");
+    press("enter", view);
+    assert_eq!(focused(view)["label"], "Food, Jan, $420");
+    assert!(
+        nodes("Cell", view)
+            .iter()
+            .any(|cell| cell["label"] == "Rent, Jan, $7")
+    );
+    press("5", view);
+    view.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    view.run_until_parked();
+    press("escape", view);
+    assert_eq!(focused(view)["label"], "Food, Jan, $420");
+}
+
+#[gpui::test]
+fn focus_demo_spatial_notes_follow_their_physical_positions(cx: &mut TestAppContext) {
+    let view = mount("behaviors/spatial-focus", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Call Hollis");
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Ship docs");
+}
+
+#[gpui::test]
+fn focus_demos_mount_spatial_fixtures(cx: &mut TestAppContext) {
+    for (name, count) in [
+        ("nearest-city", 6),
+        ("spatial-seats", 40),
+        ("spatial-shelves", 24),
+        ("spatial-tiles", 7),
+    ] {
+        let view = mount(&format!("behaviors/{name}"), cx);
+        assert_eq!(nodes("Button", view).len(), count, "{name}");
+    }
+}
+
+#[gpui::test]
+fn shortcut_demo_moves_and_archives_inbox_messages(cx: &mut TestAppContext) {
+    let view = mount("shortcuts/inbox", cx);
+    press("tab j", view);
+    let selected = nodes("ListBoxOption", view)
+        .into_iter()
+        .find(|node| node["selected"] == true)
+        .expect("selected message");
+    assert_eq!(selected["label"], "Billing: Your March invoice is ready");
+    press("e", view);
+    assert_eq!(nodes("ListBoxOption", view).len(), 3);
+}
+
+#[gpui::test]
+fn shortcut_demos_mount_six_native_registries(cx: &mut TestAppContext) {
+    for name in ["basic", "inbox", "keys", "player", "quick-add", "scope"] {
+        let view = mount(&format!("shortcuts/{name}"), cx);
+        assert!(view.debug_bounds("shortcut-fixture").is_some(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn drag_demo_reorders_from_the_keyboard(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder", cx);
+    press("tab space down space", view);
+    assert_eq!(focused(view)["label"], "Spring");
+    assert!(nodes("Status", view).iter().any(|node| {
+        node["label"]
+            .as_str()
+            .is_some_and(|label| label.contains("Spring") && label.contains('2'))
+    }));
+}
+
+#[gpui::test]
+fn drag_demos_mount_pointer_preview_list_and_tree_views(cx: &mut TestAppContext) {
+    for (name, selector) in [
+        ("bind-drag", "drag-handle"),
+        ("bind-drag-collapse", "drag-handle"),
+        ("bind-drag-compare", "drag-handle"),
+        ("bind-drag-dial", "drag-handle"),
+        ("bind-drag-scrub", "drag-handle"),
+        ("bind-drag-split", "drag-handle"),
+        ("drag-preview", "preview-source-0"),
+        ("drag-preview-album", "preview-source-0"),
+        ("drag-preview-cart", "preview-source-0"),
+        ("drag-preview-files", "preview-source-0"),
+        ("reorder-preview", "preview-source-0"),
+        ("auto-scroll", "drag-movement"),
+        ("auto-scroll-board", "drag-movement"),
+        ("auto-scroll-day", "drag-movement"),
+        ("auto-scroll-queue", "drag-movement"),
+        ("reorder-apps", "drag-movement"),
+        ("reorder-buttons", "drag-movement"),
+        ("reorder-form", "drag-movement"),
+        ("reorder-grid", "drag-movement"),
+        ("reorder-group", "drag-movement"),
+        ("reorder-messages", "drag-movement"),
+        ("reorder-queue", "drag-movement"),
+        ("transfer", "drag-movement"),
+        ("transfer-board", "drag-movement"),
+        ("transfer-columns", "drag-movement"),
+        ("transfer-meals", "drag-movement"),
+        ("transfer-teams", "drag-movement"),
+        ("tree-reorder", "drag-tree"),
+        ("tree-reorder-folders", "drag-tree"),
+        ("tree-reorder-layers", "drag-tree"),
+        ("tree-reorder-limits", "drag-tree"),
+        ("tree-reorder-outline", "drag-tree"),
+    ] {
+        let view = mount(&format!("behaviors/{name}"), cx);
+        assert!(view.debug_bounds(selector).is_some(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn drag_demo_album_moves_two_selected_photos_to_favorites(cx: &mut TestAppContext) {
+    let view = mount("behaviors/drag-preview-album", cx);
+    press("tab space right space", view);
+    assert_eq!(
+        nodes("ListBoxOption", view)
+            .iter()
+            .filter(|option| option["selected"] == true)
+            .count(),
+        2
+    );
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Favorites");
+    press("enter", view);
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    view.run_until_parked();
+    assert!(
+        !nodes("ListBoxOption", view)
+            .iter()
+            .any(|option| option["selected"] == true)
+    );
+}
+
+#[gpui::test]
+fn drag_demo_tree_moves_an_entire_section(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder", cx);
+    let row_order = |view: &mut VisualTestContext| {
+        let tree = view.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: Value = serde_json::from_str(&tree).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap();
+        let outline = nodes
+            .values()
+            .find(|node| node["aria"]["label"] == "Pages" && node["aria"]["role"] == "Tree")
+            .expect("mounted tree");
+        outline["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|id| {
+                let child = &nodes[id.as_str().unwrap()];
+                (child["aria"]["role"] == "TreeItem")
+                    .then(|| child["aria"]["label"].as_str().unwrap().to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        row_order(view),
+        [
+            "Guides",
+            "Install",
+            "Forms",
+            "Reference",
+            "Hooks",
+            "Changelog"
+        ]
+    );
+    press("tab space down space", view);
+    assert_eq!(
+        row_order(view),
+        [
+            "Reference",
+            "Guides",
+            "Install",
+            "Forms",
+            "Hooks",
+            "Changelog"
+        ]
+    );
+}
+
+#[gpui::test]
+fn canvas_demo_connects_prompt_to_a_target_using_the_keyboard(cx: &mut TestAppContext) {
+    let view = mount("behaviors/connect", cx);
+    press("tab c right enter", view);
+    assert!(nodes("Status", view).iter().any(|node| {
+        node["label"]
+            .as_str()
+            .is_some_and(|label| label.starts_with("Connected Prompt to "))
+    }));
+}
+
+#[gpui::test]
+fn canvas_demo_zooms_a_focused_viewport(cx: &mut TestAppContext) {
+    let view = mount("behaviors/viewport", cx);
+    press("tab =", view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Zoom 125%")
+    );
+    press("0", view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Zoom 100%")
+    );
+}
+
+#[gpui::test]
+fn canvas_demos_mount_all_viewports_and_networks(cx: &mut TestAppContext) {
+    for path in [
+        "",
+        "-find",
+        "-fit",
+        "-org-chart",
+        "-pan",
+        "-photo",
+        "-points",
+        "-whiteboard",
+    ] {
+        let view = mount(&format!("behaviors/viewport{path}"), cx);
+        assert!(view.debug_bounds("viewport-frame").is_some(), "{path}");
+    }
+    for path in ["", "-automation", "-match", "-patch", "-schema"] {
+        let view = mount(&format!("behaviors/connect{path}"), cx);
+        assert!(view.debug_bounds("connect-frame").is_some(), "{path}");
+    }
+}
+
+#[gpui::test]
+fn carousel_demo_advances_the_focused_viewport(cx: &mut TestAppContext) {
+    let view = mount("carousel/basic", cx);
+    view.update(|_, cx| cx.set_reduce_motion(true));
+    press("tab right", view);
+    let status = nodes("Status", view);
+    assert!(
+        status.iter().any(|node| node["label"] == "Page 2"),
+        "{status:?}"
+    );
+}
+
+#[gpui::test]
+fn carousel_demos_mount_all_linked_examples(cx: &mut TestAppContext) {
+    for name in [
+        "align",
+        "autoplay",
+        "basic",
+        "controlled",
+        "controller",
+        "default-page",
+        "indicators",
+        "loop",
+        "pages",
+        "progress",
+        "render",
+        "thumbnails",
+        "vertical",
+    ] {
+        let view = mount(&format!("carousel/{name}"), cx);
+        assert!(view.debug_bounds("carousel-viewport").is_some(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn kernel_demos_mount_native_recipe_views(cx: &mut TestAppContext) {
+    for name in [
+        "autosize",
+        "confirm-button",
+        "confirm-button-details",
+        "copy-button",
+        "disclosure",
+        "filter-list",
+        "first-empty-field",
+        "icon-picker",
+        "input-source",
+        "mute-button-controlled",
+        "notes-history",
+        "notice",
+        "search-field",
+        "seats",
+        "timer-controller",
+        "volume",
+    ] {
+        let view = mount(&format!("core/{name}"), cx);
+        assert!(view.debug_bounds("kernel-recipe").is_some(), "{name}");
+    }
+    for name in ["dispatch", "undo-stack"] {
+        let view = mount(&format!("behaviors/{name}"), cx);
+        assert!(view.debug_bounds("kernel-recipe").is_some(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn kernel_demos_mount_rating_progression(cx: &mut TestAppContext) {
+    for name in [
+        "rating-state",
+        "rating-star",
+        "rating-stars",
+        "rating-focus",
+        "rating",
+        "rating-keys",
+    ] {
+        let view = mount(&format!("core/{name}"), cx);
+        assert!(view.debug_bounds("rating-recipe").is_some(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn number_demos_show_native_locale_and_log_scale_results(cx: &mut TestAppContext) {
+    let parsed = mount("behaviors/number-parse", cx);
+    assert!(
+        nodes("Status", parsed)
+            .iter()
+            .any(|node| node["label"] == "Parsed: 1234.5")
+    );
+    let scale = mount("behaviors/number-scale", cx);
+    assert!(
+        nodes("Status", scale)
+            .iter()
+            .any(|node| node["label"] == "45° · 73% along")
+    );
+}
+
+#[gpui::test]
+fn number_and_color_demos_mount_all_native_utility_views(cx: &mut TestAppContext) {
+    for name in ["format", "parse", "scale", "scrub", "steps"] {
+        let view = mount(&format!("behaviors/number-{name}"), cx);
+        assert!(view.debug_bounds("number-example").is_some(), "{name}");
+    }
+    for name in ["contrast", "formats", "mix"] {
+        let view = mount(&format!("behaviors/color-{name}"), cx);
+        assert!(view.debug_bounds("color-demo").is_some(), "{name}");
+        assert!(!nodes("Status", view).is_empty(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn image_utility_demo_renders_the_encoded_crop(cx: &mut TestAppContext) {
+    let view = mount("behaviors/image-crop", cx);
+    click("crop-utility-action", view);
+    let result = view
+        .debug_bounds("crop-utility-output")
+        .expect("cropped output");
+    assert_eq!(f32::from(result.size.height), 96.);
+    assert!(nodes("Status", view).iter().any(|node| {
+        node["label"]
+            .as_str()
+            .is_some_and(|label| label.contains("image/png") && label.contains("96 × 96"))
+    }));
+}
+
+#[gpui::test]
+fn mobile_demos_mount_native_surfaces(cx: &mut TestAppContext) {
+    for name in ["viewport-bind", "viewport-avoid-keyboard", "pointer-kind"] {
+        let view = mount(&format!("behaviors/{name}"), cx);
+        assert!(view.debug_bounds("mobile-example").is_some(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn collection_demos_mount_secondary_wheels_streams_and_trees(cx: &mut TestAppContext) {
+    for name in ["alarm", "birthday", "pages", "timer"] {
+        let view = mount(&format!("behaviors/scroll-picker-{name}"), cx);
+        assert!(view.debug_bounds("scroll-wheel-demo").is_some(), "{name}");
+    }
+    for name in ["assistant", "build", "chat", "comments"] {
+        let view = mount(&format!("behaviors/stick-{name}"), cx);
+        assert!(view.debug_bounds("stick-stream").is_some(), "{name}");
+    }
+    for name in [
+        "check-access",
+        "check-backup",
+        "check-filters",
+        "check-strategies",
+        "expand",
+        "explorer",
+        "flat",
+        "nav",
+        "outline",
+        "paths",
+        "replies",
+    ] {
+        let view = mount(&format!("behaviors/tree-{name}"), cx);
+        assert!(view.debug_bounds("tree-behavior-demo").is_some(), "{name}");
+        assert!(!nodes("TreeItem", view).is_empty(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn collection_demo_page_wheel_moves_sideways(cx: &mut TestAppContext) {
+    let view = mount("behaviors/scroll-picker-pages", cx);
+    press("tab right", view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Page 2")
+    );
+}
+
+#[gpui::test]
+fn collection_demos_mount_virtual_contacts_logs_and_filmstrip(cx: &mut TestAppContext) {
+    for name in ["contacts", "logs", "frames"] {
+        let view = mount(&format!("behaviors/virtualizer-{name}"), cx);
+        assert!(view.debug_bounds("virtual-workbench").is_some(), "{name}");
+        assert!(!nodes("ListItem", view).is_empty(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn tree_find_demo_reveals_a_previously_collapsed_moon(cx: &mut TestAppContext) {
+    let view = mount("tree/find-in-page", cx);
+    assert!(
+        !nodes("TreeItem", view)
+            .iter()
+            .any(|item| item["label"] == "Phobos")
+    );
+    press("tab ctrl-f", view);
+    view.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    view.run_until_parked();
+    view.simulate_input("Phobos");
+    press("enter", view);
+    assert!(
+        nodes("TreeItem", view)
+            .iter()
+            .any(|item| item["label"] == "Phobos")
+    );
+}
+
+#[gpui::test]
+fn tree_rtl_demo_mirrors_branch_navigation(cx: &mut TestAppContext) {
+    let view = mount("tree/rtl", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "المستندات");
+    press("right", view);
+    assert!(
+        !nodes("TreeItem", view)
+            .iter()
+            .any(|item| item["label"] == "التقارير")
+    );
+    press("left left", view);
+    assert_eq!(focused(view)["label"], "التقارير");
+}
+
+#[gpui::test]
+fn carousel_rtl_demo_advances_to_the_left(cx: &mut TestAppContext) {
+    let view = mount("carousel/rtl", cx);
+    view.update(|_, cx| cx.set_reduce_motion(true));
+    press("tab left", view);
+    let after_left = LOGGED.take();
+    assert!(
+        after_left.iter().any(|line| line == "Slide 2"),
+        "{after_left:?}"
+    );
+    press("right", view);
+    let after_right = LOGGED.take();
+    assert!(
+        after_right.iter().any(|line| line == "Slide 1"),
+        "{after_right:?}"
+    );
+}
+
+#[gpui::test]
+fn autocomplete_and_combobox_keep_the_editor_and_query_on_stage_refresh(cx: &mut TestAppContext) {
+    for demo in ["autocomplete/demo", "combobox/demo"] {
+        let view = mount(demo, cx);
+        press("tab", view);
+        view.simulate_input("a");
+        view.run_until_parked();
+        view.update(|w, _| w.refresh());
+        view.run_until_parked();
+        assert_eq!(focused(view)["value"], "a", "{demo}");
+        assert!(is_open(view), "{demo}");
+        assert!(
+            nodes("ListBoxOption", view)
+                .iter()
+                .all(|row| row["label"].is_string())
+        );
+    }
 }

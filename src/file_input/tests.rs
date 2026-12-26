@@ -1,6 +1,7 @@
 use super::*;
+use crate::forms::FileRejectionReason;
 use gpui::{Context, IntoElement, ParentElement, Render, TestAppContext};
-use std::cell::Cell;
+use std::{cell::Cell, path::Path};
 
 fn file(name: &str, mime: &str, size: u64) -> SelectedFile {
     SelectedFile {
@@ -13,6 +14,84 @@ fn file(name: &str, mime: &str, size: u64) -> SelectedFile {
 
 fn text(name: &str) -> SelectedFile {
     file(name, "text/plain", 10)
+}
+
+fn drop_fixture_dir() -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let directory =
+        std::env::temp_dir().join(format!("gpui-file-drop-{}-{id}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    directory
+}
+
+#[gpui::test]
+fn folder_drop_keeps_early_and_late_files_around_an_unreadable_path(cx: &mut TestAppContext) {
+    let root = drop_fixture_dir();
+    let folder = root.join("photos");
+    std::fs::create_dir(&folder).unwrap();
+    let early = folder.join("a.txt");
+    let late = root.join("b.txt");
+    for file in [
+        &early,
+        &late,
+        &folder.join(".DS_Store"),
+        &folder.join("desktop.ini"),
+        &folder.join("Thumbs.db"),
+    ] {
+        std::fs::write(file, "example").unwrap();
+    }
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let controller = create_file_input_controller();
+    let mut view = crate::testing::mount(cx, |_, _| {
+        Fixture(FileInputOptions {
+            controller: Some(controller.clone()),
+            directory: true,
+            on_value_change: Some(Rc::new({
+                let events = events.clone();
+                move |_, event| events.borrow_mut().push(event.change.clone())
+            })),
+            ..Default::default()
+        })
+    });
+    let instance = controller.0.instance().unwrap();
+    view.context().update(|_, cx| {
+        instance.load_paths(
+            vec![folder, root.join("missing"), late.clone()],
+            FileInputValueChangeReason::Drop,
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let files = controller.get_value().unwrap();
+    assert_eq!(
+        files.iter().map(|file| &file.path).collect::<Vec<_>>(),
+        [&early, &late]
+    );
+    assert_eq!(
+        files[0].relative_path.as_deref(),
+        Some(Path::new("photos/a.txt"))
+    );
+    assert_eq!(events.borrow().len(), 1);
+    assert!(events.borrow()[0].rejected.is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn dropped_folder_caps_collected_files_without_counting_system_files() {
+    let folder = drop_fixture_dir();
+    for index in 0..1001 {
+        std::fs::File::create(folder.join(index.to_string())).unwrap();
+    }
+    std::fs::File::create(folder.join(".DS_Store")).unwrap();
+    let files = crate::forms::collect_paths(vec![folder.clone()], true, true);
+    assert_eq!(files.len(), 1000);
+    assert!(
+        files
+            .into_iter()
+            .all(|file| file.unwrap().name() != ".DS_Store")
+    );
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 struct Fixture(FileInputOptions);
@@ -246,6 +325,39 @@ fn keyboard_opens_native_prompt_and_cancellation_keeps_value(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_prompt_open_before_disable_cannot_apply_after_enabling_again(cx: &mut TestAppContext) {
+    let controller = create_file_input_controller();
+    let mut view = crate::testing::mount(cx, |_, _| {
+        Fixture(FileInputOptions {
+            controller: Some(controller.clone()),
+            default_value: Some(vec![text("prior.txt")]),
+            ..Default::default()
+        })
+    });
+    view.keys("tab enter");
+    assert!(cx.did_prompt_for_paths());
+    let root = view.root().clone();
+    for disabled in [true, false] {
+        view.context().update(|_, cx| {
+            root.update(cx, |root, cx| {
+                root.0.disabled = disabled;
+                cx.notify();
+            });
+        });
+        view.settle();
+    }
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    view.settle();
+    assert_eq!(controller.get_value(), Some(vec![text("prior.txt")]));
+
+    view.context().update(|_, cx| assert!(controller.open(cx)));
+    cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+    view.settle();
+    assert_eq!(controller.get_value().unwrap()[0].path, path);
+}
+
+#[gpui::test]
 fn file_paste_validates_paths_and_ignores_plain_text(cx: &mut TestAppContext) {
     let controller = create_file_input_controller();
     let accepted = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
@@ -305,8 +417,8 @@ fn native_file_drop_reads_metadata_and_submits_the_path(cx: &mut TestAppContext)
     let mut data = FormData::default();
     Control::entries(state.as_ref(), &mut data);
     assert_eq!(
-        data.get("attachment").map(AsRef::<str>::as_ref),
-        path.to_str()
+        data.get("attachment"),
+        Some(&crate::forms::FormValue::File(state.get_value()[0].clone()))
     );
 }
 
@@ -380,6 +492,7 @@ fn clipboard_images_follow_the_paste_target_and_submit_bytes(cx: &mut TestAppCon
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             FileInput::new()
                 .id("images")
+                .name("photos")
                 .controller(self.0.clone())
                 .default_value(vec![text("default")])
                 .multiple(true)
@@ -415,9 +528,160 @@ fn clipboard_images_follow_the_paste_target_and_submit_bytes(cx: &mut TestAppCon
         &*instance.in_memory_file(&selected[1]).unwrap().bytes,
         &[4, 5, 6]
     );
+    let mut data = FormData::default();
+    Control::entries(instance.as_ref(), &mut data);
     view.context()
         .update(|window, cx| Control::reset(instance.as_ref(), window, cx));
     assert_eq!(controller.get_value(), Some(vec![text("default")]));
+    let entries = data.get_all("photos");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0], &crate::forms::FormValue::File(text("default")));
+    let crate::forms::FormValue::FileBytes(image) = entries[1] else {
+        panic!("lost pasted image")
+    };
+    assert_eq!(&*image.bytes, &[4, 5, 6]);
+    assert_eq!(image.mime_type.as_ref(), "image/png");
+}
+
+#[gpui::test]
+fn clipboard_mixes_local_paths_and_url_backed_images_in_one_ordered_batch(cx: &mut TestAppContext) {
+    let root = drop_fixture_dir();
+    let image_path = root.join("photo.png");
+    let text_path = root.join("notes.txt");
+    let missing = root.join("missing.png");
+    std::fs::write(&image_path, "local image bytes").unwrap();
+    std::fs::write(&text_path, "text").unwrap();
+    let controller = create_file_input_controller();
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let reports = Rc::new(RefCell::new(Vec::new()));
+    let mut view = crate::testing::mount(cx, |_, _| {
+        Fixture(FileInputOptions {
+            controller: Some(controller.clone()),
+            name: Some("attachments".into()),
+            multiple: true,
+            accept: Some("image/*".into()),
+            max_files: Some(2),
+            on_value_change: Some(Rc::new({
+                let changes = changes.clone();
+                move |_, details| changes.borrow_mut().push(details.change.clone())
+            })),
+            on_reject: Some(Rc::new({
+                let reports = reports.clone();
+                move |rejected, _| reports.borrow_mut().push(rejected.to_vec())
+            })),
+            ..Default::default()
+        })
+    });
+    view.keys("tab");
+    view.context().update(|_, cx| {
+        use gpui::{
+            ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat,
+        };
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![
+                ClipboardEntry::String(ClipboardString::new(
+                    "https://example.com/photo.png".into(),
+                )),
+                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![4, 5, 6])),
+                ClipboardEntry::ExternalPaths(ExternalPaths(
+                    [missing.clone(), image_path.clone(), text_path.clone()]
+                        .into_iter()
+                        .collect(),
+                )),
+                ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![7, 8, 9])),
+            ],
+        });
+    });
+    view.keys("ctrl-v");
+    view.settle();
+
+    let submitted = controller.get_value().unwrap();
+    assert_eq!(submitted.len(), 2);
+    let instance = controller.0.instance().unwrap();
+    assert_eq!(
+        &*instance.in_memory_file(&submitted[0]).unwrap().bytes,
+        &[4, 5, 6]
+    );
+    assert_eq!(submitted[1].path, image_path);
+    let changes = changes.borrow();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].reason, FileInputValueChangeReason::Paste);
+    assert_eq!(changes[0].added, submitted);
+    let rejected = &changes[0].rejected;
+    assert_eq!(rejected.len(), 3);
+    assert_eq!(rejected[0].file.path, missing);
+    assert_eq!(
+        rejected[0].reasons,
+        [FileRejectionReason::Other("file-unreadable".into())]
+    );
+    assert_eq!(rejected[1].file.path, text_path);
+    assert_eq!(rejected[1].reasons, [FileRejectionReason::FileType]);
+    assert_eq!(rejected[2].reasons, [FileRejectionReason::TooManyFiles]);
+    assert_eq!(reports.borrow().as_slice(), std::slice::from_ref(rejected));
+    assert!(instance.in_memory_file(&rejected[2].file).is_none());
+
+    let mut data = FormData::default();
+    Control::entries(instance.as_ref(), &mut data);
+    let entries = data.get_all("attachments");
+    assert!(matches!(entries[0], crate::forms::FormValue::FileBytes(_)));
+    assert_eq!(
+        entries[1],
+        &crate::forms::FormValue::File(submitted[1].clone())
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui::test]
+fn file_input_live_rules_match_a_fresh_mount_and_retained_files_use_capacity(
+    cx: &mut TestAppContext,
+) {
+    for live in [true, false] {
+        let controller = create_file_input_controller();
+        let reports = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|_, _| {
+            let reports = reports.clone();
+            Fixture(FileInputOptions {
+                controller: Some(controller.clone()),
+                default_value: Some(vec![text("kept.txt")]),
+                multiple: true,
+                accept: Some(if live { ".txt" } else { "image/png" }.into()),
+                max_files: Some(if live { 4 } else { 2 }),
+                on_reject: Some(Rc::new(move |files, _| {
+                    reports.borrow_mut().extend(files.iter().cloned());
+                })),
+                ..Default::default()
+            })
+        });
+        if live {
+            cx.update(|_, cx| {
+                assert!(!controller.add_files(
+                    vec![file("first.png", "image/png", 10)],
+                    Default::default(),
+                    cx
+                ));
+            });
+            assert_eq!(reports.take()[0].reasons, [FileRejectionReason::FileType]);
+            view.update(cx, |view, cx| {
+                view.0.accept = Some("image/png".into());
+                view.0.max_files = Some(2);
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+        }
+        let first = file("first.png", "Image/PNG; charset=utf-8", 10);
+        cx.update(|_, cx| {
+            assert!(controller.add_files(
+                vec![first.clone(), file("second.png", "image/png", 10)],
+                Default::default(),
+                cx
+            ));
+        });
+        assert_eq!(controller.get_value(), Some(vec![text("kept.txt"), first]));
+        let rejected = reports.borrow();
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].file.name(), "second.png");
+        assert_eq!(rejected[0].reasons, [FileRejectionReason::TooManyFiles]);
+    }
 }
 
 #[gpui::test]
@@ -692,8 +956,8 @@ fn a_file_input_inherits_its_form_name_and_rejects_removal_while_disabled(cx: &m
     let mut data = FormData::default();
     Control::entries(instance.as_ref(), &mut data);
     assert_eq!(
-        data.get("attachment").map(AsRef::<str>::as_ref),
-        Some("attachment.txt")
+        data.get("attachment"),
+        Some(&crate::forms::FormValue::File(selected.clone()))
     );
     view.context().update(|_, cx| {
         assert!(!instance.remove_file(&selected, FileInputChangeOptions::default(), cx));
@@ -810,5 +1074,100 @@ fn page_file_actions_use_public_keys_and_respect_labels_marks_and_vetoes(cx: &mu
         agent.act(&[remove(items[1]["value"].clone())], cx).unwrap();
         assert_eq!(controller.get_value(), Some(vec![]));
         agent.act(&[run("clear", vec![])], cx).unwrap();
+    });
+}
+
+#[gpui::test]
+fn agent_keys_stay_distinct_for_controlled_duplicates_and_removal_retires_only_its_key(
+    cx: &mut TestAppContext,
+) {
+    use crate::agent::{Access, Agent, Step};
+    use gpui::AppContext as _;
+    use serde_json::{Value, json};
+
+    struct RootFixture(FileInputOptions);
+
+    impl Render for RootFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            FileInput::with_options(self.0.clone())
+                .id("duplicates")
+                .child(FileInputTrigger::new().child("Choose files"))
+        }
+    }
+
+    fn ids(snapshot: &Value) -> Vec<Value> {
+        snapshot[0]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["value"].clone())
+            .collect()
+    }
+
+    let controller = create_file_input_controller();
+    let original = text("/private/shared.txt");
+    let revision = file("/private/shared.txt", "text/plain", 20);
+    let initial = vec![original.clone(), original.clone(), revision.clone()];
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, _| {
+        RootFixture(FileInputOptions {
+            controller: Some(controller.clone()),
+            value: Some(initial.clone()),
+            multiple: true,
+            on_value_change: Some(Rc::new({
+                let requests = requests.clone();
+                move |next, details| {
+                    requests
+                        .borrow_mut()
+                        .push((next.to_vec(), details.change.removed.clone()));
+                }
+            })),
+            ..Default::default()
+        })
+    });
+    let binding = cx.new(|_| FileInputBinding::new("Attachments", &controller));
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::default();
+        agent.track(&binding, Access::Interactive, cx);
+        agent
+    });
+    let remove = |id: Value| Step {
+        target: "Attachments".into(),
+        action: "removeFile".into(),
+        args: vec![id],
+    };
+
+    let keys = agent.update(cx, |agent, cx| {
+        let snapshot = agent.call("snapshot", &json!({}), cx);
+        assert!(!snapshot.to_string().contains("private"));
+        let keys = ids(&snapshot);
+        assert_eq!(keys.len(), 3);
+        assert!(keys.iter().all(Value::is_u64));
+        assert_ne!(keys[0], keys[1]);
+        assert_ne!(keys[1], keys[2]);
+        assert_ne!(keys[0], keys[2]);
+        assert_eq!(ids(&agent.call("snapshot", &json!({}), cx)), keys);
+        let failure = agent.act(&[remove(keys[1].clone())], cx).unwrap_err();
+        assert!(failure.message.contains("owner did not apply"));
+        assert_eq!(ids(&agent.call("snapshot", &json!({}), cx)), keys);
+        keys
+    });
+    assert_eq!(controller.get_value(), Some(initial));
+    let next = vec![original.clone(), revision];
+    assert_eq!(
+        requests.borrow().as_slice(),
+        &[(next.clone(), vec![original])]
+    );
+    view.update(cx, |view, cx| {
+        view.0.value = Some(next);
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    agent.update(cx, |agent, cx| {
+        assert_eq!(
+            ids(&agent.call("snapshot", &json!({}), cx)),
+            [keys[0].clone(), keys[2].clone()]
+        );
+        assert!(agent.act(&[remove(keys[1].clone())], cx).is_err());
     });
 }

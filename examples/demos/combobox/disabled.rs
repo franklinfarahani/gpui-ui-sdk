@@ -29,8 +29,7 @@ const COUNTRIES: &[(&str, &str)] = &[
     ("ch", "Switzerland"),
 ];
 
-pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
-    let colors = styles::colors();
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     div().flex().flex_col().gap_3().children(
         [
             ("Billing country", true, false),
@@ -55,11 +54,12 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
             if disabled || read_only {
                 options.default_value = Some(ComboboxSelection::Single(Some("fr".into())));
             }
-            cx.new(|cx| {
+            window.use_keyed_state(label, cx, |_, cx| {
                 let mut combo = Combobox::new(options, cx);
                 combo.set_parts(
                     ComboboxParts {
                         input: Rc::new(move |input| {
+                            let input = input.focus_visible(styles::search_focus);
                             let controller = controller.clone();
                             div().flex().flex_col().gap_2().child(label).child(
                                 div()
@@ -69,7 +69,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                                         input
                                             .flex_1()
                                             .border_1()
-                                            .border_color(colors.line)
+                                            .border_color(styles::colors().input_edge)
                                             .rounded_md()
                                             .px_2()
                                             .py_1()
@@ -92,8 +92,8 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                             div()
                                 .max_h(px(260.))
                                 .border_1()
-                                .border_color(colors.line)
-                                .bg(colors.paper)
+                                .border_color(styles::colors().input_edge)
+                                .bg(styles::colors().paper)
                                 .p_1()
                                 .rounded_md()
                         }),
@@ -101,7 +101,7 @@ pub(crate) fn example(_: &mut Window, cx: &mut App) -> impl IntoElement {
                             div()
                                 .px_2()
                                 .py_1()
-                                .when(state.highlighted, |item| item.bg(colors.surface_2))
+                                .map(|row| styles::search_option(row, state.highlighted))
                                 .when(state.disabled, |item| item.opacity(0.5))
                                 .child(state.label)
                         }),

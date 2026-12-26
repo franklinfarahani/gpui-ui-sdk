@@ -27,12 +27,13 @@
 //!   takes the [`ViewportState`] to avoid, since GPUI has none to follow.
 //! - Live regions appended to `document.body` → the element
 //!   [`prepare_announcements`] returns, which a window renders once; GPUI
-//!   can't add nodes outside the tree an app renders. [`announce`] takes the
-//!   app and [`AnnounceOptions`]; `doc` has no counterpart.
+//!   can't add nodes outside the tree an app renders. The `doc` option becomes
+//!   [`AnnounceOptions::window`], with the active window as the default.
 //! - `bindLayer(el, options)` returns a cleanup → [`bind_layer`] wraps the
 //!   element in [`BindLayerOptions`]; it's a layer while it renders.
-//!   `onDismiss` gets no event, and `contains` takes a point: GPUI events have
-//!   no common type and no target node. [`bind_persistent_layer`] likewise.
+//!   `onDismiss` receives a typed key or pointer event when there is one.
+//!   Window deactivation has no input event. `contains` takes a point because
+//!   GPUI does not expose a DOM target. [`bind_persistent_layer`] also wraps its element.
 //! - The module-level platform override → [`set_platform`], [`is_apple`] and
 //!   [`initial_apple`] take the app, which holds it.
 //! - Not ported, since GPUI has no counterpart: `isRTL` (no computed

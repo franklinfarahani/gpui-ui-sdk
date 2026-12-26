@@ -7,10 +7,11 @@ use std::cell::Cell;
 struct Example {
     controller: ToolbarController,
     vertical: bool,
+    rtl: bool,
     disabled: bool,
     group_disabled: bool,
     unavailable: bool,
-    field: Option<Entity<crate::text::Input>>,
+    field: Option<Entity<crate::text::TextInput>>,
     presses: Rc<Cell<usize>>,
 }
 
@@ -19,6 +20,7 @@ impl Example {
         Self {
             controller,
             vertical: false,
+            rtl: false,
             disabled: false,
             group_disabled: false,
             unavailable: false,
@@ -57,6 +59,7 @@ impl Render for Example {
             .aria_label("Editor commands")
             .controller(self.controller.clone())
             .orientation(orientation)
+            .rtl(self.rtl)
             .disabled(self.disabled)
             .flex()
             .gap(px(5.))
@@ -232,7 +235,7 @@ fn toolbar_only_leaves_a_field_at_a_caret_boundary(cx: &mut TestAppContext) {
     let controller = create_toolbar_controller();
     let mut view = crate::testing::mount(cx, |window, cx| {
         let mut view = Example::new(controller.clone());
-        view.field = Some(cx.new(|cx| crate::text::Input::new("Search", window, cx)));
+        view.field = Some(cx.new(|cx| crate::text::TextInput::new("Search", window, cx)));
         view
     });
     view.keys("tab right right");
@@ -264,6 +267,107 @@ fn toolbar_only_leaves_a_field_at_a_caret_boundary(cx: &mut TestAppContext) {
     assert!(view.read(|fixture, _, cx| fixture.field.as_ref().unwrap().read(cx).caret_at_start()));
     view.keys("left");
     assert!(view.read(|_, window, _| handle(&controller, "link", "help").is_focused(window)));
+}
+
+#[gpui::test]
+fn toolbar_keeps_the_stop_when_a_focused_key_changes_part(cx: &mut TestAppContext) {
+    struct Swap(ToolbarController, bool);
+    impl Render for Swap {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let member = if self.1 {
+                ToolbarLink::new()
+                    .key("swap")
+                    .id("swap-link")
+                    .child("Replacement")
+                    .into_any_element()
+            } else {
+                ToolbarButton::new()
+                    .key("swap")
+                    .id("swap-button")
+                    .child("Original")
+                    .into_any_element()
+            };
+            Toolbar::new()
+                .id("swap-toolbar")
+                .controller(self.0.clone())
+                .flex()
+                .child(member)
+                .child(ToolbarButton::new().key("next").child("Next"))
+        }
+    }
+    let controller = create_toolbar_controller();
+    let mut view = crate::testing::mount(cx, |_, _| Swap(controller.clone(), false));
+    view.context()
+        .update(|window, cx| handle(&controller, "button", "swap").focus(window, cx));
+    let root = view.root().clone();
+    root.update(view.context(), |view, cx| {
+        view.1 = true;
+        cx.notify();
+    });
+    view.settle();
+    let replacement = controller
+        .0
+        .instance()
+        .unwrap()
+        .context()
+        .parts()
+        .get("link", "swap")
+        .expect("replacement toolbar link mounted with preserved key");
+    assert!(view.read(|_, window, _| replacement.focus().is_focused(window)));
+    assert!(state(&controller).members.contains_key("swap"));
+    assert!(!state(&controller).button_labels.contains_key("swap"));
+    assert_eq!(
+        view.accessibility_tree().unwrap()["frame"]["tab_stop_count"],
+        1
+    );
+}
+
+#[gpui::test]
+fn toolbar_rebinds_a_focused_input_key_to_its_replacement(cx: &mut TestAppContext) {
+    let controller = create_toolbar_controller();
+    let mut view = crate::testing::mount(cx, |window, cx| {
+        let mut toolbar = Example::new(controller.clone());
+        toolbar.field =
+            Some(cx.new(|cx| crate::text::TextInput::new("Original search", window, cx)));
+        toolbar
+    });
+    view.keys("tab right right");
+    assert!(view.read(|fixture, window, cx| {
+        fixture
+            .field
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .focus()
+            .is_focused(window)
+    }));
+
+    let root = view.root().clone();
+    view.context().update(|window, cx| {
+        let input = cx.new(|cx| crate::text::TextInput::new("Replacement search", window, cx));
+        root.update(cx, |toolbar, cx| {
+            toolbar.field = Some(input);
+            cx.notify();
+        });
+    });
+    view.settle();
+    assert!(view.read(|fixture, window, cx| {
+        fixture
+            .field
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .focus()
+            .is_focused(window)
+    }));
+    view.type_text("result");
+    assert!(
+        view.read(|fixture, _, cx| fixture.field.as_ref().unwrap().read(cx).value() == "result")
+    );
+    assert_eq!(
+        view.accessibility_tree().unwrap()["frame"]["tab_stop_count"],
+        1
+    );
 }
 
 #[gpui::test]
@@ -394,8 +498,8 @@ fn disabled_segmented_toolbar_allows_focus_without_activation(cx: &mut TestAppCo
 fn toolbar_disabled_fields_are_read_only_or_removed_from_focus(cx: &mut TestAppContext) {
     struct Fields {
         controller: ToolbarController,
-        read_only: Entity<crate::text::Input>,
-        unavailable: Entity<crate::text::Input>,
+        read_only: Entity<crate::text::TextInput>,
+        unavailable: Entity<crate::text::TextInput>,
     }
 
     impl Render for Fields {
@@ -424,8 +528,8 @@ fn toolbar_disabled_fields_are_read_only_or_removed_from_focus(cx: &mut TestAppC
     let controller = create_toolbar_controller();
     let mut view = crate::testing::mount(cx, |window, cx| Fields {
         controller: controller.clone(),
-        read_only: cx.new(|cx| crate::text::Input::new("Read only", window, cx)),
-        unavailable: cx.new(|cx| crate::text::Input::new("Unavailable", window, cx)),
+        read_only: cx.new(|cx| crate::text::TextInput::new("Read only", window, cx)),
+        unavailable: cx.new(|cx| crate::text::TextInput::new("Unavailable", window, cx)),
     });
     view.keys("tab right");
     assert!(view.read(|view, window, cx| view.read_only.read(cx).focus().is_focused(window)));
@@ -434,4 +538,43 @@ fn toolbar_disabled_fields_are_read_only_or_removed_from_focus(cx: &mut TestAppC
     assert!(!view.read(|view, window, cx| view.unavailable.read(cx).focus().is_rendered(window)));
     view.keys("right");
     assert!(view.read(|_, window, _| handle(&controller, "button", "last").is_focused(window)));
+}
+
+#[gpui::test]
+fn rtl_toolbar_keeps_selections_and_marked_text_and_swaps_caret_edges(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
+    let controller = create_toolbar_controller();
+    let mut view = crate::testing::mount(cx, |window, cx| {
+        let mut view = Example::new(controller.clone());
+        view.rtl = true;
+        view.field = Some(cx.new(|cx| crate::text::TextInput::new("Search", window, cx)));
+        view
+    });
+    let field = view.read(|view, _, _| view.field.clone().unwrap());
+    view.keys("tab left left");
+    view.type_text("abcde");
+    let focused = |view: &mut crate::testing::Mounted<Example>| {
+        view.read(|_, window, cx| field.read(cx).focus().is_focused(window))
+    };
+    assert!(focused(&mut view));
+    view.keys("home end right");
+    assert!(focused(&mut view));
+    field.update_in(view.context(), |input, window, cx| {
+        input.set_selected_text_range(0..3, window, cx);
+    });
+    view.keys("right");
+    assert!(focused(&mut view));
+    view.keys("home right");
+    assert!(view.read(|_, window, _| handle(&controller, "link", "help").is_focused(window)));
+    view.keys("left end");
+    field.update_in(view.context(), |input, window, cx| {
+        input.replace_and_mark_text_in_range(None, "候", None, window, cx);
+    });
+    view.keys("left");
+    assert!(focused(&mut view));
+    field.update_in(view.context(), |input, window, cx| {
+        input.unmark_text(window, cx)
+    });
+    view.keys("end left");
+    assert!(view.read(|_, window, _| handle(&controller, "button", "undo").is_focused(window)));
 }

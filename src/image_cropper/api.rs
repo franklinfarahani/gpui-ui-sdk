@@ -203,10 +203,20 @@ impl ImageCropper {
         let Some(path) = self.options.src.clone() else {
             return;
         };
-        let decode = cx.background_executor().spawn(async move {
-            let source = ImageSource::Path(&path);
-            source.load()
-        });
+        let decode = match super::configured_image_url(&path) {
+            Some(url) => image::load_image_url(url.to_owned(), cx),
+            None => cx
+                .background_executor()
+                .spawn(async move { ImageSource::Path(&path).load() }),
+        };
+        self.finish_source_load(decode, cx);
+    }
+
+    pub(super) fn finish_source_load(
+        &mut self,
+        decode: Task<Result<DynamicImage, ImageError>>,
+        cx: &mut Context<Self>,
+    ) {
         self.loading = Some(cx.spawn(async move |owner, cx| {
             let result = decode.await;
             let _ = owner.update(cx, |owner, cx| {

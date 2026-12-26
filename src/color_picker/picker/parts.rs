@@ -727,8 +727,8 @@ impl ColorPickerEyeDropper {
                     .when(!this.locked() && this.sampling.is_none(), |button| {
                         button
                             .track_focus(&this.button_focus[2])
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.pick_screen_color(cx);
+                            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                                this.pick_screen_color(Some(InputEvent::Click(event.clone())), cx);
                             }))
                     }),
             )

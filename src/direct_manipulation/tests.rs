@@ -224,6 +224,143 @@ fn movement_snaps_live_then_applies_grid_and_bounds_after_clearing_draft() {
 }
 
 #[test]
+fn resize_keeps_the_primary_pointer_across_secondary_presses_and_releases() {
+    let a = ResizeBox {
+        x: 100.,
+        y: 100.,
+        width: 100.,
+        height: 50.,
+    };
+    let b = ResizeBox {
+        x: 250.,
+        y: 200.,
+        width: 50.,
+        height: 50.,
+    };
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let observed = commits.clone();
+    let mut resize = create_resize(ResizeOptions {
+        boxes: [("a".into(), a), ("b".into(), b)].into(),
+        set: Some(Rc::new(move |_, change| {
+            let Some(Input::Pointer(pointer)) = change.event else {
+                panic!("resize commit lost its pointer");
+            };
+            observed.borrow_mut().push(pointer.id);
+            true
+        })),
+        ..Default::default()
+    });
+    let touch = |id, x, y| Pointer {
+        id,
+        kind: PointerKind::Touch,
+        primary: id == 1,
+        ..pointer(x, y)
+    };
+    assert!(resize.pointerdown("a", ResizeHandle::Se, Point { x: 200., y: 150. }));
+    assert!(!resize.drag(touch(2, 230., 180.)));
+    assert!(resize.drag(touch(1, 240., 160.)));
+    assert!(!resize.pointerdown("b", ResizeHandle::r#move, Point { x: 260., y: 210. }));
+    assert!(resize.finish_drag(touch(2, 260., 210.)).is_none());
+    assert_eq!(resize.r#box("b"), Some(b));
+    assert!(resize.drag(touch(1, 260., 170.)));
+    let change = resize.finish_drag(touch(1, 260., 170.)).unwrap();
+    assert_eq!(
+        change.rect,
+        ResizeBox {
+            width: 160.,
+            height: 70.,
+            ..a
+        }
+    );
+    assert_eq!(resize.r#box("a"), Some(change.rect));
+    assert_eq!(resize.r#box("b"), Some(b));
+    assert_eq!(commits.borrow().as_slice(), [1]);
+}
+
+#[gpui::test]
+fn swipe_keeps_the_first_touch_scroll_anchor_when_a_second_row_receives_input(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::prelude::*;
+    use gpui::{
+        Context, Entity, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, Window, div, point, px,
+    };
+
+    struct View {
+        group: Entity<SwipeActions>,
+        rows: [SwipeRow; 2],
+    }
+    impl gpui::Render for View {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(300.)).children(self.rows.iter().map(|row| {
+                SwipeActions::bind_row(
+                    &self.group,
+                    row.key.clone(),
+                    row.clone(),
+                    div().h(px(40.)),
+                    |_, _| div().h(px(40.)).into_any_element(),
+                    cx,
+                )
+            }))
+        }
+    }
+    let clock = cx.executor();
+    let (view, cx) = cx.add_window_view(|window, cx| View {
+        group: create_swipe_actions(Default::default(), window, cx),
+        rows: ["a", "b"].map(|key| SwipeRow {
+            key: key.into(),
+            focus: cx.focus_handle(),
+            rtl: false,
+            start: Default::default(),
+            end: SwipeStrip {
+                width: px(80.),
+                buttons: vec![cx.focus_handle()],
+            },
+        }),
+    });
+    let (group, rows) = view.read_with(cx, |view, _| (view.group.clone(), view.rows.clone()));
+    let a = point(px(150.), px(20.));
+    let b = point(px(150.), px(60.));
+    let pan = |cx: &mut gpui::VisualTestContext, position, phase, dx| {
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
+            source: ScrollSource::Touch,
+            touch_phase: phase,
+            ..Default::default()
+        });
+    };
+    for (delta, before, after) in [
+        (-50., None, Some(SwipeSide::End)),
+        (10., Some(SwipeSide::End), Some(SwipeSide::End)),
+    ] {
+        cx.simulate_mouse_move(a, None, Modifiers::default());
+        pan(cx, a, TouchPhase::Started, 0.);
+        pan(cx, a, TouchPhase::Moved, delta);
+        let draft = group.read_with(cx, |group, _| {
+            assert_eq!(group.open().map(|open| open.side), before);
+            assert_eq!(group.offset(&rows[1]), 0.);
+            group.draft().cloned().unwrap()
+        });
+        cx.simulate_mouse_move(b, None, Modifiers::default());
+        pan(cx, b, TouchPhase::Started, 0.);
+        pan(cx, b, TouchPhase::Moved, -30.);
+        pan(cx, b, TouchPhase::Ended, 0.);
+        group.read_with(cx, |group, _| {
+            assert_eq!(group.draft(), Some(&draft));
+            assert_eq!(group.open().map(|open| open.side), before);
+        });
+        clock.advance_clock(std::time::Duration::from_millis(100));
+        pan(cx, a, TouchPhase::Ended, 0.);
+        group.read_with(cx, |group, _| {
+            assert!(group.draft().is_none());
+            assert_eq!(group.open().map(|open| open.side), after);
+            assert_eq!(group.open().map(|open| open.key.as_ref()), Some("a"));
+        });
+    }
+}
+
+#[test]
 fn area_maps_rtl_and_bottom_up_axes_and_commits_last_change() {
     let commits = Rc::new(RefCell::new(Vec::new()));
     let recorded = commits.clone();
@@ -372,6 +509,56 @@ fn connect_escape_clears_roles_without_committing() {
     assert!(connect.key_down(&key("escape"), &ports));
     assert!(connect.draft().is_none());
     assert_eq!(connect.role("out"), None);
+}
+
+#[test]
+fn connect_pointer_abort_clears_the_draft_and_blocks_stale_release() {
+    let ports = [
+        part("out", rect(0., 0., 10., 10.)),
+        part("in", rect(30., 0., 40., 10.)),
+    ];
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let observed = writes.clone();
+    let commits = Rc::new(RefCell::new(Vec::new()));
+    let connected = commits.clone();
+    let mut connect = create_connect(ConnectOptions {
+        draft: Some(Box::new(move |draft| {
+            observed.borrow_mut().push(draft.cloned())
+        })),
+        connect: Some(Box::new(move |from, to, _| {
+            connected
+                .borrow_mut()
+                .push((from.to_owned(), to.to_owned()));
+            true
+        })),
+        ..Default::default()
+    });
+    let sample = |id, x| Pointer {
+        id,
+        kind: PointerKind::Touch,
+        primary: id == 1,
+        ..pointer(x, 5.)
+    };
+    assert!(connect.pointer_down(sample(1, 5.), "out", &ports));
+    connect.pointer_move(sample(1, 35.));
+    assert_eq!(connect.role("in"), Some(ConnectRole::Target));
+    assert!(!connect.pointer_down(sample(2, 35.), "in", &ports));
+    assert!(!connect.pointer_up(sample(2, 35.)));
+    connect.cancel();
+    assert!(!connect.active());
+    assert_eq!(writes.borrow().last(), Some(&None));
+    assert_eq!(connect.role("out"), None);
+    connect.pointer_move(sample(1, 35.));
+    assert!(!connect.pointer_up(sample(1, 35.)));
+    assert!(commits.borrow().is_empty());
+
+    assert!(connect.pointer_down(sample(1, 5.), "out", &ports));
+    connect.pointer_move(sample(1, 35.));
+    assert!(connect.pointer_up(sample(1, 35.)));
+    assert_eq!(
+        commits.borrow().as_slice(),
+        [("out".to_owned(), "in".to_owned())]
+    );
 }
 
 #[test]

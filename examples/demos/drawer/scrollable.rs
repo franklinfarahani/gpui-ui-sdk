@@ -13,7 +13,7 @@ const PARAGRAPHS: [&str; 8] = [
     "Below a snap point you choose, the page behind stays usable and undimmed, like a map with a sheet of results.",
     "Drawers opened from inside each other stack, and the one beneath steps back while the new one rises.",
     "When the native viewport changes size, the drawer measures its available space again.",
-    "With reduced motion, the drawer settles without sliding through the resting points.",
+    "With reduced motion, drawers fade in and out instead of sliding.",
 ];
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
