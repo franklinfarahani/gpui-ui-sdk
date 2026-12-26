@@ -481,3 +481,96 @@ fn dragging_a_bound_row_scrolls_its_enclosing_part(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.simulate_next_frame(cx));
     assert_eq!(scroll.offset(), offset);
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn keyed_parts_warn_only_for_two_surviving_hosts(cx: &mut TestAppContext) {
+    use crate::kernel::dev;
+    if !dev::enabled() {
+        return;
+    }
+    let warnings = || {
+        dev::events::take("counter")
+            .into_iter()
+            .filter(|event| event["type"] == "warn")
+            .collect::<Vec<_>>()
+    };
+    #[derive(IntoElement)]
+    struct Probe;
+    impl RenderOnce for Probe {
+        fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+            let mut row = PartElement::<Press>::with_props("a")
+                .id("measure")
+                .into_any_element();
+            row.request_layout(window, cx);
+            gpui::Empty
+        }
+    }
+    struct Hosts(&'static str, &'static str);
+    impl Render for Hosts {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let host = |key, id: &'static str| {
+                PartElement::<Press>::with_props(key)
+                    .id(id)
+                    .size(px(20.))
+                    .child(div().size_full().debug_selector(move || id.to_owned()))
+            };
+            div()
+                .child(
+                    root("one")
+                        .child(Probe)
+                        .child(if self.1 == "replace" {
+                            host(self.0, "first").id("new-host")
+                        } else {
+                            host(self.0, "first")
+                        })
+                        .child(host(self.1, "second")),
+                )
+                .child(root("other").child(host("a", "independent")))
+                .children(
+                    (self.0 == "same-id")
+                        .then(|| root("collision").child(press("x")).child(press("x"))),
+                )
+        }
+    }
+    warnings();
+    let (view, cx) = cx.add_window_view(|_, _| Hosts("a", "b"));
+    crate::testing::settle(cx);
+    assert!(warnings().is_empty());
+    let mut change = |first, second| {
+        view.update(cx, |hosts, cx| {
+            *hosts = Hosts(first, second);
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        assert_ne!(
+            cx.debug_bounds("first").unwrap(),
+            cx.debug_bounds("second").unwrap()
+        );
+        warnings()
+    };
+    assert!(change("a", "replace").is_empty());
+    assert!(change("a", "b").is_empty());
+    assert!(change("b", "a").is_empty());
+    assert!(change("", "").is_empty());
+    assert!(change("a", "c").is_empty());
+    let duplicate = change("a", "a");
+    assert_eq!(duplicate.len(), 1, "{duplicate:?}");
+    assert_eq!(duplicate[0]["id"], "one");
+    assert_eq!(
+        duplicate[0]["message"],
+        r#"two "press" parts share the key "a". Give each an id or a unique value."#
+    );
+    assert!(change("a", "a").is_empty());
+    assert!(change("a", "b").is_empty());
+    assert_eq!(change("a", "a").len(), 1);
+    let collision = change("same-id", "b");
+    assert_eq!(collision.len(), 1, "{collision:?}");
+    assert!(
+        collision[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("key \"x\"")
+    );
+    assert!(change("same-id", "b").is_empty());
+}

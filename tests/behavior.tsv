@@ -2127,6 +2127,9 @@ parse-date-eras.test.ts	5	reads_a_year_in_its_era_or_a_month_in_letters
 parse-date-eras.test.ts	25	refuses_a_date_outside_its_era
 part-keys.test.ts	32	keyed_parts_read_latest_or_explicit_props_and_activate_their_own_value
 part-keys.test.ts	42	keyed_parts_read_latest_or_explicit_props_and_activate_their_own_value
+part-keys.test.ts	52	keyed_parts_warn_only_for_two_surviving_hosts
+part-keys.test.ts	74	keyed_parts_warn_only_for_two_surviving_hosts
+part-keys.test.ts	91	keyed_parts_warn_only_for_two_surviving_hosts
 part-shortcut.test.ts	31	mounted_trigger_and_visible_shortcut_share_keys_and_release_together
 part-shortcut.test.ts	42	shortcut_rebinds_and_releases_with_the_trigger
 part-shortcut.test.ts	61	shortcut_rebinds_and_releases_with_the_trigger

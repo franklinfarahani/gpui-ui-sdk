@@ -84,6 +84,8 @@ type Prepare = Box<dyn FnOnce(Bounds<Pixels>, &mut Window)>;
 #[derive(Default)]
 pub(crate) struct Lease {
     #[cfg(debug_assertions)]
+    pub(crate) key_check: OnceCell<super::dev::KeyCheck>,
+    #[cfg(debug_assertions)]
     pub(crate) hidden: Cell<bool>,
     #[cfg(debug_assertions)]
     pub(crate) unnamed: Cell<bool>,

@@ -42,6 +42,68 @@ pub(crate) fn enabled() -> bool {
     cfg!(debug_assertions) && std::env::var("__UI_SDK_DEV__").as_deref() != Ok("false")
 }
 
+/// Distinct GPUI hosts retaining a keyed part, including cached views.
+#[cfg(debug_assertions)]
+pub(crate) struct KeyCheck {
+    component: &'static str,
+    id: gpui::SharedString,
+    slot: SlotName,
+    key: gpui::SharedString,
+    hosts: std::cell::Cell<usize>,
+    pending: std::cell::Cell<bool>,
+    warned: std::cell::Cell<bool>,
+}
+
+#[cfg(debug_assertions)]
+impl KeyCheck {
+    pub(crate) fn new<P: Primitive>(
+        id: &gpui::SharedString,
+        slot: SlotName,
+        key: &gpui::SharedString,
+    ) -> Self {
+        Self {
+            component: P::LABEL,
+            id: id.clone(),
+            slot,
+            key: key.clone(),
+            hosts: Default::default(),
+            pending: Default::default(),
+            warned: Default::default(),
+        }
+    }
+
+    pub(crate) fn attach(&self, lease: &Rc<super::Lease>, cx: &mut gpui::App) {
+        self.hosts.set(self.hosts.get() + 1);
+        if self.hosts.get() < 2 || self.pending.replace(true) {
+            return;
+        }
+        // A move can mount the new host before the old one has been released.
+        let weak = Rc::downgrade(lease);
+        cx.defer(move |_| {
+            let Some(lease) = weak.upgrade() else { return };
+            let check = lease.key_check.get().expect("keyed host");
+            check.pending.set(false);
+            let shared = check.hosts.get() > 1;
+            if !check.warned.replace(shared) && shared {
+                warn(
+                    format_args!(
+                        "two \"{}\" parts share the key \"{}\". Give each an id or a unique value.",
+                        check.slot, check.key
+                    ),
+                    Some((check.component, Some(&check.id))),
+                );
+            }
+        });
+    }
+
+    pub(crate) fn detach(&self) {
+        self.hosts.set(self.hosts.get() - 1);
+        if self.hosts.get() < 2 && !self.pending.get() {
+            self.warned.set(false);
+        }
+    }
+}
+
 #[cfg(debug_assertions)]
 #[derive(Default)]
 pub(super) struct Controls {

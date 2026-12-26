@@ -73,6 +73,23 @@ struct Scoped {
     leases: Vec<Rc<Lease>>,
 }
 
+#[cfg(debug_assertions)]
+struct MountedLeases {
+    draw: u64,
+    leases: Vec<Rc<Lease>>,
+}
+
+#[cfg(debug_assertions)]
+impl Drop for MountedLeases {
+    fn drop(&mut self) {
+        for lease in &self.leases {
+            if let Some(check) = lease.key_check.get() {
+                check.detach();
+            }
+        }
+    }
+}
+
 impl Element for Scoped {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -129,7 +146,41 @@ impl Element for Scoped {
         }
         if let Some(id) = id {
             let leases = std::mem::take(&mut self.leases);
+            #[cfg(not(debug_assertions))]
             window.with_element_state(id, |_: Option<Vec<Rc<Lease>>>, _| ((), leases));
+            #[cfg(debug_assertions)]
+            window.with_element_state(id, |previous: Option<MountedLeases>, _| {
+                let draw = this_draw(cx);
+                let previous = match previous {
+                    Some(mut old)
+                        if old.draw != draw
+                            && old.leases.len() == leases.len()
+                            && old
+                                .leases
+                                .iter()
+                                .zip(&leases)
+                                .all(|(a, b)| Rc::ptr_eq(a, b)) =>
+                    {
+                        old.draw = draw;
+                        return ((), old);
+                    }
+                    other => other,
+                };
+                for lease in &leases {
+                    if let Some(check) = lease.key_check.get() {
+                        check.attach(lease, cx);
+                    }
+                }
+                let mut mounted = MountedLeases { draw, leases };
+                // Identical keys can also produce identical GPUI ids. Preserve
+                // each occurrence in this draw, but never count layout probes.
+                if let Some(mut old) = previous
+                    && old.draw == draw
+                {
+                    mounted.leases.append(&mut old.leases);
+                }
+                ((), mounted)
+            });
         }
         let child = &mut self.child;
         window.with_element_offset(offset, |window| {
@@ -481,6 +532,16 @@ impl<S: PartSpec> Mount<S> {
             return Empty.into_any_element();
         };
         let lease = context.handle.lease();
+        #[cfg(debug_assertions)]
+        if !context.handle.key().is_empty() {
+            lease.key_check.get_or_init(|| {
+                crate::kernel::dev::KeyCheck::new::<S::Primitive>(
+                    context.instance.id(),
+                    slot.name(),
+                    context.handle.key(),
+                )
+            });
+        }
         lease.bind(resolved.clone(), || {
             let binding = slot.start_binding(&context);
             let native = slot.native_bind.map(|bind| bind(&context, window, cx));
