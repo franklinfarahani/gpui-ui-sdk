@@ -406,20 +406,52 @@ macro_rules! gauge_parts {
             type Props = ();
             type State = $state;
             fn slot() -> SlotDefinition<Self, (), $state> {
-                SlotDefinition::<Self, (), _>::new("root", |s, _| s.state).attrs(|s, p| {
-                    let aria = p.instance.options().aria(s.state);
-                    Attrs {
-                        role: Some(gpui::Role::$role),
-                        label: s
-                            .labels
-                            .iter()
-                            .find(|(_, text)| !text.is_empty())
-                            .map(|(_, t)| t.clone()),
-                        numeric_range: Some((aria.min, aria.max, aria.now)),
-                        value: aria.text.map(Into::into),
-                        ..Default::default()
+                let slot =
+                    SlotDefinition::<Self, (), _>::new("root", |s, _| s.state).attrs(|s, p| {
+                        let aria = p.instance.options().aria(s.state);
+                        Attrs {
+                            role: Some(gpui::Role::$role),
+                            label: s
+                                .labels
+                                .iter()
+                                .find(|(_, text)| !text.trim().is_empty())
+                                .map(|(_, t)| t.clone()),
+                            numeric_range: Some((aria.min, aria.max, aria.now)),
+                            value: aria.text.map(Into::into),
+                            ..Default::default()
+                        }
+                    });
+                #[cfg(debug_assertions)]
+                let slot = slot.bind_native(|p, _, cx| {
+                    if crate::kernel::dev::enabled()
+                        && p.around
+                            .find::<crate::parts::HiddenFromAccessibility>()
+                            .is_none()
+                    {
+                        // Labels join after the root. The value text never names a gauge.
+                        let instance = Rc::downgrade(&p.instance);
+                        p.handle.lease().check_name_after_mount(cx, move || {
+                            if let Some(instance) = instance.upgrade()
+                                && !instance
+                                    .store()
+                                    .get()
+                                    .labels
+                                    .iter()
+                                    .any(|(_, text)| !text.trim().is_empty())
+                            {
+                                crate::kernel::warn(
+                                    concat!(
+                                        stringify!($root),
+                                        " has no accessible name. Add text or an aria-label."
+                                    ),
+                                    Some(($name, Some(instance.id()))),
+                                );
+                            }
+                        });
                     }
-                })
+                    Subscription::new(|| {})
+                });
+                slot
             }
         }
         impl RootPart for $primitive {}

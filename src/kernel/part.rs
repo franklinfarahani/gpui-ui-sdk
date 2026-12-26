@@ -83,12 +83,35 @@ type Prepare = Box<dyn FnOnce(Bounds<Pixels>, &mut Window)>;
 /// tree, and keeps while a cached view reuses its last frame.
 #[derive(Default)]
 pub(crate) struct Lease {
+    #[cfg(debug_assertions)]
+    pub(crate) hidden: Cell<bool>,
+    #[cfg(debug_assertions)]
+    pub(crate) unnamed: Cell<bool>,
     revision: Cell<u64>,
     binding: RefCell<Option<Subscription>>,
     definition: RefCell<Option<Rc<dyn Any>>>,
 }
 
 impl Lease {
+    #[cfg(debug_assertions)]
+    pub(crate) fn check_name_after_mount(
+        self: &Rc<Self>,
+        cx: &mut App,
+        check: impl FnOnce() + 'static,
+    ) {
+        let revision = self.revision.get();
+        let weak = Rc::downgrade(self);
+        cx.defer(move |_| {
+            if let Some(lease) = weak.upgrade()
+                && lease.revision.get() == revision
+                && !lease.hidden.get()
+                && lease.unnamed.get()
+            {
+                check();
+            }
+        });
+    }
+
     // Registered slots are shared within an instance. Rebind only when a
     // feature replaces the slot, keeping the same lease across normal frames.
     pub(crate) fn bind<P: Primitive, Props: 'static, V: 'static>(
@@ -1303,6 +1326,8 @@ impl<V> RenderedPart<V> {
     /// Splits the part into its state and the props for its element.
     pub fn into_props(self, id: Option<ElementId>, children: Vec<AnyElement>) -> (V, PartProps) {
         let props = PartProps {
+            #[cfg(debug_assertions)]
+            lease: Weak::new(),
             id: id.unwrap_or_else(|| ElementId::Name(self.name.clone())),
             name: self.name,
             attrs: self.attrs,
@@ -1319,6 +1344,8 @@ impl<V> RenderedPart<V> {
 /// events and children. A `render` function applies it to the app's element.
 #[must_use = "a part does nothing until its props are applied to an element"]
 pub struct PartProps {
+    #[cfg(debug_assertions)]
+    pub(crate) lease: Weak<Lease>,
     id: ElementId,
     name: SharedString,
     attrs: Attrs,
@@ -1383,6 +1410,13 @@ impl PartProps {
         }
         let mut element = self.handlers.apply_with_role(element, self.attrs.role);
         let attrs = self.attrs;
+        #[cfg(debug_assertions)]
+        if let Some(lease) = self.lease.upgrade() {
+            lease.hidden.set(attrs.hidden);
+            lease
+                .unnamed
+                .set(attrs.label.as_ref().is_none_or(|s| s.trim().is_empty()));
+        }
         if let Some(axis) = attrs.orientation {
             element = element.aria_orientation(axis);
         }

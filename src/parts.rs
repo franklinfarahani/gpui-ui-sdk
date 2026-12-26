@@ -443,6 +443,9 @@ pub struct Mount<S: PartSpec> {
     context: PartContext<S::Primitive, S::Props>,
 }
 
+#[cfg(debug_assertions)]
+pub(crate) struct HiddenFromAccessibility;
+
 impl<S: PartSpec> Mount<S> {
     pub(crate) fn translate(mut self, x: f32, y: f32) -> Self {
         self.translation = (x, y);
@@ -490,6 +493,12 @@ impl<S: PartSpec> Mount<S> {
             element.children.extend(S::children(&context, part.state()));
         }
         let (state, mut props) = part.into_props(element.id, element.children);
+        #[cfg(debug_assertions)]
+        {
+            lease.hidden.set(false);
+            lease.unnamed.set(false);
+            props.lease = Rc::downgrade(&lease);
+        }
         // GPUI does not expose a hit element's ancestors. Share the native
         // scroll handles through the same scope that carries part context.
         let mut scope = S::provide(&context);
@@ -522,6 +531,10 @@ impl<S: PartSpec> Mount<S> {
                 .apply(element.host)
                 .into_any_element(),
         };
+        #[cfg(debug_assertions)]
+        if lease.hidden.get() {
+            scope = scope.with(Rc::new(HiddenFromAccessibility));
+        }
         wrap_at(
             scope,
             built,

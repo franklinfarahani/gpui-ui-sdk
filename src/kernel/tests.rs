@@ -1317,3 +1317,78 @@ fn only_pending_controlled_requests_warn_after_the_deadline(cx: &mut TestAppCont
     advance(cx, 1500);
     assert!(WARNINGS.take().is_empty());
 }
+
+#[gpui::test]
+fn gauges_check_the_applied_name_once_after_labels_mount(cx: &mut TestAppContext) {
+    use crate::{
+        button::Button,
+        meter::{Meter, MeterLabel, MeterValue},
+        progress::{Progress, ProgressLabel},
+    };
+    use gpui::{ParentElement as _, div};
+    if !dev::enabled() {
+        return;
+    }
+    struct Gauges(bool);
+    impl Render for Gauges {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(Button::new().aria_label("Context: 23% used").child(
+                    Meter::new(23.).id("hidden").render(|mut props, _, _, _| {
+                        props.attrs_mut().hidden = true;
+                        props.apply(div())
+                    }),
+                ))
+                .child(
+                    Button::new()
+                        .aria_label("Context")
+                        .render(|mut props, _, _, _| {
+                            props.attrs_mut().hidden = true;
+                            props.apply(div())
+                        })
+                        .child(Meter::new(23.).id("nested")),
+                )
+                .child(Meter::new(23.).id("named").aria_label("Usage"))
+                .child(
+                    Meter::new(23.)
+                        .id("labelled")
+                        .child(MeterLabel::new().child("Disk")),
+                )
+                .child(
+                    Progress::new()
+                        .id("download")
+                        .child(ProgressLabel::new().child("Download")),
+                )
+                .children(
+                    self.0
+                        .then(|| Meter::new(23.).id("visible").child(MeterValue::new())),
+                )
+                .children(
+                    self.0
+                        .then(|| Progress::new().id("blank").aria_label("   ")),
+                )
+        }
+    }
+    dev::WARNINGS.take();
+    let (view, cx) = cx.add_window_view(|_, _| Gauges(false));
+    crate::testing::settle(cx);
+    assert_eq!(dev::WARNINGS.take(), Vec::<String>::new());
+    view.update(cx, |view, cx| {
+        view.0 = true;
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    let warnings = dev::WARNINGS.take();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    for (component, part) in [("meter", "Meter"), ("progress", "Progress")] {
+        assert!(
+            warnings.iter().any(|warning| warning.starts_with(component)
+                && warning.ends_with(&format!(
+                    "{part} has no accessible name. Add text or an aria-label."
+                ))),
+            "{warnings:?}"
+        );
+    }
+    crate::testing::settle(cx);
+    assert!(dev::WARNINGS.take().is_empty());
+}
