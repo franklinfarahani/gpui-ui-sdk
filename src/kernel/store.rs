@@ -78,32 +78,30 @@ impl<E: 'static> Listeners<E> {
     }
 
     pub(super) fn snapshot(&self) -> impl FnOnce(&E) + use<E> {
-        self.dispatch_before(self.1)
+        let callbacks = self.snapshot_callbacks();
+        move |event| callbacks.for_each(|listener| listener(event))
     }
 
     fn live(&self) -> impl FnOnce(&E) + use<E> {
-        self.dispatch_before(u64::MAX)
+        let callbacks = self.callbacks(u64::MAX);
+        move |event| callbacks.for_each(|listener| listener(event))
+    }
+
+    pub(super) fn snapshot_callbacks(&self) -> impl Iterator<Item = Callback<E>> + use<E> {
+        self.callbacks(self.1)
     }
 
     // Core iterates live sets during a write. Resume after the last id so
     // removals, new subscriptions and nested writes need no outstanding borrow.
-    fn dispatch_before(&self, end: u64) -> impl FnOnce(&E) + use<E> {
+    fn callbacks(&self, end: u64) -> impl Iterator<Item = Callback<E>> + use<E> {
         let source = self.0.clone();
-        move |event| {
-            let mut next = 0;
-            loop {
-                let listener = source
-                    .borrow()
-                    .range(next..end)
-                    .next()
-                    .map(|(&id, listener)| (id, listener.clone()));
-                let Some((id, listener)) = listener else {
-                    break;
-                };
-                next = id + 1;
-                listener(event);
-            }
-        }
+        let mut next = 0;
+        std::iter::from_fn(move || {
+            let listeners = source.borrow();
+            let (&id, listener) = listeners.range(next..end).next()?;
+            next = id + 1;
+            Some(listener.clone())
+        })
     }
 }
 

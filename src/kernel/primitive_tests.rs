@@ -1140,6 +1140,7 @@ fn a_watcher_can_release_or_destroy_during_keep() {
                 Subscription::new(move || stops.set(stops.get() + 1))
             }
         });
+        let _later = factory.watch(|_| panic!("visited after cancellation"));
         let instance = unwatched(|| factory.create("watched", Options::default()));
         instance
             .context()

@@ -169,17 +169,22 @@ pub(crate) fn connect_controller<P: Primitive>(
         move || {
             kept.set(true);
             let controller = current.borrow().clone();
-            if let (Some(controller), Some(instance)) = (controller, target.upgrade()) {
-                controller.attach(&instance);
-            }
             let (current, kept, target) = (current.clone(), kept.clone(), target.clone());
-            Some(move || {
-                kept.set(false);
-                let controller = current.borrow().clone();
-                if let Some(controller) = controller {
-                    controller.detach_ptr(target.as_ptr());
-                }
-            })
+            let instance = target.upgrade();
+            super::keep::attach(
+                || {
+                    if let (Some(controller), Some(instance)) = (controller, instance) {
+                        controller.attach(&instance);
+                    }
+                },
+                move || {
+                    kept.set(false);
+                    let controller = current.borrow().clone();
+                    if let Some(controller) = controller {
+                        controller.detach_ptr(target.as_ptr());
+                    }
+                },
+            )
         }
     });
     context.on_options(move |options, _| {

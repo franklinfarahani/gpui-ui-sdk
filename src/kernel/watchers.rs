@@ -41,12 +41,18 @@ impl<P: Primitive> Watchers<P> {
             registry.next.set(key + 1);
             registry.kept.borrow_mut().insert(key, weak.clone());
             let send = registry.listeners.borrow().snapshot();
-            send(&(key, Some(instance)));
-            Some(move || {
-                registry.kept.borrow_mut().remove(&key);
-                let send = registry.listeners.borrow().snapshot();
-                send(&(key, None));
-            })
+            super::keep::attach(
+                || send(&(key, Some(instance))),
+                move || {
+                    registry.kept.borrow_mut().remove(&key);
+                    let listeners = registry.listeners.borrow().snapshot_callbacks();
+                    let mut failures = super::keep::CleanupFailures::default();
+                    for listener in listeners {
+                        failures.run(|| listener(&(key, None)));
+                    }
+                    failures.finish();
+                },
+            )
         });
     }
 }
@@ -67,7 +73,9 @@ impl<P: Primitive, G> WithFeatures<P, G> {
         let visit = Rc::new(move |(key, instance): &Visit<P>| {
             let previous = active.borrow_mut().remove(key);
             drop(previous);
-            if let Some(instance) = instance {
+            if let Some(instance) = instance
+                && instance.is_kept()
+            {
                 let guard = add(instance);
                 if kept
                     .upgrade()

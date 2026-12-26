@@ -38,6 +38,18 @@ impl CleanupFailures {
     }
 }
 
+// An attachment is visible before its observers run. If one panics, the
+// lifecycle won't receive the stop, so undo the attachment here instead.
+pub(super) fn attach<C: FnOnce()>(start: impl FnOnce(), stop: C) -> Option<C> {
+    let mut failures = CleanupFailures::default();
+    if failures.run(start).is_some() {
+        return Some(stop);
+    }
+    failures.run(stop);
+    failures.finish();
+    None
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 enum Phase {
     #[default]
@@ -58,6 +70,10 @@ pub(super) struct Lifecycle {
 impl Lifecycle {
     pub(super) fn destroyed(&self) -> bool {
         self.phase.get() == Phase::Destroyed
+    }
+
+    pub(super) fn active(&self) -> bool {
+        self.phase.get() == Phase::Kept && self.next.get() != 0
     }
 
     pub(super) fn add(&self, start: Start) {
@@ -125,8 +141,15 @@ impl Lifecycle {
 
     fn stop(&self, failures: &mut CleanupFailures) {
         self.next.set(0);
+        // A stop may request a new keep. Finish detaching the previous
+        // generation before any effect can attach to the same instance again.
+        let running = self.running.replace(true);
         for stop in self.stops.take() {
             let _ = failures.run(stop);
+        }
+        self.running.set(running);
+        if !running && self.phase.get() == Phase::Kept {
+            failures.run(|| self.start_pending());
         }
     }
 }
@@ -180,9 +203,8 @@ pub(super) fn with_lifecycle<P: Primitive>(
     if let Some(parent) = MAKING.with_borrow(Clone::clone) {
         let child = instance.clone();
         parent.add(Box::new(move || {
-            keep(&child);
-            let child = child.clone();
-            Some(Box::new(move || release(&child)))
+            let held = child.clone();
+            attach(|| keep(&child), move || release(&held)).map(|stop| Box::new(stop) as Stop)
         }));
     } else if !DEFER.get() {
         keep(&instance);

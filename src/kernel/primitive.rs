@@ -547,6 +547,10 @@ impl<P: Primitive> PrimitiveInstance<P> {
         self.context.0.lifecycle.keep();
     }
 
+    pub(super) fn is_kept(&self) -> bool {
+        self.context.0.lifecycle.active()
+    }
+
     /// Whether the instance was destroyed, because its root left the tree.
     pub fn is_destroyed(&self) -> bool {
         self.context.0.lifecycle.destroyed()

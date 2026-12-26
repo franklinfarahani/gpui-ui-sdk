@@ -58,6 +58,23 @@ fn controller_attaches_only_when_kept_and_detaches_on_release_and_destroy() {
 }
 
 #[test]
+fn a_failed_attachment_cannot_outlive_its_keep() {
+    let controller = create_controller();
+    let instance = counter(&controller);
+    let observer = controller.subscribe(|| panic!("attachment failed"));
+    let error =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| instance.keep())).unwrap_err();
+    assert_eq!(error.downcast_ref::<&str>(), Some(&"attachment failed"));
+    drop(observer);
+    instance.release();
+    assert!(controller.instance().is_none());
+    instance.keep();
+    assert!(Rc::ptr_eq(&instance, &controller.instance().unwrap()));
+    instance.destroy();
+    assert!(controller.instance().is_none());
+}
+
+#[test]
 fn forwarding_and_subscriptions_follow_the_latest_attachment() {
     let controller = create_controller::<Counter>();
     let read = || controller.instance().map(|instance| instance.store().get());
