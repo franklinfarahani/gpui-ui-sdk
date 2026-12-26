@@ -895,6 +895,13 @@ fn mute_button_toggles_with_enter_space_and_click(cx: &mut TestAppContext) {
     assert_eq!(nodes("Button", cx)[0]["toggled"], "False");
     press("tab enter", cx);
     assert_eq!(focused(cx)["toggled"], "True");
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        is_held: true,
+        prefer_character_input: false,
+    });
+    cx.run_until_parked();
+    assert_eq!(focused(cx)["toggled"], "True");
     press("space", cx);
     assert_eq!(focused(cx)["toggled"], "True");
     cx.simulate_event(gpui::KeyUpEvent {

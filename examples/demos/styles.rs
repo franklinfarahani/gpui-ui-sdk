@@ -22,7 +22,7 @@ use std::cell::Cell;
 pub(crate) struct Colors {
     pub ink: Rgba,
     pub paper: Rgba,
-    surface_1: Rgba,
+    pub surface_1: Rgba,
     pub surface_2: Rgba,
     pub line: Rgba,
     pub input_edge: Rgba,
@@ -31,7 +31,7 @@ pub(crate) struct Colors {
     line_faint: Rgba,
     line_disabled: Rgba,
     pub danger: Rgba,
-    tint: Rgba,
+    pub tint: Rgba,
     pub muted: Rgba,
 }
 

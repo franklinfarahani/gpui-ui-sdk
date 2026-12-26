@@ -58,9 +58,13 @@ impl PartSpec for MuteRoot {
             })
             .on_key_down(|part, event, window, cx| {
                 let key = &event.keystroke;
-                if key.key == "enter" && !key.modifiers.modified() && !event.is_held {
+                if key.key == "enter" && !key.modifiers.modified() {
                     window.prevent_default();
-                    part.instance.toggle(cx);
+                    // Stop the browser from sending a second Enter via beforeinput.
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        part.instance.toggle(cx);
+                    }
                 }
             })
             .press(|part, press, _, cx| {
@@ -74,27 +78,32 @@ impl PartSpec for MuteRoot {
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
     let colors = crate::shared::styles::colors();
-    PartElement::<MuteRoot>::with_props(())
+    let button = PartElement::<MuteRoot>::with_props(())
         .aria_label("Mute")
         .render(move |props, muted, _, _| {
             let (paper, ink) = if *muted {
                 (colors.ink, colors.paper)
             } else {
-                (colors.paper, colors.ink)
+                (colors.surface_1, colors.ink)
             };
             props
                 .apply(
                     div()
-                        .cursor_pointer()
-                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .min_w(px(96.))
+                        .h(px(34.))
+                        .px(px(14.))
+                        .rounded(px(8.))
                         .border_1()
-                        .border_color(colors.line)
+                        .border_color(colors.ink)
                         .bg(paper)
                         .text_color(ink)
-                        .px_3()
-                        .py(px(6.))
-                        .text_sm()
-                        .hover(move |style| style.border_color(colors.muted))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .when(!*muted, |button| {
+                            button.hover(move |style| style.bg(colors.tint))
+                        })
                         .child("Mute"),
                 )
                 .focus_visible(move |style| {
@@ -102,5 +111,6 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                         .spread_radius(px(2.));
                     style.shadow(vec![halo])
                 })
-        })
+        });
+    div().flex().justify_center().child(button)
 }
