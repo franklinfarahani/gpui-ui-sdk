@@ -303,7 +303,9 @@ fn listbox_projects_the_declared_native_roles(cx: &mut TestAppContext) {
         assert_eq!(part_attrs(&root).role, Some(Role::ListBox));
         assert_eq!(part_attrs(&item).role, Some(Role::ListBoxOption));
         assert_eq!(part_attrs(&item).selected, Some(false));
-        assert_eq!(part_attrs(&separator).role, Some(Role::Splitter));
+        let attrs = part_attrs(&separator);
+        assert_eq!(attrs.role, None);
+        assert!(attrs.hidden);
     });
 }
 
@@ -311,7 +313,7 @@ fn listbox_projects_the_declared_native_roles(cx: &mut TestAppContext) {
 fn disabled_listbox_option_stays_out_of_native_tab_order(cx: &mut TestAppContext) {
     use gpui_ui_sdk::{
         button::Button,
-        listbox::{Listbox, ListboxItem},
+        listbox::{Listbox, ListboxItem, ListboxSeparator},
         testing::mount,
     };
 
@@ -329,7 +331,9 @@ fn disabled_listbox_option_stays_out_of_native_tab_order(cx: &mut TestAppContext
                     Listbox::with_options(Default::default())
                         .disabled(true)
                         .aria_label("Fruit")
-                        .child(ListboxItem::new("a").child("Apple")),
+                        .child(ListboxItem::new("a").child("Apple"))
+                        .child(ListboxSeparator::with_props(()))
+                        .child(ListboxItem::new("b").child("Banana")),
                 )
                 .child(Button::new().aria_label("After").child("After"))
         }
@@ -337,13 +341,20 @@ fn disabled_listbox_option_stays_out_of_native_tab_order(cx: &mut TestAppContext
 
     let mut view = mount(cx, |_, _| View);
     let tree = view.accessibility_tree().unwrap();
-    let apple = tree["nodes"]
-        .as_object()
-        .unwrap()
+    let nodes = tree["nodes"].as_object().unwrap();
+    assert!(
+        !nodes
+            .values()
+            .any(|node| node["aria"]["role"] == "Splitter")
+    );
+    let options: Vec<_> = nodes
         .values()
-        .find(|node| node["aria"]["role"] == "ListBoxOption")
-        .expect("disabled option remains rendered and accessible");
-    assert_eq!(apple["aria"]["selected"], false);
+        .filter(|node| node["aria"]["role"] == "ListBoxOption")
+        .collect();
+    assert_eq!(options.len(), 2);
+    for option in options {
+        assert_eq!(option["aria"]["selected"], false);
+    }
     for label in ["Before", "After"] {
         view.keys("tab");
         let tree = view.accessibility_tree().unwrap();

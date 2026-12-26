@@ -171,29 +171,58 @@ thread_local! {
 fn strict_native_warning_policy_respects_development_builds() {
     const CHILD: &str = "UI_SDK_STRICT_WARNING_TEST_CHILD";
     const WARNING: &str = "[ui-sdk] controls#main: the item is missing";
-    if std::env::var_os(CHILD).is_some() {
-        warn("the item is missing", Some(("controls", Some("main"))));
+    const PRESS: &str =
+        "[ui-sdk] strict: the \"item\" part has role ListBoxOption, which needs a press handler";
+    if let Ok(case) = std::env::var(CHILD) {
+        if case == "slot" {
+            use crate::kernel::{
+                Focusable, PartContext, PrimitiveContext, SlotDefinition, define_primitive,
+            };
+            struct Strict;
+            impl Primitive for Strict {
+                const NAME: &'static str = "strict";
+                type Options = ();
+                type State = ();
+                type Key = ();
+                fn state(_: &()) {}
+                fn setup(_: &PrimitiveContext<Self>) -> Self {
+                    Self
+                }
+                fn slots() -> SlotFactory<Self> {
+                    SlotFactory::default().slot(
+                        SlotDefinition::new("item", |_, _: &PartContext<Strict, ()>| ())
+                            .role(gpui::accesskit::Role::ListBoxOption)
+                            .focusable(|_, _| Focusable::Programmatic),
+                    )
+                }
+            }
+            let _factory = define_primitive::<Strict>();
+        } else {
+            warn("the item is missing", Some(("controls", Some("main"))));
+        }
         return;
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let test = format!("{module}::strict_native_warning_policy_respects_development_builds");
-    for (strict, dev) in [("true", "true"), ("false", "true"), ("true", "false")] {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &test, "--nocapture"])
-            .env(CHILD, "1")
-            .env("__UI_SDK_STRICT__", strict)
-            .env("__UI_SDK_DEV__", dev)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stdout.contains("running 1 test"), "{stdout}{stderr}");
-        let emits_warning = cfg!(debug_assertions) && dev == "true";
-        assert_eq!(stderr.contains(WARNING), emits_warning, "{stderr}");
-        assert_eq!(
-            output.status.success(),
-            !(emits_warning && strict == "true"),
-            "{stdout}{stderr}"
-        );
+    for (case, message) in [("direct", WARNING), ("slot", PRESS)] {
+        for (strict, dev) in [("true", "true"), ("false", "true"), ("true", "false")] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env(CHILD, case)
+                .env("__UI_SDK_STRICT__", strict)
+                .env("__UI_SDK_DEV__", dev)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stdout.contains("running 1 test"), "{stdout}{stderr}");
+            let emits_warning = cfg!(debug_assertions) && dev == "true";
+            assert_eq!(stderr.contains(message), emits_warning, "{stderr}");
+            assert_eq!(
+                output.status.success(),
+                !(emits_warning && strict == "true"),
+                "{stdout}{stderr}"
+            );
+        }
     }
 }

@@ -1299,10 +1299,24 @@ impl PartSpec for ListboxRootPart {
                 items: options.items.clone().unwrap_or_default(),
             }
         })
+        .role(Role::ListBox)
+        .keys(&[
+            "ArrowLeft",
+            "ArrowRight",
+            "ArrowUp",
+            "ArrowDown",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "Enter",
+            " ",
+            "typeahead",
+            "mod+a",
+        ])
         .attrs(|_, part| {
             let options = part.instance.context.options();
             Attrs {
-                role: Some(Role::ListBox),
                 orientation: Some(options.orientation),
                 disabled: options.disabled,
                 ..Default::default()
@@ -1714,6 +1728,7 @@ impl PartSpec for ListboxItemPart {
                 }
             },
         )
+        .role(Role::ListBoxOption)
         .selects(crate::kernel::Selects::reader(
             (),
             "navigation",
@@ -1726,7 +1741,6 @@ impl PartSpec for ListboxItemPart {
             let row = part.instance.data_row(key);
             let value = row.as_ref().map_or(&part.props.value, |row| &row.value);
             Attrs {
-                role: Some(Role::ListBoxOption),
                 label: part
                     .instance
                     .labels
@@ -1973,27 +1987,6 @@ impl PartSpec for ListboxItemIconPart {
 /// An icon supplied by the application inside a listbox item.
 pub type ListboxItemIcon = PartElement<ListboxItemIconPart>;
 
-macro_rules! listbox_structure {
-    ($part:ident, $element:ident, $slot:literal, $role:ident, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Debug)]
-        pub struct $part;
-
-        impl PartSpec for $part {
-            type Primitive = ListboxApi;
-            type Props = ();
-            type State = ();
-
-            fn slot() -> SlotDefinition<Self::Primitive, Self::Props, Self::State> {
-                SlotDefinition::new($slot, |_, _| ()).role(Role::$role)
-            }
-        }
-
-        #[doc = $doc]
-        pub type $element = PartElement<$part>;
-    };
-}
-
 #[derive(Debug)]
 struct GroupKey(SharedString);
 
@@ -2077,13 +2070,25 @@ impl PartSpec for ListboxGroupLabelPart {
 /// Heading that supplies a name to its group.
 pub type ListboxGroupLabel = PartElement<ListboxGroupLabelPart>;
 
-listbox_structure!(
-    ListboxSeparatorPart,
-    ListboxSeparator,
-    "separator",
-    Splitter,
-    "A separator between options."
-);
+/// A decorative separator between listbox options.
+#[derive(Debug)]
+pub struct ListboxSeparatorPart;
+
+impl PartSpec for ListboxSeparatorPart {
+    type Primitive = ListboxApi;
+    type Props = ();
+    type State = ();
+
+    fn slot() -> SlotDefinition<ListboxApi, (), ()> {
+        SlotDefinition::new("separator", |_, _| ()).attrs(|_, _| Attrs {
+            hidden: true,
+            ..Default::default()
+        })
+    }
+}
+
+/// A separator between options, hidden from assistive technology.
+pub type ListboxSeparator = PartElement<ListboxSeparatorPart>;
 
 /// A handle to a mounted listbox.
 #[derive(Clone, Debug, Default)]

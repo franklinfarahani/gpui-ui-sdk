@@ -1491,12 +1491,13 @@ fn slot_roles_check_the_declaration_then_validate_each_live_result_once(cx: &mut
         }
     });
     let messages = dev::WARNINGS.take();
-    assert_eq!(messages.len(), 4, "{messages:?}");
+    assert_eq!(messages.len(), 5, "{messages:?}");
     for (message, expected) in messages.iter().zip([
         "aria-checked",
         "aria-selected",
         "declared roles",
         "aria-orientation",
+        "list#p: the \"orientation\" part declares its role, and its `attrs` writes one too",
     ]) {
         assert!(message.contains(expected), "{message}");
     }

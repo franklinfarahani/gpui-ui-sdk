@@ -608,6 +608,7 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
 #[cfg(debug_assertions)]
 #[derive(Default)]
 struct RoleChecks {
+    duplicate_role: Cell<bool>,
     roles: Option<&'static [Role]>,
     keys: Option<&'static [&'static str]>,
     focus: bool,
@@ -920,13 +921,26 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
 
     fn read_attrs(&self, state: &P::State, part: &PartContext<P, Props>) -> Attrs {
         let mut attrs = (self.attrs)(state, part);
+        #[cfg(debug_assertions)]
+        let duplicate_role = self.role.is_some() && attrs.role.is_some();
         if let Some(live) = &self.live {
             (live.0)(state, part, &mut attrs);
         }
         attrs.slot = Some(part_name::<P>(self.name, ""));
         attrs.role = self.role.or(attrs.role);
         #[cfg(debug_assertions)]
-        self.check_attrs(&attrs);
+        {
+            self.check_attrs(&attrs);
+            if duplicate_role && !self.checks.duplicate_role.replace(true) {
+                super::warn(
+                    format_args!(
+                        "the \"{}\" part declares its role, and its `attrs` writes one too. Leave `role` out of `attrs`.",
+                        self.name
+                    ),
+                    Some((P::LABEL, Some(part.instance.id()))),
+                );
+            }
+        }
         attrs
     }
 

@@ -2787,6 +2787,9 @@ slot-roles.test.ts	56	slot_roles_check_the_declaration_then_validate_each_live_r
 slot-roles.test.ts	88	slot_roles_check_the_declaration_then_validate_each_live_result_once
 slot-roles.test.ts	103	slot_roles_check_the_declaration_then_validate_each_live_result_once
 slot-roles.test.ts	121	slot_roles_check_the_declaration_then_validate_each_live_result_once
+slot-roles.test.ts	221	strict_native_warning_policy_respects_development_builds
+slot-roles.test.ts	237	disabled_listbox_option_stays_out_of_native_tab_order
+slot-roles.test.ts	250	listbox_projects_the_declared_native_roles
 storage.test.ts	24	needs_an_id
 storage.test.ts	28	keeps_reads_and_removes_a_value_in_local_storage
 storage.test.ts	39	local_and_session_storage_keep_separate_values
