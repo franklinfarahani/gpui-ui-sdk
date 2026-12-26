@@ -40,6 +40,8 @@ export type RustItem = {
   ownerId?: number
   /** For a method in `impl Wrapper<Spec>`, the id of `Spec`. Methods in a generic impl have none. */
   spec?: number
+  /** Stable specialization path for comparisons across rustdoc builds. */
+  specPath?: string
   /** For a type alias, what it names: the definition and the first type argument. */
   target?: { id: number; spec?: number }
   /** Names from `#[doc(alias = "...")]` on the definition. */
@@ -64,6 +66,7 @@ type Json = {
   format_version: number
   root: number
   index: Record<string, any>
+  paths?: Record<string, { path: string[] }>
 }
 
 /** Where `cargo rustdoc` writes the crate's JSON. */
@@ -122,14 +125,14 @@ export function publicItems(json: Json) {
   const seen = new Set<string>()
   const emit = (item: RustItem) => {
     // Methods of the same name in impls for different specs share a path.
-    const key = `${item.path}@${item.spec ?? ""}`
+    const key = `${item.path}@${item.kind}@${item.id}`
     if (seen.has(key)) return
     seen.add(key)
     out.push(item)
   }
   const kindOf = (item: any) => Object.keys(item.inner)[0]
 
-  function emitMember(owner: string, ownerId: number, id: number, kind: RustKind, spec?: number) {
+  function emitMember(owner: string, ownerId: number, id: number, kind: RustKind, spec?: number, specPath?: string) {
     const member = json.index[id]
     if (!member?.name) return
     emit({
@@ -139,7 +142,8 @@ export function publicItems(json: Json) {
       kind,
       owner,
       ownerId,
-      ...(spec ? { spec } : {}),
+      ...(spec !== undefined ? { spec } : {}),
+      ...(specPath ? { specPath } : {}),
       ...definitionFacts(member),
     })
   }
@@ -170,11 +174,19 @@ export function publicItems(json: Json) {
         const impl = json.index[iid]?.inner?.impl
         // Inherent impls only. The methods of a trait impl belong to the trait.
         if (!impl || impl.trait || impl.is_synthetic || impl.blanket_impl) continue
-        const spec = impl.for?.resolved_path?.args?.angle_bracketed?.args?.[0]?.type?.resolved_path?.id
+        const args = impl.for?.resolved_path?.args?.angle_bracketed?.args ?? []
+        const spec = args[0]?.type?.resolved_path?.id
+        // Some marker types have no public rustdoc entry. Keep the spelling
+        // in the impl, and distinguish const specializations such as DialogRoot.
+        const specPath = args.flatMap((arg: any) => {
+          const target = arg.type?.resolved_path
+          if (target) return [json.paths?.[target.id]?.path.join("::") ?? target.path]
+          return arg.const ? [arg.const.expr] : []
+        }).join(", ")
         for (const mid of impl.items ?? []) {
           const member = json.index[mid]
           const mk = member && memberKinds[kindOf(member)]
-          if (mk && member.visibility === "public") emitMember(path, id, mid, mk, spec)
+          if (mk && member.visibility === "public") emitMember(path, id, mid, mk, spec, specPath)
         }
       }
     }
@@ -251,4 +263,55 @@ export function memberPool(
     spec ??= target?.spec
   }
   return pool
+}
+
+/** Track members individually, including those whose owner itself lacks a mapping. */
+export function surfaceKey(item: RustItem) {
+  const specialization = item.specPath ? `<${item.specPath}>` : ""
+  return `${item.path}${specialization} [${item.kind}]`
+}
+
+/** A forced addition only covers the named definition at that public route. */
+export function unpairedItems(
+  items: RustItem[],
+  mapped: Set<string>,
+  additions: {path: string; kind: string; spec?: string}[],
+) {
+  const exceptions = new Set(additions.map(({ path, kind, spec }) =>
+    `${path}${spec ? `<${spec}>` : ""} [${kind}]`))
+  return items.filter(item => !mapped.has(surfaceKey(item)) && !exceptions.has(surfaceKey(item)))
+}
+
+/** Renderer is a second public route to a specific upstream export. Check the
+ * rustdoc identity, and only carry over members already mapped on that owner. */
+export function rendererExports(items: RustItem[], sources: RustItem[], mapped: Set<string>) {
+  const exports = new Map<number, RustItem[]>()
+  for (const item of items) {
+    if (!item.path.startsWith("renderer::")) continue
+    const id = item.ownerId ?? item.id
+    if (!exports.has(id)) exports.set(id, [])
+    exports.get(id)!.push(item)
+  }
+  const missing: string[] = []
+  const keys = new Set<string>()
+  const members = new Map<number, Set<number>>()
+  for (const item of items) {
+    if (item.ownerId === undefined || !mapped.has(surfaceKey(item))) continue
+    if (!members.has(item.ownerId)) members.set(item.ownerId, new Set())
+    members.get(item.ownerId)!.add(item.id)
+  }
+  for (const source of sources) {
+    const routes = exports.get(source.id) ?? []
+    const top = routes.find(item => item.ownerId === undefined &&
+      item.kind === source.kind && item.path === `renderer::${source.name}`)
+    if (!top) {
+      missing.push(source.path)
+      continue
+    }
+    keys.add(surfaceKey(top))
+    for (const item of routes) {
+      if (item.owner === top.path && members.get(source.id)?.has(item.id)) keys.add(surfaceKey(item))
+    }
+  }
+  return { missing, keys }
 }

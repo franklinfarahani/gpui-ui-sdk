@@ -17,7 +17,7 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import type { Overrides, Row } from "./api-map/map"
-import { buildRustdoc, memberPool, publicItems, readRustdoc, rustdocPath, type RustItem } from "./api-map/rust"
+import { buildRustdoc, memberPool, publicItems, readRustdoc, rendererExports, rustdocPath, surfaceKey, unpairedItems, type RustItem } from "./api-map/rust"
 
 const repo = resolve(import.meta.dir, "..")
 const args = Bun.argv.slice(2)
@@ -27,7 +27,7 @@ const option = (name: string) => {
   return at >= 0 ? args[at + 1] : undefined
 }
 
-const map = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8")) as { rows: Row[]; layers: { layer: number; modules: string[] }[] }
+const map = JSON.parse(readFileSync(resolve(import.meta.dir, "api-map.json"), "utf8")) as { rows: Row[]; renderer: string[]; layers: { layer: number; modules: string[] }[] }
 const overrides = JSON.parse(readFileSync(resolve(import.meta.dir, "api-overrides.json"), "utf8")) as Overrides
 const baselinePath = resolve(import.meta.dir, "api-baseline.json")
 
@@ -63,7 +63,7 @@ function find(module: string, name: string, kinds: string[]) {
   return { placed, elsewhere: candidates.filter((item) => !placed.includes(item)) }
 }
 
-const accounted = new Set<number>()
+const accounted = new Set<string>()
 const results: Result[] = []
 const resolved = new Map<string, { placed: RustItem[]; elsewhere: RustItem[] }>()
 const lookup = (module: string, name: string, kinds: string[]) => {
@@ -82,7 +82,7 @@ for (const row of map.rows) {
   if (!owners) {
     const { placed, elsewhere } = lookup(module, name, kinds)
     const found = placed[0] ?? elsewhere[0]
-    if (found) for (const item of [...placed, ...elsewhere]) accounted.add(item.id)
+    if (found) for (const item of placed.length ? placed : elsewhere) accounted.add(surfaceKey(item))
     results.push({
       row,
       status: placed.length ? "present" : elsewhere.length ? "misplaced" : "missing",
@@ -112,7 +112,7 @@ for (const row of map.rows) {
   }
   // An alias in another module can lead to a different type with a
   // same-named method. Only the definitions that satisfy this row count.
-  for (const hit of hits.length ? hits : misplaced) accounted.add(hit.id)
+  for (const hit of hits.length ? hits : misplaced) accounted.add(surfaceKey(hit))
   results.push({ row, status, at, hits: status === "present" ? hits : [] })
 }
 
@@ -188,25 +188,20 @@ if (flag("write-aliases")) process.exit(writeAliases() ? 0 : 1)
 
 // An item that stands for an upstream item counts as accounted. So do the
 // owners of members that matched, since the member only exists there.
-for (const item of rust) if (item.ownerId !== undefined && accounted.has(item.id)) accounted.add(item.ownerId)
+const topByPath = new Map(tops.map(item => [item.path, item]))
+for (const item of rust) {
+  if (!item.owner || !accounted.has(surfaceKey(item))) continue
+  const owner = topByPath.get(item.owner)
+  if (owner && owner.id === item.ownerId) accounted.add(surfaceKey(owner))
+}
 
-// `*` matches one or more characters of one path segment.
-const additionPatterns = overrides.additions.map((rule) => ({
-  rule,
-  pattern: new RegExp(`^${rule.path.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^:]+")}(::|$)`),
-}))
-const addition = (path: string) => additionPatterns.find(({ pattern }) => pattern.test(path))?.rule
-const seenExtra = new Set<string>()
-const extras = rust.filter((item) => {
-  if (accounted.has(item.id) || addition(item.path)) return false
-  // Members of an unmapped type belong to it. Count the type once.
-  const owner = item.ownerId === undefined ? undefined : byId.get(item.ownerId)
-  if (owner && !accounted.has(owner.id) && !addition(owner.path)) return false
-  // One method name on several specs is one item.
-  if (seenExtra.has(item.path)) return false
-  seenExtra.add(item.path)
-  return true
-})
+const rendererIds = new Set(map.renderer)
+const renderer = rendererExports(rust, results
+  .filter(result => result.status === "present" && rendererIds.has(result.row.id))
+  .flatMap(result => result.hits), accounted)
+for (const key of renderer.keys) accounted.add(key)
+
+const extras = unpairedItems(rust, accounted, overrides.additions)
 
 const layerOf = new Map<number, Result[]>()
 for (const result of results) {
@@ -240,7 +235,7 @@ for (const item of extras) {
 }
 const extraMembers = extras.filter(isMember).length
 lines.push("")
-lines.push(`public Rust items with no upstream counterpart: ${extras.length} (${extras.length - extraMembers} items, ${extraMembers} members of mapped types)`)
+lines.push(`public Rust items with no upstream counterpart: ${extras.length} (${extras.length - extraMembers} items, ${extraMembers} members)`)
 lines.push(`forced additions listed: ${overrides.additions.length}`)
 const topExtras = [...extraByModule].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 12)
 lines.push(`largest sources: ${topExtras.map(([module, n]) => `${module} ${n}`).join(", ")}`)
@@ -259,7 +254,7 @@ if (flag("modules") || option("report")) {
 }
 
 const present = results.filter((entry) => entry.status === "present").map((entry) => entry.row.id).sort()
-const extraPaths = extras.map((item) => item.path).sort()
+const extraPaths = extras.map(surfaceKey).sort()
 
 if (option("list")) {
   const what = option("list")
@@ -286,9 +281,14 @@ if (option("list")) {
 
 console.log(lines.join("\n"))
 
+if (renderer.missing.length) {
+  console.error("Missing renderer re-exports or different definitions:", renderer.missing)
+  process.exit(1)
+}
+
 if (flag("write-baseline")) {
   const baseline = {
-    schema: 1,
+    schema: 2,
     summary: { present: totalPresent, total: totalRows, extra: extraPaths.length },
     present,
     extra: extraPaths,

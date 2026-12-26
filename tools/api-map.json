@@ -245,6 +245,137 @@
    "files": 2
   }
  ],
+ "renderer": [
+  "accordion::AccordionGeneric",
+  "autocomplete::AutocompleteItemMeta",
+  "checkbox::CheckboxGroupGeneric",
+  "combobox::ComboboxGeneric",
+  "combobox::comboboxArrow",
+  "combobox::comboboxChips",
+  "combobox::comboboxClear",
+  "combobox::comboboxCreate",
+  "combobox::comboboxEmpty",
+  "combobox::comboboxItemIcons",
+  "combobox::comboboxItemIndicator",
+  "combobox::comboboxItemText",
+  "combobox::comboboxSelectAll",
+  "combobox::comboboxStatus",
+  "combobox::comboboxTrigger",
+  "combobox::comboboxValue",
+  "command::pageItems",
+  "field::FieldOutsideSlot",
+  "field::checkFieldOutside",
+  "field::fieldOutsideAttrs",
+  "field::fieldOutsideErrorShown",
+  "field::fieldOutsideState",
+  "file-input::fileKey",
+  "focus::RovingScope",
+  "forms::attachFormInternals",
+  "forms::bindElementInternals",
+  "forms::elementMoved",
+  "forms::fieldControlId",
+  "forms::formCallback",
+  "forms::validityChanged",
+  "forms::writeFromScript",
+  "gauge::GaugeOptions",
+  "kernel::BaseSlotProps",
+  "kernel::Feature",
+  "kernel::Listener",
+  "kernel::PrimitiveGeneric",
+  "kernel::PrimitiveSchema",
+  "kernel::WithFeatures",
+  "kernel::WithGeneric",
+  "kernel::applyAttrs",
+  "kernel::applyGiven",
+  "kernel::applyRenderAttrs",
+  "kernel::attrs",
+  "kernel::bind",
+  "kernel::canceledAction",
+  "kernel::commit",
+  "kernel::conditional",
+  "kernel::connect",
+  "kernel::createListSnapshots",
+  "kernel::directNames",
+  "kernel::followed",
+  "kernel::handlers",
+  "kernel::inDocumentOrder",
+  "kernel::isButtonType",
+  "kernel::isPromise",
+  "kernel::itemKey",
+  "kernel::keep",
+  "kernel::madeLabel",
+  "kernel::markAuthored",
+  "kernel::noteEarlyText",
+  "kernel::on",
+  "kernel::partState",
+  "kernel::present",
+  "kernel::press",
+  "kernel::ref",
+  "kernel::release",
+  "kernel::releaseAttrs",
+  "kernel::renderVersion",
+  "kernel::runBindWrites",
+  "kernel::sameSlotState",
+  "kernel::sameValue",
+  "kernel::schemaOf",
+  "kernel::selectedKeys",
+  "kernel::subscribe",
+  "kernel::takeOwnId",
+  "kernel::takesButtonType",
+  "kernel::touched",
+  "kernel::unwatched",
+  "kernel::warn",
+  "kernel::writes",
+  "kernel::yieldToAuthor",
+  "listbox::ListboxGeneric",
+  "lists::ItemIconProps",
+  "lists::ItemIconState",
+  "lists::ListEmptyState",
+  "lists::ListItemTextState",
+  "lists::ListSelectAllState",
+  "lists::ListStatusState",
+  "lists::flattenData",
+  "lists::selectAllKey",
+  "menu::MenuGeneric",
+  "menu::menuArrow",
+  "menu::menuCheckable",
+  "menu::menuContextTrigger",
+  "menu::menuItemIcons",
+  "navigation-menu::NavigationMenuGeneric",
+  "navigation-menu::NavigationMenuInternalOptions",
+  "number::parseRange",
+  "platform::initialApple",
+  "platform::isApple",
+  "platform::portalTarget",
+  "platform::renderedAt",
+  "platform::writeStyle",
+  "radio::RadioGroupGeneric",
+  "segmented-control::SegmentedControlGeneric",
+  "select::SelectGeneric",
+  "select::selectArrow",
+  "select::selectClear",
+  "select::selectEmpty",
+  "select::selectItemIcons",
+  "select::selectItemIndicator",
+  "select::selectItemText",
+  "select::selectSearch",
+  "select::selectSelectAll",
+  "select::selectStatus",
+  "slider::SliderGeneric",
+  "tabs::TabsGeneric",
+  "tabs::tabsIndicator",
+  "tabs::tabsItemIcons",
+  "toast::ToastRegionInternalOptions",
+  "toast::Toaster",
+  "toast::toastProgress",
+  "toast::toasterInternals",
+  "toggle::ToggleGroupGeneric",
+  "token-input::renderStaticHtml",
+  "tooltip::tooltipArrow",
+  "tooltip::tooltipShortcut",
+  "tree::TreeGeneric",
+  "trigger-menu::TriggerMenuGeneric"
+ ],
  "modules": {
   "accordion": [
    "components/accordion/accordion-generic.ts",
@@ -78610,7 +78741,7 @@
    "module": "kernel",
    "layer": 2,
    "name": "warn",
-   "doc": "Prints a development warning and reports it to the inspector. Names the\ncomponent and instance when it knows them, like `Popover#p3`. Set\n`globalThis.__UI_SDK_DEV__ = false` to silence warnings, or\n`globalThis.__UI_SDK_STRICT__ = true`, as tests do, to throw them instead.",
+   "doc": "",
    "rust": {
     "module": "kernel",
     "name": "warn",
@@ -92997,8 +93128,7 @@
      "NavigationMenuContentProps",
      "NavigationMenuContent"
     ]
-   },
-   "waived": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+   }
   },
   {
    "id": "navigation-menu::NavigationMenuContentProps.keepMounted",
@@ -94768,8 +94898,7 @@
     "owners": [
      "NavigationMenuValueChangeReason"
     ]
-   },
-   "waived": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+   }
   },
   {
    "id": "navigation-menu::NavigationMenuValueChangeReason.focus-out",
@@ -135487,8 +135616,7 @@
      "Tabs",
      "TabsOptions"
     ]
-   },
-   "waived": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+   }
   },
   {
    "id": "tabs::TabsOptions.loop",
@@ -135686,8 +135814,7 @@
      "TabsPanelProps",
      "TabsPanel"
     ]
-   },
-   "waived": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+   }
   },
   {
    "id": "tabs::TabsPanelProps.keepMounted",
@@ -136183,8 +136310,7 @@
     "owners": [
      "TabsValueChangeReason"
     ]
-   },
-   "waived": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+   }
   },
   {
    "id": "tabs::TabsValueChangeReason.imperative",
@@ -149980,8 +150106,7 @@
     "owners": [
      "TreeExpandedChangeReason"
     ]
-   },
-   "waived": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+   }
   },
   {
    "id": "tree::TreeExpandedChangeReason.imperative",
@@ -150257,8 +150382,7 @@
      "TreeGroupProps",
      "TreeGroup"
     ]
-   },
-   "waived": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+   }
   },
   {
    "id": "tree::TreeGroupProps.keepMounted",
@@ -151623,8 +151747,7 @@
      "Tree",
      "TreeOptions"
     ]
-   },
-   "waived": "design.md forced adaptations: GPUI has no browser find-in-page index or beforematch event to reveal hidden descendants."
+   }
   },
   {
    "id": "tree::TreeOptions.items",

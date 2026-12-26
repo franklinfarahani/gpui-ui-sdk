@@ -76,7 +76,8 @@ export function extractSurface(ts: typeof TS, root: string): Surface {
     ...converted.options,
     noEmit: true,
     types: [],
-    customConditions: ["development"],
+    // Match core’s typecheck. Its development-only diagnostics module changes
+    // inference for the private warnMissing helper.
   }
   const files = sourceFiles(source)
   const program = ts.createProgram(files, options)
@@ -335,7 +336,7 @@ export function extractSurface(ts: typeof TS, root: string): Surface {
     skippedInternal: [...new Set(skippedInternal)].sort(),
     diagnostics,
     imports: Object.fromEntries(
-      Object.entries<any>(pkg.imports).map(([key, value]) => [key, value.development ?? value.default ?? value])
+      Object.entries<any>(pkg.imports).map(([key, value]) => [key, value.default ?? value])
     ),
   }
 }

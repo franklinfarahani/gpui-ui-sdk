@@ -38,8 +38,8 @@ export type Overrides = {
   renames: { match: Match; to: string; state?: string; reason: string }[]
   /** Upstream names that have no Rust counterpart by design. */
   waivers: { match: Match; reason: string }[]
-  /** Public Rust items upstream lacks that GPUI, Rust or the license requires. A path is a prefix. */
-  additions: { path: string; reason: string }[]
+  /** Public Rust items upstream lacks that GPUI, Rust or the license requires. Each entry covers one path and kind. */
+  additions: { path: string; kind: string; spec?: string; reason: string }[]
 }
 
 type Match = { id?: string; item?: string; member?: string; module?: string }

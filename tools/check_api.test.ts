@@ -88,3 +88,55 @@ test("the toast region and its individual roots have separate state", () => {
   expect(row("ToastRegionState.index")).toBeUndefined()
   expect(row("ToastRegionState.toasts")?.rust.owners).toEqual(["ToastRegionState"])
 })
+
+import { rendererExports, surfaceKey, unpairedItems } from "./api-map/rust"
+
+test("an addition is confined to a single definition, kind and module", () => {
+  const item = (path: string, kind: RustItem["kind"], id: number): RustItem =>
+    ({ id, path, kind, name: path.split("::").at(-1)!, aliases: [] })
+  const items = [
+    item("select::ItemPart", "struct", 1),
+    item("date::DateTimeFormatPart", "struct", 2),
+    item("kernel::RenderedPart", "struct", 3),
+    item("other::ItemPart", "struct", 4),
+    item("select::ItemPart", "type", 5),
+    item("kernel::Selects", "struct", 6),
+    item("kernel::Selects::reader", "method", 7),
+    item("kernel::Selects::extra", "method", 8),
+  ]
+  const extra = unpairedItems(items, new Set(), [
+    { path: "select::ItemPart", kind: "struct" },
+    { path: "kernel::Selects", kind: "struct" },
+    { path: "kernel::Selects::reader", kind: "method" },
+  ])
+  expect(extra.map(item => item.id)).toEqual([2, 3, 4, 5, 8])
+})
+
+test("a matched method leaves other specializations and unrelated public routes visible", () => {
+  const method: RustItem = {
+    id: 1, path: "checks::Toggle::toggle", name: "toggle", kind: "method",
+    owner: "checks::Toggle", ownerId: 3, aliases: [],
+  }
+  const specialized = { ...method, id: 2, spec: 4, specPath: "checks::CheckState" }
+  const alias = { ...method, path: "other::Toggle::toggle" }
+  const extra = unpairedItems([method, specialized, alias], new Set([surfaceKey(method)]), [])
+  expect(extra).toEqual([specialized, alias])
+  expect(surfaceKey({...specialized, id: 123, spec: 456})).toEqual(surfaceKey(specialized))
+})
+
+test("renderer requires the original definition and only accounts for mapped members", () => {
+  const source: RustItem = { id: 1, name: "Row", kind: "struct", path: "lists::Row", aliases: [] }
+  const alias = { ...source, path: "renderer::Row" }
+  const field: RustItem = {
+    id: 2, name: "label", kind: "field", path: "lists::Row::label", aliases: [],
+    owner: source.path, ownerId: source.id,
+  }
+  const member = { ...field, owner: alias.path, path: "renderer::Row::label" }
+  const extra = { ...member, id: 3, name: "extra", path: "renderer::Row::extra" }
+  const mapped = new Set([surfaceKey(source), surfaceKey(field)])
+  expect(rendererExports([{...alias, id: 4}], [source], mapped).missing).toEqual([source.path])
+  expect(rendererExports([], [source], mapped).missing).toEqual([source.path])
+  const result = rendererExports([source, alias, field, member, extra], [source], mapped)
+  expect(result.missing).toEqual([])
+  expect([...result.keys]).toEqual([surfaceKey(alias), surfaceKey(member)])
+})

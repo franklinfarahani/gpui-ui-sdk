@@ -22,6 +22,7 @@ const ts = createRequire(import.meta.url)(typescript)
 
 const overrides: Overrides = JSON.parse(readFileSync(resolve(import.meta.dir, "api-overrides.json"), "utf8"))
 const surface = extractSurface(ts, root)
+if (surface.diagnostics) throw Error(`Core typecheck reported ${surface.diagnostics} errors`)
 const { edges, files } = buildGraph(ts, resolve(root, "packages/core/src"), surface.imports)
 const layering = layer(edges)
 const { rows, problems } = buildRows(surface, layering.layers, overrides)
@@ -46,6 +47,12 @@ const map = {
   layers,
   cycles: layering.cycles,
   brokenEdges: layering.broken,
+  // The renderer entry re-exports symbols from the defining modules.
+  // A matching name alone cannot establish that both routes lead to one item.
+  renderer: surface.items
+    .filter(item => item.entries.includes("./renderer"))
+    .map(item => `${item.module}::${item.name}`)
+    .sort(),
   modules: Object.fromEntries([...files].sort().map(([module, list]) => [module, list.sort()])),
   rows,
 }

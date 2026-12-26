@@ -26,7 +26,7 @@ def exports(package):
     }
 
 
-utilities = (exports("react") | exports("core")) - components - behaviors - {"renderer"}
+utilities = (exports("react") | exports("core")) - components - behaviors
 catalog = (repo / "PORT.md").read_text()
 rows = re.findall(r"^\| `([\w-]+)` \| \[`([^\]]+)`\]", catalog, re.M)
 if not components or not behaviors or not utilities:
