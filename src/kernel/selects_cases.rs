@@ -118,6 +118,52 @@ fn verify(log: &Log, expected: &[&str]) {
 }
 
 #[gpui::test]
+fn a_reader_added_by_one_key_can_hear_the_next_key_of_the_same_write(cx: &mut TestAppContext) {
+    let instance = define_primitive::<Fixture>().create("two-fields", ());
+    cx.update(|cx| {
+        let part = |slot, id, cx: &mut App| {
+            instance
+                .part::<Watch, bool>(
+                    slot,
+                    BaseSlotProps::default(),
+                    Rc::new(Watch {
+                        id,
+                        keys: vec!["apple"],
+                    }),
+                    cx,
+                )
+                .unwrap()
+        };
+        let first = part("highlight", "first", cx);
+        let second = part("selected", "second", cx);
+        let log = Log::default();
+        let joined = RefCell::new(None);
+        let _first = subscribe(&first, {
+            let log = log.clone();
+            move |_| {
+                // The general callback for the other field precedes keyed delivery.
+                if log.borrow().is_empty() {
+                    log.borrow_mut().push("general");
+                    return;
+                }
+                log.borrow_mut().push("highlight");
+                let log = log.clone();
+                joined.replace(Some(subscribe(&second, move |_| {
+                    log.borrow_mut().push("selected")
+                })));
+            }
+        });
+        instance
+            .store()
+            .update(vec!["highlighted", "selected"], false, |state| {
+                state.highlighted = None;
+                state.selected.clear();
+            });
+        assert_eq!(log.take(), ["general", "highlight", "selected"]);
+    });
+}
+
+#[gpui::test]
 fn selects_highlight_cascades_to_old_new_and_null_keys_only(cx: &mut TestAppContext) {
     let instance = define_primitive::<Fixture>().create("highlight", ());
     cx.update(|cx| {

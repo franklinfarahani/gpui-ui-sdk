@@ -5,7 +5,11 @@
 use super::{PartContext, Primitive, StoreUpdate, Subscription, store::Listeners};
 use gpui::SharedString;
 use serde_json::{Map, Value};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+};
 
 type Moved<S> = fn(&S, &S, &mut dyn FnMut(&str)) -> bool;
 
@@ -94,7 +98,8 @@ impl<P: Primitive, Props> Selects<P, Props> {
         values.sort_unstable();
         values.dedup();
         let registry = context.instance.store().narrowed();
-        let group = registry.group(&self.key, &self.reader);
+        let field = registry.field(&self.key);
+        let group = field.group(&self.reader);
         let mut guards = Vec::new();
         for value in &values {
             let listener = listener.clone();
@@ -124,24 +129,33 @@ impl<P: Primitive, Props> Selects<P, Props> {
                 }
             }
             if map.is_empty() && group.all.borrow().is_empty() {
-                registry
-                    .0
-                    .borrow_mut()
-                    .retain(|other| !Rc::ptr_eq(other, &group));
+                field.readers.borrow_mut().remove(&group.id);
+                if field.readers.borrow().is_empty() {
+                    registry
+                        .0
+                        .borrow_mut()
+                        .retain(|other| !Rc::ptr_eq(other, &field));
+                }
             }
         }))
     }
 }
 
 struct Group<S, K> {
-    key: K,
+    id: u64,
     reader: Reader<S>,
     by_value: RefCell<HashMap<SharedString, Listeners<StoreUpdate<S, K>>>>,
     all: RefCell<Listeners<StoreUpdate<S, K>>>,
 }
 
-type Groups<S, K> = Vec<Rc<Group<S, K>>>;
-pub(super) struct Narrowed<S, K>(Rc<RefCell<Groups<S, K>>>);
+struct Field<S, K> {
+    key: K,
+    next: Cell<u64>,
+    readers: RefCell<BTreeMap<u64, Rc<Group<S, K>>>>,
+}
+
+type Fields<S, K> = Vec<Rc<Field<S, K>>>;
+pub(super) struct Narrowed<S, K>(Rc<RefCell<Fields<S, K>>>);
 
 impl<S, K> Clone for Narrowed<S, K> {
     fn clone(&self) -> Self {
@@ -156,7 +170,7 @@ impl<S, K> Default for Narrowed<S, K> {
 impl<S, K> std::fmt::Debug for Narrowed<S, K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Narrowed")
-            .field("groups", &self.0.borrow().len())
+            .field("fields", &self.0.borrow().len())
             .finish()
     }
 }
@@ -166,43 +180,77 @@ impl<S: 'static, K: Clone + PartialEq + 'static> Narrowed<S, K> {
         self.0.borrow().is_empty()
     }
 
-    fn group(&self, key: &K, reader: &Reader<S>) -> Rc<Group<S, K>> {
-        let mut groups = self.0.borrow_mut();
-        if let Some(group) = groups
-            .iter()
-            .find(|g| g.key == *key && g.reader.same(reader))
-        {
+    fn field(&self, key: &K) -> Rc<Field<S, K>> {
+        let mut fields = self.0.borrow_mut();
+        if let Some(field) = fields.iter().find(|field| field.key == *key) {
+            return field.clone();
+        }
+        let field = Rc::new(Field {
+            key: key.clone(),
+            next: Cell::default(),
+            readers: RefCell::default(),
+        });
+        fields.push(field.clone());
+        field
+    }
+
+    pub(super) fn notify(&self, update: &StoreUpdate<S, K>, current: &S) {
+        for key in &update.changed {
+            // An earlier field can mount or replace a later field's readers.
+            let field = self
+                .0
+                .borrow()
+                .iter()
+                .find(|field| field.key == *key)
+                .cloned();
+            if let Some(field) = field {
+                field.notify(update, current);
+            }
+        }
+    }
+}
+
+impl<S: 'static, K: 'static> Field<S, K> {
+    fn group(&self, reader: &Reader<S>) -> Rc<Group<S, K>> {
+        let mut readers = self.readers.borrow_mut();
+        if let Some(group) = readers.values().find(|group| group.reader.same(reader)) {
             return group.clone();
         }
+        let id = self.next.get();
+        self.next.set(id + 1);
         let group = Rc::new(Group {
-            key: key.clone(),
+            id,
             reader: reader.clone(),
             by_value: RefCell::default(),
             all: RefCell::default(),
         });
-        groups.push(group.clone());
+        readers.insert(id, group.clone());
         group
     }
 
-    pub(super) fn notify(&self, update: &StoreUpdate<S, K>, current: &S) {
-        let groups = self.0.borrow().clone();
-        for key in &update.changed {
-            for group in groups.iter().filter(|g| g.key == *key) {
-                let mut notify = |name: &str| {
-                    let send = group.by_value.borrow().get(name).map(Listeners::snapshot);
-                    if let Some(send) = send {
+    fn notify(&self, update: &StoreUpdate<S, K>, current: &S) {
+        let mut next = 0;
+        loop {
+            let reader = self
+                .readers
+                .borrow()
+                .range(next..)
+                .next()
+                .map(|(_, group)| group.clone());
+            let Some(group) = reader else { break };
+            next = group.id + 1;
+            let mut notify = |name: &str| {
+                let send = group.by_value.borrow().get(name).map(Listeners::selector);
+                if let Some(send) = send {
+                    send(update);
+                }
+            };
+            match group.reader {
+                Reader::Field(read) => each_moved(&read(&update.previous), &read(current), notify),
+                Reader::Custom(moved) => {
+                    if moved(&update.previous, current, &mut notify) {
+                        let send = group.all.borrow().live();
                         send(update);
-                    }
-                };
-                match group.reader {
-                    Reader::Field(read) => {
-                        each_moved(&read(&update.previous), &read(current), notify)
-                    }
-                    Reader::Custom(moved) => {
-                        if moved(&update.previous, current, &mut notify) {
-                            let send = group.all.borrow().snapshot();
-                            send(update);
-                        }
                     }
                 }
             }

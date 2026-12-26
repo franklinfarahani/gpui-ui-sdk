@@ -777,6 +777,110 @@ fn selected_keys_follow_committed_props_and_reach_only_moved_items(cx: &mut Test
 }
 
 #[gpui::test]
+fn keyed_subscribers_join_an_active_set_but_not_a_single_callback(cx: &mut TestAppContext) {
+    for initial in [1, 2] {
+        let instance = define_primitive::<List>().create("keyed", Options::default());
+        cx.update(|cx| {
+            let current = item(&instance, 2, "current", cx);
+            let late = item(&instance, 2, "late", cx);
+            let log = Rc::new(RefCell::new(Vec::new()));
+            let joined = RefCell::new(None);
+            let _first = subscribe(&current, {
+                let log = log.clone();
+                move |_| {
+                    log.borrow_mut().push("first");
+                    joined.borrow_mut().get_or_insert_with(|| {
+                        let log = log.clone();
+                        subscribe(&late, move |_| log.borrow_mut().push("late"))
+                    });
+                }
+            });
+            let _second = (initial == 2).then(|| {
+                let log = log.clone();
+                subscribe(&current, move |_| log.borrow_mut().push("second"))
+            });
+            instance.store().update(vec![0], false, |state| state.0 = 3);
+            if initial == 1 {
+                assert_eq!(log.take(), ["first"]);
+            } else {
+                assert_eq!(log.take(), ["first", "second", "late"]);
+            }
+            drop(_second);
+            instance.store().update(vec![0], false, |state| state.0 = 2);
+            assert_eq!(log.take(), ["first", "late"]);
+        });
+    }
+}
+
+#[gpui::test]
+fn a_new_reader_can_join_the_field_currently_being_delivered(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create("keyed", Options::default());
+    instance.r#use(Rc::new(Feature {
+        slots: SlotFactory::default().slot(
+            SlotDefinition::new("indicator", |_, _: &PartContext<List, ()>| ()).selects(Selects::<
+                List,
+                (),
+            >::reader(
+                0,
+                "count",
+                |_| vec![],
+                |_, _, _| true,
+            )),
+        ),
+        extend: None,
+    }));
+    cx.update(|cx| {
+        let current = item(&instance, 2, "current", cx);
+        let indicator = instance
+            .part::<(), ()>("indicator", BaseSlotProps::default(), Rc::new(()), cx)
+            .unwrap();
+        let heard = Rc::new(Cell::new(0));
+        let joined = RefCell::new(None);
+        let _first = subscribe(&current, {
+            let heard = heard.clone();
+            move |_| {
+                let heard = heard.clone();
+                joined.replace(Some(subscribe(&indicator, move |_| {
+                    heard.set(heard.get() + 1)
+                })));
+            }
+        });
+        instance.store().update(vec![0], false, |state| state.0 = 3);
+        assert_eq!(heard.get(), 1);
+    });
+}
+
+#[gpui::test]
+fn unsubscribing_a_list_releases_every_store_callback_and_keyed_group(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create("batch", Options::default());
+    let store = instance.store();
+    let retained = Rc::new(());
+    let listener = || {
+        let held = retained.clone();
+        move |_: &StoreUpdate<(u32, u32), u8>| {
+            let _ = &held;
+        }
+    };
+    cx.update(|cx| {
+        let guards: Vec<_> = (0..100)
+            .map(|key| {
+                [
+                    store.subscribe(listener()),
+                    store.subscribe_skipping(vec![0], listener()),
+                    subscribe(&item(&instance, key, "item", cx), listener()),
+                    subscribe(&item(&instance, key + 100, "other", cx), listener()),
+                ]
+            })
+            .collect();
+        assert_eq!(Rc::strong_count(&retained), 401);
+        assert!(!store.narrowed().is_empty());
+        drop(guards);
+        assert_eq!(Rc::strong_count(&retained), 1);
+        assert!(store.narrowed().is_empty());
+    });
+}
+
+#[gpui::test]
 fn a_keyed_write_reaches_the_matching_item_and_indicator_only(cx: &mut TestAppContext) {
     for count in [10, 500, 2000] {
         let instance = define_primitive::<List>().create("list", Options::default());

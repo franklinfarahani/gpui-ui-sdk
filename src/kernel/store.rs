@@ -82,8 +82,15 @@ impl<E: 'static> Listeners<E> {
         move |event| callbacks.for_each(|listener| listener(event))
     }
 
-    fn live(&self) -> impl FnOnce(&E) + use<E> {
+    pub(super) fn live(&self) -> impl FnOnce(&E) + use<E> {
         let callbacks = self.callbacks(u64::MAX);
+        move |event| callbacks.for_each(|listener| listener(event))
+    }
+
+    // selects.ts stores the first subscriber directly. The second promotes
+    // it to a live Set, which stays a Set until this selector is removed.
+    pub(super) fn selector(&self) -> impl FnOnce(&E) + use<E> {
+        let callbacks = self.callbacks(if self.1 == 1 { 1 } else { u64::MAX });
         move |event| callbacks.for_each(|listener| listener(event))
     }
 
