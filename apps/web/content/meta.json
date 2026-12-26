@@ -2,13 +2,12 @@
   "pages": [
     "index",
     "getting-started",
+    "core",
     "behaviors",
     "testing",
-    "agent",
-    "components",
-    "---Project---",
-    "examples",
-    "port-status",
-    "inventory"
+    "agents",
+    "guides",
+    "gpui",
+    "components"
   ]
 }

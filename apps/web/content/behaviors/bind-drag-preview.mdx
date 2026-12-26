@@ -1,0 +1,128 @@
+---
+title: bindDragPreview
+description: Attach a native preview to the pointer for the lifetime of a drag.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/bind-drag-preview.mdx">UI SDK’s bindDragPreview guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/drag-preview-files"
+  height={410}
+  caption="Drag a file onto a folder, and a copy of its name follows the pointer. With the keyboard, focus a file, press Enter to pick it up, choose a folder with the arrow keys, and press Enter again to drop it. Escape cancels."
+/>
+
+## What It Does
+
+A drag preview redraws the items being carried while their original elements stay available for measurement and accessibility.
+
+## Use It
+
+Create the preview alongside the drag binding and update it from each pointer sample.
+
+### Keep the Result in State
+
+Keep the source data and committed drop result in application state.
+
+### Make the Copy When the Drag Starts
+
+Create the preview from the items captured at pickup, including any selected group.
+
+### Decide on the Drop
+
+Use measured destination bounds to resolve a placement and update data after the drop is accepted.
+
+### Connect the Item
+
+Install the binding on the drag source and retain a keyed handle for keyboard access.
+
+<Demo
+  name="behaviors/drag-preview"
+  height={410}
+  caption="Drag a tag onto the note and release it when the note is highlighted. You can also focus a tag and press Enter to add it."
+/>
+
+## Style the Copy
+
+Give the preview the source item’s text and a visual treatment appropriate for the host.
+
+## Show Where It Will Drop
+
+Derive a candidate target from the current pointer and render a placement marker in the target view.
+
+## Mark the Original
+
+Set visual state on the original key during pickup and clear it at release or cancel.
+
+## Copy Part of an Item
+
+Build the preview from only the attributes needed to identify the source.
+
+## Carry Several at Once
+
+Collect selected keys once at pickup so the preview, proposal and commit refer to the same group.
+
+## Scroll While Dragging
+
+Combine preview updates with edge scrolling and remeasure the target when the scroll offset changes.
+
+## Drag a Copy in a Sortable List
+
+Use the reorder controller’s proposed placement while leaving the preview attached to the pointer.
+
+<Demo
+  name="behaviors/reorder-preview"
+  height={410}
+  caption="Drag a track and hold it near the playlist's top or bottom edge to scroll. Its placeholder shows where it will drop."
+/>
+
+## Examples
+
+The same drag lifecycle supports different application commitments.
+
+### Add to a Cart
+
+Add the product to the cart only when the cart accepts the drop.
+
+<Demo
+  name="behaviors/drag-preview-cart"
+  height={410}
+  caption="Drag something from the menu into the cart, and watch the copy change when it's over the cart. With the keyboard, press Add to Cart."
+/>
+
+### Photos to an Album
+
+Move the captured set of photos when the destination album accepts the drop.
+
+<Demo
+  name="behaviors/drag-preview-album"
+  height={410}
+  caption="Click a few photos to select them, then drag one of them onto an album. With the keyboard, move between photos with the arrow keys and press Space to select. Then Tab to an album and press Enter."
+/>
+
+## Keyboard
+
+Give keyboard users an operation that performs the same change and announces the result.
+
+## API Reference
+
+Use the native drag-and-drop API to display and update the current preview.
+
+### Arguments
+
+Supply the preview renderer and the lifecycle callbacks.
+
+### Returns
+
+Keep the returned binding alive for the interaction and release it with the view.
+
+### The Copy
+
+Render the copy with its own geometry and style.
+
+### Options on the Sorting Behaviors
+
+Pass the preview configuration as part of the controller options for sorting behaviors.

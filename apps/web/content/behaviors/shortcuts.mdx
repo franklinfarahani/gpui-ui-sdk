@@ -1,0 +1,110 @@
+---
+title: Shortcuts
+description: Register keyboard commands, scope their availability and show the matching platform shortcuts.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/shortcuts.mdx">UI SDK’s shortcuts guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="shortcuts/inbox"
+  height={390}
+  caption="Click the inbox, then press J and K to move through the messages. S stars one and E archives it. Press ? to list every shortcut."
+/>
+
+## What It Does
+
+A `Shortcuts` registry matches native key events to application commands and carries command descriptions and key hints.
+
+## Use It
+
+Create a registry with a platform value. Register the chord, handler and options, retain the ID for removal, and dispatch native key events from the owning view.
+
+<Demo
+  name="shortcuts/basic"
+  height={390}
+  caption="Press N to create a note. Press Command+S on Mac or Control+S elsewhere to save. The buttons run the same actions."
+/>
+
+## Show the Keys
+
+Use the hint from `Shortcuts::list` for visible text and its accessibility representation for the corresponding control.
+
+## Several Keys for One Action
+
+Pass the alternative chords as a space-separated shortcut string. The handler receives the matched native event.
+
+<Demo
+  name="shortcuts/keys"
+  height={390}
+  caption="Add a task, then undo it with Command+Z on Mac or Control+Z elsewhere. Redo with Shift added, or with Command+Y or Control+Y. Type in the field and undo there: only your typing is undone."
+/>
+
+## While Someone Is Typing
+
+Set `ShortcutContext::typing` and `composing` from the active editor. Use `AllowInInput` when a particular command is safe in that context.
+
+## Hold to Repeat
+
+Set the command’s `repeat` option for motion and navigation that should continue while a key is held.
+
+## Run Only When It Makes Sense
+
+Supply a `when` predicate that reads the current application state. A command with a false predicate is skipped.
+
+## Limit a Shortcut to an Area
+
+Set the command’s scope and activate that scope while its owning region has focus.
+
+<Demo
+  name="shortcuts/scope"
+  height={390}
+  caption="Focus the note and type some text. Press Command+Enter on Mac or Control+Enter elsewhere to save it, or Escape to clear it. Move focus outside the note to turn off its shortcuts."
+/>
+
+## Inside a Popup
+
+Associate the shortcut with the current layer and supply blocking and escape layers when dispatching.
+
+## List the Shortcuts
+
+Use `list` to display registered commands and group the results by scope when useful.
+
+## Examples
+
+Use the same registration for commands belonging to a task list, podcast player or other native view.
+
+### Quick Add
+
+Use a local command to open the title editor, and give its save and cancel commands popup scope.
+
+<Demo
+  name="shortcuts/quick-add"
+  height={390}
+  caption="Click the task list and press C. Type a title, then press Command+Enter on Mac or Control+Enter elsewhere to add the task."
+/>
+
+### Podcast Player
+
+Mark the seek shortcuts repeatable. Gate play or pause and playback shortcuts on the focused player.
+
+<Demo
+  name="shortcuts/player"
+  height={390}
+  caption="Click the player, then press K to play or pause. Hold J or L to skip, and press M to mute."
+/>
+
+## API Reference
+
+Use the `gpui_ui_sdk::shortcuts` module with the native key callback.
+
+### Options
+
+`ShortcutOptions` configures scope, layer, input policy, repeat, availability and command description.
+
+### Functions
+
+The registry provides registration, removal, dispatch, scope activation and command enumeration.

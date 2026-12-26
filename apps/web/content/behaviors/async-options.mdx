@@ -1,0 +1,38 @@
+---
+title: Async Options
+description: Load search results, cancel stale requests, and fetch the next page.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/hooks/async-options.mdx">UI SDK Async Options guide</Upstream> at <Revision of="upstream" />.
+
+Load options as the user types and defer the results until the current request completes.
+
+<Demo
+  name="combobox/async"
+  caption="Change the movie search and wait for the results. Use the arrow keys to choose a movie, then press Enter."
+/>
+
+## Load Results
+
+Use `lists::create_async_options` with an application loader. The native loader receives the query, page and cancellation signal. Render its items inside the existing Combobox control.
+
+## Choose When to Load
+
+Set `debounce`, `min_length`, and `immediate` according to the UI. Deliver text edits to `set_query` with the composition flag, so unfinished marked text does not issue a new request.
+
+## Load More
+
+Read `has_more` from the result and call `load_more` when the list reaches the pagination control or the bottom of the rendered window. Keep the previous page visible while loading.
+
+<Demo
+  name="combobox/infinite"
+  caption="Open the movie list and scroll down, or use Arrow Down to reach the last result. The next page is added to the list."
+/>
+
+## Retry a Search
+
+Use the exposed status and error to present app feedback. Call `reload` for the current query, or `load_more` again if the failed request was a subsequent page.

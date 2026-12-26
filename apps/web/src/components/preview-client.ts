@@ -35,7 +35,8 @@ class Demo {
       placeholder: pick<HTMLElement>(root, "[data-placeholder]"),
       snapshot: pick<HTMLImageElement>(root, "[data-snapshot]"),
       host: pick<HTMLElement>(root, "[data-frame]"),
-      console: root.querySelector<HTMLElement>("[data-console]"),
+      consolePanel: pick<HTMLElement>(root, "[data-console-panel]"),
+      console: pick<HTMLElement>(root, "[data-console]"),
     };
     this.el.start.hidden = false;
     this.el.status.textContent = idle;
@@ -188,9 +189,13 @@ class Demo {
   }
 
   log(message?: string) {
-    const list = this.el.console;
-    if (!list) return;
-    if (message === undefined) return void list.replaceChildren();
+    const { console: list, consolePanel } = this.el;
+    if (message === undefined) {
+      list.replaceChildren();
+      consolePanel.hidden = !this.root.hasAttribute("data-logs");
+      return;
+    }
+    consolePanel.hidden = false;
     const row = document.createElement("div");
     row.className = "flex h-6 items-center border-b border-fd-border/60";
     row.textContent = message;

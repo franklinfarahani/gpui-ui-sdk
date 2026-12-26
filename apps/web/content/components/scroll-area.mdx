@@ -1,0 +1,187 @@
+---
+title: Scroll Area
+description: Scroll overflowing content with application-drawn tracks and thumbs.
+---
+
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/scroll-area.mdx">UI SDK Scroll Area page</Upstream> at <Revision of="upstream" />.
+
+Place a `ScrollAreaViewport` within a `ScrollArea` and give the viewport a finite size. Put the scrollable children in `ScrollAreaContent`. Add a `ScrollAreaScrollbar` and `ScrollAreaThumb` for each axis you want to draw.
+
+<Demo
+  name="scroll-area/basic"
+  caption="Scroll the tags with the wheel, the keyboard or the scrollbar thumb. The scrollbar shows while the pointer is over the list."
+/>
+
+## Installation
+
+Import native parts from `gpui_ui_sdk::scroll_area`.
+
+## Composition
+
+Nest ScrollAreaContent inside ScrollAreaViewport. Mount the bars alongside the viewport.
+
+## Usage
+
+Give the viewport a finite extent so content can overflow.
+
+## Horizontal
+
+Use a horizontal scrollbar for wide content. Shift+Wheel pans sideways on a mouse.
+
+<Demo
+  name="scroll-area/horizontal"
+  caption="Drag the scrollbar, or use Shift and the wheel, to scroll the palette from Sand to Ink."
+/>
+
+## Both Axes
+
+Provide one bar for each axis and reserve space at their shared corner.
+
+<Demo
+  name="scroll-area/both-axes"
+  caption="Scroll the releases down and across. The header row stays in place, and the scrollbars stop short of the corner."
+/>
+
+## Edge Fades
+
+Use edge state to update the fades as content moves.
+
+<Demo
+  name="scroll-area/edge-fade"
+  caption="Scroll the release notes. The top fade grows in as you leave the top, and the bottom fade shrinks away at the end."
+/>
+
+## Native Scrollbars
+
+GPUI supplies the native scrolling surface. Omit the application rails to use wheel and keyboard scrolling without a custom bar.
+
+<Demo
+  name="scroll-area/native-scrollbars"
+  caption="Scroll the inbox with the wheel or keyboard. The native viewport tracks its edges without an application-drawn rail."
+/>
+
+## When Scrollbars Show
+
+Auto follows overflow. Always keeps a rail visible. Hover and Scroll reveal rails in response to their respective interactions.
+
+<Demo
+  name="scroll-area/type"
+  caption="Hover and scroll each list to compare. The auto and always scrollbars show from the start; hover waits for the pointer and scroll for scrolling."
+/>
+
+## Hide Delay
+
+Set a separate duration for each area using `scroll_hide_delay`.
+
+<Demo
+  name="scroll-area/hide-delay"
+  caption="Scroll each list and stop. The scrollbar on the left hides at once; the one on the right waits 2000 milliseconds."
+/>
+
+## Controller
+
+Scroll to an edge or read the position from outside the viewport.
+
+<Demo
+  name="scroll-area/controller"
+  caption="Press Jump to the End, then Back to Top. The console logs each end of the list as the view reaches it."
+/>
+
+## Pointer
+
+The scrollbar thumb drags continuously. Press its track to move by a viewport page.
+
+## Custom Rendering
+
+Read the root edge state to show a hint until the last row is reached.
+
+<Demo
+  name="scroll-area/render"
+  caption="Scroll the releases. The hint under the list reads the root's state, changes once you leave the top, and disappears at the end."
+/>
+
+## Styling
+
+Use GPUI styles to draw the scroll surface, rails and thumb.
+
+### ScrollArea [#styling-scrollarea]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### ScrollAreaScrollbar [#styling-scrollareascrollbar]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+## Data Attributes
+
+Native parts expose state to their render callbacks and to GPUI accessibility.
+
+### ScrollArea [#data-attributes-scrollarea]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### ScrollAreaViewport [#data-attributes-scrollareaviewport]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### ScrollAreaContent [#data-attributes-scrollareacontent]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### ScrollAreaScrollbar [#data-attributes-scrollareascrollbar]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### ScrollAreaThumb [#data-attributes-scrollareathumb]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### ScrollAreaScrollToEnd [#data-attributes-scrollareascrolltoend]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+## API Reference
+
+### ScrollArea
+
+<Fields file="src/scroll_area.rs" name="ScrollAreaOptions" />
+
+### ScrollAreaScrollbar
+
+Choose an axis for the scrollbar and its thumb.
+
+### ScrollAreaViewport, ScrollAreaContent, ScrollAreaThumb, ScrollAreaCorner and ScrollAreaScrollToEnd
+
+Mount the Viewport and Content together. Rails, thumb, corner and end controls are individual native parts.
+
+### State
+
+<Fields file="src/scroll_area.rs" name="ScrollAreaState" />
+
+### Controller
+
+<Methods file="src/scroll_area.rs" of="ScrollAreaController" />
+
+## Accessibility
+
+Give the viewport a useful label and leave its native focus and scroll bindings attached.
+
+### Keyboard
+
+Arrow keys scroll from the focused viewport. Page keys move farther and Home or End reach an edge.
+
+### Tested Behavior
+
+<Specs
+  file="src/scroll_area/tests.rs"
+  only={[
+    "two_axis_scroll_keeps_offsets_independent",
+    "wheel_on_sibling_scrollbar_reaches_viewport_and_bubbles_at_edge",
+    "thumb_drag_ends_on_escape_blur_or_a_move_without_the_button",
+  ]}
+/>

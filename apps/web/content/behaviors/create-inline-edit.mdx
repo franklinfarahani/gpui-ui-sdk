@@ -1,0 +1,122 @@
+---
+title: createInlineEdit
+description: Edit a value where it shows, then save it or put it back.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-inline-edit.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+
+Open a temporary native editor within a view while the app retains the committed value.
+
+<Demo
+  name="behaviors/inline-edit-files"
+  caption="Double-click a file name, or focus a file and press Enter or F2, to rename it. Enter saves and Escape puts the old name back. Try a name another file already has. Letters jump to a file."
+/>
+
+## What It Does
+
+Open a temporary native editor within a view while the app retains the committed value.
+
+## Use It
+
+Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+
+### Keep the Edit in State
+
+Keep the currently edited key in your primitive state and the text draft in the InlineEdit behavior.
+
+### Add the Behavior
+
+Create InlineEdit against the app's store. Supply read and write access for the active key and decide how to accept the final value.
+
+### Connect the Item
+
+Call `keydown` or `dblclick` from the item to enter the editor when its start condition matches.
+
+### Connect the Input
+
+Use `bind_input` to attach the native editor, selection and focus to the active edit.
+
+<Demo
+  name="behaviors/inline-edit"
+  caption="Focus a playlist and press Enter or F2, or double-click it. Enter saves the name; Escape cancels. Typing a letter starts a replacement."
+/>
+
+## Check the Text
+
+Validate the draft before committing it. A rejected edit can keep the editor open for correction.
+
+## Choose the Keys That Start an Edit
+
+Choose the keys that enter editing and allow the app's other keys to handle navigation.
+
+## Move On with Tab
+
+Route the input event through `input_keydown` and let focus move on when the commit succeeds.
+
+<Demo
+  name="behaviors/inline-edit-fields"
+  caption="Edit a product value and press Tab to save and move on. Price requires a number, SKU stays read-only, and Rename starts editing the name."
+/>
+
+## Start from a Button
+
+Call `start` with the item key and focus the editor after it mounts.
+
+## Keep a Value Read-Only
+
+Do not start an edit for a read-only item; keep the read view available to the user.
+
+## Edit Several Lines
+
+Use a native multiline editor for an item whose draft can contain line breaks.
+
+## Save or Cancel from Code
+
+Use `end` with an explicit reason, or `cancel` to discard the draft.
+
+## Respond to an Edit
+
+Read the change reason and event when accepting the proposal, and restore focus to the associated item.
+
+## Examples
+
+Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
+
+### Profile Card
+
+Use separate stable edit keys for profile fields and save each draft through the app's validation.
+
+<Demo
+  name="behaviors/inline-edit-profile"
+  caption="Click a pencil, or focus it and press Enter, to edit that field. Enter saves and Escape cancels. In About, Shift+Enter adds a line. Clear the name and Enter won't save it."
+/>
+
+### Price Table
+
+<Demo
+  name="behaviors/inline-edit-prices"
+  caption="Click a price and type a new one, then press Enter to save and move down, or Tab to move right. Double-click a price, or press Enter, to edit the one it has. Text that isn't a price turns red and won't save."
+/>
+
+Format the held price independently of the edit text and refuse invalid numeric drafts.
+
+## Keyboard
+
+Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+
+## API Reference
+
+The native types expose the configuration and operations used by the app.
+
+### Options
+
+<Fields file="src/lists/inline_edit.rs" name="InlineEditOptions" />
+
+### Methods
+
+<Methods file="src/lists/inline_edit.rs" of="InlineEdit" />

@@ -1,0 +1,118 @@
+---
+title: createLasso
+description: Select several items at once by dragging a rectangle across them.
+---
+
+import Demo from "@/components/Demo";
+import { Fields, Methods } from "@/components/Api";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-lasso.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+
+Use `selection::create_lasso` to collect positioned items from a rubber-band rectangle. It takes measured content bounds and native pointer events.
+
+<Demo
+  name="behaviors/lasso-desktop"
+  caption="Drag from an empty spot across the icons to select them. Hold Shift as you start to add to the selection, or press Escape before you let go to cancel. With the keyboard, the arrows move between icons and Space selects one."
+/>
+
+## What It Does
+
+Tracks a drag rectangle, previews intersecting keys, and offers the resulting selection when the pointer is released.
+
+## Use It
+
+Create a Lasso with the held keys and its options. Drive pointer down, move, release and cancellation from the app surface.
+
+### Keep the Selection in State
+
+Synchronize accepted external edits using `sync_selection`. During a drag, `draft` reports the temporary geometry and keys separately.
+
+### Add the Behavior
+
+Pass LassoOptions to `create_lasso`. Use the draft callback when associated parts need to redraw and the change callback to decide whether to accept the selection.
+
+### Connect the Surface
+
+The primitive binding uses native PartBounds. For an app surface, pass a measured content rectangle and the visible item rectangles to `pointer_down`.
+
+### Render the Rectangle
+
+Use `style` or `draft` to draw a pointer-transparent overlay over the items. Clear the overlay when the gesture ends.
+
+<Demo
+  name="behaviors/lasso"
+  caption="Drag from empty space to select shapes; the console logs the selection. Hold Shift to add to it; press Escape before releasing to cancel the rectangle."
+/>
+
+## Show What the Rectangle Touches
+
+Query `touches` for the preview state of a key. Use the held selection for committed styling.
+
+## Add to the Selection
+
+A Shift drag combines intersecting keys with the initial selection. Ordinary replacement uses just the eligible hits.
+
+## Skip Some Items
+
+Supply a selectable policy to exclude locked items from the hit set.
+
+<Demo
+  name="behaviors/lasso-photos"
+  caption="Drag from empty space across the photos. City and Lake stay unselected; a screen reader announces the selected count when you release."
+/>
+
+## Start from an Item
+
+Configure whether a drag may begin over an item. For app-controlled gestures, let a hit item keep its own press interaction when it should take priority.
+
+## Clear on a Click
+
+Use the click-to-clear option where an empty-space press clears the selection.
+
+## Respond to a Selection
+
+Handle the committed keys separately from visual draft updates. Canceling a proposal preserves the previously held selection.
+
+## What's Read Out
+
+Use accessible selected state on your rendered items and announce relevant changes through your app's live output.
+
+## Examples
+
+The same geometry applies to fixed surfaces and scrolled app panels. Recompute measured bounds in the coordinate space the lasso receives.
+
+### Seat Map
+
+Store each seat's stable key and render locked seats as unavailable. Use their measured rectangles for pointer hit testing.
+
+<Demo
+  name="behaviors/lasso-seats"
+  caption="Drag across the seats to pick them, and hold Shift as you start to add more. Click a seat to add or remove it. With the keyboard, the arrows move between seats and Space or Enter picks one. Book Seats marks them as taken."
+/>
+
+### Design Canvas
+
+Measure selection rectangles at the current zoom and scroll position, then render the preview over the transformed items.
+
+<Demo
+  name="behaviors/lasso-shapes"
+  caption="Drag from empty canvas across the shapes, then pick a fill or drag one of them to move them all. With a shape focused, Space selects it and Alt with an arrow nudges the selection. Control or Command+A selects everything."
+/>
+
+## Keyboard
+
+Escape cancels the active rectangle. Keep direct keyboard selection available independently of the pointer gesture.
+
+## API Reference
+
+The native options and methods describe how the behavior hooks into your app.
+
+### Options
+
+<Fields file="src/selection/lasso.rs" name="LassoOptions" />
+
+### Methods
+
+<Methods file="src/selection/lasso.rs" of="Lasso" />

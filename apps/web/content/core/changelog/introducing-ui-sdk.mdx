@@ -1,0 +1,30 @@
+---
+title: Introducing UI SDK
+description: How the UI SDK building blocks fit together in GPUI.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/changelog/introducing-ui-sdk.mdx">UI SDK’s Introducing UI SDK guide</Upstream> for GPUI.
+
+On November 12, 2026, UI SDK introduced a library of reusable interactions for building controls. This port brings those interactions to GPUI.
+
+## Build a component
+
+For a share button, combine a [popup](/behaviors/create-popup/) with a trigger and content. Escape dismisses the panel and focus returns to the trigger.
+
+## Component libraries
+
+Use the [components](/components/) as starting points. Supply the spacing, colors and typography in your own view.
+
+## Agents
+
+An [agent](/agents/connect-an-agent/reference/) can read a snapshot of registered controls and request actions through their public interfaces.
+
+## Get started
+
+Follow [Build a Component](/core/build-a-component/) to wire state and keyboard input into your first control.
+
+## Thank you
+
+The UI SDK contributors designed the original APIs and examples. See the upstream announcement above for the original credits.

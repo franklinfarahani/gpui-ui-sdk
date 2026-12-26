@@ -1,0 +1,110 @@
+---
+title: createStickToBottom
+description: Follow new content at the end of a log, and let go when the reader scrolls up.
+---
+
+import Demo from "@/components/Demo";
+import { Fields, Methods, Variants } from "@/components/Api";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-stick-to-bottom.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+
+Follow the end of a growing view while a reader stays at the bottom, and preserve its position after the reader scrolls away.
+
+<Demo
+  name="behaviors/stick-assistant"
+  caption="Press Send and the answer follows along as it's written. Scroll up while it writes and the text stays still, then press the arrow to jump back. With the keyboard, Tab to the conversation and press Page Up, then End."
+/>
+
+## What It Does
+
+Follow the end of a growing view while a reader stays at the bottom, and preserve its position after the reader scrolls away.
+
+## Use It
+
+Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+
+### Keep Its State in Your Store
+
+Read the tracker with `get` or subscribe to its state changes to update your controls.
+
+### Add the Behavior
+
+Create the tracker with `create_stick_to_bottom` and supply the distance from the bottom at which it should stick.
+
+### Connect the Scroller
+
+Connect the app's ScrollHandle and notify the tracker when the scroll position or dimensions change.
+
+<Demo
+  name="behaviors/stick-to-bottom"
+  caption="While new lines arrive, scroll up to stop following. Jump to latest takes you back to the end."
+/>
+
+## Jump Back to the End
+
+Call `scroll_to_bottom` to rejoin the end and apply the returned offset when using a custom scroller.
+
+## Start Where the Reader Is
+
+Read the existing native scroll offset when attaching to a live viewport instead of assuming the reader is at the end.
+
+<Demo
+  name="behaviors/stick-chat"
+  caption="Scroll to the end and Send a message. Load Older adds messages above without moving your view. Let Go stops following new messages. The console logs whether the thread is following."
+/>
+
+## Load Older Messages
+
+Call `prepend` before inserting rows above the current view. When computing a resize, pass the anchor's movement to preserve the reader's position.
+
+## Let Go from Code
+
+Call `release` to stop tracking the end without moving the viewport.
+
+## What's Read Out
+
+Use state to show and name a return-to-bottom control when the reader is away from the end.
+
+## Examples
+
+Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
+
+### Build Log
+
+Keep tailing a growing build log until the reader scrolls up; offer a return-to-end action.
+
+<Demo
+  name="behaviors/stick-build"
+  caption="Press Run Again and the log follows each new line. Scroll up, or press Follow Output, to stop and read. A dot means new lines arrived below, and Follow Output catches up. With the keyboard, Tab to the output and press Arrow Up, then End."
+/>
+
+### Live Comments
+
+Use the same tracking for comments and clear the jump indicator when the reader rejoins the end.
+
+<Demo
+  name="behaviors/stick-comments"
+  caption="Press Play and a comment arrives every second. Scroll up to read, and the button at the bottom of the chat counts what you missed. Press it to catch up, or type a comment and press Enter."
+/>
+
+## Keyboard
+
+Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+
+## API Reference
+
+The native types expose the configuration and operations used by the app.
+
+### Options
+
+<Fields file="src/lists/stick_to_bottom.rs" name="StickToBottomOptions" />
+
+### State
+
+<Fields file="src/lists/stick_to_bottom.rs" name="StickToBottomState" />
+
+### Methods
+
+<Methods file="src/lists/stick_to_bottom.rs" of="StickToBottom" />

@@ -1,0 +1,24 @@
+---
+title: Rendering Primitives
+description: Render a primitive through typed GPUI parts.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/rendering.mdx">UI SDK’s Rendering Primitives guide</Upstream> for GPUI.
+
+## Create the Parts
+
+Choose the root and child slot definitions and declare their typed PartSpec implementations.
+
+## Render the Rating
+
+Read the [rating action example](/agents/connect-an-agent/your-components/). A rating has a current value and one named button per star.
+
+## Wrap the Parts
+
+Wrap the native part in a Rust function that accepts the values and labels your application needs. Preserve the child’s stable key.
+
+## Add Logic to a Part
+
+Keep value changes in one operation. Pointer, keyboard and agent requests should reach that same operation.

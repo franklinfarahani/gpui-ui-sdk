@@ -1,0 +1,156 @@
+---
+title: Collapsible
+description: Show and hide an independent panel with one trigger.
+---
+
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/collapsible.mdx">UI SDK Collapsible page</Upstream> at <Revision of="upstream" />.
+
+Place a `CollapsibleTrigger` and `CollapsiblePanel` within `Collapsible`. The trigger reports its expanded state and supports Enter and Space.
+
+<Demo
+  name="collapsible/basic"
+  caption="Press Order #4189, or focus it and press Enter or Space, to show the items."
+/>
+
+## Installation
+
+Import `Collapsible`, `CollapsibleTrigger` and `CollapsiblePanel` from `gpui_ui_sdk::collapsible`.
+
+## Composition
+
+The root owns disclosure state. Mount a trigger and a panel beneath it.
+
+## Usage
+
+Use `default_open` for a disclosure that manages its own state.
+
+## Build Your Own
+
+Style the trigger and panel independently. The trigger forwards native events and exposes expanded state.
+
+## Disabled
+
+Set `disabled(true)` when the disclosure should refuse activation.
+
+## Keep Mounted
+
+Use `keep_mounted(true)` to preserve nested editor state while the panel is closed.
+
+<Demo
+  name="collapsible/keep-mounted"
+  caption="Open Add a delivery note, type a note, then close and reopen the panel. Your note is still there."
+/>
+
+## Find in Page
+
+GPUI has no browser Find integration. The Find cardamom control forwards the `FindInPage` reason to the native controller and reveals Ingredients.
+
+<Demo
+  name="collapsible/find-in-page"
+  caption="Leave Ingredients closed, then press Find cardamom to reveal the panel through the native controller."
+/>
+
+## Controlled
+
+Pass `open` and adapt `on_open_change` to update the owner value.
+
+<Demo
+  name="collapsible/controlled"
+  caption="Open Recovery codes with Toggle or its trigger, then press Done. The console logs each change and its reason, and Done returns focus to the trigger."
+/>
+
+## Animation
+
+Supply `motion` in `CollapsiblePanelProps` for measured height animation. Observe settled changes with `on_open_change_complete`.
+
+<Demo
+  name="collapsible/animation"
+  caption="Open and close Release notes. The console logs when each animation finishes."
+/>
+
+## Custom Rendering
+
+Supply an ordered native list for the panel. Use trigger state to change the summary without changing the trigger name.
+
+<Demo
+  name="collapsible/render"
+  caption="Press Track parcel to open the ordered list. The summary changes from Arrives Thursday to 3 updates."
+/>
+
+## Styling
+
+Apply GPUI view styling to the parts as usual.
+
+### CollapsiblePanel [#styling-collapsiblepanel]
+
+Keep overflow clipped as the measured panel height changes.
+
+## Data Attributes
+
+The native parts give renderers their state directly.
+
+### Collapsible [#data-attributes-collapsible]
+
+The owner supplies disclosure state and observes accepted changes.
+
+### CollapsibleTrigger [#data-attributes-collapsibletrigger]
+
+The trigger exposes its expanded state to accessibility.
+
+### CollapsiblePanel [#data-attributes-collapsiblepanel]
+
+The panel exposes open and transition state to its renderer.
+
+## API Reference
+
+### Collapsible
+
+<Fields file="src/collapsible.rs" name="CollapsibleOptions" />
+
+### CollapsibleTrigger
+
+Use `CollapsibleTrigger::new()` inside the root.
+
+### CollapsiblePanel
+
+<Fields file="src/collapsible.rs" name="CollapsiblePanelProps" />
+
+### State
+
+Read the part state with `with_state`.
+
+### Reasons
+
+<Variants file="src/collapsible.rs" name="CollapsibleOpenChangeReason" />
+
+### Controller
+
+<Methods file="src/collapsible.rs" of="CollapsibleController" />
+
+### Events
+
+`on_open_change` handles cancelable proposals. `on_open_change_complete` runs after an accepted change settles.
+
+## Accessibility
+
+The trigger reports whether its panel is expanded. Closing can return focus to the trigger.
+
+### Keyboard
+
+Press Enter or Space on the trigger to change the disclosure.
+
+### Tested Behavior
+
+<Specs
+  file="src/collapsible/tests.rs"
+  only={[
+    "controlled_completion_runs_after_delivery_and_veto_does_not_settle",
+    "kept_disclosure_returns_focus_and_restores_its_natural_height",
+    "canceled_key_capture_prevents_both_disclosure_activations",
+  ]}
+/>

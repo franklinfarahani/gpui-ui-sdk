@@ -1,0 +1,148 @@
+---
+title: Segmented Control
+description: Choose one value from a compact group of radio items.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/segmented-control.mdx">UI SDK Segmented Control page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  name="segmented-control/basic"
+  caption="Choose Grid, then use the arrow keys to move between views. The label above names the control, as in any field."
+/>
+
+## Installation
+
+Import the segmented control parts from `gpui_ui_sdk::segmented_control`.
+
+## Composition
+
+Join multiple SegmentedControlItem parts to one SegmentedControl root. Place SegmentedControlIndicator alongside the items to show the choice.
+
+## Usage
+
+Give each item a value and label. Set a default value for uncontrolled use, and use FieldLabel or an explicit accessible name to describe the group.
+
+## Indicator
+
+The indicator follows the selected item’s native bounds. Style it independently of the item content.
+
+## Vertical
+
+Switch orientation to Vertical, lay the items out in a column, and use Up and Down to select.
+
+<Demo
+  name="segmented-control/vertical"
+  caption="Choose Bottom, then press the Up arrow. The indicator follows down the column."
+/>
+
+## Disabled
+
+Disable the root to prevent all changes, or disable an item to skip it during keyboard movement.
+
+<Demo
+  name="segmented-control/disabled"
+  caption="The Theme control is disabled. In Billing period, Lifetime is disabled, so the arrow keys move between Monthly and Yearly."
+/>
+
+## Controlled
+
+Pass the value from the owning view and accept its proposed changes. The controller can request the same operation from elsewhere in the view.
+
+<Demo
+  name="segmented-control/controlled"
+  caption="Choose Day, then press Show Month. The console logs each change and its reason."
+/>
+
+## Form
+
+Give each group a form name. Save reads the selected items through FormData and Reset restores the defaults.
+
+<Demo
+  name="segmented-control/form"
+  caption="Choose Dark and Compact, then press Save. The console logs both values, and Reset returns each control to its default."
+/>
+
+## Read-Only
+
+Use the read-only option to preserve focus navigation without accepting a new value.
+
+## Loop
+
+Set the loop option to false to stop moving at either edge of the eligible set.
+
+## Toolbar
+
+A SegmentedControl mounted inside Toolbar can join its roving focus. It remains one single-selection group.
+
+## Styling
+
+Apply GPUI layout to the group and use item state for focus, selection and disabled presentation.
+
+### SegmentedControlIndicator [#styling-indicator]
+
+Style the selected background without changing the item’s accessible state.
+
+## Data Attributes
+
+Native part state replaces HTML data attributes.
+
+### SegmentedControl [#data-attributes-root]
+
+The group state reports the value, orientation and validation status.
+
+### SegmentedControlItem [#data-attributes-item]
+
+Each item receives its selected, disabled and focus state.
+
+### SegmentedControlIndicator [#data-attributes-indicator]
+
+The indicator uses the measured geometry of the selected item.
+
+## API Reference
+
+Use the root options, part builders and controller to assemble the control.
+
+### SegmentedControl
+
+<Fields file="src/segmented_control.rs" name="SegmentedControlOptions" />
+
+### SegmentedControlItem
+
+Items have a stable string value and optional disabled state.
+
+### SegmentedControlIndicator
+
+Mount the indicator as a sibling of the items for shared geometry.
+
+### State
+
+<Fields file="src/segmented_control.rs" name="SegmentedControlState" />
+
+### Reasons
+
+<Variants file="src/segmented_control.rs" name="SegmentedControlValueChangeReason" />
+
+### Controller
+
+<Methods file="src/segmented_control.rs" of="SegmentedControlController" />
+
+### Events
+
+The value proposal includes the interaction, input event and reason. Cancel the proposal to keep the previous value.
+
+## Accessibility
+
+The group and its items are exposed as a native radio group with a single selection.
+
+### Keyboard
+
+Tab reaches the current item. On the active axis, arrow keys choose another enabled item. Home and End move to the first and last eligible choices.
+
+### Tested Behavior
+
+Native tests cover disabled items, form reset, controlled writes and indicator state.

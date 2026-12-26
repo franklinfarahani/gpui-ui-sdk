@@ -1,0 +1,138 @@
+---
+title: Create Resize
+description: Resize keyed boxes by their edges or corners.
+---
+
+import { Fields, Methods } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-resize.mdx">UI SDK Create Resize page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  name="behaviors/resize-dashboard"
+  caption="Drag a widget's bottom right corner to resize it, or drag the widget to move it. Tab to a corner and press the arrow keys to resize from the keyboard."
+/>
+
+## What It Does
+
+The native behavior keeps a committed value and updates the surface during input. The examples below bind GPUI pointer and keyboard events to the behavior.
+
+## Use It
+
+Retain the behavior in the view and rebuild its elements from the current model on each render.
+
+### Keep Boxes in State
+
+Store each item as a keyed `ResizeBox` with a position, width and height.
+
+### Add the Behavior
+
+Create the model with `create_resize` and retain it for the life of the view.
+
+### Connect the Box
+
+Read `box_style` for committed geometry and `style` for the live preview. Use the move handle when the press begins on the box itself.
+
+### Add Handles
+
+Give each handle a focus target and forward pointer and key events with the appropriate `ResizeHandle`.
+
+<Demo
+  name="behaviors/resize"
+  caption="Drag a handle to resize the frame, or drag the frame to move it. Focus a handle and use the arrows; add Shift for larger steps. Escape cancels a drag."
+/>
+
+## Set a Smallest and Largest Size
+
+Set `min` and `max` on the model for the sizes allowed per key.
+
+## Keep a Shape
+
+Supply an `aspect` callback to constrain a box to a ratio.
+
+<Demo
+  name="behaviors/resize-ratio"
+  caption="Resize the video frame while 16:9 is checked. Uncheck it to resize freely, or hold Shift while dragging a corner to preserve the frame's starting ratio."
+/>
+
+## Snap to a Grid
+
+Set `step` to round the committed values and configure normal keyboard increments.
+
+## Snap to What's Near
+
+Supply a `snap` callback to adjust the draft and return alignment guides. Draw the guides while the draft is active.
+
+## Stay Inside an Area
+
+Use `bounds` to constrain the model coordinates before committing them.
+
+## Resize on a Scaled Surface
+
+Set `scale` to screen pixels per model unit before accepting pointer input.
+
+<Demo
+  name="behaviors/resize-windows"
+  caption="Move or resize Mail on the scaled desktop. Notes is locked. Maximize sets Mail's box, and Grow enlarges it from the bottom-right corner."
+/>
+
+## Resize from Code
+
+Use `resize_to` to replace a box and `resize_by` to grow it from a handle.
+
+## Draw a New Box
+
+Start drawing on the empty surface with `surface_pointerdown`. Pass the screen origin for coordinates relative to that surface.
+
+<Demo
+  name="behaviors/resize-draw"
+  caption="Drag on an empty part of the photo to draw a mark. Hold Shift for a square, or press Escape to cancel. Add Mark makes one without a pointer."
+/>
+
+## Show the Size While Dragging
+
+Read the draft geometry when showing a live width and height.
+
+## Respond to a Resize
+
+The setter receives the next box map and change reason. It can reject changes.
+
+## Follow a Drag
+
+Read the current draft and render its geometry in every view that previews the gesture.
+
+## What's Read Out
+
+Give focusable parts an accessible label and use the behavior’s change information to announce updates.
+
+## Examples
+
+### Slide Editor
+
+<Demo
+  name="behaviors/resize-slide"
+  caption="Click the title or the photo to select it, then drag a handle. The photo keeps its shape. With a layer focused, the arrow keys move it."
+/>
+
+### Screenshot Area
+
+<Demo
+  name="behaviors/resize-region"
+  caption="Drag the area to move it, or a handle to resize it. The label shows the size as it changes."
+/>
+
+## Keyboard
+
+Focus the part before using arrow keys. Escape cancels the active gesture where the behavior supports cancellation.
+
+## API Reference
+
+### Options
+
+<Fields file="src/direct_manipulation/resize.rs" name="ResizeOptions" />
+
+### Methods
+
+<Methods file="src/direct_manipulation/resize.rs" of="Resize" />

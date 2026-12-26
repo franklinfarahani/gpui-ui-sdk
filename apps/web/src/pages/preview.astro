@@ -96,7 +96,11 @@
       const host = window.frameElement ? parent : window;
       const moduleKey = Symbol.for("gpui.preview.module");
       const compiled = (host[moduleKey] ??= host.WebAssembly.compileStreaming(
-        host.fetch("/wasm/preview_bg.wasm"),
+        host.fetch("/wasm/preview_bg.wasm.gz").then((response) => {
+          if (!response.ok || !response.body) throw new Error("Could not load the GPUI preview");
+          const wasm = response.body.pipeThrough(new host.DecompressionStream("gzip"));
+          return new host.Response(wasm, { headers: { "Content-Type": "application/wasm" } });
+        }),
       ));
       try {
         await init({ module_or_path: await compiled });
@@ -104,7 +108,7 @@
         if (host[moduleKey] === compiled) delete host[moduleKey];
         throw error;
       }
-      start(new URLSearchParams(location.search).get("example") ?? "gallery", ...theme());
+      start(new URLSearchParams(location.search).get("example") ?? "select/demo", ...theme());
     </script>
     <script>
       import { forwardWheel } from "@/lib/wheel";

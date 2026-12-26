@@ -1,0 +1,223 @@
+---
+title: Radio
+description: Choose one option, move the selection with arrow keys, and submit it with a form.
+---
+
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/radio.mdx">UI SDK Radio page</Upstream> at <Revision of="upstream" />.
+
+Choose one value from a group of exclusive options.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/basic"
+  caption="Choose Express, then use the arrow keys to move the selection between speeds."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+RadioGroup
+└── Radio
+    └── RadioIndicator
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::radio::{Radio, RadioGroup, RadioIndicator};
+
+RadioGroup::new().aria_label("Shipping speed").default_value("standard")
+    .child(Radio::new("standard").aria_label("Standard").child(RadioIndicator::new()))
+    .child(Radio::new("express").aria_label("Express").child(RadioIndicator::new()));
+```
+
+## Description
+
+An enclosing Field associates a FieldLabel and FieldDescription with the control.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/description"
+  caption="Choose Weekly digest by its label. Each radio is also described by the line under it."
+/>
+
+## Choice Card
+
+Wrap the control and its description in a styled app surface. Keep the underlying native control as the focus target.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/choice-card"
+  caption="Click anywhere on the Pro card to choose it. Arrow keys move the selection between cards too."
+/>
+
+## Fieldset and Legend
+
+Use FieldSet and FieldSetLegend to surround and identify a related set of form controls. Give the RadioGroup an accessible name within the set.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/legend"
+  caption="Choose Yearly. The legend and the line under it describe both billing periods."
+/>
+
+## Disabled
+
+A disabled control stays visible and skips focus and interaction. An enclosing disabled field also prevents child edits.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/disabled"
+  caption="The Theme group is disabled. In Backups, Hourly is disabled, so the arrow keys move between Daily and Weekly."
+/>
+
+## Read-Only
+
+A read-only control keeps its value and participates in the native form while edits are blocked.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/read-only"
+  caption="Click Team, or focus Pro and press the Down arrow. Pro stays checked."
+/>
+
+## Controlled
+
+Supply the held value and accept a proposed change in its callback. The callback receives cancellable details about the operation.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/controlled"
+  caption="Choose Starter, then press Choose Team. The console logs each change and its reason."
+/>
+
+## Form
+
+Set a submission name to include the value in a native Form. Reset returns the control to its initially supplied value.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/form"
+  caption="Choose Express and press Continue. The console logs the submitted value, and Reset returns the choice to Standard."
+/>
+
+## Validation
+
+Set `required` to require a value. Use FieldError to explain a missing selection.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/invalid"
+  caption="Press Save without a choice to see the error. Choose SMS only and save again; the console logs the saved value."
+/>
+
+## Animation
+
+Use a GPUI animation in the indicator's render path to style the visible state transition.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/indicator"
+  caption="Hover Light to preview its dot, then choose it. The dot scales in on Light and out of System."
+/>
+
+## Loop
+
+Set `r#loop(false)` to stop arrows at the first or last enabled radio.
+
+## Custom Rendering
+
+Use the part's `with_state` callback to render custom children with the live checked and disabled state.
+
+<Demo
+  file="examples/demos/check_controls/radio.rs"
+  name="radio/render"
+  caption="Choose Nothing. Each radio renders a full-width button that shows a check from its state."
+/>
+
+## Styling
+
+Use ordinary GPUI layout and style methods for colors, positions, sizes and conditional styles.
+
+## Data Attributes
+
+The native equivalent of these HTML data attributes is the state passed to part rendering.
+
+### RadioGroup [#data-attributes-radiogroup]
+
+Read this part's state in its app render or style callback.
+
+### Radio [#data-attributes-radio]
+
+Read this part's state in its app render or style callback.
+
+### RadioIndicator [#data-attributes-radioindicator]
+
+Read this part's state in its app render or style callback.
+
+## API Reference
+
+The native options and state types below are the inputs to the component's builder methods and render callbacks.
+
+### RadioGroup
+
+<Fields file="src/radio.rs" name="RadioGroupOptions" />
+
+### Radio
+
+<Fields file="src/radio.rs" name="RadioProps" />
+
+### RadioIndicator
+
+<Fields file="src/radio.rs" name="RadioIndicatorProps" />
+
+### State
+
+<Fields file="src/radio.rs" name="RadioGroupState" />
+
+<Fields file="src/radio.rs" name="RadioState" />
+
+### Reasons
+
+<Variants file="src/radio.rs" name="RadioGroupValueChangeReason" />
+
+### Controller
+
+<Methods file="src/radio.rs" of="RadioGroupController" />
+
+### Events
+
+The change callback receives the proposed value and details. Call `cancel()` on the details to refuse it.
+
+## Accessibility
+
+A named radio group exposes the checked state of each radio. Only one enabled radio is in the Tab order at a time.
+
+### Keyboard
+
+Tab enters the currently selected or first enabled radio. Arrows move focus and selection. Use `.rtl(true)` to reverse horizontal movement in a right-to-left layout. Up and Down keep their usual directions.
+
+### Tested Behavior
+
+<Specs
+  file="src/radio.rs"
+  only={[
+    "arrows_skip_disabled_radios_and_respect_loop",
+    "radio_rtl_only_mirrors_horizontal_arrows",
+    "radio_group_guards_public_restore_and_accepts_saved_state",
+  ]}
+/>

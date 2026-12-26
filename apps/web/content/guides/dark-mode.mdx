@@ -1,0 +1,52 @@
+---
+title: Add Dark Mode
+description: Store a light, dark or system appearance choice.
+---
+
+import Upstream from "@/components/Upstream";
+import Demo from "@/components/Demo";
+
+Adapted from <Upstream path="apps/docs/content/docs/guides/dark-mode.mdx">UI SDK’s Add Dark Mode guide</Upstream> for GPUI.
+
+The card has its own color scheme. The setting for the whole guide remains independent.
+
+<Demo
+  name="guides/dark-mode"
+  caption="Choose Dark, then reload the page: the card stays dark. Choose System to follow your device's setting."
+/>
+
+## Install
+
+Use the [preferences](/components/preferences/) and [storage](/core/storage/) modules from the SDK.
+
+## Create the Color Scheme
+
+Create the color scheme once with `create_color_scheme`. Supply the window and a local storage key that identifies this preference.
+
+## Apply It
+
+Use the resolved value for painting and the requested value for the switcher. System can resolve to light or dark.
+
+### Show the Choice Before Your App Loads
+
+Read the saved preference before building the first frame. Subscribe to changes on the owning entity.
+
+## Add Your Colors
+
+Choose the foreground, background and border together. Apply them to the card so the color choice stays local.
+
+## Add a Switcher
+
+Use three Segmented Control items in light, dark, system order. When the application accepts a new value, call the color scheme setter.
+
+## Use a Cookie on the Server
+
+A GPUI window has no server cookies. A host that also serves web pages can supply the same saved preference at startup.
+
+## Check It
+
+Switch to Dark and reopen the example. Select System and change the host appearance. Only a supported host can report system changes.
+
+## Next
+
+Read the [color scheme behavior](/behaviors/create-color-scheme/) for the other application patterns.

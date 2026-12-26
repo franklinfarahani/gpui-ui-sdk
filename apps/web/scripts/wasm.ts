@@ -1,5 +1,5 @@
 import { $ } from "bun";
-import { mkdir, copyFile } from "node:fs/promises";
+import { mkdir, copyFile, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
 
@@ -52,4 +52,9 @@ const artifact = resolve(target, triple, "release/gpui_ui_sdk_web.wasm");
 await $`${bindgen} --target web --no-typescript --remove-name-section --out-dir ${out} --out-name preview ${artifact}`;
 const wasm = await Bun.file(`${out}/preview_bg.wasm`).bytes();
 if (Buffer.from(wasm).includes(homedir())) throw new Error("WASM contains a private build path");
-console.log(`GPUI preview: ${wasm.length} bytes, ${Bun.gzipSync(wasm).length} bytes gzipped`);
+// The shared module can exceed the static host's 25 MiB per-file limit.
+// Ship a gzip archive and feed its decompressed stream to the browser compiler.
+const archive = Bun.gzipSync(wasm, { level: 9 });
+await Bun.write(`${out}/preview_bg.wasm.gz`, archive);
+await unlink(`${out}/preview_bg.wasm`);
+console.log(`GPUI preview: ${wasm.length} bytes, ${archive.length} bytes gzipped`);

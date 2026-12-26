@@ -1,0 +1,45 @@
+---
+title: Build a Component
+description: Build a toggle button, then render its primitive in GPUI.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/build-a-component.mdx">UI SDK's Build a Component guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+Press **Mute** to turn it on. Press it again to turn it off.
+
+<Demo
+  name="core/mute-button"
+  caption="Click Mute, or focus it and press Enter or Space. Its pressed state changes with each press."
+/>
+
+## Install
+
+Add GPUI and the SDK to your application's `Cargo.toml`.
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Define a Primitive
+
+The `Primitive` implementation in the example's Code tab starts with mute off. `setup` stores a `PrimitiveContext` so the button's `toggle` method can update its store and refresh its view. `slots` registers the `root` slot.
+
+The slot declares a button role and a tab stop. Its `attrs` maps the muted state to GPUI's accessible toggle state. Its `press` handler calls the same `toggle` method for pointer and keyboard activation.
+
+## Render It
+
+`MuteRoot` implements `PartSpec`. Its `standalone` method supplies unit options, so the adapter can create and retain a primitive instance for the part. `PartElement::<MuteRoot>::with_props(())` creates the element. The example gives it the accessible label **Mute** and applies the resolved part props to its GPUI element. Those props carry the slot's input handlers, accessibility and focus behavior.
+
+## Style the Component
+
+The example's render callback receives the current muted state. It uses that state to pick the foreground and background colors, then draws the button with a border, rounded corners and padding. The primitive can be reused with different visual treatment.
+
+## Next
+
+Use the [component guides](/components/) to compose existing parts. See the [layer](/behaviors/bind-layer/) and [positioning](/behaviors/position/) guides for building blocks for custom components.

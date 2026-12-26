@@ -1,0 +1,258 @@
+---
+title: Checkbox
+description: Choose one or more options, individually or as a group.
+---
+
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/checkbox.mdx">UI SDK Checkbox page</Upstream> at <Revision of="upstream" />.
+
+Choose one or more independent options, or use a parent checkbox to select members of a group.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/basic"
+  caption="Click the checkbox or its label, or focus it and press Space, to accept the terms."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Checkbox
+└── CheckboxIndicator
+
+CheckboxGroup
+└── Checkbox
+    └── CheckboxIndicator
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::checkbox::{Checkbox, CheckboxIndicator};
+
+Checkbox::new()
+    .aria_label("Accept terms and conditions")
+    .child(CheckboxIndicator::new().child("✓"));
+```
+
+## Description
+
+An enclosing Field associates a FieldLabel and FieldDescription with the control.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/description"
+  caption="Click Accept terms and conditions. The field connects the label and description to the checkbox."
+/>
+
+## Disabled
+
+A disabled control stays visible and skips focus and interaction. An enclosing disabled field also prevents child edits.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/disabled"
+  caption="Security alerts are always on, so that checkbox is disabled. Clicking its label leaves it checked."
+/>
+
+## Read-Only
+
+A read-only control keeps its value and participates in the native form while edits are blocked.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/read-only"
+  caption="Tab to the checked checkbox. Space and clicks leave the setting unchanged."
+/>
+
+## Indeterminate
+
+Use an indeterminate checked state to represent partial selection. A parent in a CheckboxGroup derives this state from its children.
+
+## Controlled
+
+Supply the held value and accept a proposed change in its callback. The callback receives cancellable details about the operation.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/controlled"
+  caption="Change the checkbox, or press Toggle. The console logs each change and its reason."
+/>
+
+## Forms
+
+Set a submission name to include the value in a native Form. Reset returns the control to its initially supplied value.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/form"
+  caption="Create the account with the terms unchecked to see native validation, then accept them and try again. The console logs what was submitted, and Reset restores the defaults."
+/>
+
+## Group
+
+Give each checkbox a value and use the group to read or control their selected values together.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/group"
+  caption="Choose several toppings. The group keeps one list of checked values."
+/>
+
+## Parent Checkbox
+
+Set `parent(true)` for a select-all control. Set `all_values` when the parent needs to select values that are not currently mounted.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/group-parent"
+  caption="Select all checks every topping. Uncheck one topping to put Select all into its mixed state."
+/>
+
+## Disabled Group
+
+Disabling a group prevents editing its members. A disabled member can retain its value while the remaining enabled controls are interactive.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/group-disabled"
+  caption="The Backups group is disabled. In Sync folders, Select all changes the enabled folders while Desktop stays checked."
+/>
+
+## Controlled Group
+
+Pass the held value list and accept proposed changes in `on_value_change`. The group controller can offer an entirely new list.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/group-controlled"
+  caption="Choose working days, or press Select Weekdays or Clear. The console logs the group's value and the reason it changed."
+/>
+
+## Group in a Form
+
+Set a group name to submit all checked enabled member values under that name. Use `required` to require at least one.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/group-field"
+  caption="Save with nothing checked to see the inline error. Choose a notification method and save; the console logs the submitted values."
+/>
+
+## Table
+
+Give each row checkbox a stable value and label. A parent checkbox can select or clear the whole group and reflect a partial selection.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/table"
+  caption="Select rows individually, or use Select all in the header. The console logs how many are selected."
+/>
+
+## Animation
+
+Use a GPUI animation in the indicator's render path to style the visible state transition.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/indicator"
+  caption="Check and uncheck a task. The check scales and fades in, and out before it unmounts."
+/>
+
+## Custom Rendering
+
+Use the part's `with_state` callback to render custom children with the live checked and disabled state.
+
+<Demo
+  file="examples/demos/check_controls/checkbox.rs"
+  name="checkbox/render"
+  caption="Choose topics. Each checkbox renders a button that shows a check or a plus from its state."
+/>
+
+## Styling
+
+Use ordinary GPUI layout and style methods for colors, positions, sizes and conditional styles.
+
+## Data Attributes
+
+The native equivalent of these HTML data attributes is the state passed to part rendering.
+
+### Checkbox [#data-attributes-checkbox]
+
+Read this part's state in its app render or style callback.
+
+### CheckboxIndicator [#data-attributes-checkboxindicator]
+
+Read this part's state in its app render or style callback.
+
+### CheckboxGroup [#data-attributes-checkboxgroup]
+
+Read this part's state in its app render or style callback.
+
+## API Reference
+
+The native options and state types below are the inputs to the component's builder methods and render callbacks.
+
+### Checkbox
+
+<Methods file="src/checkbox.rs" of="Checkbox" />
+
+### CheckboxIndicator
+
+Render the native indicator inside a checkbox to reflect its support for checked and mixed visual states.
+
+### CheckboxGroup
+
+<Methods file="src/checkbox.rs" of="CheckboxGroup" />
+
+### State
+
+<Fields file="src/forms/toggle.rs" name="CheckboxState" />
+
+<Fields file="src/checkbox.rs" name="CheckboxGroupState" />
+
+### Reasons
+
+<Variants file="src/forms/toggle.rs" name="CheckboxCheckedChangeReason" />
+
+<Variants file="src/checkbox.rs" name="CheckboxGroupValueChangeReason" />
+
+### Checkbox Controller
+
+<Methods file="src/checkbox.rs" of="CheckboxController" />
+
+### CheckboxGroup Controller
+
+<Methods file="src/checkbox.rs" of="CheckboxGroupController" />
+
+### Events
+
+The change callback receives the proposed value and details. Call `cancel()` on the details to refuse it.
+
+## Accessibility
+
+Give the checkbox an accessible name using its FieldLabel or native aria label. Checked and indeterminate values are exposed separately.
+
+### Keyboard
+
+Tab moves between eligible checkboxes. Activate the focused checkbox with Space or Enter.
+
+### Tested Behavior
+
+<Specs
+  file="src/checkbox.rs"
+  only={["parent_restore_leaves_group_alone_and_check_all_keeps_disabled"]}
+/>

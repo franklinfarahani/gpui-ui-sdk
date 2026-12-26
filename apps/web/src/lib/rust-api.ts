@@ -156,9 +156,26 @@ export function methods(source: string, name: string): (Entry & { returns: strin
   const depth = new Int32Array(text.length + 1);
   for (let i = 0; i < text.length; i++)
     depth[i + 1] = depth[i] + (text[i] === "{" ? 1 : text[i] === "}" ? -1 : 0);
+  // Controllers and their APIs share single-arm inherent impl macros.
+  // Only consider direct top-level invocations for this exact type.
+  const invoked = new Set<string>();
+  for (const call of text.matchAll(/\b(\w+)!\s*\(\s*(\w+)\s*\)\s*;/g)) {
+    if (depth[call.index] === 0 && call[2] === name) invoked.add(call[1]);
+  }
+  const shared = new Set<number>();
+  for (const rule of text.matchAll(
+    /\bmacro_rules!\s*(\w+)\s*\{\s*\(\s*\$(\w+)\s*:\s*(?:ident|ty)\s*\)\s*=>\s*\{\s*impl\s+\$\2\s*\{/g,
+  )) {
+    if (depth[rule.index] !== 0 || !invoked.has(rule[1])) continue;
+    const body = rule.index + rule[0].length - 1;
+    const arm = close(text, body);
+    const following = text.slice(arm + 1);
+    if (/^\s*\}\s*;?\s*\}/.test(following)) shared.add(rule.index + rule[0].lastIndexOf("impl"));
+  }
   const out: (Entry & { returns: string })[] = [];
   for (const impl of text.matchAll(/(?<![A-Za-z0-9_])impl\b/g)) {
-    if (depth[impl.index] !== 0) continue;
+    const generated = shared.has(impl.index);
+    if (depth[impl.index] !== 0 && !generated) continue;
     const open = text.indexOf("{", impl.index);
     let head = text.slice(impl.index + 4, open).replace(/\bwhere\b[\s\S]*$/, "");
     if (/^\s*<[\s\S]*?>\s*/.test(head)) {
@@ -174,7 +191,7 @@ export function methods(source: string, name: string): (Entry & { returns: strin
       }
       head = head.slice(cut);
     }
-    if (/\bfor\b/.test(head) || typeName(head) !== name) continue;
+    if (/\bfor\b/.test(head) || (!generated && typeName(head) !== name)) continue;
     const end = close(text, open);
     for (const fn of text.slice(open, end).matchAll(/(?<![A-Za-z0-9_])pub\s+fn\s+(\w+)/g)) {
       const at = open + fn.index;

@@ -1,0 +1,131 @@
+---
+title: Time Input
+description: Type a time one part at a time, on the clock your user's language uses.
+---
+
+import { Fields, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/time-input.mdx">UI SDK Time Input page</Upstream> at <Revision of="upstream" />.
+
+Enter a time using hour, minute, and any day-period segments for the chosen locale.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/time"
+  caption="Click the hour and type 230, then P. Press ArrowUp or ArrowDown on a part to step it."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+TimeInput
+└── TimeInputSegment for each editable or literal segment
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::date_input::{TimeInput, TimeInputSegment};
+
+TimeInput::new()
+    .default_value("09:30")
+    .with_state(|part, state| {
+        part.flex().children(
+            state.segments.iter().map(|segment| TimeInputSegment::new(segment.key.clone())),
+        )
+    });
+```
+
+The application receives a complete ISO value. The clock uses 24-hour ISO time even when the UI shows AM and PM.
+
+## Clock and Seconds
+
+Set `HourCycle::H12` or `HourCycle::H24` to override the resolved locale clock. Use `TimeInputGranularity::Second` to include seconds, or `Hour` to edit hours alone.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/hour-cycle"
+  caption="The same evening time on a 12-hour clock, a 24-hour clock and with seconds. All three submit 24-hour values."
+/>
+
+## Min and Max
+
+Pass ISO strings to `min` and `max`. A complete value outside the range remains editable and invalid until it returns to the permitted range.
+
+## Form
+
+A native form receives a time under `name`. Use `required` for a mandatory value and `form` to associate it with a named form. The [Date Input form example](/components/date-input/#form) includes a clock.
+
+## Controlled and Controller
+
+Use `value` with `on_value_change`, or pass `create_time_input_controller()` to `controller`. The same value and default rules apply as for [Date Input](/components/date-input/#controlled).
+
+## Styling
+
+Style the root and segments with GPUI's element methods. Use `with_state` on a part to apply styles for the segment kind, empty state, or validity.
+
+## Data Attributes
+
+Read the native equivalent of the upstream data attributes from the slot state.
+
+### TimeInput [#data-attributes-timeinput]
+
+Read `TimeInputState` on the root and `TimeInputSegmentState` in each segment style callback.
+
+### TimeInputSegment [#data-attributes-timeinputsegment]
+
+Read `TimeInputState` on the root and `TimeInputSegmentState` in each segment style callback.
+
+## API Reference
+
+The native parts take the following options and expose state for rendering.
+
+### TimeInput
+
+<Fields file="src/date_input.rs" name="SegmentedOptions" />
+
+### State
+
+<Fields file="src/date_input.rs" name="DateInputState" />
+
+<Fields file="src/date_input.rs" name="DateInputSegmentState" />
+
+### Reasons
+
+<Variants file="src/date_input/editor.rs" name="DateInputValueChangeReason" />
+
+### Controller
+
+The controller supports `get_value`, `set_value`, `clear`, and `focus`. A write accepts change options with a reason and event.
+
+### Events
+
+Use `on_value_change(|value, details| { ... })` to receive a proposed whole value and its reason. Call `details.cancel()` to refuse the proposal.
+
+## Accessibility
+
+The root is a group named by its Field label or its accessible label. Each editable segment announces its name, value, and range as a spin button. Separators are omitted from accessibility traversal. The [Date Input keyboard table](/components/date-input/#keyboard) also applies to the clock.
+
+### Tested Behavior
+
+<Specs
+  file="src/date_input/editor.rs"
+  only={[
+    "clock_segments_follow_hour_cycle_and_precision",
+    "time_period_initials_and_empty_minute_steps",
+    "time_form_defaults_and_agent_constraints",
+    "time_paste_wrap_and_twelve_hour_period",
+  ]}
+/>

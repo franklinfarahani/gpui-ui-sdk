@@ -1,0 +1,24 @@
+---
+title: State and Events
+description: Choose how a view owns changes to a component.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/state-and-events.mdx">UI SDK’s State and Events guide</Upstream> for GPUI.
+
+## Set the Starting Value
+
+Use `default_value` for a starting value that the component can subsequently change. A form reset returns to that starting value.
+
+## Control the Value
+
+Keep the current value on the owning view, pass it back on each render and notify the view after accepting a proposal. See the [controlled Select](/components/select/#controlled).
+
+## Understand a Change
+
+Read the reason and originating event from the change details. Cancel the proposal in the listener to keep the existing value. A completion callback can run after the state change.
+
+## Empty and Multiple Values
+
+Use `None` for an empty single selection and a collection for multiple selection. Calling `multiple()` on Select changes the Rust type of the controller and value.

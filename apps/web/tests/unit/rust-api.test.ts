@@ -141,3 +141,25 @@ test("reason tables link the macro's actual variants to their declaration lines"
     ["Reset", 5],
   ]);
 });
+
+test("shared controller methods require a matching top-level invocation", () => {
+  const shared = `macro_rules! ops {
+    ($ty:ty) => {
+      impl $ty {
+        /// Opens the menu.
+        pub fn open(&self, value: bool) {}
+      }
+    };
+  }
+  ops!(Api);
+  ops!(Controller);
+  mod unrelated { ops!(Other); }
+  // ops!(Comment);
+  `;
+  for (const name of ["Controller", "Api"]) {
+    expect(methods(shared, name)).toMatchObject([
+      { name: "open", line: 5, doc: "Opens the menu." },
+    ]);
+  }
+  for (const name of ["Other", "Comment", "Cont"]) expect(methods(shared, name)).toEqual([]);
+});

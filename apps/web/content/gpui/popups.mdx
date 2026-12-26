@@ -1,0 +1,36 @@
+---
+title: Popups
+description: Place, dismiss and restore focus around popup content.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/popups.mdx">UI SDK’s Popups guide</Upstream> for GPUI.
+
+## Place the Content
+
+Measure the trigger in the current window. Use the placement state to align the content and arrow to the resolved side.
+
+## Control Dismissal
+
+Handle Escape and outside presses on the top layer. Inspect the request reason before vetoing a close.
+
+## Modals and Sheets
+
+Use a modal when background interaction must stop. A sheet uses the same owner and moves content to an edge of the viewport.
+
+## Focus
+
+Choose a focus target after the content mounts. Return focus to the opener or a surviving destination after closing.
+
+## Mounting and Containers
+
+GPUI defers drawing within a window. Use the active dialog panel for nested content. Arbitrary browser portal targets have no native node.
+
+## Toasts and Confirms
+
+Use [Toast](/components/toast/) for a temporary notice. Use [Alert Dialog](/components/alert-dialog/) when an action needs confirmation.
+
+## Overlays From Other Packages
+
+Register external overlays with the host layer system so opening a nested popup cannot dismiss both layers on one Escape.

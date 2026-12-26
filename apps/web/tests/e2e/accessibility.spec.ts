@@ -95,7 +95,7 @@ test("reduced motion removes transitions, animations and smooth scrolling", asyn
 });
 
 test("focus is visible on every control reached by Tab", async ({ page }) => {
-  for (const route of ["/", "/components/select/", "/examples/", "/inventory/"]) {
+  for (const route of ["/", "/components/select/", "/agents/", "/components/"]) {
     await open(page, route);
     // A frame that is still loading has no focus ring yet.
     await page.waitForFunction(() => !document.querySelector('[data-state="loading"]'));
@@ -128,7 +128,7 @@ test("focus is visible on every control reached by Tab", async ({ page }) => {
 test("keyboard alone reaches search, a guide and the live example and back out", async ({
   page,
 }) => {
-  await open(page, "/inventory/");
+  await open(page, "/components/");
   await page.locator("body").click({ position: { x: 1, y: 1 } });
   const search = page
     .getByRole("button", { name: /^Search/ })
@@ -148,14 +148,16 @@ test("keyboard alone reaches search, a guide and the live example and back out",
   await expect(page).toHaveURL(/\/create-typeahead\/?$/);
 
   await open(page, "/components/slider/");
-  const root = page.locator("[data-demo]");
+  const root = page.locator('[data-demo="slider/basic"]');
   await expect(root).toHaveAttribute("data-state", "live", { timeout: 15000 });
   // Auto-start left focus where it was. Tab reaches the frame, whose input takes it.
   await page.locator("body").click({ position: { x: 1, y: 1 } });
   const reset = root.getByRole("button", { name: "Reset", exact: true });
+  // The expanded guide index precedes the demos in keyboard order.
+  const steps = await page.locator("a,button,input,[tabindex]").count();
   for (
     let step = 0;
-    step < 80 && !(await reset.evaluate((el) => el === document.activeElement));
+    step < steps && !(await reset.evaluate((el) => el === document.activeElement));
     step++
   )
     await page.keyboard.press("Tab");

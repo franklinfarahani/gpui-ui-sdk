@@ -1,0 +1,40 @@
+---
+title: Built for Agents
+description: Build a GPUI component with an agent or let a program interact with the controls in a window.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/index.mdx">UI SDK’s Built for Agents guide</Upstream> for GPUI.
+
+## Agents Build Components
+
+Start with a small interaction. The [mute button](/core/build-a-component/) stores one boolean and publishes a pressed state. Use the same primitive when a pointer click or a keyboard shortcut changes the value.
+
+## Agents Use Your Components
+
+Create a [page registry](/agents/connect-an-agent/) for the window. It exposes the controls you register through three operations, `snapshot`, `query` and `act`. A human and a program can both operate a control through the same controller.
+
+## Benchmark
+
+The upstream benchmark measures model-generated components in web frameworks. A GPUI port needs its own mounted tests.
+
+### React
+
+React results apply to the upstream React renderer.
+
+### Vue
+
+Vue results apply to the upstream Vue renderer.
+
+### Svelte
+
+Svelte results apply to the upstream Svelte renderer.
+
+### Run It Yourself
+
+To exercise the native bridge locally, run `cargo test --locked --all-features --test agent`. The scenarios include guarded writes, closed sections, live values and undo.
+
+## Where to Start
+
+Follow [Build with an Agent](/agents/build-with-an-agent/) to write a control, or [connect an agent](/agents/connect-an-agent/guide/) to drive one.

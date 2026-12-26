@@ -1,0 +1,185 @@
+---
+title: Switch
+description: Turn a setting on or off.
+---
+
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/switch.mdx">UI SDK Switch page</Upstream> at <Revision of="upstream" />.
+
+Turn an immediate setting on or off.
+
+<Demo
+  file="examples/demos/check_controls/switch.rs"
+  name="switch/basic"
+  caption="Click Airplane mode, or focus the switch and press Space, to turn it on and off."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Switch
+└── SwitchThumb
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::switch::{Switch, SwitchThumb};
+
+Switch::new().aria_label("Airplane mode").child(SwitchThumb::new());
+```
+
+## Description
+
+An enclosing Field associates a FieldLabel and FieldDescription with the control.
+
+<Demo
+  file="examples/demos/check_controls/switch.rs"
+  name="switch/description"
+  caption="Click Weekly digest. The field connects the label and description to the switch."
+/>
+
+## Choice Card
+
+Wrap the control and its description in a styled app surface. Keep the underlying native control as the focus target.
+
+<Demo
+  file="examples/demos/check_controls/switch.rs"
+  name="switch/choice-card"
+  caption="Click anywhere on the Public profile card to turn it on. Each card's switch keeps its own value."
+/>
+
+## Disabled
+
+A disabled control stays visible and skips focus and interaction. An enclosing disabled field also prevents child edits.
+
+<Demo
+  file="examples/demos/check_controls/switch.rs"
+  name="switch/disabled"
+  caption="Security alerts are always on, so that switch is disabled. Clicking it leaves it on, and Tab skips it."
+/>
+
+## Read-Only
+
+A read-only control keeps its value and participates in the native form while edits are blocked.
+
+<Demo
+  file="examples/demos/check_controls/switch.rs"
+  name="switch/read-only"
+  caption="Tab to Encrypt backups. Space and clicks leave it on."
+/>
+
+## Controlled
+
+Supply the held value and accept a proposed change in its callback. The callback receives cancellable details about the operation.
+
+<Demo
+  file="examples/demos/check_controls/switch.rs"
+  name="switch/controlled"
+  caption="Turn Wi-Fi off, or press Toggle. The console logs each change and its reason."
+/>
+
+## Form
+
+Set a submission name to include the value in a native Form. Reset returns the control to its initially supplied value.
+
+<Demo
+  file="examples/demos/check_controls/switch.rs"
+  name="switch/form"
+  caption="Turn on Product updates and press Save. The console logs the submitted values, and Reset restores the defaults."
+/>
+
+## Validation
+
+Set `required` to require a value. Use FieldError to explain a missing selection.
+
+<Demo
+  file="examples/demos/check_controls/switch.rs"
+  name="switch/invalid"
+  caption="Press Continue with the switch off to see the error. Turn on Two-factor authentication and continue; the console logs the submitted value."
+/>
+
+## Saving on Toggle
+
+Cancel the first proposal while an app operation is pending. After a successful save, use the controller to accept the saved value. Show the pending status in the app.
+
+<Demo
+  file="examples/demos/check_controls/switch.rs"
+  name="switch/async"
+  caption="Turn on Automatic backups. The thumb shows a spinner while it saves, then the switch turns on."
+/>
+
+## Custom Rendering
+
+Use the part's `with_state` callback to render custom children with the live checked and disabled state.
+
+<Demo
+  file="examples/demos/check_controls/switch.rs"
+  name="switch/render"
+  caption="Turn on Dark mode. The thumb renders a sun or a moon from its state."
+/>
+
+## Styling
+
+Use ordinary GPUI layout and style methods for colors, positions, sizes and conditional styles.
+
+## Data Attributes
+
+The native equivalent of these HTML data attributes is the state passed to part rendering.
+
+### Switch [#data-attributes-switch]
+
+Read this part's state in its app render or style callback.
+
+### SwitchThumb [#data-attributes-switchthumb]
+
+Read this part's state in its app render or style callback.
+
+## API Reference
+
+The native options and state types below are the inputs to the component's builder methods and render callbacks.
+
+### Switch
+
+<Fields file="src/switch.rs" name="SwitchOptions" />
+
+### State
+
+<Fields file="src/switch.rs" name="SwitchState" />
+
+### Reasons
+
+<Variants file="src/forms/toggle.rs" name="CheckboxCheckedChangeReason" />
+
+### Controller
+
+<Methods file="src/switch.rs" of="SwitchController" />
+
+### Events
+
+The change callback receives the proposed value and details. Call `cancel()` on the details to refuse it.
+
+## Accessibility
+
+A native switch has a label and an on or off state. Supply the label through an enclosing field or on the switch.
+
+### Keyboard
+
+Tab moves focus to an enabled switch. Press Space or Enter to toggle it.
+
+### Tested Behavior
+
+<Specs file="src/switch.rs" only={["reset_restores_default_checked_and_reports_reset"]} />

@@ -13,6 +13,7 @@ gpui_platform = { version = "=0.3.0", default-features = false }
 gpui-ui-sdk = { path = "../../.." }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
+time = "0.3.55"
 wasm-bindgen = "=0.2.130"
 
 [profile.release]

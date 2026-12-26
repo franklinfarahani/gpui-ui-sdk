@@ -131,7 +131,7 @@ Supply the part elements and their styles in `with_render`. Use `parts.state()` 
 
 Size the viewport and style the selection, guide and handles. The cropper positions the image, selection and each resize handle. Center a handle on its anchor by offsetting it by half its rendered size.
 
-### ImageCropperViewport
+### ImageCropperViewport [#styling-imagecropperviewport]
 
 Size the viewport using GPUI layout. For a box cropper, choose the image's displayed proportions. For an avatar, choose a square.
 
@@ -139,39 +139,39 @@ Size the viewport using GPUI layout. For a box cropper, choose the image's displ
 
 GPUI exposes typed render state in place of browser data attributes.
 
-### ImageCropper
+### ImageCropper [#data-attributes-imagecropper]
 
 Read the current crop, mode, shape, and loading, error or disabled state.
 
-### ImageCropperViewport
+### ImageCropperViewport [#data-attributes-imagecropperviewport]
 
 Read the mode and dragging state to style the surface.
 
-### ImageCropperImage
+### ImageCropperImage [#data-attributes-imagecropperimage]
 
 Read loading or error state around the painted image.
 
-### ImageCropperSelection
+### ImageCropperSelection [#data-attributes-imagecropperselection]
 
 Read crop coordinates, shape and dragging state when styling the selection.
 
-### ImageCropperGrid
+### ImageCropperGrid [#data-attributes-imagecroppergrid]
 
 Use dragging state to show a visual guide during a drag.
 
-### ImageCropperHandle
+### ImageCropperHandle [#data-attributes-imagecropperhandle]
 
 Pass a typed position such as `ImageCropperHandlePosition::Se` to bind the bottom-right handle.
 
-### ImageCropperZoom
+### ImageCropperZoom [#data-attributes-imagecropperzoom]
 
 Use the current zoom as the slider value and bind input and commit separately.
 
-### ImageCropperRotate
+### ImageCropperRotate [#data-attributes-imagecropperrotate]
 
 Read the disabled state when styling your rotation control.
 
-### ImageCropperFlip
+### ImageCropperFlip [#data-attributes-imagecropperflip]
 
 Pass the direction as a typed prop and read disabled state when styling the control.
 

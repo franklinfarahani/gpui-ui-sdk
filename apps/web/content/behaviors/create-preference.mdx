@@ -1,0 +1,152 @@
+---
+title: createPreference
+description: Keep an application choice and follow it in your views.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-preference.mdx">UI SDK's createPreference guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/preference-sidebar"
+  height={420}
+  caption="Collapse the sidebar with the button beside the team name, then reload the page. It stays the way you left it. Tab to the button and press Enter to toggle it, and use the Up and Down arrows to move between pages."
+/>
+
+## What It Does
+
+A preference has a typed value, a list of allowed choices and a default. It can save its choice in a storage handle and synchronize views using that handle.
+
+## Use It
+
+Create a preference at the scope it controls and keep its entity while the feature is mounted.
+
+### Define the Choice
+
+Use `PreferenceOptions` to supply `values`, `default_value`, optional storage and an optional change callback. The value type implements serialization and equality.
+
+### Read and Change the Value
+
+Read with `get` and propose a new value using `set` and `ChangeOptions`. An unknown value or a canceled proposal leaves the current value unchanged.
+
+### Show It on the Page
+
+Read the entity from a GPUI view and compose its choices with parts such as Segmented Control. Use a subscription to redraw the portions that depend on the value.
+
+### Read It in a Component
+
+Pass the typed entity or a projected value into the part that needs it.
+
+## Remember the Choice
+
+Give the preference a `ValueStorage` with a stable ID so remounts can read the saved choice.
+
+Before the first subscription, `get` previews a saved local or session choice and `initial_state` holds the default. The first `Preference::subscribe` reads storage again and proposes any saved change with the `Restore` reason. Keep the returned subscription while the view needs updates. Changes from another view arrive as `StorageSync`. After the last subscription drops, the next subscriber checks storage again, including whether someone removed the saved choice.
+
+<Demo
+  name="behaviors/skin-tone"
+  height={250}
+  caption="Choose a skin tone, then reload the page. Your choice is saved."
+/>
+
+### When Nothing Is Saved
+
+The starting choice is `default_value` when storage has no allowed saved value.
+
+### When Saving Is Unavailable
+
+The current view can still change. Check storage availability if the application promises persistence.
+
+## Remember a Sidebar's State
+
+Store expanded and collapsed as two choices, then style the sidebar from its current value.
+
+## Style by the Choice
+
+Apply element styles using the current choice.
+
+### CSS
+
+Browser examples style attributes using CSS. In GPUI use a conditional styles builder or `with_state`.
+
+### Tailwind CSS
+
+Utility classes in the browser correspond to native style builder calls on the affected element.
+
+### Show Matching Content
+
+Use the value to decide which child element to render, such as an icon-only sidebar in collapsed mode.
+
+## Apply to the Whole Page
+
+Share a single preference entity across the views that make up a window to apply it consistently.
+
+## Respond to Changes
+
+Use `on_value_change` to inspect the requested value and details. Call `cancel` to refuse it.
+
+## Follow Changes
+
+Use `Preference::subscribe` and retain the guard while a view needs updates. `Preference::follow` writes a typed projection into the supplied store.
+
+## Use in a Primitive
+
+Attach an observer during the primitive's kept lifetime and release it with the view.
+
+## Server Rendering
+
+Native apps configure storage and read the initial value before drawing the window.
+
+### Show a Preference Before Hydration
+
+There is no hydration stage in GPUI. Read the saved value during construction to draw the intended view first.
+
+### Read a Cookie on the Server
+
+Native cookie storage reads through the storage file. It does not read an HTTP request header in a window context.
+
+## Examples
+
+The examples save independent choices under separate storage IDs.
+
+### Table Density
+
+Choose row spacing for the invoice list. The selected value determines the padding of each row.
+
+<Demo
+  name="behaviors/preference-density"
+  height={370}
+  caption="Choose Compact, Cozy or Roomy, then reload the page. Tab to the choice and use the Left and Right arrows to change it."
+/>
+
+### Reader Settings
+
+The reader uses separate preferences for typeface and size.
+
+<Demo
+  name="behaviors/preference-reader"
+  height={480}
+  caption="Make the text larger or smaller, or pick a typeface, then reload the page. Tab to the size buttons and press Enter, or use the arrow keys to pick a typeface."
+/>
+
+## API Reference
+
+The functions and entities live in `gpui_ui_sdk::preferences`.
+
+### Options
+
+`PreferenceOptions` holds the allowed values, default, optional storage and change handler.
+
+### State and Methods
+
+`initial_state` returns the starting value. `get` reads current state, `set` proposes changes, and `values` returns the available choices.
+
+### Functions
+
+`create_preference` builds a preference. `subscribe` and `follow` attach observers with an explicit lifetime.
+
+### Preferences Component
+
+Share the entity through native component or application scope. The GPUI app selects its own scope boundary.

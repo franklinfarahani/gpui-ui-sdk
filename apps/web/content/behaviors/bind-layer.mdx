@@ -1,0 +1,109 @@
+---
+title: Bind Layer
+description: Give a custom surface shared dismissal and stacking behavior.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/bind-layer.mdx">UI SDK's Bind Layer guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/layer-details"
+  caption="Press an order to open its details over the list. Press Escape, or anywhere outside the panel, to close it. Press another order to switch to it. With the keyboard, Tab to an order and press Enter."
+/>
+
+## What It Does
+
+A layer is a surface that participates in the window's shared dismissal order. It can close on Escape, on a press outside it, or on window deactivation.
+
+## Use It
+
+### Keep It Open in State
+
+Keep open state in your view or primitive. Render the layer while it is open.
+
+### Bind the Layer
+
+Call `bind_layer` with the element and `BindLayerOptions`. The optional `contains` callback can treat a point in another surface, such as the trigger, as inside.
+
+### Close It and Return Focus
+
+`on_dismiss` receives the reason and any initiating native input. The app can update its state and restore focus to the opener. GPUI reports window deactivation through an observer, so it has no initiating input event.
+
+## Popups Inside Your Layer
+
+SDK popup parts share the stack. Escape reaches the topmost layer first. Place an independently authored layer with [Position](/behaviors/position/) when it needs to follow its trigger.
+
+<Demo
+  name="behaviors/layer"
+  caption="Open Share, then its access menu. Press Escape once to close the menu and again to close Share. Choosing an access level keeps Share open."
+/>
+
+## Show It Above Everything
+
+Set `top_layer` to draw the bound surface above ordinary content in the current window.
+
+## Keep Presses from Reaching the Page
+
+Set `modal` to shield content beneath the layer from outside presses.
+
+<Demo
+  name="behaviors/layer-modal"
+  caption="Open the timer and press Count with Modal on, then off. Try Pause while the panel is open: the player stays usable. Switching windows dismisses the panel too."
+/>
+
+## Close When the Window Loses Focus
+
+Set `close_on_blur` to receive `LayerDismissReason::WindowBlur` when the window deactivates.
+
+## Keep Something Usable Over Every Layer
+
+Wrap a surface with `bind_persistent_layer` to keep it reachable above a modal.
+
+### Overlays From Other Code
+
+Bind the rendered surface itself. Its bounds are used when deciding whether pointer input belongs to a layer.
+
+## Tell a Dismissal from a Choice
+
+Use `kernel::is_dismissal` to distinguish Escape, outside press and other dismissal reasons from an explicit action.
+
+## Examples
+
+### Notifications
+
+A notifications surface can use `top_layer` and `position` together. Give its item menus their own popup parts so Escape reaches the active menu before the containing layer.
+
+<Demo
+  name="behaviors/layer-stack"
+  caption="Press the bell, then a notification's options button. Press Escape once to close the menu and again to close the panel. Mark a notification as read and the panel stays open."
+/>
+
+### Support Chat
+
+Keep a support surface available while an unrelated modal is open by binding the chat as a persistent layer.
+
+<Demo
+  name="behaviors/layer-support"
+  caption="Press Delete Workspace, then type a message in the chat and send it. The dialog stays open. Close it with Escape, then with Cancel, and the console says how it closed."
+/>
+
+## Keyboard
+
+Escape asks the topmost open layer to close. Subsequent presses reach layers beneath it. The application supplies other keyboard behavior for custom surfaces.
+
+## API Reference
+
+### Options
+
+`BindLayerOptions::new` takes the dismissal callback. `contains` adds inside regions, `top_layer` sets placement priority, `modal` shields lower content and `close_on_blur` opts into window deactivation.
+
+### Functions
+
+| Function                | Purpose                                       |
+| ----------------------- | --------------------------------------------- |
+| `bind_layer`            | Register a surface for as long as it renders. |
+| `bind_persistent_layer` | Keep a surface usable above modals.           |
+| `is_dismissal`          | Check whether a reason represents dismissal.  |

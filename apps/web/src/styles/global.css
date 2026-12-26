@@ -37,6 +37,10 @@ html > body[data-scroll-locked] {
   }
 }
 
+main :not(pre) > code {
+  overflow-wrap: anywhere;
+}
+
 /* Demo frame. Without JavaScript the code shows and the tabs and live frame don't. */
 [data-demo] .demo-stage {
   height: var(--demo-narrow, var(--demo-h));

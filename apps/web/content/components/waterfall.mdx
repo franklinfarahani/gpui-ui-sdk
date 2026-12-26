@@ -14,7 +14,7 @@ Use Waterfall to display timed spans on one axis. Each span may contain child sp
 
 <Demo
   name="waterfall/network"
-  caption="Use the arrow keys to move between requests. The bars represent each request's start and duration."
+  caption="Use the arrow keys to move between requests. Press Right to move into a row's cells, where each bar reads out when its request starts and how long it takes."
 />
 
 ## Installation
@@ -95,7 +95,7 @@ Update `range` to show a narrower interval. Bar placement is clamped to the visi
 
 ## Large Traces
 
-Use `visible_waterfall_rows` to compute the sequence for a virtualized renderer. Its original items preserve their identities and their rows provide the full visible indexes.
+Use `visible_waterfall_rows` to compute the sequence for a virtualized renderer. Its original items preserve their identities and their rows provide the full visible indexes. Use `on_highlight` to scroll to the requested index and set `page_size` to the number of rows advanced by each Page Up or Page Down press.
 
 <Demo
   name="waterfall/virtualized"
@@ -118,15 +118,15 @@ Render the bar and axis using the part state. The app can set the bar's label th
 
 The parts supply percentages and formatted times in native state. Style the trace in the app.
 
-### WaterfallTick
+### WaterfallTick [#styling-waterfalltick]
 
 Position the tick using the percentage from its render state.
 
-### WaterfallMark
+### WaterfallMark [#styling-waterfallmark]
 
 Position marks using their time-axis percentage and use `outside` to suppress off-range markers.
 
-### WaterfallRow
+### WaterfallRow [#styling-waterfallrow]
 
 Read `start` and `size` for a row's bar placement.
 
@@ -134,27 +134,27 @@ Read `start` and `size` for a row's bar placement.
 
 GPUI exposes the corresponding values in typed part state instead of HTML attributes.
 
-### WaterfallMark
+### WaterfallMark [#data-attributes-waterfallmark]
 
 Read `time`, `label`, `position` and `outside`.
 
-### WaterfallRow
+### WaterfallRow [#data-attributes-waterfallrow]
 
 Read `level`, `branch`, `expanded` and `selected`.
 
-### WaterfallRowHeader
+### WaterfallRowHeader [#data-attributes-waterfallrowheader]
 
 Read the parent row's state to style its heading.
 
-### WaterfallIndicator
+### WaterfallIndicator [#data-attributes-waterfallindicator]
 
 Read `expanded` to draw the indicator orientation.
 
-### WaterfallCell
+### WaterfallCell [#data-attributes-waterfallcell]
 
 Read the parent row's state to style the cell.
 
-### WaterfallBar
+### WaterfallBar [#data-attributes-waterfallbar]
 
 Read `start` and `size` to draw the bar.
 

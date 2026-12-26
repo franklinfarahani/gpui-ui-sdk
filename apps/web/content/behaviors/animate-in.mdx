@@ -1,0 +1,110 @@
+---
+title: animateIn
+description: Animate elements entering and keep them mounted until they finish leaving.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/animate-in.mdx">UI SDK's animateIn guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/presence-toasts"
+  height={570}
+  caption="Press Save, Copy Link or Send Test to show a toast. A fourth pushes out the oldest. Close one with its button, or Tab to it and press Enter. Toasts leave after five seconds, unless the pointer or focus is on them."
+/>
+
+## What It Does
+
+Presence records whether content is hidden, entering, shown or exiting. It retains exiting content through the final frame.
+
+## Use It
+
+Keep one presence entity with each stable item that can enter or leave.
+
+### Keep Leaving Items in State
+
+Keep the item in your collection until its exit completion callback fires. Prevent repeated dismissal while that exit is in progress.
+
+### Start the Entrance
+
+Create `Presence` with its initial visibility, then call `animate_in` to start a new entrance.
+
+### Play the Exit
+
+Call `animate_out` and remove the item from the collection on completion.
+
+### Write the Styles
+
+Use `Presence::element` for an opacity wrapper or use `progress` to drive additional dimensions of app styling.
+
+<Demo
+  name="behaviors/presence"
+  height={360}
+  caption="Press Save to add a message. Press its Dismiss button; it leaves the page after fading out."
+/>
+
+## Skip the First Paint
+
+Mount initially visible content with `Presence::new(true)`. An item that starts settled does not play its entrance.
+
+## Close the Gap
+
+You can use progress to drive the height or spacing around a leaving item so other items move into place.
+
+## Move Focus Before It Leaves
+
+Move focus to a surviving control before removing a focused item. A measured panel can return it to its trigger automatically.
+
+## Change Your Mind
+
+Start the opposite animation while a transition runs. A reversal uses the current position and supersedes the old completion.
+
+## Know When It's In
+
+Attach the completion callback to know when the entrance has finished. Reduced motion and zero duration settle without waiting for an animation.
+
+## How Long It Waits
+
+`PresenceMotion` supplies the duration and easing. Use the callback for the actual completion rather than guessing a delay.
+
+## Keep It on the Page
+
+Leave the presence entity and content in the view until the transition is ready to remove it.
+
+## Examples
+
+These examples animate transient notices and changing content.
+
+### Task List
+
+New tasks animate in. Completing a task keeps its row around for the exit.
+
+<Demo
+  name="behaviors/presence-tasks"
+  height={570}
+  caption="Type a task and press Enter to add it. Click a task's box to complete it, or Tab to the box and press Space; focus moves to the next task while the row leaves."
+/>
+
+### Offline Banner
+
+The status reflects whether the application is online, and online notices clear after their display time.
+
+<Demo
+  name="behaviors/presence-banner"
+  height={360}
+  caption="Press Go Offline to show the banner, then Go Online. It says it's back and leaves after two seconds. Press Go Offline again while it leaves, and it comes back."
+/>
+
+## API Reference
+
+The native types and operations live in `gpui_ui_sdk::motion`.
+
+### Functions
+
+`animate_in` and `animate_out` take a presence entity, motion, optional completion, window and app.
+
+### Attributes
+
+GPUI supplies typed phase and progress instead of HTML data attributes.

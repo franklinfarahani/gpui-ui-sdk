@@ -1,95 +1,74 @@
 import { expect, test } from "@playwright/test";
 import { demo, fakeWasm, launch } from "./demo";
 
-test("Scheduler Select and Slider accept keys, cancel, reset and return focus", async ({
+test("a real Select retains its state on theme change and resets before leaving", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1440, height: 1040 });
-  const { root, start, state, title, canvas } = await launch(page, "/agent/", "gallery");
-  await expect.poll(title).toMatch(/45 min · Remote · Grace Hopper/);
-  const keys = async (...keys: string[]) => {
-    for (const key of keys) await page.keyboard.press(key);
-  };
-  await keys("ArrowDown", "ArrowDown", "Escape");
-  await expect.poll(title).toMatch(/Grace Hopper/);
-  await keys("ArrowDown", "ArrowDown", "Enter");
-  await expect.poll(title).toMatch(/Margaret Hamilton/);
-  await keys("Tab", "Tab", "ArrowRight");
-  await expect.poll(title).toMatch(/60 min · Remote · Margaret Hamilton/);
-
-  // Sample the preset button fill, away from text and focus outlines.
-  const fill = async () =>
-    page.evaluate(
-      async (png) => {
-        const bitmap = await createImageBitmap(
-          await (await fetch("data:image/png;base64," + png)).blob(),
-        );
-        const context = document.createElement("canvas").getContext("2d")!;
-        context.drawImage(bitmap, (bitmap.width - 720) / 2 + 7, 492, 1, 1, 0, 0, 1, 1);
-        return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3));
-      },
-      (await canvas.screenshot()).toString("base64"),
-    );
-  const accent = () =>
-    page
-      .locator("[data-start]")
-      .evaluate((button) => getComputedStyle(button).backgroundColor.match(/\d+/g)?.map(Number));
-  await expect.poll(fill).toEqual(await accent());
+  const { root, start, state, canvas, frame } = await launch(
+    page,
+    "/components/select/",
+    "select/demo",
+  );
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  const before = await canvas.screenshot();
+  const original = await frame.locator("canvas").elementHandle();
   await page.getByRole("button", { name: "Dark", exact: true }).click();
   await expect(page.locator("html")).toHaveClass(/dark/);
-  await expect.poll(fill).toEqual(await accent());
-  await expect.poll(title).toMatch(/60 min · Remote · Margaret Hamilton/);
+  await expect.poll(async () => (await canvas.screenshot()).equals(before)).toBe(false);
+  expect(await original!.evaluate((canvas) => canvas.isConnected)).toBe(true);
   await root.getByRole("button", { name: "Reset", exact: true }).click();
-  await expect.poll(title).toMatch(/45 min · Remote · Grace Hopper/);
-  await expect(root.getByText("Live GPUI. Press F6 to leave the demo.")).toBeVisible();
-  await keys("F6");
+  await state("live");
+  await expect(canvas).toHaveCount(1);
+  await frame.locator("textarea").focus();
+  await page.keyboard.press("F6");
   await state("stopped");
   await expect(start).toBeFocused();
   await expect(canvas).toHaveCount(0);
 });
 
-test("manual duration survives undo of the Rust scheduler preset", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 1040 });
-  const { canvas, title } = await launch(page, "/components/slider/", "gallery");
-  // GPUI draws a centered 720px-wide scheduler inside the canvas.
-  const left = ((await canvas.evaluate((node) => node.clientWidth)) - 720) / 2;
-  const click = (x: number, y: number) => canvas.click({ position: { x: left + x, y } });
-  await click(90, 500);
-  await expect.poll(title).toMatch(/60 min · Hybrid · Ada Lovelace/);
-  await click(235, 278);
-  await expect.poll(title).toMatch(/90 min · Hybrid · Ada Lovelace/);
-  await click(245, 500);
-  await expect.poll(title).toMatch(/90 min · Remote · Grace Hopper/);
+test("a registered custom action updates the rating and its snapshot", async ({ page }) => {
+  const { canvas } = await launch(
+    page,
+    "/agents/connect-an-agent/your-components/",
+    "core/rating-agent",
+  );
+  for (let index = 0; index < 6; index++) await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  const read = await canvas.screenshot();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await canvas.screenshot()).equals(read)).toBe(false);
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await canvas.screenshot()).equals(read)).toBe(false);
 });
 
-test("Accordion changes panels, collapses and leaves the disabled panel closed", async ({
-  page,
-}) => {
+test("Accordion opens and collapses its first panel on a narrow screen", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
-  const { title, canvas } = await launch(page, "/components/accordion/", "accordion");
-  await expect.poll(title).toMatch(/Host$/);
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
-  await expect.poll(title).toMatch(/Location$/);
-  await page.keyboard.press("Enter");
-  await expect.poll(title).toMatch(/Closed$/);
-  await page.keyboard.press("ArrowDown");
-  await page.keyboard.press("Enter");
-  await expect.poll(title).toMatch(/Closed$/);
-  await canvas.click({ position: { x: 45, y: 36 } });
-  await expect.poll(title).toMatch(/Host$/);
+  const { canvas } = await launch(page, "/components/accordion/", "accordion/basic");
+  const box = (await canvas.boundingBox())!;
+  const first = { x: box.width / 2, y: 42 };
+  await canvas.hover({ position: first });
+  const open = await canvas.screenshot();
+  await canvas.click({ position: first });
+  await expect.poll(async () => (await canvas.screenshot()).equals(open)).toBe(false);
+  await canvas.click({ position: first });
+  await expect.poll(async () => (await canvas.screenshot()).equals(open)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
 });
 
 test("a failed WASM request shows a message and Retry starts it again", async ({ page }) => {
-  await page.route("**/*.wasm", (route) => route.abort());
+  await page.route("**/*.wasm.gz", (route) => route.abort());
   await page.goto("/components/select/");
   const { root, state, frame } = demo(page, "select/demo");
   await root.scrollIntoViewIfNeeded();
   await state("failed");
   await expect(root.getByText(/Couldn’t start GPUI/).first()).toBeVisible();
   await expect(root.locator("[data-frame] iframe")).toHaveCount(0);
-  await page.unroute("**/*.wasm");
+  await page.unroute("**/*.wasm.gz");
   await root.getByRole("button", { name: /^Retry/ }).click();
   await state("live");
   await expect(frame.locator("canvas")).toHaveCount(1);
@@ -98,16 +77,16 @@ test("a failed WASM request shows a message and Retry starts it again", async ({
 for (const outcome of ["ready", "failure"]) {
   test(`late preview ${outcome} preserves focus after leaving the demo`, async ({ page }) => {
     const pending = Promise.withResolvers<void>();
-    await page.route("**/*.wasm", async (route) => {
+    await page.route("**/*.wasm.gz", async (route) => {
       await pending.promise;
       if (outcome === "failure") await route.abort();
       else await route.continue();
     });
     await page.goto("/components/slider/");
-    const request = page.waitForRequest("**/*.wasm");
-    await demo(page, "gallery").root.scrollIntoViewIfNeeded();
+    const request = page.waitForRequest("**/*.wasm.gz");
+    await demo(page, "slider/basic").root.scrollIntoViewIfNeeded();
     await request;
-    const source = demo(page, "gallery").root.getByRole("tab", { name: "Preview" });
+    const source = demo(page, "slider/basic").root.getByRole("tab", { name: "Preview" });
     await source.focus();
     pending.resolve();
     await expect(
@@ -190,7 +169,7 @@ test.describe("runtime with a stand-in module", () => {
     await page.setViewportSize({ width: 1000, height: 600 });
     for (const [path, name, moves] of [
       ["/components/select/", "select/demo", true],
-      ["/components/slider/", "gallery", false],
+      ["/components/scroll-area/", "scroll-area/basic", false],
     ] as const) {
       await page.goto(path);
       const { root, state } = demo(page, name);
@@ -228,29 +207,34 @@ test.describe("runtime with a stand-in module", () => {
     await expect(page).toHaveURL(/components\/select\/#installation$/);
   });
 
-  test("console rows from previewLog reach a demo that logs", async ({ page }) => {
+  test("a console joins the tab order on first log and clears on reset", async ({ page }) => {
     await fakeWasm(page);
-    // The Select demo shows a console only when its source calls log(), so use a page
-    // where the frame forwards the message and read it from the page's message event.
-    await page.goto("/components/select/");
-    const { state } = demo(page, "select/demo");
+    const { root, frame, state } = await launch(page, "/components/select/", "select/demo");
+    const output = root.locator("[data-console]");
+    await expect(output).toBeHidden();
+    await frame.locator("textarea").evaluate(() => {
+      const log = (window as Window & { previewLog?: (message: string) => void }).previewLog!;
+      log("Selected");
+    });
+    await expect(output).toHaveText("Selected");
+    await page.keyboard.press("Tab");
+    await expect(output).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(frame.locator("textarea")).toBeFocused();
+    await root.getByRole("button", { name: "Reset", exact: true }).click();
     await state("live");
-    const logged = await page.evaluate(
-      () =>
-        new Promise<string>((resolve) => {
-          addEventListener("message", (event) => {
-            if (event.data?.type === "gpui-log") resolve(event.data.message);
-          });
-          document.querySelector<HTMLButtonElement>("[data-reset]")!.click();
-        }),
-    );
-    expect(logged).toBe("started select/demo");
+    await expect(output).toBeHidden();
+    await expect(output).toBeEmpty();
   });
 });
 
 test("a real GPUI canvas keeps its pixels for a snapshot", async ({ page }) => {
   await page.goto("/components/select/");
-  const canvas = page.frameLocator("[data-frame] iframe, iframe").first().locator("canvas");
+  const canvas = page
+    .locator("[data-frame] iframe, iframe")
+    .first()
+    .contentFrame()
+    .locator("canvas");
   await expect(canvas).toBeVisible({ timeout: 15000 });
   await expect
     .poll(() =>

@@ -1,0 +1,100 @@
+---
+title: Separator
+description: Visually and semantically divide adjacent content.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/separator.mdx">UI SDK Separator page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  name="separator/basic"
+  caption="Read the profile with a screen reader. It announces a separator between Hollis Grant's name and email and the bio below."
+/>
+
+## Installation
+
+Import `Separator` and `SeparatorOrientation` from `gpui_ui_sdk::separator`.
+
+## Usage
+
+Insert a Separator between groups. Give the horizontal separator a width and a line height using GPUI styling.
+
+## Build Your Own
+
+Apply your application’s stroke color and size to the same Separator part so its structural role is preserved.
+
+## Vertical
+
+Set the orientation to Vertical and give the separator a width. In a row, let the layout stretch it between adjacent items.
+
+<Demo
+  name="separator/vertical"
+  caption="Read across Privacy, Terms and Cookies. A screen reader announces a vertical separator between each link."
+/>
+
+## Stacked Content
+
+Separate stats in a single row with vertical separators sized by the row height.
+
+<Demo
+  name="separator/menu"
+  caption="Compare the lines with the stats. Each one runs the full height of Projects, Followers and Following."
+/>
+
+## Rows
+
+Place horizontal separators between related rows to mark their boundaries for assistive technology.
+
+<Demo
+  name="separator/list"
+  caption="Read the plan details with a screen reader. It announces a separator between Plan, Seats and Renews."
+/>
+
+## Decorative
+
+Set `decorative(true)` for an ornamental line so assistive technology skips it.
+
+<Demo
+  name="separator/decorative"
+  caption="Read from Sign In with Passkey to Email Me a Link with a screen reader. It reads “or” and skips the lines."
+/>
+
+## Custom Rendering
+
+Apply the resolved native props to a host when overriding the default render.
+
+## Styling
+
+Supply the line color and physical size using your GPUI tokens.
+
+## Data Attributes
+
+The native state replaces HTML data attributes.
+
+### Separator [#data-attributes-separator]
+
+The separator exposes its orientation and decorative state.
+
+## API Reference
+
+Use the separator builder and its state to adjust its visual representation.
+
+### Separator
+
+The `orientation` and `decorative` builders change the separator’s relationship to the surrounding content.
+
+### State
+
+<Fields file="src/separator.rs" name="SeparatorState" />
+
+## Accessibility
+
+A structural separator describes the orientation. A decorative separator leaves the surrounding reading order intact.
+
+### Tested Behavior
+
+Native coverage checks the separator from the accessibility tree and verifies it does not act as an adjustable splitter.

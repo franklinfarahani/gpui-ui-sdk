@@ -1,0 +1,53 @@
+---
+title: Storage
+description: Keep a string in local, session, or expiring storage and follow changes to it.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/storage.mdx">UI SDK's Storage guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Choose a Storage
+
+Native session storage keeps transient values for the current app. Local storage and cookies use the app's storage file. Cookie entries also have an expiry time.
+
+## Keep a Value
+
+Create a storage handle with a string ID. Its `set`, `get` and `remove` methods write, read and delete the value. Handles with the same kind and ID use the same value in the current app.
+
+<Demo
+  name="behaviors/storage"
+  caption="Type a note and reload. Switch storage types, or open another tab, to see which values carry over."
+/>
+
+The native example uses distinct GPUI stores for the three choices. In the WASM preview without a native storage file, session storage is available for the current preview session.
+
+## When Storage Is Unavailable
+
+Call `available` for an initial check. A write can still fail, so use the Boolean returned by `set` and `remove` to handle failure. `get` returns `None` when no value is available.
+
+## Follow Changes
+
+Read the value with `get`, then call `subscribe` for changes to the same key and kind. Dropping its guard releases the subscription. File-backed writes merge values saved by other processes.
+
+While a native app has local storage subscribers, it checks the file in the background every 250 ms. If another process writes the same key several times between checks, subscribers see the latest value. Session and cookie subscriptions only observe changes within the app.
+
+## Read a Cookie on the Server
+
+The browser helper reads a request's Cookie header. Native cookie storage reads the app's file and honors the expiry time. GPUI has no HTTP request context for its window tree.
+
+## Show a Value Before Hydration
+
+The browser uses a startup script before hydration. A native application can configure its storage file with `set_storage_file` and read it before opening the window. GPUI has no hydration stage.
+
+## API Reference
+
+| API                      | Purpose                                                                 |
+| ------------------------ | ----------------------------------------------------------------------- |
+| `ValueStorage`           | Read, write, remove and observe the string for one ID and storage kind. |
+| `create_local_storage`   | Create a handle for a persistent value.                                 |
+| `create_session_storage` | Create a handle scoped to the app session.                              |
+| `create_cookie_storage`  | Create a handle for an expiring value with cookie options.              |
+| `set_storage_file`       | Select the native file for persistent storage.                          |

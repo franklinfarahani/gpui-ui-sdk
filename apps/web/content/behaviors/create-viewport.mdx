@@ -1,0 +1,142 @@
+---
+title: createViewport
+description: Pan and zoom a native canvas, and keep the item being used in view.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-viewport.mdx">UI SDK’s createViewport guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/viewport-org-chart"
+  height={430}
+  caption="Drag the chart or scroll to pan. Pinch, or hold Control or Command while scrolling, to zoom. Tab through the people and the chart follows. Show Everyone fits the whole team in view."
+/>
+
+## What It Does
+
+A viewport maps world coordinates to a fixed clipping frame using translation and a bounded zoom scale.
+
+## Use It
+
+Keep one controller for the view, measure the surface and redraw its contents when the transform changes.
+
+### Keep a Viewport in State
+
+Store `Viewport` in your view or provide a typed `ViewportKey` to read and write it in an owning model.
+
+### Add the Behavior
+
+Create the controller with `create_viewport`. Supply measured surface bounds and the zoom limits.
+
+### Connect the Frame and the World
+
+Clip the world to the native frame, then position each item using the viewport’s scales and offsets.
+
+<Demo
+  name="behaviors/viewport"
+  height={430}
+  caption="Drag the empty board or scroll to pan. Pinch, or hold Control or Command while scrolling, to zoom. Focus the board and try +, −, and 0; Reset View restores its starting position."
+/>
+
+## Limit the Zoom
+
+Provide a minimum and maximum zoom that preserve navigation and readability on the canvas.
+
+## Zoom and Pan from Code
+
+Use `pan_by`, `zoom_by`, `zoom_to` and `set_viewport` to connect application commands.
+
+## Fit an Area in View
+
+Use `fit` with your world bounds and any reserved padding to see the full diagram.
+
+## Bring an Item into View
+
+Reveal a focused or searched item by passing its world rectangle to `reveal`.
+
+<Demo
+  name="behaviors/viewport-fit"
+  height={430}
+  caption="Press Fit to see every sight. Try the zoom and pan buttons, then Tab through the sights: the map brings each focused sight into view."
+/>
+
+## Pan from Anywhere
+
+Permit middle-button panning and arm Space panning while the canvas owns focus.
+
+<Demo
+  name="behaviors/viewport-pan"
+  height={430}
+  caption="Click a step to select it, then click the empty canvas to clear the selection. Drag the canvas to pan, and the selection stays. Hold Space, or use the middle button, to pan from on top of a step. Fit keeps the steps clear of the toolbar."
+/>
+
+## Convert Points
+
+Call `to_canvas` on a window point before creating or dragging world content. Call `to_screen` to position window overlays.
+
+<Demo
+  name="behaviors/viewport-points"
+  height={430}
+  caption="Double-click to add a dot. Pan or zoom, then add another: it lands where you click. The newest dot's label keeps its size while the canvas scales."
+/>
+
+## Follow Find in Page
+
+Provide a native Find input and reveal each result. GPUI leaves browser Find to the browser and application canvas search to the view.
+
+<Demo
+  name="behaviors/viewport-find"
+  height={430}
+  caption="Press ⌘F or Ctrl+F and search for lighthouse. Each one is off the map in a different direction; press Enter to go from one to the next, and the map pans to each."
+/>
+
+## Respond to a Change
+
+Use the setter option when the owning view publishes accepted transform changes to typed state.
+
+## What's Read Out
+
+The keyboard handler announces zoom changes. The sample readout also shows the visible zoom percentage.
+
+## Examples
+
+A viewer and an editor use the same transform and distinct controls.
+
+### Photo Viewer
+
+Use the pointer location as a zoom anchor when the photo viewer magnifies a detail.
+
+<Demo
+  name="behaviors/viewport-photo"
+  height={430}
+  caption="Double-click the sign by the lake to zoom in on it, then drag to look around. Reset shows the whole photo again."
+/>
+
+### Whiteboard
+
+Convert a pointer to world coordinates when moving a note. Center new notes within `visible`.
+
+<Demo
+  name="behaviors/viewport-whiteboard"
+  height={430}
+  caption="Drag a note to move it, and drag the empty board to pan. Zoom out, pan away, then press Add Note: the new note appears in the middle of the view."
+/>
+
+## Keyboard
+
+With the canvas focused, + and − zoom, 0 restores the standard scale, and Space arms panning.
+
+## API Reference
+
+The viewport controller belongs to `gpui_ui_sdk::canvas`.
+
+### Options
+
+`ViewportOptions` supports typed state, measured surface bounds, limits and acceptance of changes.
+
+### Methods
+
+Use the transform, geometry, pointer and key methods of `CanvasViewport` to connect a native view.

@@ -1,7 +1,7 @@
 # UI SDK for GPUI documentation
 
 This Astro app has its own Bun lockfile. Cargo builds the Rust SDK independently.
-The app reads the repository’s [port inventory](../../PORT.md) and [gallery captures](../../assets/).
+The app reads the repository’s [port inventory](../../PORT.md) and [native examples](../../examples/demos/).
 The root `docs/` directory is private and has no role in the site.
 
 ## Run locally
@@ -29,12 +29,13 @@ Both `dev` and `build` compile the preview. After a Rust change, run
 ## How the preview works
 
 The [browser entry point](examples/src/lib.rs) runs GPUI 0.3 on a single
-thread. It starts one example by name: `gallery`, `select` or `accordion`.
-Slider and Agents share the [desktop scheduler](../../examples/gallery.rs) and
-Select shares the [desktop Select example](../../examples/select.rs).
-Accordion uses the SDK’s keyed panels. Each example runs in its own frame so
-GPUI owns its canvas, focus and event loop. Restarting the frame resets the
-Rust state.
+thread. The desktop and browser demos share [one registry](../../examples/demos/shared.rs).
+Each frame has its own instance, canvas, focus and event loop. Restarting the
+frame resets the Rust state. The parent page downloads one gzip archive from
+`/wasm/preview_bg.wasm.gz` and streams it through `DecompressionStream` into
+the WebAssembly compiler. Sharing the compiled module keeps the download
+independent of each frame's lifetime. The archive must fit the host's 25 MiB
+asset limit.
 
 The [`Demo`](src/components/Demo.tsx) component renders the frame: Preview and
 Code tabs, the caption, the Rust file shown whole through the lookup below, a link
@@ -144,8 +145,7 @@ slug, such as `select`. [Select](content/components/select.mdx) is the model.
    hash into a guide. A unit test rejects it.
 4. Start sections with `##` so Fumadocs can generate the table of contents. Add
    the page to the folder’s `meta.json`. The [component grid](content/components/index.mdx)
-   and the [API inventory](content/inventory.mdx) pick it up by slug and link the
-   guide in place of "API only".
+   and the search index pick it up by slug.
 5. Run the checks below. Search the UI SDK name, the camel-case name and the Rust
    path. Each should reach the guide.
 
@@ -162,8 +162,7 @@ the `.md` exports. Keep [mdx.tsx](src/components/mdx.tsx) free of them, because 
 reaches the browser bundle and they read files at build time.
 
 - `<Demo name="select/search-groups" caption="..." height={320} />` embeds a live
-  demo, as the step above describes. Add `file="examples/gallery.rs"`, `item` and
-  `command` for an example outside `examples/demos`.
+  demo, as the step above describes. Use `file` for a demo whose implementation is shared across several examples.
 - `<Source file="src/select.rs" item="fn some_test">text</Source>` links the
   item’s lines at the built revision. Add `line="text"` to link one line of the
   item. Leave out `item` to link the file.

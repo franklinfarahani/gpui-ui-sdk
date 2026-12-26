@@ -1,0 +1,88 @@
+---
+title: Color
+description: Parse, convert, format, mix and compare colors for native UI.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/color.mdx">UI SDK’s Color guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Colors as Data
+
+A `Color` stores a color space, three optional channels and opacity.
+
+### Read a CSS Color
+
+`parse_color` reads standard CSS color syntax as data. Use the typed result in native rendering or conversion.
+
+### Missing Channels
+
+Each channel can be missing. Preserve missing coordinates when a color space permits values such as an undefined hue.
+
+## Converting
+
+`convert_color` expresses the same color in a different space.
+
+### Between Spaces
+
+Choose the intended target space explicitly and review its channel ranges before reading the resulting coordinates.
+
+## Writing CSS
+
+`format_color` serializes colors for inspection, copying and interoperable strings.
+
+### Formats
+
+Select a target such as Hex, sRGB, HSL, OKLCH or Display P3. Control display precision through `ColorFormatOptions`.
+
+<Demo
+  name="behaviors/color-formats"
+  height={340}
+  caption="Type any CSS color, like #7654cd or lab(60 40 -60), and each format updates. The line below says which screens can show it. Try oklch(0.7 0.35 150) to go past P3."
+/>
+
+## Gamut
+
+Conversion alone does not ensure the destination screen can display the result.
+
+### Fit a Screen
+
+Use `is_in_gamut` to check a destination and `to_gamut` when the native display needs a mapped value.
+
+## Mixing
+
+Interpolation depends on the chosen color space and hue path.
+
+### Mix Two Colors
+
+`mix_color` accepts two colors, a fractional position and `ColorMixOptions`.
+
+<Demo
+  name="behaviors/color-mix"
+  height={340}
+  caption="Pick two colors to see the steps between them. Choose sRGB and the middle turns darker, or OKLCH and it stays vivid, passing through green."
+/>
+
+### Hues
+
+For polar color spaces, select a `ColorHueInterpolation` policy for the desired direction around the hue circle.
+
+## Comparing
+
+Contrast and color distance answer different comparison questions.
+
+### Contrast
+
+Use `contrast_ratio` on the intended foreground and background. The example compares the result to 4.5:1 for normal text and 3:1 for large text.
+
+<Demo
+  name="behaviors/color-contrast"
+  height={340}
+  caption="Pick a text color and a background. The ratio says whether the text passes WCAG's 4.5 for text or 3 for large text. Darken the gray until it passes for all text."
+/>
+
+### Distance
+
+`color_distance` measures perceptual separation. Use it for tasks such as choosing the closest swatch.

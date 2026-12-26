@@ -1,0 +1,150 @@
+---
+title: Textarea
+description: Enter multiple lines of text, grow the field as you type, and connect it to a form.
+---
+
+import { Fields, Specs, Variants, Methods } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/textarea.mdx">UI SDK Textarea page</Upstream> at <Revision of="upstream" />.
+
+Edit multi-line text with native selection, wrapping and optional fitting to the content.
+
+<Demo
+  file="examples/demos/text_fields/mod.rs"
+  name="textarea/basic"
+  caption="Click Message to focus the textarea, then type. Press Enter to start a new line."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::{field::{Field, FieldLabel}, input::Textarea};
+
+Field::new()
+    .child(FieldLabel::new().child("Message"))
+    .child(Textarea::new().placeholder("Type your message here…"));
+```
+
+## Field
+
+Use FieldLabel to name the editor and FieldDescription to supply supporting instructions.
+
+<Demo
+  file="examples/demos/text_fields/mod.rs"
+  name="textarea/field"
+  caption="Click Feedback to focus the textarea. A screen reader reads the description with the field."
+/>
+
+## Auto Resize
+
+Set `auto_resize(true)` to size to native text layout. Use a maximum height if the editor should begin scrolling after a limit.
+
+<Demo
+  file="examples/demos/text_fields/mod.rs"
+  name="textarea/auto-resize"
+  caption="Type several lines in Notes. The textarea grows with each line until it reaches its maximum height, then scrolls. Delete the lines and it shrinks back."
+/>
+
+## Controlled
+
+Supply `value` and update the held string from `on_value_change`. Use the change details to veto a proposed edit. A callback receives a complete text change after marked text commits.
+
+<Demo
+  file="examples/demos/text_fields/mod.rs"
+  name="textarea/controlled"
+  caption="Edit Bio and watch the character count under it. The textarea stops accepting text at 160 characters."
+/>
+
+## Form
+
+Register the editor through `name` or the enclosing Field, and choose `required` to block an empty submission. A multiline Enter starts a new line under the default policy.
+
+<Demo
+  file="examples/demos/text_fields/mod.rs"
+  name="textarea/button"
+  caption="Type a message and press Send Message. The console logs it and the textarea clears. Pressing Send Message while it's empty is blocked."
+/>
+
+## Disabled
+
+A disabled editor displays its held value while skipping focus and rejecting changes.
+
+<Demo
+  file="examples/demos/text_fields/mod.rs"
+  name="textarea/disabled"
+  caption="Try to edit Reply or reach it with Tab. The disabled textarea keeps its value but can't be changed."
+/>
+
+## Invalid
+
+Mark the enclosing Field invalid and display a FieldError message for the correction the user needs to make.
+
+<Demo
+  file="examples/demos/text_fields/mod.rs"
+  name="textarea/invalid"
+  caption="Focus Review. The textarea is marked invalid, and the error below says how long the review should be."
+/>
+
+## Submit Shortcut
+
+Set `submit_shortcut` to choose when `on_submit` fires from the editor. The callback receives the held text and the initiating keystroke. An active composition can commit before reaching the submit handler.
+
+## Styling
+
+Style the root and parts with GPUI element methods. The text editor provides native editing, selection and focus behavior.
+
+## Data Attributes
+
+The native equivalent of the HTML data attributes is the state supplied to the part's render or style callback.
+
+### Textarea [#data-attributes-textarea]
+
+State for this part reflects the visible, filled, disabled and read-only conditions that apply to it.
+
+## API Reference
+
+The native options and states below describe what each control receives and exposes.
+
+### Textarea
+
+<Fields file="src/input/textarea.rs" name="TextareaOptions" />
+
+### State
+
+<Fields file="src/input/editor.rs" name="TextareaState" />
+
+### Reasons
+
+<Variants file="src/forms/toggle.rs" name="InputValueChangeReason" />
+
+### Controller
+
+<Methods file="src/input/textarea.rs" of="TextareaController" />
+
+## Accessibility
+
+Textarea has native multiline text semantics. Its Field label and description identify the editor, and a Field error can explain an invalid state.
+
+### Tested Behavior
+
+<Specs
+  file="src/input/editor.rs"
+  only={[
+    "textarea_auto_resize_follows_native_edits_and_options",
+    "textarea_form_and_agent_share_the_text_and_support_reset",
+    "fieldcontrol_textarea_requests_only_committed_ime_and_restores_on_cancel",
+    "submit_shortcut_reports_the_keystroke_and_value_after_composition",
+  ]}
+/>

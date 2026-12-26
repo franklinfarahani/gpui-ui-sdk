@@ -1,0 +1,26 @@
+---
+title: Use Components in Claude Artifacts
+description: Understand where a native GPUI component can run.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/guides/claude-artifacts.mdx">UI SDK’s Use Components in Claude Artifacts guide</Upstream> for GPUI.
+
+The upstream guide targets JavaScript artifacts. A Rust GPUI view requires a native window or a compiled GPUI WebAssembly host.
+
+## Copy the Instructions
+
+Use the linked component guide and its Rust file as the implementation context. Include the component’s accessible name, keyboard behavior and initial state.
+
+## Add Them to Claude
+
+Give the coding agent the Cargo project, example ID and expected interaction. Its environment needs the pinned Rust toolchain to build the demo.
+
+## Ask for an Artifact
+
+Request a Rust view and a mounted test. A JavaScript-only artifact cannot directly import GPUI. The live examples here run a separately compiled module.
+
+## Next
+
+Follow [First Component](/gpui/first-component/) to run the Rust view locally.

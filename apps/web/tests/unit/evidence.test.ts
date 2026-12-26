@@ -20,7 +20,7 @@ test("GITHUB_SHA sets the revision in every link", () => {
 
 test("a line narrows the result to one dedented line", () => {
   const found = locate(
-    "examples/gallery.rs",
+    "tests/agent/composed.rs",
     "fn render",
     "agent.track(&duration, Access::Interactive, cx);",
   );
@@ -30,8 +30,8 @@ test("a line narrows the result to one dedented line", () => {
 });
 
 test("without an item the link covers the file", () => {
-  expect(locate("examples/gallery.rs").url).toMatch(
-    /\/blob\/0123[0-9a-f]+\/examples\/gallery\.rs$/,
+  expect(locate("tests/agent/composed.rs").url).toMatch(
+    /\/blob\/0123[0-9a-f]+\/tests\/agent\/composed\.rs$/,
   );
 });
 
@@ -43,7 +43,7 @@ test("private, missing and unmatched references throw", () => {
   expect(() => locate("src/nope.rs", "fn a")).toThrow("does not exist");
   expect(() => locate("src/select.rs", "fn no_such_function_exists")).toThrow("No item");
   expect(() => locate("src/select.rs", "fn new")).toThrow("ambiguous");
-  expect(() => locate("examples/gallery.rs", "fn new", "no such text")).toThrow("No line");
+  expect(() => locate("tests/agent/composed.rs", "fn new", "no such text")).toThrow("No line");
 });
 
 test("every Source and Snippet in the guides resolves", () => {

@@ -1,0 +1,90 @@
+---
+title: Define a Primitive
+description: Describe typed options, state, API, parts and events for native components.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/kernel/define-a-primitive.mdx">UI SDK’s Define a Primitive guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Options
+
+Use a Rust options struct for defaults, controlled inputs and callbacks.
+
+### When an Option Changes
+
+Read current options from the primitive context when reacting to changes.
+
+### Option Kinds
+
+Choose explicit option types for values and callbacks rather than mapping dynamic properties.
+
+## What a Part Shows
+
+Read state in a typed slot definition. Choose the part state and attrs from the owning model.
+
+<Demo
+  name="core/copy-button"
+  height={345}
+  caption="Press Copy. The button reads Copied while the command is copied, then goes back to Copy."
+/>
+
+## Parts That Come and Go
+
+Use a stable key for each optional, repeated or virtual part and retain its bind guard only while mounted.
+
+## Events
+
+Register native input handlers on the slot and keep app-specific visual effects in the renderer.
+
+<Demo name="core/search-field" />
+
+## Roles, Focus and Keys
+
+Declare a native role and focusability on each interactive part. Apply labels from rendered content or part props.
+
+## Working with the Element
+
+Use the part handle for focus and measured bounds once the part is mounted.
+
+<Demo name="core/autosize" />
+
+### Cleaning up the Instance
+
+Retain its subscriptions and release them when the instance or part stops rendering.
+
+## Reading Parts in the Api
+
+Use the context’s parts registry to look up the currently rendered handles.
+
+<Demo name="core/first-empty-field" />
+
+## What Agents Can Do
+
+Expose typed agent state and actions only from components that explicitly grant access.
+
+## Naming
+
+Use stable primitive, slot and part-key names so consumers can compose parts predictably.
+
+## API Reference
+
+The traits and declarations in `gpui_ui_sdk::kernel` describe a native primitive.
+
+### definePrimitive
+
+Implement `Primitive` with typed options, state, API setup and registered slots.
+
+### Slots
+
+`SlotDefinition` describes the role, state, selectors, focusability and event handlers of one part type.
+
+### Roles
+
+Set AccessKit role and attributes in the slot. Retain native GPUI focus semantics.
+
+## Next
+
+See [Render a Primitive](/core/kernel/render-a-primitive/) to connect the declarations to GPUI.

@@ -1,0 +1,24 @@
+---
+title: Parts and Composition
+description: Build a root with named children that share behavior.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/parts-and-composition.mdx">UI SDK’s Parts and Composition guide</Upstream> for GPUI.
+
+## Put Parts Together
+
+Place SelectTrigger and SelectContent under the same Select. Put SelectValue inside the trigger and SelectItem inside the content.
+
+## Choose the Element
+
+Use a part renderer when your application needs a custom GPUI element. Apply the part’s properties to the element that receives interaction.
+
+## Read the State
+
+Use `with_state` to style the current highlighted, disabled or selected item. A rerender receives the current projection.
+
+## Name the Control
+
+Use FieldLabel for a form field. Give an icon-only trigger a short explicit accessible label.

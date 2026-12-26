@@ -3,7 +3,7 @@ title: Popover
 description: Show anchored interactive content from a trigger.
 ---
 
-import { Fields, Variants } from "@/components/Api";
+import { Fields, Methods, Variants } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
@@ -15,7 +15,7 @@ A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/popov
   file="examples/demos/popover/basic.rs"
   name="popover/basic"
   height={260}
-  caption="Open Share to see the document link. Cancel or Copy Link closes the popover."
+  caption="Press Share to open the popover, then close it with Cancel, Copy Link, Escape, or a press outside. Focus returns to Share."
 />
 
 ## Installation
@@ -130,7 +130,7 @@ Set the trigger’s `shortcut` to bind it to the window registry. The shortcut p
 
 <Demo
   name="popover/shortcut"
-  caption="Press Command+I or Control+I to open Invite. Press the shortcut again or Escape to close it."
+  caption="Press Command+I or Control+I to open Invite. Press the same shortcut again, or Escape, to close it."
 />
 
 ## Triggers Outside the Popover
@@ -184,11 +184,31 @@ The trigger and content renderers return application elements. The binding adds 
 
 ## Styling
 
-Give the rendered content its padding, surface color and border. Leave enough space for the app’s title, actions and focus indicators.
+Check the part’s typed render state to style layout, focus and transitions.
+
+### PopoverContent [#styling-popovercontent]
+
+Style the measured surface from its open state, modality and presentation.
+
+### Viewport [#styling-viewport]
+
+The native viewport can set clipping and scrolling for long content. Size it independently of the floating surface.
 
 ## Data Attributes
 
-Use `PopoverTriggerState` and `PopoverContentState`. They expose typed open, disabled, modality, presentation and payload state as appropriate to each slot.
+GPUI exposes these styling inputs through the native part state.
+
+### PopoverTrigger [#data-attributes-popovertrigger]
+
+Use the trigger state for open and disabled styling.
+
+### PopoverContent [#data-attributes-popovercontent]
+
+Read the open state, modality, presentation and payload. Configure placement through the content props.
+
+### PopoverArrow [#data-attributes-popoverarrow]
+
+Use the arrow state to orient the decoration toward the anchor.
 
 ## API Reference
 
@@ -196,16 +216,62 @@ Use `PopoverTriggerState` and `PopoverContentState`. They expose typed open, dis
 
 <Fields file="src/popover.rs" name="PopoverOptions" />
 
-### Trigger and content
+### PopoverTrigger
 
 <Fields file="src/popover.rs" name="PopoverTriggerProps" />
 
+### PopoverContent
+
 <Fields file="src/popover.rs" name="PopoverContentProps" />
+
+### PopoverArrow
+
+<Fields file="src/popover.rs" name="PopoverArrowState" />
+
+### PopoverTitle
+
+Bind the title to the popover so assistive technology can identify the surface.
+
+### PopoverDescription
+
+Bind a description when the panel needs additional context.
+
+### PopoverClose
+
+Bind an action as a close part to dismiss the panel and restore focus according to the content policy.
+
+### PopoverShortcut
+
+<Fields file="src/popover.rs" name="PopoverShortcutProps" />
+
+### State
+
+<Fields file="src/popover.rs" name="PopoverTriggerState" />
+
+<Fields file="src/popover.rs" name="PopoverContentState" />
+
+<Fields file="src/popover.rs" name="PopoverShortcutState" />
 
 ### Reasons
 
 <Variants file="src/popover.rs" name="PopoverOpenChangeReason" />
 
+<Variants file="src/popover.rs" name="PopoverDismissReason" />
+
+<Variants file="src/popover.rs" name="PopoverPayloadChangeReason" />
+
+### Controller
+
+<Methods file="src/popups.rs" of="PopupController" />
+
+### Events
+
+Open and payload callbacks report typed change reasons. A dismissal attempt can be intercepted, and the completion callback reports when the transition settles.
+
 ## Accessibility
 
 Provide a title that names the panel and an explicit close action when the panel has focus. The trigger reports expansion. Popover title and description are applied to the native accessibility node.
+
+### Tested Behavior
+
+Mounted tests exercise trigger activation, modal and nonmodal dismissal, focus return and shortcuts.

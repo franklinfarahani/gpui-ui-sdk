@@ -285,11 +285,11 @@ Set `content_props` on the app’s `ComboboxParts` to specify a side and alignme
 
 ## Animation
 
-Use the popup state in your render functions and `on_open_change_complete` to observe completion. Set `exit_duration` on the content to retain the last results while they fade out.
+Use the popup state in your render functions and `on_open_change_complete` to observe completion. The content’s `enter_duration` and `exit_duration` control the two transitions.
 
 <Demo
   name="combobox/animation"
-  caption="Open the list and press Escape. The results fade out before the list unmounts."
+  caption="Open and close the list. The console logs when each animation finishes."
 />
 
 ## Presentation

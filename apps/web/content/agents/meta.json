@@ -1,0 +1,5 @@
+{
+  "title": "Agents",
+  "pages": ["index", "build-with-an-agent", "skills", "connect-an-agent"],
+  "defaultOpen": true
+}

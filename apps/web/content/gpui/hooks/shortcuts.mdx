@@ -1,0 +1,52 @@
+---
+title: Shortcuts
+description: Register commands with native keyboard scopes.
+---
+
+import Upstream from "@/components/Upstream";
+import Demo from "@/components/Demo";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/hooks/shortcuts.mdx">UI SDK’s Shortcuts guide</Upstream> for GPUI.
+
+<Demo
+  name="shortcuts/basic"
+  caption="Press N to create a note. Press Command+S on Mac or Control+S elsewhere to save. The buttons run the same actions."
+/>
+
+## Register a Shortcut
+
+Register the accelerator on the window’s shortcut manager. Keep the registration alive for the lifetime of the action.
+
+## Show the Keys
+
+Use the platform formatter for modifier names and key labels.
+
+## While Someone Is Typing
+
+Scope plain letters away from editable fields. Test the shortcut while the text editor is focused.
+
+<Demo
+  name="shortcuts/scope"
+  caption="Focus the note and type some text. Press Command+Enter on Mac or Control+Enter elsewhere to save it, or Escape to clear it. Move focus outside the note to turn off its shortcuts."
+/>
+
+## Several Keys for One Action
+
+Register each supported chord against the same operation so the menu and keyboard paths agree.
+
+<Demo
+  name="shortcuts/keys"
+  caption="Add a task, then undo it with Command+Z on Mac or Control+Z elsewhere. Redo with Shift added, or with Command+Y or Control+Y. Type in the field and undo there: only your typing is undone."
+/>
+
+## Limit a Shortcut to an Area
+
+Bind the shortcut to the region that owns focus. Release the registration when that region disappears.
+
+## Inside a Popup
+
+A modal limits the set of actions that are reachable behind it. Register a popup’s own shortcuts inside its scope.
+
+## List Available Shortcuts
+
+Query the manager’s current records and display their labels in the application’s shortcut list.

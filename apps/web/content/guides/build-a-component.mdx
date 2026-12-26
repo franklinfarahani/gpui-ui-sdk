@@ -1,0 +1,65 @@
+---
+title: Build a Component with UI SDK
+description: Build a reactions bar with toggle state, keyboard movement and accessible names.
+---
+
+import Upstream from "@/components/Upstream";
+import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
+
+Adapted from <Upstream path="apps/docs/content/docs/guides/build-a-component.mdx">UI SDK’s Build a Component with UI SDK guide</Upstream> for GPUI.
+
+Each reaction can be selected independently. Moving focus should leave the other reactions alone.
+
+<Demo
+  name="guides/reactions"
+  caption="Press a reaction to toggle it. Focus one, then use Left and Right to move between them."
+/>
+
+## Install
+
+Follow [Get started](/getting-started/), then run `cargo run --locked --example demos -- guides/reactions`.
+
+## Define the Primitive
+
+The reactions have stable keys and a pressed state each. GPUI can reuse the [Toggle](/components/toggle/) primitive for each part. A [Toolbar](/components/toolbar/) supplies horizontal navigation for the group.
+
+## Render the Parts
+
+Render each item with its own value, label and icon.
+
+<Snippet file="examples/demos/guides/mod.rs" item="fn reactions" />
+
+## Add State
+
+Each toggle owns one boolean. Click the heart and then the thumbs up. Both should stay pressed until you toggle them again.
+
+<Demo
+  name="guides/reactions-state"
+  caption="Press a reaction to pick it, and press it again to take it back. Then press Tab: focus stops on every reaction."
+/>
+
+## Move with the Arrow Keys
+
+Put the same parts inside a toolbar. It gives the group one tab stop and moves focus without changing the pressed state.
+
+<Demo
+  name="guides/reactions-keyboard"
+  caption="Press Tab to focus the bar, then use Left and Right to move. Home and End jump to the first and last reaction. Press Space to toggle."
+/>
+
+## Make It Accessible
+
+Give the toolbar the name Reactions. Label the individual buttons Thumbs up, Heart, Laugh and Celebrate, so their names do not depend on an emoji font.
+
+## Style It
+
+Use the pressed value to draw the selected border. Keep the keyboard focus indicator visually distinct.
+
+## Check It
+
+Focus the first button, press Enter, move right, then left. Focus returns to Thumbs up and the reaction stays selected.
+
+## Next
+
+See [Custom Parts](/gpui/custom-parts/) to define a part for an application-specific primitive.

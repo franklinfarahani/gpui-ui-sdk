@@ -1,0 +1,130 @@
+---
+title: All Behaviors
+description: Find native examples for each group of UI SDK behaviors.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/index.mdx">UI SDK’s All Behaviors guide</Upstream> for GPUI.
+
+Choose an upstream helper to open its GPUI guide. Each guide gives the Rust names and explains any differences on native hosts.
+
+## Focus and Keys
+
+- [createRovingFocus](/behaviors/create-roving-focus/)
+- [createGridFocus, byCell](/behaviors/create-grid-focus/)
+- [spatialMove, nearestInDirection](/behaviors/spatial-move/)
+- [createTypeahead](/behaviors/create-typeahead/)
+- [createFocusRecovery](/behaviors/create-focus-recovery/)
+- [keepFocus](/behaviors/keep-focus/)
+- [inputHints](/behaviors/input-hints/)
+- [registerShortcut](/behaviors/shortcuts/)
+
+## Text
+
+- [createInputHistory, isTypeaheadKey, labelOf, isComposing, pageLocale, userLocale, toLocale](/core/text/)
+
+### Search Matching
+
+- [fuzzyScore, matchRanges, matchSegments](/core/text/)
+
+## Selection
+
+- [createSelection](/behaviors/create-selection/)
+- [createLasso](/behaviors/create-lasso/)
+- [createCellRange, byCellRange, cellRangeMessage, cellsToText, textToCells](/behaviors/create-cell-range/)
+
+## Drag and Drop
+
+- [bindDrag, dragThreshold](/behaviors/bind-drag/)
+- [createReorder, settleDraft, reorderMessage](/behaviors/create-reorder/)
+- [createTreeReorder, subtreeEnd, treeReorderMessage](/behaviors/create-tree-reorder/)
+- [createTransfer, transferMessage](/behaviors/create-transfer/)
+- [bindDragPreview](/behaviors/bind-drag-preview/)
+- [createAutoScroll](/behaviors/create-auto-scroll/)
+
+## Moving and Resizing
+
+- [createMove, moveMessage](/behaviors/create-move/)
+- [createResize, resizeMessage](/behaviors/create-resize/)
+- [createSwipeActions](/behaviors/create-swipe-actions/)
+- [bindHold, bindRepeat](/behaviors/bind-hold/)
+- [createArea](/behaviors/create-area/)
+- [createSpans, stackSpans, isSpanFree, spansMessage](/behaviors/create-spans/)
+- [createPreview](/behaviors/create-preview/)
+
+## Lists
+
+- [createListbox](/behaviors/create-listbox/)
+- [createVirtualizer](/behaviors/create-virtualizer/)
+- [createStickToBottom](/behaviors/create-stick-to-bottom/)
+- [bindScrollPicker](/behaviors/bind-scroll-picker/)
+- [createInlineEdit](/behaviors/create-inline-edit/)
+
+## Trees
+
+- [createTreeCollection, treeDataNodes, treeFromPaths, visibleTreeRows](/behaviors/create-tree-collection/)
+- [treeCheckedStates, toggleTreeChecked](/behaviors/tree-checked-states/)
+
+## Motion
+
+- [bindPanel, hiddenAttrs, bindFindable, supportsHiddenUntilFound](/behaviors/bind-panel/)
+- [animateIn, animateOut](/behaviors/animate-in/)
+
+### Gesture Calculations
+
+- [createVelocityTracker, projectDistance, solveSpring, rubberBand, sectorOf](/behaviors/gestures/)
+
+## Popups and Layers
+
+- [createPopup, popupState, popupTrigger, popupContent, popupClose, popupTitle, popupDescription, popupArrow, popupBackdrop, popupViewport, popupSlots, supportsTopLayer](/behaviors/create-popup/)
+- [position](/behaviors/position/)
+- [bindLayer, bindPersistentLayer, isDismissal](/behaviors/bind-layer/)
+
+## Preferences
+
+- [createPreference, preferencesScript](/behaviors/create-preference/)
+- [createColorScheme, colorSchemeOf](/behaviors/create-color-scheme/)
+- [createPointerKind, pointerKindOf](/core/mobile/)
+
+### Storage
+
+- [createLocalStorage, createSessionStorage, createCookieStorage](/core/storage/)
+
+## Canvas
+
+- [createViewport](/behaviors/create-viewport/)
+- [createConnect, connectMessage](/behaviors/create-connect/)
+
+## Platform
+
+- [announce, prepareAnnouncements, isRTL, matchesShortcut, formatShortcut, ariaKeyshortcuts](/core/platform/)
+
+### Mobile
+
+- [bindViewport, bindAvoidKeyboard, matchesSheet](/core/mobile/)
+
+## Changes and History
+
+- [createChange, createCommit, dispatch, createUndoStack, createController, sourceOf, isFocusFromKeyboard](/core/kernel/handle-changes/)
+
+### Watching Changes
+
+- [observe, elementOf, withSource](/core/observe/)
+
+## Building Blocks
+
+- [definePrimitive, idPart, elements, openAttrs, checkedAttrs](/core/kernel/define-a-primitive/)
+- [css](/core/kernel/style-a-component/)
+- [live, selects, direct](/core/kernel/handle-changes/)
+
+## Agents
+
+- [createAgent, agentTools](/agents/connect-an-agent/reference/)
+- [registerTools](/agents/connect-an-agent/webmcp/)
+
+### History
+
+- [createHistory, describeEntry, stageChanges](/agents/connect-an-agent/history-and-undo/)
+
+## Values and Testing

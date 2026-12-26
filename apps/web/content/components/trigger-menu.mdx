@@ -15,7 +15,7 @@ A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/trigg
   file="examples/demos/trigger_menu/demo.rs"
   name="trigger-menu/demo"
   height={260}
-  caption="Type @ and a name in Message. Use the arrow keys and Enter to insert a person."
+  caption="Type @, narrow the list with a name, and press Enter to insert the highlighted person."
 />
 
 ## Installation
@@ -80,7 +80,7 @@ Use `with_virtualized_rows` for long lists with one row height. The native unifo
 
 <Demo
   name="trigger-menu/virtualized"
-  caption="Type # to list 10,000 issues. Press Up to wrap to Issue 10000, or type 42 to narrow the list."
+  caption="Type # to list 10,000 issues, then press ArrowUp to wrap to Issue 10000. Type 42 to narrow the list. Only the nearby rows render."
 />
 
 ## Custom Items
@@ -121,11 +121,11 @@ Pass the open state in `TriggerMenuOptions`. Apply updates with `set_controlled_
 
 ## Controller
 
-Create a handle with `create_trigger_menu_controller` and pass it to the root. It can open a match, dismiss it, focus the editor, choose a value, and insert text or a token.
+Create a handle with `create_trigger_menu_controller` and pass it to the root. Use `set_open` for an existing match. Call `open` with `TriggerMenuOpenOptions` to type a missing trigger at the caret and wait for the close reason. Send on the optional signal to request dismissal. The controller also focuses the editor, chooses a value and inserts text or a token.
 
 <Demo
   name="trigger-menu/controller"
-  caption="Press Mention to insert @ and open the list. Insert Date writes today’s date into the editor."
+  caption="Press Mention and choose a person. The console logs why the list closed. Insert Date adds today's date at the caret."
 />
 
 ## Any Editor
@@ -149,26 +149,120 @@ Supply GPUI elements with `TriggerMenuParts`. The native binding supplies option
 
 Style the list, items and argument hint in app renderers. Highlight the active suggestion while preserving focus in the editor.
 
+### TriggerMenuContent [#styling-triggermenucontent]
+
+Set the content side and offset relative to the editor. Give the list a maximum height so a long result set can scroll.
+
 ## Data Attributes
 
-The row renderer gets `TriggerMenuItemState`. Use its typed flags for highlighted and disabled styles. Open and query state are available from the controller.
+### TriggerMenuInput [#data-attributes-triggermenuinput]
+
+Read `open` and `trigger` to style the editor while a marker is active.
+
+### TriggerMenuContent [#data-attributes-triggermenucontent]
+
+Use the active trigger, argument, query and status to choose the content around the list.
+
+### TriggerMenuItem [#data-attributes-triggermenuitem]
+
+Distinguish the highlighted row from disabled results, including when the pointer moves between rows.
+
+### TriggerMenuEmpty [#data-attributes-triggermenuempty]
+
+Use `loading` to distinguish an outstanding request from a completed search with no matches.
+
+### TriggerMenuItemIcon [#data-attributes-triggermenuitemicon]
+
+Mirror directional icons when the icon state requests it.
 
 ## API Reference
 
-### Trigger Menu
+### TriggerMenu
 
 <Fields file="src/trigger_menu.rs" name="TriggerMenuOptions" />
 
-### Matching and items
+### Triggers
+
+<Fields file="src/menus/trigger.rs" name="TriggerDefinition" />
 
 <Fields file="src/trigger_menu.rs" name="TriggerRule" />
 
+### Items as Data
+
 <Fields file="src/menus/trigger.rs" name="TriggerSuggestion" />
+
+### Arguments
+
+<Fields file="src/menus/trigger.rs" name="TriggerArgument" />
+
+### TriggerMenuInput
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuInputState" />
+
+### TriggerMenuStatus
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuStatusState" />
+
+### TriggerMenuContent
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuContentProps" />
+
+### TriggerMenuEmpty
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuEmptyState" />
+
+### TriggerMenuList
+
+The list uses the content state. Render its current items in order and keep the highlighted item in view when virtualizing rows.
+
+### TriggerMenuItem
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuItemProps" />
+
+### TriggerMenuItemIcon
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuItemIconProps" />
+
+### TriggerMenuGroup and TriggerMenuGroupLabel
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuGroupLabelProps" />
+
+### TriggerMenuSeparator
+
+Use a separator between groups of related actions. It does not take a highlight or a tab stop.
+
+### TriggerMenuHint
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuHintState" />
+
+### State
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuItemState" />
 
 ### Reasons
 
 <Variants file="src/trigger_menu.rs" name="TriggerMenuOpenChangeReason" />
 
+<Variants file="src/trigger_menu.rs" name="TriggerMenuQueryChangeReason" />
+
+### Controller
+
+Pass `create_trigger_menu_controller()` to the menu. Call `open` to insert a missing marker and wait for dismissal. Use `get_match` and `get_query` to inspect the current range. Use `insert` to write at the caret.
+
+<Fields file="src/trigger_menu.rs" name="TriggerMenuOpenOptions" />
+
+### Events
+
+<Fields file="src/menus/trigger.rs" name="TriggerMenuSelectDetails" />
+
 ## Accessibility
 
-Label the editor and give each suggestion a unique spoken label. Arrow keys move the highlight without moving editor focus. Enter chooses a suggestion and Escape dismisses the menu when dismissal is enabled.
+Label the editor and give each suggestion a unique spoken label.
+
+### Keyboard
+
+Arrow keys move the highlight without moving editor focus. Enter chooses a suggestion and Escape dismisses the menu when dismissal is enabled.
+
+### Tested Behavior
+
+The native tests check replacement of the exact match range, cancellation before insertion, pending token resolution and switching markers while the previous list exits.

@@ -1,0 +1,190 @@
+---
+title: Rating
+description: Pick a score from a row of stars, whole or half, with a preview as the pointer moves over them.
+---
+
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/rating.mdx">UI SDK Rating page</Upstream> at <Revision of="upstream" />.
+
+Choose a score with whole or fractional stars, or display a read-only average.
+
+<Demo
+  file="examples/demos/rating/mod.rs"
+  name="rating/basic"
+  caption="Choose a star, then use the arrow keys to change the score."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Rating
+└── RatingItem
+    └── RatingRadio for each fractional score in that star
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::rating::{Rating, RatingItem, RatingRadio};
+
+Rating::new().aria_label("Rating").default_value(3.).flex().children((1..=5).map(|index| {
+    RatingItem::new(index).child(RatingRadio::new(index as f64).child("★"))
+}));
+```
+
+## Stars
+
+Set `max` to describe the score scale. Render one RatingItem per star and use the item state to draw the fill.
+
+## Half Stars
+
+Set `step(0.5)` and use `rating_item_values` to generate each star's two radio scores. Use the radio state to lay out the two hit areas.
+
+<Demo
+  file="examples/demos/rating/mod.rs"
+  name="rating/half-stars"
+  caption="Choose the first half of a star. Its star fills halfway."
+/>
+
+## Preview
+
+The default hover preview changes the visual fill without changing the held rating. Set `preview_on_hover(false)` to leave the held score visible.
+
+## Deselectable
+
+Allow a second press on the checked radio to clear the rating with `deselectable(true)`.
+
+<Demo
+  file="examples/demos/rating/mod.rs"
+  name="rating/deselectable"
+  caption="Press the fourth star. The score clears."
+/>
+
+## Read-Only
+
+Use `read_only(true)` to present the score as a named image. The value can include a fractional average even when an editable instance uses whole stars.
+
+<Demo
+  file="examples/demos/rating/mod.rs"
+  name="rating/read-only"
+  caption="An average of 4.2, named Rated 4.2 out of 5."
+/>
+
+## Disabled
+
+A disabled Rating cannot be edited or focused and does not contribute a form value.
+
+<Demo
+  file="examples/demos/rating/mod.rs"
+  name="rating/disabled"
+  caption="The rating is disabled, so the stars can't be focused or pressed."
+/>
+
+## Controlled
+
+Supply a value with `value(Some(score))` or `value(None)` and accept requested changes with `on_value_change`. A controller can request a new score or clear it.
+
+<Demo
+  file="examples/demos/rating/mod.rs"
+  name="rating/controlled"
+  caption="Choose a star, then press Clear Rating. The console logs each change and its reason."
+/>
+
+## Form
+
+Set `name` for a native form value and use `required` to require a score. Reset restores the default selection.
+
+<Demo
+  file="examples/demos/rating/mod.rs"
+  name="rating/form"
+  caption="Press Send Review without a score to see the browser's message. Choose a star and send it again."
+/>
+
+## Stars and Labels
+
+Use `get_value_label` to name each radio and to describe the score on a read-only Rating.
+
+## Styling
+
+The native parts are unstyled except for the semantic sizing and input behavior they provide. Use GPUI styles for the presentation.
+
+### RatingItem [#styling-item]
+
+Style the part with GPUI element methods such as spacing, colors, and layout.
+
+## Data Attributes
+
+The corresponding values are available from native slot state.
+
+### Rating [#data-attributes-root]
+
+Use the `RatingState` slot state when rendering this part.
+
+### RatingItem [#data-attributes-item]
+
+Use the `RatingItemState` slot state when rendering this part.
+
+## API Reference
+
+Use the native options and slot states below when configuring or rendering the primitive.
+
+### Rating
+
+<Fields file="src/rating.rs" name="RatingOptions" />
+
+### State
+
+<Fields file="src/rating.rs" name="RatingState" />
+
+<Fields file="src/rating.rs" name="RatingItemState" />
+
+<Fields file="src/rating.rs" name="RatingRadioState" />
+
+### Reasons
+
+<Variants file="src/rating.rs" name="RatingValueChangeReason" />
+
+### Controller
+
+<Methods file="src/rating.rs" of="RatingController" />
+
+### Events
+
+`on_value_change` receives the optional score and cancellable change details.
+
+## Accessibility
+
+An editable rating is a radio group with one radio per selectable score, named by the score. Focus moves between radios with the keyboard.
+
+### Keyboard
+
+| Key        | Action                             |
+| ---------- | ---------------------------------- |
+| Tab        | Enter or leave the radio group     |
+| Arrow keys | Step to the next or previous score |
+| Space      | Choose the focused score           |
+
+### Tested Behavior
+
+<Specs
+  file="src/rating/tests.rs"
+  only={[
+    "rating_subdivision_limit_keeps_every_four_decimal_score_distinct",
+    "half_star_radios_and_read_only_ratings_have_score_names",
+    "rating_arrow_navigation_stops_at_the_end_unless_looping",
+    "rating_form_reset_restores_the_initial_score",
+  ]}
+/>

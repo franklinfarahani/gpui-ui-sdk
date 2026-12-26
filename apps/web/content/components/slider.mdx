@@ -1,30 +1,249 @@
 ---
 title: Slider
-description: Pick a meeting duration from 15 to 120 minutes in 15-minute steps.
+description: Adjust a number or a range with one or more thumbs.
 ---
 
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
 import Demo from "@/components/Demo";
-import Snippet from "@/components/Snippet";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
 
-## Try it
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/slider.mdx">UI SDK Slider page</Upstream> at <Revision of="upstream" />.
 
-Open the [meeting scheduler](/examples/#scheduler) and focus the duration slider. The initial value is 45 minutes. Press <kbd>→</kbd> once to reach 60.
+Set a value by dragging the thumb, pressing the track, or focusing the thumb and using the arrow keys.
 
 <Demo
-  name="gallery"
-  file="examples/gallery.rs"
-  command="cargo run --locked --example gallery"
-  height={580}
-  narrowHeight={940}
-  title="GPUI meeting scheduler"
+  name="slider/basic"
+  inspect
+  caption="Drag the thumb, or focus it and use the arrow keys, to adjust Volume."
 />
 
-From Host, press <kbd>Tab</kbd> twice to reach the slider. Press <kbd>F6</kbd> to exit.
+## Installation
 
-## Range and step
+Import the component parts from `gpui_ui_sdk::slider`.
 
-The slider runs from 15 to 120 minutes in 15-minute steps. A step up from 45 gives 60.
+## Composition
 
-<Snippet file="examples/gallery.rs" item="fn new" line="step: 15.," />
+Place each SliderThumb inside SliderTrack. Put the track in SliderControl and use SliderValue to show the formatted value.
 
-The slider is registered with the scheduler's agent, so a preset can set it and your own change to it survives undoing the preset. See [Agents](/agent/#undo-a-preset) for that sequence and its tests.
+## Usage
+
+Set `default_value` for the initial value, or `value` when the owner controls updates.
+
+## Range
+
+An array of two values renders two ordered thumb positions.
+
+<Demo name="slider/range" caption="Move either end of Price. The thumbs stay in order." />
+
+## Multiple Thumbs
+
+Give each thumb its own index and accessible name.
+
+<Demo
+  name="slider/multiple"
+  caption="Adjust Low, Medium and High independently, without moving one past another."
+/>
+
+## Vertical
+
+Set `NumberOrientation::Vertical` and give the control a vertical track.
+
+<Demo
+  name="slider/vertical"
+  caption="Drag up or down, or use the arrow keys, to adjust Bass and Treble."
+/>
+
+## Field
+
+Use the Field label to name and focus the control.
+
+<Demo
+  name="slider/field"
+  caption="Click the Volume label to focus the thumb, then use the arrow keys to change the value."
+/>
+
+## Disabled
+
+The slider keeps its value while refusing input and focus.
+
+<Demo
+  name="slider/disabled"
+  caption="Brightness keeps its value, but can't be focused or dragged."
+/>
+
+## Controlled
+
+Supply the ordered values and update them after accepted proposals.
+
+<Demo
+  name="slider/controlled"
+  caption="Drag either Temperature thumb to log the range and its reason. Reset sets the value from outside."
+/>
+
+## Step and Bounds
+
+Set `min`, `max` and `step` for the desired grid.
+
+<Demo name="slider/step" caption="Move Year in steps of five, and Opacity in steps of 0.05." />
+
+## Large Step
+
+Set `large_step` for Page Up, Page Down and Shift+Arrow.
+
+<Demo
+  name="slider/large-step"
+  caption="Focus Zoom and press an arrow key to move 1%, then Page Up, Page Down or Shift with an arrow key to move 25%."
+/>
+
+## Distance Between Thumbs
+
+Use `min_steps_between_thumbs` to keep a minimum gap. The hours example uses four hours, or sixteen fifteen-minute steps.
+
+<Demo
+  name="slider/min-steps"
+  caption="Move either end of Opening hours. The thumbs stay at least four hours apart."
+/>
+
+## Thumb Alignment
+
+Use `ThumbAlignment::Edge` to put the whole thumb inside the track at either limit.
+
+<Demo
+  name="slider/edge"
+  caption="Drag Brightness to either end. The thumb stops flush with the track."
+/>
+
+## Format and Locale
+
+Formatting changes displayed values. Submitted values remain numeric.
+
+<Demo
+  name="slider/format"
+  caption="Adjust Budget, Opacity, Weight, Duration and Preis to compare currency, a percentage, a unit, a custom function and German formatting."
+/>
+
+## Saving on Commit
+
+Use the commit event for actions that take place once after a completed gesture.
+
+<Demo
+  name="slider/commit"
+  caption="Drag Brightness and release it, or press an arrow key. The console logs the value once, when you let go."
+/>
+
+## Controller
+
+Read or set the value and focus a thumb through the controller.
+
+<Demo
+  name="slider/controller"
+  caption="Use Mute, Louder and Focus to operate Volume from outside the slider. The console logs each change with the imperative reason, and Read logs the value."
+/>
+
+## Form
+
+A named slider contributes its values to the owning form. `form` can associate it across the element tree.
+
+<Demo
+  name="slider/form"
+  caption="Adjust the filters and press Save to log the submitted values. Distance sits outside the form and joins it by id. Reset restores the defaults."
+/>
+
+## Read-Only
+
+A read-only slider can receive focus while it refuses changes.
+
+## Custom Rendering
+
+Use thumb state to render its value above the handle.
+
+<Demo
+  name="slider/render"
+  caption="Focus or drag the Brightness thumb to show its value above it."
+/>
+
+## Styling
+
+Apply GPUI styles to each part.
+
+### SliderIndicator [#styling-sliderindicator]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### SliderThumb [#styling-sliderthumb]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+## Data Attributes
+
+Native parts expose state to their render callbacks and to GPUI accessibility.
+
+### Slider [#data-attributes-slider]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### SliderValue [#data-attributes-slidervalue]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### SliderControl [#data-attributes-slidercontrol]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### SliderTrack [#data-attributes-slidertrack]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### SliderIndicator [#data-attributes-sliderindicator]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### SliderThumb [#data-attributes-sliderthumb]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+## API Reference
+
+### Slider
+
+<Fields file="src/slider.rs" name="SliderOptions" />
+
+### SliderThumb
+
+Set the thumb index to match its position in the ordered values.
+
+### State
+
+<Fields file="src/slider/parts.rs" name="SliderThumbState" />
+
+### Reasons
+
+<Variants file="src/slider.rs" name="SliderValueChangeReason" />
+
+### Controller
+
+<Methods file="src/slider.rs" of="SliderController" />
+
+### Events
+
+Track proposals with `on_value_change` and accepted final values with `on_value_commit`.
+
+## Accessibility
+
+Give each focusable thumb a name. Range bounds are exposed to native accessibility.
+
+### Keyboard
+
+Use arrows for small steps, Shift+Arrow or Page keys for a large step, and Home or End for bounds.
+
+### Tested Behavior
+
+<Specs
+  file="src/slider/tests.rs"
+  only={[
+    "range_controller_normalizes_values_and_honors_locks",
+    "controlled_preview_veto_and_signed_zero",
+    "interrupted_range_drag_commits_before_starting_a_replacement",
+  ]}
+/>

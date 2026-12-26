@@ -1,0 +1,35 @@
+---
+title: Async Options
+description: Load a filtered page of choices and handle stale requests.
+---
+
+import Upstream from "@/components/Upstream";
+import Demo from "@/components/Demo";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/hooks/async-options.mdx">UI SDK’s Async Options guide</Upstream> for GPUI.
+
+<Demo
+  name="combobox/async"
+  caption="Change the movie search and wait for the results. Use the arrow keys to choose a movie, then press Enter."
+/>
+
+## Load Results
+
+Store the query and result list on the owning entity. Commit the result only when its request still matches the query.
+
+## Choose When to Load
+
+Choose whether an empty query should load suggestions. Publish loading and empty states separately.
+
+## Load More
+
+Ask for another page at the end of the list. Retain the selection key while appending rows.
+
+<Demo
+  name="combobox/infinite"
+  caption="Open the movie list and scroll down, or use Arrow Down to reach the last result. The next page is added to the list."
+/>
+
+## Retry a Search
+
+Show the error and retry the current request. Ignore a late error after another query has succeeded.

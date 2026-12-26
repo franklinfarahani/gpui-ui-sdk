@@ -1,0 +1,20 @@
+---
+title: Controllers
+description: Read a component or open it from another part of your window.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/controllers.mdx">UI SDK’s Controllers guide</Upstream> for GPUI.
+
+## Connect a Controller
+
+Create a typed controller once on the view. Pass a reference to the root on each render. Avoid creating a new controller every frame.
+
+## Share a Popup
+
+Give the external action the same controller as the popup owner. Ask the owner to open and let its change callback decide whether to accept.
+
+## Wait for a Popup to Close
+
+A Select open request returns a future for its close outcome. Await it outside the live borrow of the window. A canceled request can be refused by the owner.

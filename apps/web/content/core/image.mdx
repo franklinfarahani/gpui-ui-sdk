@@ -1,0 +1,28 @@
+---
+title: Image
+description: Crop a native image with rotation, mirroring, a target size and an optional circle mask.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/image.mdx">UI SDK’s Image guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Crop an Image
+
+Pass a decoded image, bytes or a local path to `crop_image`. The crop rectangle is in source-image pixels after any enabled rotation and flips.
+
+## Turn and Flip
+
+Set `ImageRotation` and the independent horizontal and vertical flips in `ImageCrop`. The example crops the top-left 150-pixel square and resamples it to 96 pixels.
+
+<Demo
+  name="behaviors/image-crop"
+  height={390}
+  caption="Turn or flip the image, then press Crop. The top-left square of the turned image becomes a 96 pixel file. Check Circle for round corners."
+/>
+
+## The File
+
+The result is a `CroppedImage` with bytes, MIME type and name. Decode those bytes for a GPUI preview or write them with the host’s file API. The circular mask preserves transparent corners in PNG.

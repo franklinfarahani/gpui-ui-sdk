@@ -1,0 +1,44 @@
+---
+title: Server Rendering
+description: Prepare native state before the first GPUI frame.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/server-rendering.mdx">UI SDK’s Server Rendering guide</Upstream> for GPUI.
+
+## Render from a Server Component
+
+GPUI constructs elements in a window. A service can return the initial data, while the application creates the parts.
+
+## Wrappers in a Server Component
+
+Keep network and storage decoding separate from element creation. Pass owned values to the view.
+
+## Add Your Own Client Boundary
+
+Create entities and focus handles on the UI thread. A server cannot assign a live window handle.
+
+## Saved Preferences and Storage
+
+Resolve the saved preference before the first render when the storage adapter allows it.
+
+### Show Them Before Hydration
+
+A native view has no hydration pass. Initialize the view with its selected appearance before opening the window.
+
+### Read a Cookie on the Server
+
+If a web service stores a cookie, pass the resolved preference to the application as data.
+
+### Render the Storage Script Yourself
+
+The native equivalent is an application storage adapter. No inline browser script is required.
+
+## Keep the First Render Consistent
+
+Use the same defaults when the data is missing and keep the current values stable through initial layout.
+
+### IDs
+
+Use an explicit ID for elements that reorder. Derive it from the application data so state follows the same item.

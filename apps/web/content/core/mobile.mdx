@@ -1,0 +1,68 @@
+---
+title: Mobile
+description: Follow native viewport changes, accommodate software keyboards and respond to pointer capabilities.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/mobile.mdx">UI SDK’s Mobile guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## The Viewport
+
+The native window reports its available size. A browser or phone host can also measure its visual viewport, scale, keyboard and safe area.
+
+### Follow the Viewport
+
+`bind_viewport` observes native GPUI window bounds. A host with a visual viewport can feed `VisualViewportSample` into `VisualViewport::update` and publish the resulting changes to the view.
+
+<Demo
+  name="behaviors/viewport-bind"
+  height={390}
+  caption="Open this page on a phone and tap the field: the console logs the keyboard's height and how far iOS pans the page. Pinch to zoom to see the scale change."
+/>
+
+### Safe Areas
+
+Include safe-area insets in the host sample when available. Use them to keep controls away from system UI and display cutouts.
+
+## The On-Screen Keyboard
+
+Viewport observations combine visible geometry with editable focus to determine when a software keyboard is covering content.
+
+### Keep a Bar Above the Keyboard
+
+Wrap a bottom control in `bind_avoid_keyboard` and pass the latest viewport state. The wrapper measures where the native control would be covered and lifts it into view.
+
+<Demo
+  name="behaviors/viewport-avoid-keyboard"
+  height={390}
+  caption="Open this page on a phone and tap the list: the browser keeps the text you're typing in view, and the pill under it rises above the keyboard instead of hiding behind it. Scroll with the keyboard open, and it stays above the keyboard until its card scrolls clear."
+/>
+
+## The Right Keyboard
+
+Set the input type and editor hints that match the requested data. See [Input Hints](/behaviors/input-hints/) for numeric, telephone and email examples.
+
+## Touch and Mouse
+
+Use native touch and pointer information to choose gestures that suit the available input device.
+
+### Pointer Kind
+
+Create a `PointerKind` and bind it to the interaction surface. A precise pointer can use hover, while touch taps still reach the control. Retain keyboard activation for the same action.
+
+<Demo
+  name="behaviors/pointer-kind"
+  height={390}
+  caption="With a mouse, the details open on hover. On a phone, they open on tap, and the button says so."
+/>
+
+### Render on the Server
+
+Before the host mounts, initialize capabilities from known platform values or use the neutral defaults. Attach native observations once a window exists.
+
+## API Reference
+
+`gpui_ui_sdk::platform` provides `bind_viewport`, `VisualViewport`, `VisualViewportSample`, `ViewportState` and `bind_avoid_keyboard`. Pointer classification lives in `gpui_ui_sdk::preferences`.

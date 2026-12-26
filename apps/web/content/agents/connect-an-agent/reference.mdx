@@ -1,0 +1,59 @@
+---
+title: Reference
+description: Look up the native bridge functions, requests and registration lifetime.
+---
+
+import Upstream from "@/components/Upstream";
+import Snippet from "@/components/Snippet";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/reference.mdx">UI SDK’s Reference guide</Upstream> for GPUI.
+
+## createAgent(options?)
+
+`page::create_agent(cx)` returns a new `PageAgent` with its own registry. Use `entity()` for native control registration.
+
+## snapshot()
+
+`page.snapshot(cx)` returns visible `AgentComponent` records, each with a stable reference, kind, label, actions and published state.
+
+## act(\{ steps \})
+
+`page.act(steps, cx)` runs the requests in order. Use `act_with_options` to supply a cancellation signal.
+
+### Steps
+
+<Snippet file="src/page.rs" item="struct AgentStep" />
+
+### How a Step Finds Its Component
+
+Supply the reference from a current query or an unambiguous accessible name. Resolve repeated names by section or row before writing.
+
+### Behind a Closed Tab or Section
+
+Query with `closed` to locate a control behind a closed section. Open the required parent before trying a protected interaction.
+
+### Result
+
+Success returns the committed changes. On rejection, inspect the failed step and any earlier changes before retrying.
+
+## query(\{ text?, within?, kind?, closed?, from? \})
+
+Use `page.query(&query, cx)` to search by text, scope and kind or to page through items.
+
+<Snippet file="src/agent.rs" item="struct Query" />
+
+## subscribe(listener)
+
+`page.subscribe(listener, cx)` returns a GPUI subscription. Dropping it removes the listener.
+
+## agentTools
+
+`page.tools()` returns the JSON schemas for the three tools.
+
+## registerTools(agent, \{ allow \})
+
+`page::register_tools(&page, allow)` returns a callable dispatcher. Pass it the requested name, arguments and app context.
+
+## Custom Primitives
+
+Register an entity with `Agent::bind` or implement `agent::Control` and call `track`. See the [custom rating](/agents/connect-an-agent/your-components/).

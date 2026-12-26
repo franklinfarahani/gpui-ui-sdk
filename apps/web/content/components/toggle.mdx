@@ -123,15 +123,15 @@ Read the state passed to each GPUI part in place of CSS data attributes.
 
 GPUI exposes the corresponding values in typed part state instead of HTML attributes.
 
-### Toggle
+### Toggle [#data-attributes-toggle]
 
 Read `pressed`, `mixed` and `disabled`.
 
-### ToggleIcon
+### ToggleIcon [#data-attributes-toggleicon]
 
 Read `mirror` to adapt the icon orientation.
 
-### ToggleGroup
+### ToggleGroup [#data-attributes-togglegroup]
 
 Read `value`, `multiple`, `disabled` and `orientation`.
 
@@ -192,6 +192,8 @@ The root uses a native button role with pressed or mixed state. Give each member
 ### Keyboard
 
 Enter and Space activate the toggle. Group arrow keys move focus without activating another toggle.
+
+A toggle inside a toolbar shares its roving tab stop with the other tools. Set `rtl` on a horizontal toggle group to follow a right-to-left layout.
 
 ### Tested Behavior
 

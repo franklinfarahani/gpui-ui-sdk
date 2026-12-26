@@ -3,7 +3,7 @@ title: Token Input
 description: Mix editable text with tokens for files, people, tags, and other references.
 ---
 
-import { Fields } from "@/components/Api";
+import { Fields, Variants } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
@@ -96,7 +96,7 @@ Choose Enter or the platform modifier plus Enter. Shift+Enter inserts a line bre
 
 <Demo
   name="token-input/submit-shortcut"
-  caption="Write a message. Enter adds a line and Command+Enter on a Mac or Control+Enter elsewhere sends it to the console."
+  caption="Write a message. Enter adds a line; Command+Enter on a Mac or Control+Enter elsewhere sends it to the console."
 />
 
 ## Custom Rendering
@@ -109,34 +109,72 @@ Style the editor wrapper and supply token elements for selected and pending stat
 
 ## Data Attributes
 
-The native editor and token renderers expose typed state. Check the editor’s read-only flag before displaying editing actions.
+### TokenInputEditor [#data-attributes-tokeninputeditor]
+
+Use the editor’s `empty` flag to show a placeholder. Keep the selection visible while the editor is read-only.
+
+### TokenInputToken [#data-attributes-tokeninputtoken]
+
+Use `selected` for the selection highlight. A token can be `pending` while a lookup runs or `unresolved` when the lookup needs a decision.
+
+### TokenInputTokenRemove [#data-attributes-tokeninputtokenremove]
+
+Use the token’s disabled and read-only flags to decide whether to show the remove control.
 
 ## API Reference
 
-### TokenInputOptions
+### TokenInput
 
 <Fields file="src/token_input/api.rs" name="TokenInputOptions" />
 
-### TokenInputEditorProps
+### TokenInputEditor
 
 <Fields file="src/token_input/api.rs" name="TokenInputEditorProps" />
 
-### TokenInputEditorState
+### TokenInputToken
+
+<Fields file="src/token_input/api.rs" name="TokenInputTokenProps" />
+
+### TokenInputTokenRemove
+
+<Fields file="src/token_input/api.rs" name="TokenInputTokenRemoveProps" />
+
+### Token
+
+<Fields file="src/text/editor.rs" name="Token" />
+
+### Codec
+
+<Fields file="src/token_input/codec.rs" name="TokenCodec" />
+
+### State
 
 <Fields file="src/token_input/api.rs" name="TokenInputEditorState" />
 
-### TokenInputTokenState
-
 <Fields file="src/token_input/api.rs" name="TokenInputTokenState" />
 
-### TokenInputValueChangeDetails
+### Reasons
+
+<Variants file="src/token_input/api.rs" name="TokenInputValueChangeReason" />
+
+### Controller
+
+Pass the result of `create_token_input_controller()` to the editor. Use `get_value` for segments, `get_text` for serialized text and `get_label` for display text. Use `insert`, `update_token` and `remove_token` for individual edits. Check `can_undo` and `can_redo` before offering history actions.
+
+### Events
 
 <Fields file="src/token_input/api.rs" name="TokenInputValueChangeDetails" />
 
-### TokenCodec
-
-<Fields file="src/token_input/codec.rs" name="TokenCodec" />
+<Fields file="src/token_input/api.rs" name="TokenInputSubmitDetails" />
 
 ## Accessibility
 
 Keep a visible label for the editor and name each remove button. Provide a spoken description for tokens whose label alone is ambiguous.
+
+### Keyboard
+
+Tab focuses the editor. Move the caret with the arrow keys. A token occupies one position in a selection. Use the platform copy, paste and undo shortcuts on the selected range.
+
+### Tested Behavior
+
+The editor tests copy token labels to the clipboard, paste tokens as atomic segments, group typing into undo steps and verify the codec text submitted by a form.

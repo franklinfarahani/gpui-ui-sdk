@@ -1,0 +1,56 @@
+---
+title: Platform
+description: Announce a change, handle text direction, and adapt shortcuts to the user's platform.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/platform.mdx">UI SDK's Platform guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+Use the platform helpers inside a primitive or on their own.
+
+## Announcements
+
+After an action succeeds, call `announce` to publish its result to a screen reader. Polite announcements wait for a pause. Their text clears after seven seconds.
+
+<Demo name="behaviors/announce" />
+
+Keep state readers free of side effects. Publish the result from the action handler.
+
+## Urgent Announcements
+
+Set `AnnounceOptions::priority` to `AnnouncePriority::Assertive` when the message needs immediate attention.
+
+Render `prepare_announcements(window, cx)` once in your window to make both live regions available before the first change. By default `announce` uses the active window. Pass `AnnounceOptions::window` to target a specific window.
+
+## Direction
+
+GPUI applications supply their layout direction explicitly. Read your current direction in the key handler. Right moves forward in a left-to-right pager. Left moves forward in a right-to-left pager.
+
+<Demo name="core/page-stepper" />
+
+## Shortcuts
+
+Use `mod` for Command on Apple platforms and Control elsewhere. `matches_shortcut` checks a GPUI keystroke. The handler decides whether to consume it and run the action.
+
+`format_shortcut` produces a visible label. `aria_keyshortcuts` produces the accessible shortcut value. When you supply alternatives separated by spaces, matching accepts each alternative, the visible label shows the first, and the accessibility value lists them all.
+
+<Demo name="core/bold-shortcut" />
+
+Use `is_apple(cx)` for the current platform and `set_platform` to test either platform.
+
+## Layers and Positioning
+
+Use [Position](/behaviors/position/) to place content by an anchor and [Bind Layer](/behaviors/bind-layer/) to register dismissal behavior. `bind_persistent_layer` keeps a surface usable above a modal.
+
+## API Reference
+
+| Helper                  | Purpose                                                    |
+| ----------------------- | ---------------------------------------------------------- |
+| `announce`              | Publish a polite or assertive announcement in a window.    |
+| `prepare_announcements` | Build the live regions to mount in the window.             |
+| `matches_shortcut`      | Match a keystroke against platform-sensitive alternatives. |
+| `format_shortcut`       | Display the first shortcut in platform notation.           |
+| `aria_keyshortcuts`     | Format all alternatives for accessibility.                 |

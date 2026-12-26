@@ -1,0 +1,20 @@
+---
+title: Skills
+description: Give a coding agent project-specific guidance for using the Rust port.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/skills.mdx">UI SDK’s Skills guide</Upstream> for GPUI.
+
+## Install the Skill
+
+The upstream skill installs instructions for UI SDK’s web packages. In this checkout the project instructions are in `AGENTS.md`. Keep them available to your coding agent along with the Cargo manifest.
+
+## Use the Skill
+
+Ask the agent to read the component source and run the mounted example before it composes a new view. The [Select guide](/components/select/) links to runnable examples.
+
+## Report a Bug
+
+Include a minimal Rust example, platform, pinned revision, exact input sequence and observed result. See the [contribution guide](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/CONTRIBUTING.md).

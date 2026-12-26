@@ -1,24 +1,57 @@
 ---
-title: Popup dismissal
-description: How popups close, what a host can refuse and who handles Tab.
+title: createPopup
+description: "Build a popup of your own: opening, closing, placement and focus in one behavior."
 ---
 
+import { Fields, Methods } from "@/components/Api";
 import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
 import Source from "@/components/Source";
+import Upstream from "@/components/Upstream";
 
-## Escape and Tab in Select
-
-Select is a popup. Open it, press <kbd>↓</kbd> twice, then press <kbd>Esc</kbd> to dismiss it without choosing. Press <kbd>Tab</kbd> instead to close it and move focus past the trigger.
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-popup.mdx">UI SDK Create Popup behavior guide</Upstream> at <Revision of="upstream" />.
 
 <Demo
-  name="select/demo"
-  caption="Open Role, press the arrow keys, then Escape. Tab closes the list and moves on."
+  name="behaviors/popup-account"
+  caption="Press the avatar, or focus it and press Enter. Tab moves through the panel. Escape, a press outside, or any item closes it, and focus goes back to the avatar."
 />
 
-The [Select guide](/components/select/) lists the tests behind each key. This page covers the popup rules behind them.
+## What It Does
 
-## Why a popup closed
+Use `popups::create_popup` to compose a popup with an app-owned trigger, content and behavior. The controller acts on the native window layer, independently of the app's layout decorations.
+
+## Use It
+
+Create a controller with a preset, supply its options, and mount a trigger and content in the same window.
+
+### Keep the State
+
+The controller holds the current visibility and payload. A controlled caller supplies `open` and accepts changes through `on_open_change`.
+
+### Add the Behavior
+
+Pass a PopupPreset to `create_popup`. Use the existing preset constants for common dialog, popover, hover-card and tooltip behavior.
+
+### Connect the Parts
+
+Render the trigger with `popup_trigger` and content with `popup_content`. Keep their focus handles stable across frames.
+
+<Demo
+  name="behaviors/popup-own"
+  caption="Press Invite, then close it with Escape, a press outside, or Done. Escape and Done return focus to Invite."
+/>
+
+## Pick Its Behavior
+
+Presets choose which triggers open the popup, its modal policy, focus behavior and its dismissal route.
+
+<Demo
+  name="behaviors/popup-presets"
+  caption="Open Filters, then Rename, and compare how Tab behaves. Hover or focus Help to open the tooltip."
+/>
+
+## Options It Reads
 
 Each close carries a reason. Use `kernel::is_dismissal` to identify Escape, an outside press, focus leaving, window blur, Back or a swipe.
 
@@ -26,7 +59,57 @@ Each close carries a reason. Use `kernel::is_dismissal` to identify Escape, an o
 
 The tests below each check one reason. They do not cover every reason in the list.
 
-## Press and release outside
+An alert dialog can refuse a backdrop press. <Source file="src/overlays.rs" item="fn alert_dialog_refuses_backdrop_and_traps_tab_in_both_directions">The test</Source> checks that the dialog stays open and reports `OutsidePress` to `on_dismiss_attempt`. It also checks that Shift+Tab from the first control wraps to the last, and Tab wraps back.
+
+A controlled dialog hands each close request to its owner. In <Source file="src/dialog/tests.rs" item="fn controlled_dialog_proposals_preserve_return_values_and_restore_vetoed_payloads">this test</Source> the owner refuses the first close and accepts the second. The dialog stays open until the owner configures it as closed. The result carries the accepted close value.
+
+<Demo
+  name="behaviors/popup-options"
+  caption="Open Cart and watch the reason when it closes. Try Modal, Open on hover, and clearing Dismissible. Check Out still closes the cart."
+/>
+
+## Place It and Move Focus
+
+Use the trigger or an explicit anchor for placement, then supply initial and final focus targets to control what happens on open and close.
+
+## One Popup, Many Triggers
+
+Give each trigger its own identity and optional payload. The active trigger identifies its open session and can carry the record its content displays.
+
+<Demo
+  name="behaviors/popup-payload"
+  caption="Open one person's card, then press another avatar. The same popup moves to the new trigger and shows that person's details."
+/>
+
+## Every Part, and Parts of Your Own
+
+Use native wrapper functions around your existing elements. Set the popup title and description where the content needs an accessible name.
+
+<Demo
+  file="examples/demos/behaviors/link_preview.rs"
+  name="experiments/link-preview"
+  caption="Hover or focus popup layer, focus, and motion. The preview follows each link; motion has no image, so its image part doesn't render."
+/>
+
+## Compose Ours
+
+The [Dialog](/components/dialog/), [Popover](/components/popover/), [Hover Card](/components/hover-card/) and [Select](/components/select/) guides show the composed native uses.
+
+<Demo
+  name="behaviors/compose"
+  caption="Open React and choose an emoji. The picker records the reaction and closes its Popover."
+/>
+
+## Open from Code
+
+Use the controller's `open` method to wait for the next close result. It can carry a payload, reason, optional abort signal and return value.
+
+<Demo
+  name="behaviors/popup-controller"
+  caption="Click the card to open a note at that point. Press Keep or Escape and read the result. Select Close by itself to close after two seconds."
+/>
+
+## The Top Layer
 
 A modal dialog closes on an outside press only when the press and the release both land outside. The click does not reach the page behind it.
 
@@ -39,24 +122,58 @@ A modal dialog closes on an outside press only when the press and the release bo
 presses inside and releases outside, and the dialog stays open. A press and release outside then
 closes it, and the page behind receives no press.
 
-## Refuse a dismissal
+## Examples
 
-An alert dialog can refuse a backdrop press. <Source file="src/overlays.rs" item="fn alert_dialog_refuses_backdrop_and_traps_tab_in_both_directions">The test</Source> checks that the dialog stays open and reports `OutsidePress` to `on_dismiss_attempt`. It also checks that Shift+Tab from the first control wraps to the last, and Tab wraps back.
+Use the same controller for a product-specific popup that follows an existing preset, and put the app's content inside the supplied surface.
 
-A controlled dialog hands each close request to its owner. In <Source file="src/dialog/tests.rs" item="fn controlled_dialog_proposals_preserve_return_values_and_restore_vetoed_payloads">this test</Source> the owner refuses the first close and accepts the second. The dialog stays open until the owner configures it as closed. The result carries the accepted close value.
+### Share Dialog
 
-## Escape for focus and hover popups
+The [Dialog guide](/components/dialog/) has a native share dialog with ordinary tab navigation inside the modal layer.
+
+<Demo
+  name="behaviors/popup-share"
+  caption="Press Share and invite someone by email. Type an address and press Escape: the dialog stays open and says why. Tab stays inside the dialog, and Done closes it."
+/>
+
+### Profile Card
+
+The [Hover Card guide](/components/hover-card/) shows a profile card anchored next to its trigger.
+
+<Demo
+  name="behaviors/popup-profile"
+  caption="Rest the pointer on a name to see that person's card, then move to another name. Tab to a name to open it from the keyboard, Tab again to reach Send Message, and press Escape to close it."
+/>
+
+## Keyboard
+
+Select lets focus continue past its trigger. <Source file="src/select/tests.rs" item="fn tab_closes_the_list_and_moves_on_from_the_trigger">The test</Source> opens it, presses Tab, then checks that the list is closed and the next tab stop has focus. In <Source file="src/menus.rs" item="fn menu_preset_tab_closes_the_panel">the menu test</Source>, Tab and Shift+Tab with an item highlighted move focus to the next and previous stops without choosing an item. Dialogs trap Tab instead, as shown above.
 
 A tooltip opens when its trigger takes keyboard focus. <Source file="src/tooltip/tests.rs" item="fn tooltip_opens_on_keyboard_focus_and_escape_dismisses">The test</Source> checks that Escape closes it.
 
 A hover card can take focus. In <Source file="src/hover_card/tests.rs" item="fn keyboard_can_tab_into_hover_card_and_escape_back_to_trigger">this test</Source>, Tab moves focus into the open card. Escape then closes it and returns focus to the trigger.
 
-## Tab
+## API Reference
 
-Select lets focus continue past its trigger. <Source file="src/select/tests.rs" item="fn tab_closes_the_list_and_moves_on_from_the_trigger">The test</Source> opens it, presses Tab, then checks that the list is closed and the next tab stop has focus. In <Source file="src/menus.rs" item="fn menu_preset_tab_closes_the_panel">the menu test</Source>, Tab and Shift+Tab with an item highlighted move focus to the next and previous stops without choosing an item. Dialogs trap Tab instead, as shown above.
+Native focus handles, deferred placement and the window layer replace DOM selectors, portals and top-layer dismissal.
 
-## In your app
+### Creation Options
 
-Compose dialogs with the parts in the [Dialog guide](/components/dialog/). The window stack directs Escape to the active layer. Set the dismissal policy on each dialog and handle `on_dismiss_attempt` if the app needs to respond to a refused gesture. See [Select](/components/select/) for Tab behavior in a closed list.
+<Fields file="src/popups.rs" name="PopupOptions" />
 
-The inventory maps this behavior to `popups::create_popup`.
+### Methods
+
+<Methods file="src/popups.rs" of="PopupController" />
+
+### Parts
+
+<Fields file="src/popups/slots.rs" name="PopupTriggerProps" />
+
+### Content Props
+
+<Fields file="src/popups/slots.rs" name="PopupContentProps" />
+
+### Types
+
+<Fields file="src/popups.rs" name="PopupOpenOptions" />
+
+<Fields file="src/popups.rs" name="PopupResult" />

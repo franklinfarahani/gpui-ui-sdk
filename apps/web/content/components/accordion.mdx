@@ -1,31 +1,231 @@
 ---
 title: Accordion
-description: Open one meeting detail at a time, or collapse them all.
+description: Group related answers into sections people can open independently.
 ---
 
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
+import Upstream from "@/components/Upstream";
 import Demo from "@/components/Demo";
-import Source from "@/components/Source";
 
-## Try it
+Adapted from <Upstream path="apps/docs/content/docs/react/components/accordion.mdx">UI SDK’s Accordion guide</Upstream> for GPUI.
 
-Host starts open and shows Grace Hopper. Press <kbd>↓</kbd> and <kbd>Enter</kbd> to open Location. Host closes and Location shows Remote.
+Use Accordion for a set of questions with one or more answers visible.
 
 <Demo
-  name="accordion"
-  file="apps/web/examples/src/lib.rs"
-  item="struct Panels"
-  command="cd apps/web && bun run dev"
-  height={208}
-  title="GPUI meeting details"
+  name="accordion/basic"
+  caption="Press “What is your return policy?”. Its answer opens and the shipping answer closes. Press the same heading again to close it."
 />
 
-Press <kbd>Enter</kbd> again to close Location. The Recording button takes focus but stays disabled. Use <kbd>F6</kbd> to leave the live example.
+## Installation
 
-## Configure the panels
+Follow the [installation guide](/gpui/installation/) to add GPUI and the SDK.
 
-Use `AccordionMode::Single { collapsible: true }` to allow all panels to close. Give each `AccordionItem` a stable key and use `set_open_items` to choose the initial panel.
+## Composition
 
-<Source file="src/basic.rs" item="struct Accordion">
-  View the Rust control
-</Source>
-. Run the example locally from [Examples](/examples/#accordion).
+Place an `AccordionHeader` and an `AccordionPanel` in each `AccordionItem`. Put the `AccordionTrigger` inside the header.
+
+## Usage
+
+Give each item a stable string value. In the shipping example, `default_value(["shipping"])` opens the first answer on mount.
+
+## Build Your Own
+
+Supply your own labels, icons and panel content. The trigger exposes the open state to `with_state` so the icon can follow it.
+
+## Multiple
+
+Set `multiple(true)` to let each item open or close independently.
+
+<Demo
+  name="accordion/multiple"
+  caption="Open Privacy and security. Notification settings stays open; close either section independently."
+/>
+
+## Disabled
+
+Disable an individual item for an unavailable feature, or disable the root to prevent changes throughout the group.
+
+<Demo
+  name="accordion/disabled"
+  caption="Tab to Premium feature information. It stays focusable, and pressing it leaves its panel closed. Try “How do I update my email address?” instead."
+/>
+
+## Collapsible
+
+Use `collapsible(false)` to keep the last open section visible. Choosing a different item still replaces it.
+
+<Demo
+  name="accordion/collapsible"
+  caption="Open Timeline, then press it again. It stays open until you choose another heading."
+/>
+
+## Controlled
+
+Supply `value` on every render. The owner can cancel closure with `details.cancel()` and ask for confirmation before changing its value.
+
+<Demo
+  name="accordion/controlled"
+  caption="Press Security to open it, then press it again. Cancel the confirmation and Security stays open; accept it and the section closes."
+/>
+
+## Keep Mounted
+
+By default the panel’s children leave the view when it closes. Use `keep_mounted(true)` when a field inside the panel should retain its draft.
+
+<Demo
+  name="accordion/keep-mounted"
+  caption="Write a message, switch to Formatting, then return to Reply to this thread. Your draft is still there."
+/>
+
+## Find in Page
+
+GPUI has no browser text index. Search the underlying answers in the application and reveal the corresponding panel. An app can also jump to a particular answer by key.
+
+<Demo
+  name="accordion/find-in-page"
+  caption="Use the Find field to search for “pineapple”. The closed “Which fruit do you stock?” panel opens to reveal the match."
+/>
+
+<Demo
+  name="accordion/deep-link"
+  caption="Press Jump to the refund timeline. The closed Refunds panel opens and its heading receives focus."
+/>
+
+## Animation
+
+Pass a `PresenceMotion` through `AccordionPanelProps` for a measured height transition. The initial panel appears immediately and reduced motion skips the transition.
+
+<Demo name="accordion/animation" caption="Open or close an item. Its panel animates its height." />
+
+## Expand All
+
+Use `open_all` and `close_all` on the controller in multiple mode. Disabled sections keep their state.
+
+<Demo
+  name="accordion/expand-all"
+  caption="Press Expand all or Collapse all. Open an individual week near the bottom to scroll it into view after its panel opens."
+/>
+
+## Nested
+
+Give each nested accordion its own root. Keyboard navigation stays within the current group.
+
+<Demo
+  name="accordion/nested"
+  caption="Open Billing, then Invoices inside it. The inner accordion changes without closing Billing."
+/>
+
+## FAQ Search
+
+Filter on the question and answer together, then pass matching keys to the root.
+
+<Demo
+  name="accordion/search"
+  caption="Search for “refund” to show and open matching answers. Try “zzz” for the empty result, then clear the search to restore all questions."
+/>
+
+## URL Hash
+
+Map a fragment such as `refund-timeline` to the owning item. GPUI applications can use the same map for a route or command.
+
+## Query String
+
+Read initial open keys from your application router and update the controlled value when the route changes.
+
+## Scroll into View
+
+Use a GPUI scroll handle around a long list. Wait for `on_open_change_complete` before scrolling to newly measured content.
+
+## Custom Rendering
+
+Render a numbered heading and let each trigger display Show or Hide from its current state.
+
+<Demo
+  name="accordion/render"
+  caption="Each step is a heading with its number and a Show or Hide hint that follows its open state. Open Import the parts to see it update."
+/>
+
+## Styling
+
+Style the individual parts on the GPUI side. The SDK leaves colors and type sizes up to the application.
+
+### AccordionPanel [#styling-accordionpanel]
+
+The panel measures the natural height of its children for an animated transition.
+
+## Data Attributes
+
+Read state in `with_state` to apply the corresponding GPUI styles.
+
+### Accordion [#data-attributes-accordion]
+
+The root exposes its open keys and the `multiple` and `disabled` flags.
+
+### AccordionItem [#data-attributes-accordionitem]
+
+Each item supplies its current index, disabled flag and open state.
+
+### AccordionHeader [#data-attributes-accordionheader]
+
+Use the header’s item state to distinguish open sections.
+
+### AccordionTrigger [#data-attributes-accordiontrigger]
+
+The trigger reflects whether the item is expanded. Add a visible focus treatment.
+
+### AccordionPanel [#data-attributes-accordionpanel]
+
+Use the same open state to style the answer when visible.
+
+## API Reference
+
+Import the parts from `gpui_ui_sdk::accordion`.
+
+### Accordion
+
+<Fields file="src/accordion.rs" name="AccordionOptions" />
+
+### AccordionItem
+
+<Fields file="src/accordion.rs" name="AccordionItemProps" />
+
+### AccordionHeader
+
+Use `AccordionHeader::new()` around the heading’s trigger.
+
+### AccordionTrigger
+
+Use `AccordionTrigger::new()` to connect activation to the enclosing item.
+
+### AccordionPanel
+
+<Fields file="src/accordion.rs" name="AccordionPanelProps" />
+
+### State
+
+<Fields file="src/accordion.rs" name="AccordionItemState" />
+
+### Reasons
+
+<Variants file="src/accordion.rs" name="AccordionValueChangeReason" />
+
+### Controller
+
+<Methods file="src/accordion.rs" of="AccordionController" />
+
+### Events
+
+The item receives `on_open_change` before the root receives `on_value_change`. Cancellation prevents the state change. The completion callback follows the settled transition.
+
+## Accessibility
+
+Enter or Space activates the focused heading. Up and Down move among headings. Home and End move to the first and last. Open regions take their names from the corresponding triggers.
+
+<Specs
+  file="src/accordion/tests.rs"
+  only={[
+    "mounted_controller_calls_item_before_root_and_respects_veto",
+    "accordion_search_reason_applies_only_to_the_accepted_opening",
+    "animated_panel_waits_for_height_exit_and_cancels_a_reversed_close",
+  ]}
+/>

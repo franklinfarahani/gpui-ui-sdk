@@ -1,0 +1,35 @@
+---
+title: Permissions
+description: Limit which controls and actions a host exposes.
+---
+
+import Upstream from "@/components/Upstream";
+import Snippet from "@/components/Snippet";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/permissions.mdx">UI SDK’s Permissions guide</Upstream> for GPUI.
+
+## Choose the Actions
+
+Choose access when registering the entity. Publish only methods that are currently available.
+
+<Snippet file="src/agent.rs" item="enum Access" />
+
+## Ask First
+
+Inspect the proposed component, action and arguments in your approval callback. Return false to decline the write.
+
+## Mark What Needs a Person
+
+Use `confirm_item` for choices requiring confirmation. Check the current choice again after asynchronous approval.
+
+## Keep Parts of the Page from the Agent
+
+Keep private controls out of the registry. Use the password binding to report whether a value exists without exposing the secret.
+
+## Cancel a Value Change
+
+The control’s normal change callback can veto a proposal. Read the result before assuming a write changed the view.
+
+## What `allow` Covers
+
+The dispatcher calls `allow` for writes. It does not confer access to arbitrary entities or filter all the data an application publishes in snapshots.

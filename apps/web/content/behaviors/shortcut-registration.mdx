@@ -1,0 +1,56 @@
+---
+title: Shortcut registration in a view
+description: Use view-owned keyboard commands with native GPUI focus and key events.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/hooks/shortcuts.mdx">UI SDK’s shortcuts guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="shortcuts/basic"
+  height={390}
+  caption="Press N to create a note. Press Command+S on Mac or Control+S elsewhere to save. The buttons run the same actions."
+/>
+
+## Register a Shortcut
+
+The native counterpart to the upstream hook is a registry retained by the view. Register commands once and remove them when their owning view or scope ends.
+
+## Show the Keys
+
+Use the hint from `Shortcuts::list` for visible text and its accessibility representation for the corresponding control.
+
+## While Someone Is Typing
+
+Set `ShortcutContext::typing` and `composing` from the active editor. Use `AllowInInput` when a particular command is safe in that context.
+
+<Demo
+  name="shortcuts/scope"
+  height={390}
+  caption="Focus the note and type some text. Press Command+Enter on Mac or Control+Enter elsewhere to save it, or Escape to clear it. Move focus outside the note to turn off its shortcuts."
+/>
+
+## Several Keys for One Action
+
+Pass the alternative chords as a space-separated shortcut string. The handler receives the matched native event.
+
+<Demo
+  name="shortcuts/keys"
+  height={390}
+  caption="Add a task, then undo it with Command+Z on Mac or Control+Z elsewhere. Redo with Shift added, or with Command+Y or Control+Y. Type in the field and undo there: only your typing is undone."
+/>
+
+## Limit a Shortcut to an Area
+
+Set the command’s scope and activate that scope while its owning region has focus.
+
+## Inside a Popup
+
+Associate the shortcut with the current layer and supply blocking and escape layers when dispatching.
+
+## List Available Shortcuts
+
+Read the registry to build a native help panel. Its shortcut metadata follows the current platform and preserves descriptions and scope.

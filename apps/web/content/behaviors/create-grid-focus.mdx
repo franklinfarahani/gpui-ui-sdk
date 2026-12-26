@@ -1,0 +1,132 @@
+---
+title: createGridFocus
+description: Give a two-dimensional group one tab stop and move between cells from the keyboard.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-grid-focus.mdx">UI SDK's createGridFocus guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/grid-focus-budget"
+  height={410}
+  caption="Click an amount, then move with the arrow keys. Press Enter or type a number to change it, or double-click the cell. Enter saves and moves down, Tab saves and moves right, and Escape puts the amount back."
+/>
+
+## What It Does
+
+A grid keeps row and column coordinates in state and gives the active cell the group’s tab stop.
+
+## Use It
+
+Build a grid with a stable focus controller for the lifetime of its view.
+
+### Keep the Active Cell in State
+
+Use a `GridCell` with zero-based row and column coordinates.
+
+### Add the Behavior
+
+Supply dimensions with `GridFocusOptions`. The dimensions may follow application state.
+
+### Connect the Cell
+
+Bind each mounted native handle and retain the returned lease. Read `tab_stop()` once per render and compare each cell with that coordinate. This keeps the initial search for an enabled cell to one pass. Use `tab_index(cell)` for a single cell and `focus` for pointer activation.
+
+<Demo
+  name="behaviors/grid-focus"
+  height={410}
+  caption="Focus a seat and use the arrows to move. Home and End reach the row's ends; with Control, or Command on a Mac, they reach the grid's corners."
+/>
+
+## Skip Cells That Can't Take Focus
+
+Return true from the disabled callback for coordinates that should be skipped.
+
+<Demo
+  name="behaviors/grid-focus-disabled"
+  height={410}
+  caption="Use the arrows to move past taken seats. Press Tab to leave the grid; the active seat stays marked."
+/>
+
+## Keep the Active Cell Marked
+
+Render from the active coordinate so the marker persists after Tab takes focus elsewhere.
+
+## Move Focus from Code
+
+Call `focus` with the destination and reason. Callers can inspect whether the move was accepted.
+
+## Share the Keys
+
+Give application-specific controls first chance to use a key. Forward movement keys to `keydown` and stop propagation when handled.
+
+## Respond to a Move
+
+Use the move callback for state associated with the destination, such as a selection anchor.
+
+## Select a Range
+
+Preserve the anchor when the move carries Shift and reset it after a plain move.
+
+<Demo
+  name="behaviors/grid-focus-range"
+  height={410}
+  caption="Click a cell, then hold Shift and use the arrows or click another cell to extend the range. Move without Shift to start again."
+/>
+
+## Move to Rows That Aren't Rendered
+
+Provide a reveal callback to adjust the visible window when the destination is outside the current rows.
+
+<Demo
+  name="behaviors/grid-focus-reveal"
+  height={410}
+  caption="Focus a cell and press Down past the last visible row, or Page Down, to bring the next rows into view."
+/>
+
+## Examples
+
+Use the same controller for a calendar or a permissions matrix.
+
+### Month Calendar
+
+Move by row and column. Month commands update the visible calendar while day activation records a selection.
+
+<Demo
+  name="behaviors/grid-focus-month"
+  height={410}
+  caption="Click a day to pick it. From the keyboard, the arrows move by day and by week, Page Up and Page Down change the month, and Enter or Space picks the focused day."
+/>
+
+### Roles and Permissions
+
+Keep keyboard movement available for locked cells and independently guard activation.
+
+<Demo
+  name="behaviors/grid-focus-access"
+  height={410}
+  caption="Tab to the table, then use the arrow keys to move between checkboxes and Space to change one. The Owner column is locked, and you can still move through it."
+/>
+
+## Keyboard
+
+Arrow keys take one step. Home and End reach a row boundary, Control or Command makes the boundary grid-wide, and Page Up and Page Down follow the configured page size.
+
+## API Reference
+
+The behavior entry point is `create_grid_focus`.
+
+### Options
+
+Set dimensions, disabled cells, movement callbacks, page size and reveal behavior in `GridFocusOptions`.
+
+### Methods
+
+Use `bind`, `focus`, `tab_index`, `active` and `keydown` for native elements.
+
+### byCell
+
+Use coordinate equality to derive per-cell styling and accessibility state.

@@ -74,7 +74,7 @@ Use `TreeMode::Single` for one selected row, or `TreeMode::None` for an action-o
 
 ## Multiple Selection
 
-Use `TreeMode::Multiple` to let rows toggle independently.
+Use `TreeMode::Multiple` to select several items. Control or Command toggles one row. Shift extends from the anchor through the visible row order.
 
 <Demo
   name="tree/multiple"
@@ -114,7 +114,7 @@ Supply `load_children` for an empty branch that loads on demand. Publish the upd
 
 <Demo
   name="tree/lazy"
-  caption="Expand users to load its files. Archive fails on its first attempt and shows a retry icon. Expand it again to load it."
+  caption="Expand users to load its files. Archive fails on its first attempt and shows a retry icon; expand it again to load it."
 />
 
 ## Virtualized
@@ -128,7 +128,12 @@ Use `lists::visible_tree_rows` to calculate the rows in order. `on_highlight` pr
 
 ## Find in Page
 
-GPUI does not expose the browser's hidden-until-found behavior. An app search can reveal a result through the tree controller.
+Use the demo’s native Find command with Ctrl+F or Command+F. The search includes labels in collapsed branches and calls `TreeController::reveal` to expand the match’s ancestors and focus its row. GPUI leaves the browser’s hidden-until-found index to the host.
+
+<Demo
+  name="tree/find-in-page"
+  caption="Use your browser's Find command to look for Phobos, a moon of Mars. The matching branches open to reveal it."
+/>
 
 ## Animation
 
@@ -159,11 +164,11 @@ Apply part props to your custom GPUI element. The native handles retain keyboard
 
 Read state from the parts. The app sets indentation, layout and paint.
 
-### TreeItem
+### TreeItem [#styling-treeitem]
 
 Use `level` to indent the row and `selected` to style selection.
 
-### TreeGroup
+### TreeGroup [#styling-treegroup]
 
 Lay out child rows of a branch. Set `keep_mounted` when child state should survive a collapse.
 
@@ -171,23 +176,23 @@ Lay out child rows of a branch. Set `keep_mounted` when child state should survi
 
 GPUI exposes the corresponding values in typed part state instead of HTML attributes.
 
-### TreeItem
+### TreeItem [#data-attributes-treeitem]
 
 Read `level`, `branch`, `expanded`, `selected`, `disabled`, `current`, `checked`, `loading`, `failed` and `pending`.
 
-### TreeItemLabel
+### TreeItemLabel [#data-attributes-treeitemlabel]
 
 The label uses its row's state.
 
-### TreeItemIndicator
+### TreeItemIndicator [#data-attributes-treeitemindicator]
 
 Use the row's `expanded` state to orient the indicator.
 
-### TreeItemCheckbox
+### TreeItemCheckbox [#data-attributes-treeitemcheckbox]
 
 Use the row's checked state to depict checked, unchecked and mixed.
 
-### TreeGroup
+### TreeGroup [#data-attributes-treegroup]
 
 Read `level` and `expanded`.
 
@@ -208,6 +213,8 @@ Builder and controller methods use Rust names. Callbacks report typed reasons an
 <Fields file="src/tree.rs" name="TreeGroupProps" />
 
 ### Items as Data
+
+<Fields file="src/lists/tree_collection.rs" name="TreeItemData" />
 
 ### State
 
@@ -245,6 +252,8 @@ Builder and controller methods use Rust names. Callbacks report typed reasons an
 <Methods file="src/tree.rs" of="TreeController" />
 
 ## Accessibility
+
+Set `TreeOptions::rtl` for right-to-left branch keys. Place the disclosure indicator on the right and indent children from the right in the row layout.
 
 Name the tree and each row. The native tree, tree item and checkbox roles provide the underlying structure.
 

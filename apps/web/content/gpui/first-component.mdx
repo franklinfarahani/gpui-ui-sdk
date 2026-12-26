@@ -1,0 +1,31 @@
+---
+title: First Component
+description: Build a toggle and read its pressed state.
+---
+
+import Upstream from "@/components/Upstream";
+import Demo from "@/components/Demo";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/first-component.mdx">UI SDK’s First Component guide</Upstream> for GPUI.
+
+## Create the Component
+
+Start with the Toggle root. Give it a visible name and use its state to show whether the action is active.
+
+## Use It in Your App
+
+Return the composed element from your view’s Render implementation. Run `cargo run --locked --example demos -- toggle/first-component` to try it.
+
+## Add Styles
+
+Style the normal, pressed and focus-visible states independently. Keep the label stable while the state changes.
+
+<Demo
+  name="toggle/first-component"
+
+caption="Click Bookmark to turn it on or off. A filled background means it is on. You can also focus the button with Tab and press Enter or Space."
+/>
+
+## Keep Going
+
+Continue to [State and Events](/gpui/state-and-events/) for controlled values and change reasons.

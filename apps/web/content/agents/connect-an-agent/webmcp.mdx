@@ -1,0 +1,23 @@
+---
+title: WebMCP
+description: Adapt the WebMCP tool registration contract to a native host.
+---
+
+import Upstream from "@/components/Upstream";
+import Snippet from "@/components/Snippet";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/webmcp.mdx">UI SDK’s WebMCP guide</Upstream> for GPUI.
+
+## Register the Tools
+
+GPUI has no browser `navigator.modelContext`. The native `register_tools` returns an in-process function. Your host passes it a tool name, JSON input and the app context.
+
+<Snippet file="src/page.rs" item="fn register_tools" />
+
+## Remove the Tools
+
+Drop the dispatcher and remove its transport handlers from your host. A separately held page can still be used locally.
+
+## Tool Annotations
+
+The schemas describe `snapshot` and `query` as read operations and `act` as a sequence of changes. Approve actions in the native application.

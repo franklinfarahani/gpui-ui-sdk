@@ -1,0 +1,86 @@
+---
+title: Input Hints
+description: Describe input purpose and the expected Return key without changing validation.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/input-hints.mdx">UI SDK's Input Hints guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/input-hints-checkout"
+  height={780}
+  caption="On a phone, tap each field: the email field has an @ key, the card fields open a number pad, and the Return key says next until the last field. With a keyboard, press Enter to move from field to field, then to pay."
+/>
+
+The previews describe requested keys below each field. GPUI's current text widgets have no host API for changing an on-screen keyboard layout or Return label. The editable fields, validation and submission are native. The payment is a local example.
+
+## What It Does
+
+`input_hints` describes a field's purpose as keyboard layout, Return label, autofill purpose, capitalization, automatic correction and spellcheck metadata.
+
+## Use It
+
+### Pick a Kind
+
+Choose the purpose that fits the field, such as `InputHintKind::Email`, `InputHintKind::OneTimeCode` or `InputHintKind::Message`.
+
+### Spread It on a Field
+
+Read the typed `InputHints` fields. A native host can use them for text services it supports. The example maps the autofill purpose into Input metadata and uses native input types for text, email, URL, search and phone.
+
+<Demo
+  name="behaviors/input-hints"
+  height={525}
+  caption="Tap each field on a phone: the keys change, and so does the Return key, which iOS 26 draws as a glyph, like › for next and → for search."
+/>
+
+## Choose a Kind
+
+Select according to meaning. Search, email, telephone and URL request their corresponding layouts. Numeric and Decimal request digits, with a decimal separator for Decimal. A one-time code requests digits and declares its autofill purpose.
+
+## Label the Return Key
+
+Pass `InputHintOptions { enter: Some(EnterKeyHint::Next) }` to request a Return label appropriate to the flow. An application still owns what pressing Return does.
+
+## Replace a Hint
+
+Use the returned values individually, and replace the behavior you want to control in your host. The Enter option overrides the default Return label without changing other values.
+
+## Keep the Field's Own Checks
+
+Hints do not validate input. Provide the applicable required, type and format checks. The code demo requires six digits before accepting a code.
+
+## Use It in Any Framework
+
+The helper returns data. A GPUI part can read the data in its options, and the host can apply the bits its text input APIs support.
+
+## Examples
+
+### Sign-In Code
+
+<Demo
+  name="behaviors/input-hints-code"
+  height={390}
+  caption="Type a phone number and press Enter or Send Code. Then type any six digits and press Enter or Verify. On a phone, the code field opens a number pad."
+/>
+
+### Contact and Shipping
+
+<Demo
+  name="behaviors/input-hints-contact"
+  height={950}
+  caption="Fill in the form, by hand or with your browser's autofill, and press Save Address. Edit Address brings the form back. On a phone, each field opens the keyboard that suits it."
+/>
+
+## API Reference
+
+### Options
+
+`InputHintOptions::enter` overrides the default Return label. `InputHints` supplies the selected layout and text-service metadata.
+
+### Kinds
+
+`InputHintKind` includes Search, Email, Tel, Url, OneTimeCode, Numeric, Decimal, Name, Username, CurrentPassword, NewPassword, PostalCode and Message.

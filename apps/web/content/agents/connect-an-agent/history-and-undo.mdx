@@ -1,0 +1,33 @@
+---
+title: History and Undo
+description: Keep later user edits when undoing an agent’s changes.
+---
+
+import Upstream from "@/components/Upstream";
+import Source from "@/components/Source";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/history-and-undo.mdx">UI SDK’s History and Undo guide</Upstream> for GPUI.
+
+## Start Recording
+
+Retain the entity returned by `page::create_history` alongside the page. Choose a bounded history with `HistoryOptions`.
+
+## Read the History
+
+Read `entries()` for the ordered changes and `position()` for the number currently applied. `describe_entry` formats a change for display.
+
+## Step Back and Forward
+
+Use `seek` to move to a recorded position. Inspect the returned changes and the resulting position. A control that disappeared or refused a write cannot be restored.
+
+## Undo the Agent's Changes
+
+Call `undo_source` with the agent source. A later change by a person survives. The <Source file="tests/agent/composed.rs" item="fn undo_preset_keeps_a_later_duration_edit">mounted test</Source> commits a slider edit with key release before undo.
+
+## Keep Interactions Together
+
+Record committed changes when a drag should appear as one edit. Live observations can still update the preview while the pointer moves.
+
+## Try a Suggestion
+
+Use `stage_changes` for a preview and keep the returned `StagedChanges`. On cancellation call `revert` and check the results.

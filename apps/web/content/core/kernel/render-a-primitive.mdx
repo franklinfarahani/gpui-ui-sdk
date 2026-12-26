@@ -1,0 +1,38 @@
+---
+title: Render a Primitive
+description: Connect a primitive and its parts to an application’s GPUI elements.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/kernel/render-a-primitive.mdx">UI SDK’s Render a Primitive guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Install the Adapter
+
+Use the GPUI adapter provided by this crate. Native part types implement GPUI element traits.
+
+## Create the Parts
+
+Implement `PartSpec` for each slot and render a root with nested native parts.
+
+## Pass Options
+
+Pass typed options to the root and typed props to each keyed part.
+
+## Read the State
+
+Use `with_state` or `render` to derive the application’s layout and styling from a part’s state.
+
+## Write Your Own Part
+
+Use a custom render callback and apply the SDK part props to the native host element.
+
+## Render on the Server
+
+GPUI builds a native frame and mounts part handles during layout. For browser hosting, use the WASM adapter and normal GPUI part lifecycle.
+
+## Next
+
+Follow [Style a Component](/core/kernel/style-a-component/) to finish the native presentation.

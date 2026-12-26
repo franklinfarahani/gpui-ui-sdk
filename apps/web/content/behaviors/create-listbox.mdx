@@ -1,0 +1,105 @@
+---
+title: createListbox
+description: Move a highlight through options with the arrow keys, and filter them as someone types.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-listbox.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+
+Build keyboard navigation and filtering for an app-owned collection and text editor.
+
+<Demo
+  name="behaviors/listbox-commands"
+  caption="Type to filter the commands, by name or by a word like dark or alarm. Use Up and Down to move the highlight, and press Enter or click a command to run it."
+/>
+
+## What It Does
+
+Build keyboard navigation and filtering for an app-owned collection and text editor.
+
+## Use It
+
+Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+
+### Keep the Highlight in State
+
+Use the current option key to represent highlight independently of the app's selected value.
+
+### Add the Behavior
+
+Create the ListboxBehavior from its data, filter and callback options. Connect the focus and scroll handles it should use.
+
+### Connect the Options
+
+Bind stable option keys with their native focus handles. Use `attrs` and `shows` to build the accessible and visible list.
+
+### Connect the Input
+
+Route input changes into the query and send keyboard events to `keydown`. The editable control can keep focus while the highlight moves.
+
+## Filter as You Type
+
+Use ListFilter and SearchFilter to control matching and ranking. A query is independent from a selected option.
+
+<Demo
+  name="behaviors/listbox"
+  caption="Type to filter the fruit. Use Up and Down to move the highlight, and Enter or a click to choose one."
+/>
+
+## Options as Data
+
+Provide option keys and labels, so filtering can inspect entries even when their views do not mount.
+
+## Move Real Focus
+
+Choose the appropriate ListFocus mode for a standalone collection. Preserve focus on a combobox editor when it owns text entry.
+
+## Stop at the Ends
+
+Disable looping when navigation should stop at the first or last enabled option.
+
+## Follow the Highlight
+
+Connect the scroll handle and use the highlighted option index to reveal it in your app-owned view.
+
+## Examples
+
+Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
+
+### Assignee Picker
+
+Use a stable identifier for each person and provide labels or searchable text to match the display name.
+
+<Demo
+  name="behaviors/listbox-assignee"
+  caption="Click the assignee or focus it and press Enter. Use Up and Down, or type a name, then press Enter or click a teammate. Chidi is away, so the keys skip him."
+/>
+
+### Emoji Search
+
+Keep the emoji or stable token as the value and provide words users can search for as its label.
+
+<Demo
+  name="behaviors/listbox-emoji"
+  caption="Type cake or party to search the emoji. Use Up and Down to move the highlight, and press Enter or click one to add or remove your reaction."
+/>
+
+## Keyboard
+
+Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+
+## API Reference
+
+The native types expose the configuration and operations used by the app.
+
+### Options
+
+<Fields file="src/lists/behavior.rs" name="ListboxBehaviorOptions" />
+
+### Methods
+
+<Methods file="src/lists/behavior.rs" of="ListboxBehavior" />

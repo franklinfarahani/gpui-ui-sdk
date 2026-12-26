@@ -146,7 +146,7 @@ Select::new().multiple().default_value(["en", "ja"])
 
 Add `SelectSelectAll` to select or clear every enabled item. It shows a mixed state when only some are selected. Inside a `SelectGroup`, it applies to that group.
 
-`SelectValue::new().max_labels(2)` shows up to two labels and summarizes the remaining values. `get_more_label` lets you write that summary.
+`SelectValue::new().max_labels(2)` shows up to two labels and summarizes the remaining values. `get_more_label` lets you write that summary. Supply the application language with `Select::locale` to join a custom summary in that language. The built-in count uses English conjunctions.
 
 <Demo
   name="select/select-all"
@@ -175,7 +175,7 @@ Arrow keys move the highlight while focus stays in the search field. To show rec
 
 ## Async Search
 
-Use `filter(SelectFilter::Off)` when the server already filters your options. Connect `query` and `on_query_change` to your loader, and pass its items and `status` to `Select`.
+Use `filter(ListFilter::Off)` when the server already filters your options. Connect `query` and `on_query_change` to your loader, and pass its items and `status` to `Select`.
 
 This example replaces the previous request whenever the query changes and loads another page through `on_load_more`. `SelectStatus` shows loading and result counts.
 
@@ -243,7 +243,7 @@ Inside a Field, the field's label names the trigger, its description and errors 
 
 Set `name` to include a select in form submission. `required` blocks submission until something is selected; resetting the form restores `default_value`. Multiple values submit as separate entries under the same name.
 
-The example also uses `auto_complete` for autofill and `form` to associate the Frequency select with a form it sits outside.
+The example supplies `auto_complete` metadata and uses `form` to associate the Frequency select with a form it sits outside. GPUI has no browser autofill service.
 
 <Demo
   name="select/form"
@@ -295,7 +295,7 @@ SelectContent::new()
 
 ## Container
 
-The popup draws in the window's top layer. There is no container to choose.
+The popup uses the trigger's measured bounds and draws in the current GPUI window. Inside a Dialog, deferred drawing keeps it in the Dialog's accessibility tree and lets it paint over the body scroll mask. GPUI has no DOM container or portal target.
 
 ## Animation
 
@@ -315,9 +315,65 @@ Use `highlighted` for the active item, `selected` for chosen items, and `placeho
 
 <Fields file="src/platform/position.rs" name="PopupGeometry" />
 
+### Viewport [#styling-viewport]
+
+For sheet presentation, Select lays out `SelectViewport` against the window's logical bounds and places the sheet at its bottom edge. The host supplies viewport and inset geometry through [Platform](/core/platform/).
+
 ## Data Attributes
 
-GPUI elements have no data attributes. A part's state fields, listed under [State](#state), take their place.
+GPUI parts expose typed state through `with_state`. `SelectList` exposes content state, and `SelectInput` exposes input state. The group, group label and separator take their content from the application. The value icon uses the selected item's icon state.
+
+### SelectLabel [#data-attributes-selectlabel]
+
+Use `SelectLabelState::disabled` for the label's disabled state.
+
+### SelectTrigger [#data-attributes-selecttrigger]
+
+Use `SelectTriggerState` for open, placeholder, disabled, read-only, required and invalid state.
+
+### SelectValue [#data-attributes-selectvalue]
+
+Use `SelectValueState` for the placeholder, disabled state and selected labels.
+
+### SelectClear [#data-attributes-selectclear]
+
+Use `SelectClearState::disabled` for an unavailable clear control.
+
+### SelectContent [#data-attributes-selectcontent]
+
+Use `SelectContentState` for open state, resolved geometry, presentation and status.
+
+### SelectItem [#data-attributes-selectitem]
+
+Use `SelectItemState` to style highlighted, selected and disabled items.
+
+### SelectItemText [#data-attributes-selectitemtext]
+
+Use `SelectItemTextState` to render highlighted items and matching text segments.
+
+### SelectItemIndicator [#data-attributes-selectitemindicator]
+
+Use `SelectItemIndicatorState::selected` to style the selected indicator.
+
+### SelectSelectAll [#data-attributes-selectselectall]
+
+Use `ListSelectAllState` to render the full, mixed or empty selection.
+
+### SelectEmpty [#data-attributes-selectempty]
+
+Use `SelectEmptyState` to render empty results or loading feedback.
+
+### SelectStatus [#data-attributes-selectstatus]
+
+Use `SelectStatusState` for the result count and loading status.
+
+### SelectArrow [#data-attributes-selectarrow]
+
+Use `SelectArrowState` for open state and the arrow's resolved offset and placement.
+
+### SelectItemIcon [#data-attributes-selectitemicon]
+
+Use `SelectItemIconState` for highlight styling and right-to-left mirroring.
 
 ## API Reference
 
@@ -372,6 +428,8 @@ GPUI elements have no data attributes. A part's state fields, listed under [Stat
 `SelectInput` takes its accessible label and a `placeholder`. The others take no props of their own. A `SelectInput` turns searching on, `SelectItemText` marks what the search matched in its item's text, and `SelectSelectAll` covers its group's items, or every item outside a group.
 
 <Methods file="src/select.rs" of="SelectInput" />
+
+Without a `SelectStatus`, result counts are announced once typing pauses. Set `announcement` to format the report or return `None` for silence. The default reports results and loading in English.
 
 ### Items as Data
 

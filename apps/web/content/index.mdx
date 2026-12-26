@@ -3,9 +3,11 @@ title: Introduction
 description: Use UI SDK's components and behaviors from Rust, with keyboard, focus and screen reader support built in.
 ---
 
-UI SDK for GPUI is an independent Rust port of [UI SDK](https://github.com/vercel-labs/ui). It gives you components such as Select, Accordion and Slider, built on UI SDK's behaviors. They handle interactions, focus and accessibility. You put them together in your GPUI app and color them with a `Palette`.
+import Revision from "@/components/Revision";
 
-This is a developer preview. These guides are adapted from the UI SDK documentation. See [Port status](/port-status/) for the attribution and the revisions compared.
+UI SDK for GPUI is an independent Rust port of [UI SDK](https://github.com/vercel-labs/ui). It gives you components such as Select, Accordion and Slider, built on UI SDK's behaviors. They handle interactions, focus and accessibility. You put them together in your GPUI app and supply the styles.
+
+This is a developer preview. These guides are adapted from the UI SDK documentation. The guides compare UI SDK at <Revision of="upstream" /> with the port at <Revision of="port" />.
 
 ## Run a Demo
 
@@ -14,7 +16,7 @@ Each guide embeds its demos. A demo starts as it nears the viewport. The Code ta
 ```sh
 git clone https://github.com/franklinfarahani/gpui-ui-sdk.git
 cd gpui-ui-sdk
-cargo run --locked --example gallery
+cargo run --locked --example demos -- select/demo
 ```
 
 ## Set It Up Yourself
@@ -23,7 +25,7 @@ cargo run --locked --example gallery
   <Card
     title="Get started"
     href="/getting-started/"
-    description="Run the native meeting scheduler in a GPUI window."
+    description="Run a role picker in a native GPUI window."
   />
   <Card
     title="Select"
@@ -34,4 +36,16 @@ cargo run --locked --example gallery
 
 ## Explore the Components
 
-The [component grid](/components/) lists every UI SDK component. The [behavior guides](/behaviors/create-selection/) cover the logic under them, and [Agents](/agent/) shows how an agent can operate a finished interface.
+The [component grid](/components/) lists every UI SDK component. The [behavior guides](/behaviors/create-selection/) cover the logic under them, and [Agents](/agents/) shows how an agent can operate a finished interface.
+
+## Attribution
+
+These guides are adapted from the UI SDK documentation, Copyright Vercel, Inc. and UI SDK contributors, licensed under the Apache License 2.0 at <Revision of="upstream" />. The headings, demo names and captions follow the originals, and the text and code are changed for Rust and GPUI. This site isn't affiliated with or endorsed by Vercel. See [`NOTICE`](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/NOTICE) for the full notices.
+
+## Credits
+
+Vercel and UI SDK contributors designed the original behaviors. Zed Industries and its contributors build GPUI. The port’s maintainer used AI coding agents to write and review most of the code and tests.
+
+The browser examples ship with the port’s [license](/wasm/LICENSE.txt) and [attribution notices](/wasm/NOTICE.txt).
+
+[Apache License 2.0](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/LICENSE) · [Attribution and notices](https://github.com/franklinfarahani/gpui-ui-sdk/blob/main/NOTICE)

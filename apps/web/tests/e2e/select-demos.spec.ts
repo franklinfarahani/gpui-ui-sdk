@@ -208,6 +208,30 @@ for (const [name, flow] of Object.entries(flows)) {
   });
 }
 
+for (const key of ["Tab", "Shift+Tab"] as const) {
+  test(`real Select WASM hands ${key} to the guide after Escape`, async ({ page }) => {
+    const target = await start(page, "select/demo");
+    const { frame, root, state } = demo(page, "select/demo");
+    const { shot, press } = driver(page, target);
+
+    await press("Tab");
+    const focused = await shot();
+    await press("Enter");
+    expect(await shot(), "Enter opened the Select").not.toBe(focused);
+    await press("Escape");
+    expect(await shot(), "Escape closed the Select and restored its trigger").toBe(focused);
+    await expect(frame.locator("textarea")).toBeFocused();
+
+    await press(key);
+    const destination =
+      key === "Tab"
+        ? page.locator("main h2 a", { hasText: "Installation" }).first()
+        : root.getByRole("button", { name: "Reset", exact: true });
+    await expect(destination).toBeFocused();
+    await state("live");
+  });
+}
+
 test("the page asks for the demos it has files for, and each is live or waiting", async ({
   page,
 }) => {

@@ -1,0 +1,28 @@
+---
+title: Lists and Menus
+description: Choose labelled data, groups and actions for native lists.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/lists-and-menus.mdx">UI SDK’s Lists and Menus guide</Upstream> for GPUI.
+
+## Start with Strings
+
+Use string values when the visible label is the key. For separate names use `ListItem::new(value, label)`.
+
+## Style the Items
+
+Render the highlighted state separately from selection. Supply a label even when your row also contains icons.
+
+## Search and Load Items
+
+Connect a [Combobox](/components/combobox/) to [Async Options](/gpui/hooks/async-options/) and ignore results superseded by a newer query.
+
+## Define a Menu
+
+Build MenuEntry values from labelled MenuItem actions, groups and separators. Submenus own their child entries.
+
+## Keys and Shortcuts
+
+Keep keys stable across filtering and insertion. Register the shortcut and display its native spelling beside the associated action.

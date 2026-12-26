@@ -1,0 +1,176 @@
+---
+title: File Input
+description: Choose files, validate each candidate and submit the accepted selection.
+---
+
+import { Fields, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/components/file-input.mdx">UI SDK’s File Input guide</Upstream> for the GPUI port.
+
+Use a trigger, a drop zone or a paste target to collect files. The application owns uploading. The desktop chooser needs a native host. A browser preview runs in an isolated canvas.
+
+<Demo
+  name="file-input/basic"
+  caption="Browse Files or drop a few files on the zone, then remove one. Tab to the list to move between files with the arrow keys, and press Delete to remove the focused one."
+/>
+
+## Installation
+
+Add the [GPUI and SDK dependencies](/getting-started/) and import the parts from `gpui_ui_sdk::file_input`.
+
+## Composition
+
+Place the trigger and drop zone inside FileInput. Add FileInputControl for native integration and FileInputList for the current files.
+
+## Usage
+
+Read the accepted selection in `on_value_change` and rejected candidates in `on_reject`. Display failures beside the list.
+
+## Upload Button
+
+Put a descriptive action in FileInputTrigger. The native chooser returns local paths on supported platforms.
+
+## Accepted Types
+
+Pass `accept` a FileAccept rule for the file names and MIME types your application supports.
+
+## Limits
+
+Set `min_size` and `max_size` in bytes and `max_files` for the number of accepted files.
+
+## One File
+
+Leave multiple selection disabled for a single attachment.
+
+## Validation
+
+Combine the built-in rules with a custom validator. Inspect the rejected candidates even when some files in a drop succeeded.
+
+## File List
+
+Render the files in list state. Each FileInputItem takes the original SelectedFile. Use `format_file_size` for display.
+
+## Attachments
+
+Give the list an accessible label and provide an item removal action. The file name identifies the attachment to the user.
+
+## Page-Wide Drop
+
+Use `FileInputDropzoneTarget::Document` to accept a drop anywhere in the GPUI window. A more specific zone takes precedence. Each embedded browser preview owns a separate window, so page-wide drops are confined to that preview.
+
+<Demo
+  name="file-input/page"
+  caption="Drag a file over this page to see the overlay, then drop it. The file joins the Attachments list; a drop on the first example's zone stays there."
+/>
+
+## Folders
+
+Enable directory selection to traverse folders. Native directory drops skip system files and retain up to 1,000 successful entries with relative paths. Unreadable entries do not discard the remaining files.
+
+## Camera
+
+Supply a host capture callback with `capture_with`. The hardware and permission flow depend on the host.
+
+## Controlled
+
+Supply `value` and update it when accepting a change. Retain the file metadata and identifiers when you reorder the list.
+
+## Opening from Anywhere
+
+Use a shared `FileInputController` to open the native picker from another control in the same window.
+
+## Announcements
+
+Set the announcement callback to describe accepted and rejected files in the application’s language.
+
+## Forms
+
+Give the input a name to submit the selected files through the native form registry. A form reset restores its initial selection.
+
+## Fields
+
+Use a FieldLabel for the control and FieldError for validation feedback.
+
+## Custom Rendering
+
+Render a list item from its file state and keep the removal part associated with the same file.
+
+## Styling
+
+Use the drop state for the active border and make keyboard focus visible on the trigger and list.
+
+## Data Attributes
+
+Use Rust part state in place of CSS data attributes.
+
+### FileInput [#data-attributes-fileinput]
+
+The root reports dragging, disabled and required state and the selected files.
+
+### FileInputTrigger [#data-attributes-fileinputtrigger]
+
+The trigger follows the control’s disabled state.
+
+### FileInputDropzone [#data-attributes-fileinputdropzone]
+
+Show feedback for an active drag and distinguish a possible rejection from a valid target.
+
+### FileInputList [#data-attributes-fileinputlist]
+
+Use the selection to distinguish an empty list from one containing attachments.
+
+### FileInputItem [#data-attributes-fileinputitem]
+
+Read the file and matching item state inside its row.
+
+### FileInputItemRemove [#data-attributes-fileinputitemremove]
+
+Keep the removal action inside the file item so the right file is removed.
+
+## API Reference
+
+Import the root and named parts from `gpui_ui_sdk::file_input`.
+
+### FileInput
+
+<Fields file="src/file_input.rs" name="FileInputOptions" />
+
+### FileInputTrigger
+
+<Fields file="src/file_input.rs" name="FileInputTriggerProps" />
+
+### FileInputDropzone
+
+<Fields file="src/file_input.rs" name="FileInputDropzoneProps" />
+
+### FileInputList
+
+Use `FileInputList::new()` and `with_state` to render one row per file.
+
+### FileInputItem
+
+<Fields file="src/file_input.rs" name="FileInputItemProps" />
+
+### FileInputItemRemove
+
+Use `FileInputItemRemove::new()` inside a bound item.
+
+### State
+
+<Fields file="src/file_input.rs" name="FileInputState" />
+
+<Fields file="src/file_input.rs" name="FileInputDropzoneState" />
+
+### Reasons
+
+<Variants file="src/file_input.rs" name="FileInputValueChangeReason" />
+
+### Controller
+
+Create the controller with `create_file_input_controller()`. Use `get_value`, `set_value`, `add_files`, `remove_file` and `clear` to edit the selection. The controller also exposes `open`, `focus` and `is_dragging`.
+
+## Accessibility
+
+Name the trigger and list. Tab to the list, navigate files with the arrow keys and remove a focused file with Delete. Provide a visible alternative to drag and drop.

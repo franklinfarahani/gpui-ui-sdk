@@ -1,0 +1,111 @@
+---
+title: Create Preview
+description: Show an option before the user chooses it.
+---
+
+import { Fields, Methods } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-preview.mdx">UI SDK Create Preview page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  name="behaviors/preview-fonts"
+  caption="Hover over a font to try it on the note, and click to keep it. With the keyboard, Up and Down try each font, Enter keeps one, and Escape puts the note back."
+/>
+
+## What It Does
+
+A preview temporarily displays a choice before the owner commits it. The chosen key and preview key remain distinct.
+
+## Use It
+
+### Keep the Preview in State
+
+Store the `Preview` in the owning view. Use `value` for the chosen key and `current` for a temporary preview.
+
+### Add the Behavior
+
+Call `create_preview` with the initial key and optional validation callbacks. The displayed option is `current().or(value())`.
+
+### Connect the Options
+
+Use `show` to preview from navigation and `choose` to commit. For a scrub, pass the measured option bounds and route the pointer down, move and up events.
+
+<Demo
+  name="behaviors/preview"
+  caption="Press a font and slide over the others to preview them. Release over one to choose it, or outside to cancel. With the keyboard, arrows preview and Enter or Space chooses."
+/>
+
+## Preview on Hover
+
+Call `show` from hover when the interaction should preview without a press.
+
+<Demo
+  name="behaviors/preview-themes"
+  caption="Hover over a theme to try it and click to keep it. Arrows preview too; Enter chooses and Escape clears. Contrast is disabled."
+/>
+
+## Put the Page Back When Focus Leaves
+
+Use `clear` on focus exit, with `PreviewReason::FocusOut`. A pointer release outside the option strip clears a scrub preview.
+
+## Turn an Option Off
+
+Set the `disabled` predicate to refuse preview and choice. Contrast is unavailable in the theme chooser.
+
+## Respond to a Preview
+
+Update the actual font, background, wallpaper or photo as the preview changes. Commit the owner choice on an accepted selection.
+
+## Preview from Code
+
+Call `show` with `PreviewReason::Imperative` to preview a key from another control. Use `sync` for changes the owner already made.
+
+## What's Read Out
+
+Provide a label and an announcement callback for keyboard previews. The demo exposes the preview and chosen values with a status node.
+
+## Preview an Order
+
+Use provisional order while dragging a tab. Publish the order on release or discard it on Escape.
+
+<Demo
+  name="behaviors/preview-tabs"
+  caption="Drag a tab along the bar: it snaps into each place as it nears it, and the others make room. Hold Command or Ctrl to place it freely, or press Escape to cancel. With the keyboard, Option or Alt with an arrow moves the focused tab."
+/>
+
+## Examples
+
+### Wallpaper Chooser
+
+Hover or navigate the options to see the wallpaper on the desktop before choosing it.
+
+<Demo
+  name="behaviors/preview-wallpaper"
+  caption="Hover over a wallpaper to see it on the desktop, and click to set it. Focus the grid and use the arrow keys to try each one, then press Enter to keep it or Escape to go back."
+/>
+
+### Photo Filters
+
+The filter strip previews effects on a bundled photo. Release within the strip to keep the filter.
+
+<Demo
+  name="behaviors/preview-filters"
+  caption="Press a filter and slide along the strip to try each one on the photo. Let go on a filter to keep it, or away from the strip to keep the one you had. With the keyboard, Left and Right try each filter and Enter keeps one."
+/>
+
+## Keyboard
+
+Arrow keys move within the option group. Enter or Space commits the preview. Escape clears it. Alt+Arrow moves a tab.
+
+## API Reference
+
+### Options
+
+<Fields file="src/direct_manipulation/preview.rs" name="PreviewOptions" />
+
+### Methods
+
+<Methods file="src/direct_manipulation/preview.rs" of="Preview" />

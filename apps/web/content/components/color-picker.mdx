@@ -137,31 +137,31 @@ Compose the native parts in your render callback. Call `state()` on the root or 
 
 The app supplies layout, dimensions and decoration. The native parts handle input and provide color rendering, thumb positions and accessible state.
 
-### ColorPicker
+### ColorPicker [#styling-colorpicker]
 
 Lay out the parts and use the root state to style a disabled or read-only picker.
 
-### ColorPickerArea
+### ColorPickerArea [#styling-colorpickerarea]
 
 Give the area a size and position its canvas and thumb inside it.
 
-### ColorPickerAreaThumb
+### ColorPickerAreaThumb [#styling-colorpickerareathumb]
 
 Give the positioned element dimensions and center it on its coordinate.
 
-### ColorPickerSlider
+### ColorPickerSlider [#styling-colorpickerslider]
 
 Set the track size and select its channel.
 
-### ColorPickerSliderThumb
+### ColorPickerSliderThumb [#styling-colorpickersliderthumb]
 
 Center the styled thumb on the track position returned by the binding.
 
-### ColorPickerSwatch
+### ColorPickerSwatch [#styling-colorpickerswatch]
 
 Read the color from the root state and use it to paint the accessible swatch.
 
-### ColorPickerSwatchItem
+### ColorPickerSwatchItem [#styling-colorpickerswatchitem]
 
 Paint the preset color and use the item's selected state for its accent.
 
@@ -169,47 +169,47 @@ Paint the preset color and use the item's selected state for its accent.
 
 Native state replaces DOM data attributes.
 
-### ColorPicker
+### ColorPicker [#data-attributes-colorpicker]
 
 Read the selected color, CSS value, editable space and disabled, read-only or required flags.
 
-### ColorPickerArea
+### ColorPickerArea [#data-attributes-colorpickerarea]
 
 Read root state for the color and its gamut status.
 
-### ColorPickerAreaThumb
+### ColorPickerAreaThumb [#data-attributes-colorpickerareathumb]
 
 The binding supplies the current position from the area's coordinates.
 
-### ColorPickerSlider
+### ColorPickerSlider [#data-attributes-colorpickerslider]
 
 Read the channel, displayed value, orientation and lock state.
 
-### ColorPickerSliderThumb
+### ColorPickerSliderThumb [#data-attributes-colorpickersliderthumb]
 
 The thumb binding follows the current channel.
 
-### ColorPickerInput
+### ColorPickerInput [#data-attributes-colorpickerinput]
 
 The native text draft commits on Enter or blur.
 
-### ColorPickerChannelInput
+### ColorPickerChannelInput [#data-attributes-colorpickerchannelinput]
 
 The bound input reads and writes the selected channel.
 
-### ColorPickerSwatch
+### ColorPickerSwatch [#data-attributes-colorpickerswatch]
 
 The native swatch reports an accessible description of the color.
 
-### ColorPickerEyeDropper
+### ColorPickerEyeDropper [#data-attributes-colorpickereyedropper]
 
 The binding is available when the app can sample a screen color.
 
-### ColorPickerSwatches
+### ColorPickerSwatches [#data-attributes-colorpickerswatches]
 
 The binding registers preset order for keyboard navigation.
 
-### ColorPickerSwatchItem
+### ColorPickerSwatchItem [#data-attributes-colorpickerswatchitem]
 
 Read the selected and disabled flags from its state.
 

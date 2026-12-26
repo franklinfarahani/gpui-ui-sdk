@@ -3,7 +3,7 @@ title: Command
 description: Search commands, run actions, and open pages of more choices.
 ---
 
-import { Fields } from "@/components/Api";
+import { Fields, Methods } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
@@ -15,7 +15,7 @@ A Command palette filters actions, runs a choice and can drill into another page
 
 <Demo
   name="command/demo"
-  caption="Type “bil” to find Billing. Arrow keys move the highlight and Escape clears the search."
+  caption="Type “bil” to find Billing. Arrow keys move the highlight; Escape clears the search."
 />
 
 ## Installation
@@ -40,7 +40,7 @@ Place the palette in a dialog body and focus the editor after opening. Let Escap
 
 <Demo
   name="command/dialog"
-  caption="Press Search or use Cmd+K / Ctrl+K on the trigger. Choose a command to run it and close the palette."
+  caption="Press Search or use Cmd+K / Ctrl+K. Choose a command to run it and close the palette; the console logs what ran."
 />
 
 ## Popover
@@ -49,7 +49,7 @@ Open a Popover from the trigger and render the Command entity as its content. Cl
 
 <Demo
   name="command/popover"
-  caption="Press Actions and type to filter. Use the arrows and Enter to run an action and close the popover."
+  caption="Press Actions and type to filter. Arrow keys move through the actions, and Enter runs one and closes the popover; the console logs what ran."
 />
 
 ## Shortcuts
@@ -76,7 +76,7 @@ The default fuzzy search ranks by label and keywords. Set `MatchMode::Unfiltered
 
 <Demo
   name="command/filter"
-  caption="Type “nf” with Fuzzy to find New file. Choose Words and type “zo in” for Zoom in. Switch to Contains and try “smiley” to find Search emoji through a keyword."
+  caption="Type “nf” with Fuzzy to find New file. Choose Words and type “zo in” for Zoom in, or type “smiley” to find Search emoji through a keyword."
 />
 
 ## Pages
@@ -94,7 +94,7 @@ Use `CommandEntry::Group` for related commands and `CommandEntry::Separator` bet
 
 <Demo
   name="command/data"
-  caption="Choose Change theme to open its commands. Press Cmd+I / Ctrl+I to run Open inbox from any page and the console logs what ran."
+  caption="Choose Change theme to open its commands. Press Cmd+I / Ctrl+I to run Open inbox from any page; the console logs what ran."
 />
 
 ## Async Results
@@ -112,7 +112,7 @@ Return a future from `on_action`. While it runs the same action cannot start aga
 
 <Demo
   name="command/pending"
-  caption="Run Deploy to production and try it again while it's pending. Sync with server fails and can be retried and the console logs each outcome."
+  caption="Run Deploy to production and try it again while it's pending. Sync with server fails and can be retried; the console logs each outcome."
 />
 
 ## Virtualized
@@ -148,39 +148,131 @@ Use the row state to display the active command, disable a pending action and pr
 
 <Demo
   name="command/custom-rendering"
-  caption="Search for Installation and press Enter to follow the link to that section."
+  caption="Search for Installation and press Enter. The command follows the link to that section on this page."
 />
 
 ## Styling
 
-Apply padding, borders and colors to the app-owned elements. Give the scrolling list a maximum height.
+Style the app-owned visual surfaces independently.
 
 ## Data Attributes
 
-Read `CommandItemState` for highlight, disabled, pending and error state.
+Native renderers consume typed part state.
+
+### Command [#data-attributes-command]
+
+Use the part state and native accessibility attributes for this element.
+
+### CommandInput [#data-attributes-commandinput]
+
+Use the part state and native accessibility attributes for this element.
+
+### CommandList [#data-attributes-commandlist]
+
+Use the part state and native accessibility attributes for this element.
+
+### CommandItem [#data-attributes-commanditem]
+
+Use the part state and native accessibility attributes for this element.
+
+### CommandItemText [#data-attributes-commanditemtext]
+
+Use the part state and native accessibility attributes for this element.
+
+### CommandItemIcon [#data-attributes-commanditemicon]
+
+Use the part state and native accessibility attributes for this element.
+
+### CommandEmpty [#data-attributes-commandempty]
+
+Use the part state and native accessibility attributes for this element.
+
+### CommandStatus [#data-attributes-commandstatus]
+
+Use the part state and native accessibility attributes for this element.
 
 ## API Reference
 
-### CommandOptions
+### Command
 
 <Fields file="src/command.rs" name="CommandOptions" />
 
-### CommandDataItem
+### CommandInput
 
-<Fields file="src/command.rs" name="CommandDataItem" />
+Name the search input and keep focus there while moving the active command.
 
-### CommandItemProps
+### CommandStatus
+
+Provide status text for live results, pending work or an error.
+
+### CommandEmpty
+
+Render the empty row when no command matches.
+
+### CommandList
+
+Keep the list viewport sized and scrollable. The native list keeps the active item in view.
+
+### CommandPage
+
+A page changes the active command data while preserving a way to return to the preceding page.
+
+### CommandGroup
+
+Use data groups for distinct categories of matching commands.
+
+### CommandGroupLabel
+
+Render a heading for an available data group.
+
+### CommandItem
 
 <Fields file="src/command.rs" name="CommandItemProps" />
 
-### CommandItemState
+### CommandItemIcon
+
+Render optional decorative content separately from searchable text.
+
+### CommandItemText
+
+Use the matched segments to emphasize the query without changing the label.
+
+### CommandShortcut
+
+Use a platform-aware shortcut hint for commands that accept keys.
+
+### CommandSeparator
+
+Separate visible groups or notable actions.
+
+### Items as Data
+
+<Fields file="src/command.rs" name="CommandDataItem" />
+
+### State
 
 <Fields file="src/command.rs" name="CommandItemState" />
 
-### CommandValueChangeDetails
+### Reasons
 
 <Fields file="src/command.rs" name="CommandValueChangeDetails" />
+
+### Controller
+
+<Methods file="src/command.rs" of="CommandController" />
+
+### Events
+
+An accepted action runs the command; query, selection and page changes have separate details.
 
 ## Accessibility
 
 Give the editor a useful label. Arrow keys move through enabled commands, Enter runs the current command and Escape clears the search before going back.
+
+### Keyboard
+
+Use the Arrow keys to navigate. Enter activates the current choice, and Escape dismisses or clears the current interaction.
+
+### Tested Behavior
+
+Mounted native fixtures exercise the documented focus, selection and input behavior.

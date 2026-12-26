@@ -14,10 +14,10 @@ function describe(guide: string) {
   return /^description: (.+)$/m.exec(readFileSync(file, "utf8"))?.[1];
 }
 
-/** Every UI SDK component. A finished guide links to the guide, the rest to their inventory row. */
+/** Component guides with their authored descriptions. */
 export default function ComponentGrid() {
   const rows = entries
-    .filter((entry) => entry.group === "Components")
+    .filter((entry) => entry.group === "Components" && entry.guide)
     .map((entry) => ({
       ...entry,
       title: titleOf(entry.slug),
@@ -26,32 +26,15 @@ export default function ComponentGrid() {
     .sort((a, b) => a.title.localeCompare(b.title));
   if (asMarkdown())
     return rows
-      .map((row) =>
-        row.guide
-          ? `- [${row.title}](${row.guide}/): ${row.description ?? ""}`
-          : `- [${row.title}](/inventory/#${row.slug}): API only`,
-      )
+      .map((row) => `- [${row.title}](${row.guide}/): ${row.description ?? ""}`)
       .join("\n");
   return (
     <ul className="not-prose my-8 grid list-none gap-3 p-0 sm:grid-cols-2" data-components>
       {rows.map((row) => (
         <li key={row.slug} className="contents">
-          <a
-            className={card}
-            href={row.guide ? `${row.guide}/` : `/inventory/#${row.slug}`}
-            data-guide={row.guide ? "yes" : "api-only"}
-          >
-            <span className="flex items-center gap-2 font-medium">
-              {row.title}
-              {!row.guide && (
-                <span className="rounded-full border px-2 py-0.5 text-xs font-normal text-fd-muted-foreground">
-                  API only
-                </span>
-              )}
-            </span>
-            <span className="text-fd-muted-foreground sm:line-clamp-2">
-              {row.guide ? row.description : <code>{row.symbol}</code>}
-            </span>
+          <a className={card} href={`${row.guide}/`} data-guide="yes">
+            <span className="font-medium">{row.title}</span>
+            <span className="text-fd-muted-foreground line-clamp-2">{row.description}</span>
           </a>
         </li>
       ))}

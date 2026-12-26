@@ -1,0 +1,120 @@
+---
+title: spatialMove
+description: Find a nearby item in the physical direction of an arrow key.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/spatial-move.mdx">UI SDK's spatialMove guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/spatial-shelves"
+  height={410}
+  caption="Tab to a poster and use the arrow keys. Down lands on the poster below, though no two shelves line up. Left and Right stay on a shelf and bring its hidden posters into view. Click a poster, or press Enter, to save it to your list."
+/>
+
+## What It Does
+
+Spatial navigation ranks the visible candidates ahead of the current item using forward and sideways distance.
+
+## Use It
+
+Use spatial movement for a pinboard or any layout where physical directions matter.
+
+### Keep the Focused Item in State
+
+Store the current key with the roving group state.
+
+### Add the Behavior
+
+Pass `spatial_move(None)` as the roving behavior’s custom move callback to use measured part bounds.
+
+### Connect the Item
+
+Bind each part to its native focus handle and forward movement keys to the group.
+
+<Demo
+  name="behaviors/spatial-focus"
+  height={410}
+  caption="Focus a note, then use the arrow keys to move to a nearby note in that direction."
+/>
+
+## Supply Your Own Positions
+
+Pass a rectangle reader to `spatial_move` when layout and navigation use different coordinates.
+
+## Add a Rule of Your Own
+
+Compose a custom rule with `spatial_move` to give some routes explicit destinations.
+
+## Stay Put at an Edge
+
+Keep the current item when the target search returns no candidate.
+
+## Leave Items Out
+
+Filter unavailable candidates before searching if they should never receive focus.
+
+## Share the Arrow Keys
+
+Allow other handlers to process inputs the movement callback leaves unhandled.
+
+## Choose a Target Without Moving Focus
+
+Use `nearest_in_direction` to update a selected city while preserving focus on its parent.
+
+<Demo
+  name="behaviors/nearest-city"
+  height={410}
+  caption="Focus the map and use the arrow keys to choose a city. Focus stays on the map."
+/>
+
+## Items of Different Sizes
+
+Pass complete bounds for each item. The default ranking uses their centers.
+
+## Examples
+
+Use the same search for a seat map or a set of differently sized dashboard controls.
+
+### Seat Map
+
+Give each seat bounds following the curve of its row.
+
+<Demo
+  name="behaviors/spatial-seats"
+  height={410}
+  caption="Tab to a seat and use the arrow keys. Left and Right follow the curved row and cross the aisle. Up and Down change rows. Click a free seat, or press Enter, to choose it."
+/>
+
+### Home Dashboard
+
+Position tiles at the size used for navigation and guard their independent activation.
+
+<Demo
+  name="behaviors/spatial-tiles"
+  height={410}
+  caption="Tab to a tile and use the arrow keys to move across the grid. Click a tile, or press Enter, to switch it on or off. Narrow the window and the same keys follow the new layout."
+/>
+
+## Keyboard
+
+Arrow keys search along a single axis. Home and End use traversal order.
+
+## API Reference
+
+The helpers support both roving groups and selection with a stationary focus handle.
+
+### spatialMove
+
+`spatial_move` returns a custom roving movement callback.
+
+### nearestInDirection
+
+`nearest_in_direction` returns the key of the closest eligible candidate in the supplied direction.
+
+### SpatialRect
+
+`SpatialRect` contains the left, top, right and bottom edges in the same coordinate space.

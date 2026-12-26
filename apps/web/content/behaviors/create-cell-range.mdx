@@ -1,0 +1,123 @@
+---
+title: createCellRange
+description: Select a block of cells in a grid by dragging, or with Shift and the arrow keys.
+---
+
+import Demo from "@/components/Demo";
+import { Fields, Methods } from "@/components/Api";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-cell-range.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+
+Use `selection::create_cell_range` for an ordered two-dimensional selection in a native grid.
+
+<Demo
+  name="behaviors/cell-range-sheet"
+  caption="Drag across the numbers, or click one and hold Shift with the arrows. The bar at the bottom shows their sum and average. Click a column letter or a row number to select all of it."
+/>
+
+## What It Does
+
+Tracks an anchor and active endpoint, supplies normalized bounds, and supports extending the range from a pointer or keyboard.
+
+## Use It
+
+Create a CellRangeSelection from its GridNavigation and a row count, then connect the actual rendered cells.
+
+### Keep the Range in State
+
+Use the behavior's held range or bind it to your primitive state. Keep the active cell separate from the selected rectangle.
+
+### Add the Behavior
+
+Create the behavior from CellRangeOptions. Set the row and column bounds and supply the change callback when the app owns the selection.
+
+### Connect the Cells
+
+Use each cell's GridCell coordinate. Route pointer presses and native key events through the behavior and feed its navigation result back into the mounted grid.
+
+<Demo
+  name="behaviors/cell-range"
+  caption="Drag across cells, or click one and hold Shift with the arrows. The total follows the selected range."
+/>
+
+## Draw the Selection
+
+Use `cell_attrs`, `contains`, or `bounds` to show the selected region and perimeter.
+
+## Select from Code
+
+Use `select`, `select_all`, `select_rows`, or `select_columns` depending on the app action.
+
+<Demo
+  name="behaviors/cell-range-select"
+  caption="Use the buttons to select a column, rows, a block or the whole grid. The summary names the range and counts values over 10."
+/>
+
+## Read the Selection
+
+Use `range` for the directional endpoints or `bounds` for the normalized rectangle.
+
+## Respond to a Change
+
+Attach `on_change` to acknowledge or veto range proposals. Rejecting a proposal keeps the held range.
+
+## What's Read Out
+
+Expose the selection on each native cell and use `cell_range_message` to describe the selected dimensions where an announcement is needed.
+
+## Rows That Aren't Rendered
+
+Keep the row count and range coordinates independent of which cells currently mount. Reveal the target row before transferring native focus.
+
+## Copy and Paste
+
+Use `copy` or `cells_to_text` to encode the held cells and `text_to_cells` to read tab-separated clipboard text. The app owns writing pasted values to its data.
+
+<Demo
+  name="behaviors/cell-range-clipboard"
+  caption="Select cells and copy with Control or Command+C. Click a destination cell and paste with Control or Command+V."
+/>
+
+## Examples
+
+See the [grid focus guide](/behaviors/create-grid-focus/) for the native grid navigation primitives that complement a range.
+
+### Weekly Availability
+
+Use day and time coordinates for the grid. Persist the accepted bounds independently of how the calendar is painted.
+
+<Demo
+  name="behaviors/cell-range-hours"
+  caption="Press an hour to mark it free, or drag across several. Start on a free hour to clear them instead. With the keyboard, hold Shift with the arrows to select a block, then press Space."
+/>
+
+### Pixel Editor
+
+Use a small numeric grid and apply a color operation to cells inside the held bounds.
+
+<Demo
+  name="behaviors/cell-range-pixels"
+  caption="Drag across the canvas to select a block, then press a color to fill it. With the keyboard, hold Shift with the arrows, then press 1 to 6 for a color or Delete to erase."
+/>
+
+## Keyboard
+
+Use Shift with an arrow to extend the existing range. Let GridNavigation supply the next active cell and preserve native coordinates.
+
+## API Reference
+
+The native options and methods describe how the behavior hooks into your app.
+
+### Options
+
+<Fields file="src/selection/cell_range.rs" name="CellRangeOptions" />
+
+### Methods
+
+<Methods file="src/selection/cell_range.rs" of="CellRangeSelection" />
+
+### Helpers
+
+Use `cell_range_message`, `cells_to_text`, `text_to_cells`, and `read_cells_from_clipboard` to connect display and clipboard operations.

@@ -1,0 +1,172 @@
+---
+title: createReorder
+description: Reorder a native list or grid with the pointer, keyboard or application controls.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-reorder.mdx">UI SDK’s createReorder guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/reorder-queue"
+  height={410}
+  caption="Drag a song to change what plays next. Or focus a song, press Space to pick it up, move it with Up and Down, and press Space again to drop it. Escape puts it back."
+/>
+
+## What It Does
+
+The reorder controller keeps an authoritative order and presents a temporary draft during pickup.
+
+## Use It
+
+Keep the controller for the view lifetime and bind stable item focus handles.
+
+### Keep the Order in State
+
+Use application keys that remain stable when the render order changes.
+
+### Add the Behavior
+
+Construct a `Reorder` with the initial keys, a pointer layout and the options for pickup.
+
+### Render the Order
+
+Render `Reorder::order` while interacting. Read `committed` for the last accepted order.
+
+### Connect the Items
+
+Forward keys from each item’s focus handle and feed measured row geometry to the drag controller.
+
+<Demo
+  name="behaviors/reorder"
+  height={410}
+  caption="Drag a season to rank it. With the keyboard, focus one, press Space or Enter, move it with the arrows, then press Space or Enter to drop it. Escape cancels."
+/>
+
+### Keep the Item Under the Pointer
+
+Use the dragged item’s grab offset and its latest layout position when painting it in a draft.
+
+## Reorder a Grid
+
+Choose grid orientation and derive the keyboard stride from the displayed columns.
+
+<Demo
+  name="behaviors/reorder-grid"
+  height={410}
+  caption="Drag a photo to a new position, or pick it up with Space. Left and Right move one place; Up and Down move between rows. Space drops it."
+/>
+
+## Move Several at Once
+
+Supply a grouping callback to carry selected enabled items as one block.
+
+<Demo
+  name="behaviors/reorder-group"
+  height={410}
+  caption="Check a few tasks, then drag one of the checked tasks. You can also focus a checked task and use Space and the arrows to move the group."
+/>
+
+## Drag by a Handle
+
+Start pointer tracking on the handle rather than interactive content inside the row.
+
+## Drag a Copy
+
+Paint an inert preview above the moving layout and keep the source available for measurement.
+
+<Demo
+  name="behaviors/reorder-preview"
+  height={410}
+  caption="Drag a track and hold it near the playlist's top or bottom edge to scroll. Its placeholder shows where it will drop."
+/>
+
+## Glide Items into Place
+
+Animate remaining items between their old and new measured positions after the draft updates.
+
+## Keep an Item from Being Picked Up
+
+Use the disabled predicate to leave a fixed row in the order and keep it out of pickups.
+
+## Move from Code
+
+Call `Reorder::move` with a stable key and a destination index.
+
+<Demo
+  name="behaviors/reorder-buttons"
+  height={410}
+  caption="Use Top to move a recipe step immediately. The toolbar picks up the focused step, moves it, and either drops it or cancels."
+/>
+
+## Respond to a Move
+
+Handle accepted changes with the setter callback to keep application data synchronized.
+
+## Keep the Draft Until the Value Arrives
+
+For a controlled list, acknowledge the proposal by replacing the order. Pending drafts retain the displayed arrangement until the controller confirms or rolls back.
+
+## What's Read Out
+
+Read the latest announcement for pickup, placement and commit feedback.
+
+<Demo
+  name="behaviors/reorder-messages"
+  height={410}
+  caption="Pick up an unpinned track with Space and move it with the arrows. A screen reader announces track numbers. The pinned track can't be picked up, but other tracks can move past it."
+/>
+
+## Examples
+
+The same controller handles a grid of apps or an editable form builder.
+
+### Home Screen
+
+Use grid orientation and render the items at consistent cell positions.
+
+<Demo
+  name="behaviors/reorder-apps"
+  height={410}
+  caption="Drag an app to a new place. Or focus an app, press Space to pick it up, move it with the arrows, and press Space to drop it."
+/>
+
+### Form Builder
+
+Keep field editing controls distinct from the pickup handle so both are keyboard accessible.
+
+<Demo
+  name="behaviors/reorder-form"
+  height={410}
+  caption="Drag a field by its grip. Or Tab to a grip, press Space to pick up the field, move it with Up and Down, and press Space to drop it."
+/>
+
+## Keyboard
+
+Use Enter or Space to pick up or commit, movement keys to place, and Escape to cancel.
+
+## API Reference
+
+The module is `gpui_ui_sdk::drag_and_drop`.
+
+### Options
+
+Choose orientation, group and disabled policies, change callbacks and preview behavior in `ReorderOptions`.
+
+### Methods
+
+Use `grab`, `move_to`, `drop` and `cancel` for the interaction lifecycle.
+
+### The Draft
+
+`ReorderDraft` contains the picked-up key, moving keys, current order and input type.
+
+### Messages
+
+Set the formatter to provide application-specific text for movement feedback.
+
+### settleDraft
+
+Use `replace_order`, `reject_pending` or `expire_pending` to reconcile a controlled proposal.

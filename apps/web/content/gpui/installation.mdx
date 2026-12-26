@@ -1,0 +1,26 @@
+---
+title: Installation
+description: Add GPUI and the SDK to a Rust application.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/installation.mdx">UI SDK’s Installation guide</Upstream> for GPUI.
+
+## Install the Packages
+
+Use the same GPUI release as the SDK. The native runner in the checkout provides an example of window initialization.
+
+```toml
+[dependencies]
+gpui = "=0.3.0"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Import a Component
+
+Import the named parts from their Rust module. For example, `use gpui_ui_sdk::select::{Select, SelectTrigger, SelectValue};` brings the root, trigger and displayed value into scope.
+
+## Add Your Styles
+
+Set dimensions, spacing, contrast and focus indicators with GPUI styles. The SDK supplies the component’s behavior.

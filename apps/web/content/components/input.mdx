@@ -1,0 +1,141 @@
+---
+title: Input
+description: Enter text, add a clear button, and connect the value to your form or state.
+---
+
+import { Fields, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/input.mdx">UI SDK Input page</Upstream> at <Revision of="upstream" />.
+
+Enter or edit a single line of text with native focus, validation and clipboard behavior.
+
+<Demo
+  file="examples/demos/text_fields/mod.rs"
+  name="input/basic"
+  caption="Edit the website, then press Clear website. The text clears, focus returns to the input and the console logs the reason. Pressing https:// focuses the input too."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Field
+├── FieldLabel
+├── InputGroup
+│   ├── Input
+│   └── InputGroupClear
+└── FieldDescription
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::{field::{Field, FieldLabel}, input::Input};
+
+Field::new()
+    .child(FieldLabel::new().child("Website"))
+    .child(Input::new().placeholder("example.com"));
+```
+
+## Fields
+
+Wrap the input in a Field to name it and associate description, validation and form metadata with its text.
+
+## Disabled and Read Only
+
+A disabled input skips focus and editing. A read-only input allows focus and text selection while keeping its value.
+
+## Validation
+
+Set `required` and choose the InputType for the expected data. The native form registry validates the resulting value and publishes the Field error state.
+
+## Input Group
+
+Place prefixes, hints and controls beside the input within an InputGroup. A press on the group decoration can move focus into the editor.
+
+## Clear Button
+
+Place InputGroupClear in the group and name the button for its purpose. It clears the editor through its change callback and moves focus back to the input when accepted.
+
+## Controlled
+
+Supply `value` and update the held string from `on_value_change`. Use the change details to veto a proposed edit. A callback receives a complete text change after marked text commits.
+
+## Filtering What's Typed
+
+Use the proposed value in `on_value_change` to validate a whole edit. Call `details.cancel()` to keep the held value and selection.
+
+## Controller
+
+Pass the result of `create_input_controller()` to `controller`. Use the controller to read, write, clear or focus the input. Writes accept an optional initiating reason and event.
+
+## Passwords and Files
+
+Use [Password Input](/components/password-input/) for a revealable secret, or File Input to choose a file.
+
+## Styling
+
+Style the root and parts with GPUI element methods. The text editor provides native editing, selection and focus behavior.
+
+## Data Attributes
+
+The native equivalent of the HTML data attributes is the state supplied to the part's render or style callback.
+
+### Input [#data-attributes-input]
+
+State for this part reflects the visible, filled, disabled and read-only conditions that apply to it.
+
+### InputGroup [#data-attributes-inputgroup]
+
+State for this part reflects the visible, filled, disabled and read-only conditions that apply to it.
+
+### InputClear [#data-attributes-inputclear]
+
+State for this part reflects the visible, filled, disabled and read-only conditions that apply to it.
+
+## API Reference
+
+The native options and states below describe what each control receives and exposes.
+
+### Input
+
+<Fields file="src/input.rs" name="InputOptions" />
+
+<Fields file="src/input.rs" name="InputProps" />
+
+### InputGroup
+
+<Fields file="src/input.rs" name="InputGroupOptions" />
+
+### InputClear
+
+The native part is named InputGroupClear and is bound inside InputGroup.
+
+### State
+
+<Fields file="src/input.rs" name="InputState" />
+
+<Fields file="src/input.rs" name="InputGroupState" />
+
+### Reasons
+
+<Variants file="src/forms/toggle.rs" name="InputValueChangeReason" />
+
+### Controller
+
+Pass the result of `create_input_controller()` to `controller`. Use the controller to read, write, clear or focus the input. Writes accept an optional initiating reason and event.
+
+## Accessibility
+
+Give each input an accessible name, usually through its FieldLabel. A placeholder can suggest a value. Native input semantics expose the editing state and applicable validation.

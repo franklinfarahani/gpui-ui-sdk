@@ -1,0 +1,180 @@
+---
+title: Pagination
+description: Navigate pages with buttons, links, or your router.
+---
+
+import { Fields, Methods, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/pagination.mdx">UI SDK Pagination page</Upstream> at <Revision of="upstream" />.
+
+Navigate a large set in pages while keeping the current page and nearby destinations visible.
+
+<Demo
+  file="examples/demos/pagination/mod.rs"
+  name="pagination/basic"
+  caption="Choose a page, or use Previous and Next. The console logs each page and its reason, and the step at either end stays focusable as a button."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Pagination
+└── PaginationList
+    ├── PaginationItem
+    │   └── PaginationPrevious
+    ├── PaginationItem
+    │   └── PaginationLink or PaginationEllipsis
+    └── PaginationItem
+        └── PaginationNext
+```
+
+## Usage
+
+Set `page_count` and render the current window from the list's `items`. Map each page to a PaginationLink and each omitted interval to a PaginationEllipsis.
+
+## Total and Page Size
+
+Supply `total` and `page_size` to derive the page count. An explicit `page_count` overrides that calculation.
+
+<Demo
+  file="examples/demos/pagination/mod.rs"
+  name="pagination/total"
+  caption="Choose a page, then change Rows per page. The console logs each change, and a new size starts again at page 1."
+/>
+
+## Simple
+
+Compose only the previous and next steps when numbered pages are unnecessary. The first and last parts are optional.
+
+## Links
+
+Supply `get_href` to expose available steps and numbered pages as links. The destination is captured before the change callback runs.
+
+## Router Links
+
+Use the page change callback to coordinate your application's navigation. Cancel the proposal when the app needs to handle the destination itself.
+
+## Controlled
+
+Supply the held `page` and accept requests in `on_page_change`. The renderer clamps the effective page if the available count shrinks.
+
+## Default Page
+
+Set `default_page` to choose the initial uncontrolled page. Page numbering starts at one.
+
+## Siblings
+
+Set `siblings` to show more pages around the current page.
+
+## Boundaries
+
+Set `boundaries` to keep more pages visible at each end of the range.
+
+## Paging from Anywhere
+
+Attach `create_pagination_controller()` and use it to read the page and count or request another page.
+
+## Your Own Markup
+
+Build the list from its state and keep the numbered page and step parts attached so their semantics and requests continue working.
+
+## Custom Rendering
+
+Use `with_state` to render information such as the step target and current page alongside each part.
+
+<Demo
+  file="examples/demos/pagination/mod.rs"
+  name="pagination/render"
+  caption="Choose a page. The current page widens to say Page 3, and each arrow shows the page it goes to."
+/>
+
+## Styling
+
+The native parts are unstyled except for the semantic sizing and input behavior they provide. Use GPUI styles for the presentation.
+
+## Data Attributes
+
+The corresponding values are available from native slot state.
+
+### PaginationLink [#data-attributes-paginationlink]
+
+Use the `PaginationLinkState` slot state when rendering this part.
+
+### PaginationPrevious [#data-attributes-paginationprevious]
+
+Use the `PaginationPreviousState` slot state when rendering this part.
+
+### PaginationNext [#data-attributes-paginationnext]
+
+Use the `PaginationNextState` slot state when rendering this part.
+
+### PaginationFirst [#data-attributes-paginationfirst]
+
+Use the `PaginationFirstState` slot state when rendering this part.
+
+### PaginationLast [#data-attributes-paginationlast]
+
+Use the `PaginationLastState` slot state when rendering this part.
+
+## API Reference
+
+Use the native options and slot states below when configuring or rendering the primitive.
+
+### Pagination
+
+<Fields file="src/pagination.rs" name="PaginationOptions" />
+
+### PaginationLink
+
+<Fields file="src/pagination.rs" name="PaginationLinkProps" />
+
+### State
+
+<Fields file="src/pagination.rs" name="PaginationState" />
+
+<Fields file="src/pagination.rs" name="PaginationLinkState" />
+
+<Fields file="src/pagination.rs" name="PaginationStepState" />
+
+### Reasons
+
+<Variants file="src/pagination.rs" name="PaginationPageChangeReason" />
+
+### Controller
+
+<Methods file="src/pagination.rs" of="PaginationController" />
+
+### Events
+
+`on_page_change` receives the proposed page and details such as the source event and why the page was requested. Cancel to preserve the current page.
+
+## Accessibility
+
+Give the navigation an accessible label. Page parts expose the current page and boundary steps expose their disabled state.
+
+### Focus
+
+Tab moves through focusable controls in author order. When a page change removes a focused numbered part, the native control restores focus if it can.
+
+### Tested Behavior
+
+<Specs
+  file="src/pagination/tests.rs"
+  only={[
+    "pagination_range_shapes_and_bounds",
+    "pagination_commands_clamp_veto_and_cooperate_with_controlled_owner",
+    "canceling_a_page_change_stops_link_navigation",
+    "rtl_pagination_tabs_in_authored_order_and_opens_the_href_captured_before_change",
+  ]}
+/>

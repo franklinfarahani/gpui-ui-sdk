@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { expect, type Page } from "@playwright/test";
 
 /** The frame of one demo on the page, by its name. */
@@ -27,7 +28,7 @@ export async function launch(page: Page, path: string, name: string) {
 }
 
 // A stand-in for the WebAssembly module, so the runtime is tested without a Rust build.
-// "gallery" scrolls its content on a wheel. Every other name doesn't.
+// "scroll-area/basic" scrolls its content on a wheel. Every other name doesn't.
 const fakeModule = `
 export default async function init() {}
 export function start(example) {
@@ -48,7 +49,7 @@ export function start(example) {
   draw();
   canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
-    if (example === "gallery") {
+    if (example === "scroll-area/basic") {
       offset += event.deltaY / 4;
       draw();
     }
@@ -59,17 +60,16 @@ export function start(example) {
     window.previewLeave(event.shiftKey);
   });
   window.previewReady(() => {});
-  window.previewLog("started " + example);
 }
 `;
 
 /** Serves the stand-in module. Returns how many frames asked for the preview page. */
 export async function fakeWasm(page: Page) {
   const asked = { count: 0, downloads: 0 };
-  await page.route("**/wasm/preview_bg.wasm", (route) =>
+  await page.route("**/wasm/preview_bg.wasm.gz", (route) =>
     route.fulfill({
-      contentType: "application/wasm",
-      body: Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
+      contentType: "application/gzip",
+      body: gzipSync(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0])),
     }),
   );
   await page.route("**/wasm/preview.js", (route) =>
@@ -77,7 +77,7 @@ export async function fakeWasm(page: Page) {
   );
   page.on("request", (request) => {
     if (new URL(request.url()).pathname === "/preview/") asked.count++;
-    if (new URL(request.url()).pathname === "/wasm/preview_bg.wasm") asked.downloads++;
+    if (new URL(request.url()).pathname === "/wasm/preview_bg.wasm.gz") asked.downloads++;
   });
   return asked;
 }

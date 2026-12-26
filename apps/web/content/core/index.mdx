@@ -1,0 +1,36 @@
+---
+title: Core
+description: Build native components from state, parts and reusable behaviors.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/index.mdx">UI SDK’s Core guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## What it is
+
+UI SDK provides state and interaction for native GPUI components. The application supplies the appearance and composition.
+
+## Let Me Show You
+
+This picker combines a popup, a search field, matching and selection. Type a name or move focus into the results with the keyboard.
+
+<Demo
+  name="core/icon-picker"
+  height={345}
+  caption="Click Pick an Icon to open the picker, then click an icon or type to search. The best match is highlighted, so Enter picks it. Press Down to enter the results and use the arrow keys to move."
+/>
+
+## How It Fits Together
+
+Each primitive owns a model and an API. Parts derive their current presentation and handle events. Behaviors combine into a component through a shared primitive context.
+
+## Why It Exists
+
+A primitive keeps its interaction rules together while the native parts can be arranged and styled by each application.
+
+## Build Your First Component
+
+Follow [Build a Component](/core/build-a-component/) to define and render a stateful Mute button.

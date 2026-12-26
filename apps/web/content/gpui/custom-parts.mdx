@@ -1,0 +1,32 @@
+---
+title: Custom Parts
+description: Connect your own GPUI element to primitive state.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/custom-parts.mdx">UI SDK’s Custom Parts guide</Upstream> for GPUI.
+
+## Write a Root Part
+
+Implement RootPart for the part that owns the primitive. Define options, state and the slot factory in the primitive implementation.
+
+## Connect a Child Part
+
+Define a PartSpec with typed props and a state projection. Its key identifies the child within its scope.
+
+## Merge Props
+
+Apply the supplied part properties to the final interactive element once. Keep the focus handle and event listeners on that element.
+
+## An Element Without a Primitive
+
+Use an ordinary GPUI element for layout that has no primitive state or keyboard responsibility.
+
+## Give Parts Their Attributes
+
+Set role, accessible name, checked state and focus behavior through the typed slot attributes.
+
+## Compose a Popup
+
+Attach the opener and content to one popup instance. Keep the focus target alive until dismissal completes.

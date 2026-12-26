@@ -1,0 +1,120 @@
+---
+title: createConnect
+description: Draw and commit a native connection between eligible ports.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-connect.mdx">UI SDK’s createConnect guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/connect-automation"
+  height={430}
+  caption="Drag from the bottom of New order to the top of Update stock. Or focus a step, press Enter, choose a step with the arrow keys, and press Enter again. Delete, or the button on a wire, unplugs a step."
+/>
+
+## What It Does
+
+Connect tracks a source and an eligible target while a pointer or keyboard gesture is active.
+
+## Use It
+
+Use one controller for the diagram and submit the committed pair to the application model.
+
+### Keep the Draft in State
+
+Read `ConnectDraft` while rendering, or publish it to an owning state field using the draft callback.
+
+### Add the Behavior
+
+Construct the controller with endpoint filtering, a commit callback and optional labels and coordinate conversion.
+
+### Connect the Ports
+
+Forward pointer and keyboard events alongside measured window-space bounds of the rendered ports.
+
+### Draw the Line
+
+Paint the committed connections and draw the draft from its source toward the current target or loose pointer.
+
+<Demo
+  name="behaviors/connect"
+  height={430}
+  caption="Drag from Prompt's output to an input on Answer or Summary. Or focus Prompt, press C, choose an input with the arrow keys, and press Enter. Escape cancels."
+/>
+
+## Connect from the Keyboard
+
+Start from the focused port, use physical arrows to choose a candidate, and activate again to commit.
+
+## Choose What Connects
+
+Use `can_connect` for direction, type compatibility and business rules. The controller excludes the source itself.
+
+<Demo
+  name="behaviors/connect-patch"
+  height={430}
+  caption="Drag a source jack toward a channel, then connect the same pair again to unplug it. Try Synth into 3, or focus a source and press Enter to start; use arrows to choose, Enter to connect, and Escape to cancel."
+/>
+
+## Snap from Farther Away
+
+Set an application-specific pointer snap radius in window pixels.
+
+## Connect from Code
+
+Use `start`, `target` and `commit` for explicit app commands.
+
+## Respond to a Connection
+
+Handle accepted endpoint pairs in the commit callback and redraw the diagram from the stored connections.
+
+## What's Read Out
+
+Supply readable labels and use the native announcement callback for draft and connection feedback.
+
+## Connect on a Canvas
+
+Measure ports in window space. If they are drawn inside a viewport, map draft coordinates back into the canvas.
+
+## Examples
+
+The same gesture connects database columns and matches words to meanings.
+
+### Schema Designer
+
+Give each column a stable identity, expose which columns accept relations, and let users remove a relation.
+
+<Demo
+  name="behaviors/connect-schema"
+  height={430}
+  caption="Drag from product_id to the id of products. Or focus a column, press Enter, choose a key with the arrow keys, and press Enter again. Delete, or the button on a relation, removes it."
+/>
+
+### Matching Quiz
+
+Allow the quiz to start from either side and normalize the pair before checking it.
+
+<Demo
+  name="behaviors/connect-match"
+  height={430}
+  caption="Drag a word onto its meaning, or a meaning onto its word, then press Check Answers. Focus a card, press Enter, choose the other side with the arrow keys, and press Enter again."
+/>
+
+## Keyboard
+
+Use Enter or Space to commit a targeted endpoint, Escape to cancel and Tab to continue normal focus traversal.
+
+## API Reference
+
+The controller belongs to `gpui_ui_sdk::canvas`.
+
+### Options
+
+`ConnectOptions` configures ports, target policy, snap radius, draft publication and notifications.
+
+### Methods
+
+Use `pointer_down`, `pointer_move`, `pointer_up` and `key_down` for native interaction.

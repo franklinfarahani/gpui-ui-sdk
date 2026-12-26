@@ -1,0 +1,122 @@
+---
+title: bindDrag
+description: Track a native pointer gesture from press through movement, release or cancellation.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/bind-drag.mdx">UI SDK’s bindDrag guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/bind-drag-split"
+  height={410}
+  caption="Drag the divider to resize the sidebar. Drag it well below its smallest width and it collapses to icons. Focus the divider and press Left or Right to resize it, or Enter to collapse and reopen it. Escape during a drag puts the width back."
+/>
+
+## What It Does
+
+A drag binding distinguishes a press from a drag and delivers native movement samples.
+
+## Use It
+
+Keep the binding active in the view owning the interactive surface.
+
+### Keep the Size in State
+
+Read and save the initial size on pointer press so each drag sample can be interpreted relative to its origin.
+
+### Follow the Pointer
+
+Use the current pointer delta to update the divider position, clamping the result to the limits of the two panes.
+
+### Connect the Divider
+
+Bind the candidate press on the divider and forward movement at the owning view.
+
+<Demo
+  name="behaviors/bind-drag"
+  height={410}
+  caption="Drag the divider, or focus it and use Left and Right. Press Escape during a drag to restore the width."
+/>
+
+## Tell a Click from a Drag
+
+Use the movement threshold when the control has separate click and drag behavior.
+
+## Cancel a Drag
+
+Keep the initial size available for cancellation. A cancelled drag restores that size.
+
+## Collapse Past a Threshold
+
+Store the collapsed state independently so the divider can return to its previous expanded size.
+
+<Demo
+  name="behaviors/bind-drag-collapse"
+  height={410}
+  caption="Drag the divider below the sidebar's minimum: it eases toward collapsing or back to the minimum, and says which it will do when you let go. Focus the divider for Left, Right and Enter."
+/>
+
+## Decide Whether a Drag Starts
+
+Return early from the press callback when a pointer gesture belongs to another interactive control.
+
+## Drag Without Limits
+
+If native pointer lock is available, feed relative motion through `PointerLockInput`. Keep a finite-pointer path for hosts that lack pointer lock.
+
+<Demo
+  name="behaviors/bind-drag-scrub"
+  height={410}
+  caption="Drag the Opacity label left or right. When pointer lock is available, the cursor hides so you can keep going. Check Locked to prevent a drag."
+/>
+
+## Build a Bigger Drag
+
+Keep per-item sorting state in the reorder controller and feed it measurements sampled by the drag binding.
+
+## Examples
+
+The same drag lifecycle can resize a split, reveal an image region or adjust a dial.
+
+### Before and After Slider
+
+Apply the horizontal delta to the reveal boundary and retain an accessible value and keyboard controls.
+
+<Demo
+  name="behaviors/bind-drag-compare"
+  height={410}
+  caption="Press anywhere on the photo and drag to wipe between the two versions. Focus the handle and press Left or Right to move it, or Home and End to show one photo."
+/>
+
+### Volume Dial
+
+Map a vertical pointer delta to the dial’s numeric range. Expose the value independently of the pointer.
+
+<Demo
+  name="behaviors/bind-drag-dial"
+  height={410}
+  caption="Drag around the dial to turn it. Focus it and press the arrow keys to change the volume by one, or Page Up and Page Down to change it by ten. Escape during a drag restores the volume."
+/>
+
+## Keyboard
+
+Provide native arrows and boundary shortcuts for any value manipulated by drag.
+
+## API Reference
+
+The native API is in `gpui_ui_sdk::drag_and_drop`.
+
+### Options
+
+Choose threshold, input handlers and mouse or touch attachment for the view.
+
+### Sample
+
+Movement samples carry position and delta separately from release and cancellation.
+
+### Functions
+
+Use `bind_drag` to attach the native handlers and `is_drag` to test threshold movement.

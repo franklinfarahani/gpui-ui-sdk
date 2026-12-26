@@ -3,7 +3,7 @@ title: Menu
 description: Show commands, choices, and submenus from a button or context area.
 ---
 
-import { Fields, Variants } from "@/components/Api";
+import { Fields, Methods, Variants } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
@@ -15,7 +15,7 @@ A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/menu.
   file="examples/demos/menu/basic.rs"
   name="menu/basic"
   height={260}
-  caption="Open the menu and choose a command. The console reports the command’s value."
+  caption="Press Open Menu and choose an item, with the pointer or the arrow keys and Enter. The menu closes and the console logs your choice."
 />
 
 ## Installation
@@ -40,7 +40,7 @@ Supply child entries with `MenuItem::submenu`. The arrow toward the submenu open
 
 <Demo
   name="menu/submenu"
-  caption="Open Edit, then Find or Transform. Use the arrow keys to enter and leave each level."
+  caption="Open Edit, then Find or Transform. Use the arrows to enter and leave each level; choosing an action closes the menu tree."
 />
 
 ## Shortcuts
@@ -49,7 +49,7 @@ Set the shortcut on `MenuItemProps` or use `register_shortcut` with an existing 
 
 <Demo
   name="menu/shortcuts"
-  caption="Open File to see shortcut hints for your platform. Choose an item to report its action."
+  caption="Open File to see shortcut hints for your platform. Choose an item to report its action; this markup example does not register global shortcuts."
 />
 
 ## Icons
@@ -67,7 +67,7 @@ Create a checkbox with `MenuCheckboxItem::entry`. The checkbox stays open as con
 
 <Demo
   name="menu/checkboxes"
-  caption="Open View and toggle Status bar or Minimap. The menu stays open while you change its settings."
+  caption="Open View and toggle Status bar or Minimap. The menu stays open so you can change several settings, and the console logs each one."
 />
 
 ## Radio Group
@@ -76,7 +76,7 @@ Use `MenuRadioGroup::entry` to give several choices a shared identity. Choosing 
 
 <Demo
   name="menu/radio-group"
-  caption="Open Panel to change the position or density. Each group retains one selected choice."
+  caption="Open Panel and choose a position. Only one item in each group is checked, the menu stays open, and the console logs the change."
 />
 
 ## Context Menu
@@ -85,7 +85,7 @@ Apply `context_only()` to a menu to use its trigger as a context area. Right-cli
 
 <Demo
   name="menu/context-menu"
-  caption="Right-click or long-press the area, or focus it and press Shift+F10."
+  caption="Right-click or long-press the area, or focus it and press Shift+F10. Choose an action and the console logs it."
 />
 
 ## Placement
@@ -111,7 +111,7 @@ Attach a `MenuArrow` to the content. Its renderer receives the side selected dur
 
 ## Submenu Delay
 
-Set `MenuOptions::delay` to adjust how long the pointer rests on a submenu item before opening it. The default is 100 milliseconds.
+Set `MenuOptions::delay` to adjust how long the pointer rests on a submenu item before opening it. The default is 100 milliseconds. Use `set_submenu_disabled` with the submenu path to change a live trigger. Disabling the trigger cancels a pending hover.
 
 ## Keyboard Navigation
 
@@ -127,7 +127,7 @@ Set `disabled` on a row to stop activation. Disabled options keep their accessib
 
 <Demo
   name="menu/disabled"
-  caption="Open Document and move through its items with the arrow keys. Disabled actions cannot run. Locked cannot open a menu."
+  caption="Open Document and move through its items with the arrow keys. Disabled actions remain discoverable but cannot run; Locked cannot open a menu."
 />
 
 ## Keeping the Menu Open
@@ -153,7 +153,7 @@ Use `Presentation::Sheet` to place the active panel at the bottom of the window.
 
 <Demo
   name="menu/presentation"
-  caption="Open Options as a sheet, enter Move to, and choose a destination. Drag the sheet down to dismiss it."
+  caption="Open Options as a sheet, enter Move to, then go back or choose a destination. You can drag downward to dismiss the sheet."
 />
 
 ## Controlled
@@ -166,12 +166,12 @@ Attach a `MenuController` to open or close a menu from elsewhere in the window. 
 
 <Demo
   name="menu/payload"
-  caption="Open the actions for different files. One menu shows the active row. Opening from code uses the same payload and reports the closing reason."
+  caption="Open the actions for different files. One menu shows the active row; opening from code uses the same payload and reports the closing reason."
 />
 
 ## Menus as Data
 
-Use `MenuEntry` to supply actions, groups and separators. Checkboxes, radio entries and submenus share the same ordered data. `MenuOptions::on_action` receives plain item values and can return a task.
+Set `MenuOptions::rtl` for right-to-left navigation and submenu placement. Use `MenuEntry` to supply actions, groups and separators. Checkboxes, radio entries and submenus share the same ordered data. `MenuOptions::on_action` receives plain item values and can return a task.
 
 ## Links and Custom Rendering
 
@@ -183,11 +183,55 @@ Renderers receive the live menu state. Keyboard and pointer handlers, roles, and
 
 ## Styling
 
-Use GPUI layout and styling in `MenuParts`. Keep row and focus styles consistent across normal commands, submenu triggers, and checkable entries.
+Check the part’s typed render state to style layout, focus and transitions.
+
+### MenuContent [#styling-menucontent]
+
+Style the native surface from its open, nested and presentation state. Keep the measured surface attached to its content so placement responds to its size.
+
+### Viewport [#styling-viewport]
+
+The native viewport can set clipping and scrolling for long content. Size it independently of the floating surface.
 
 ## Data Attributes
 
-Use the typed states passed to the trigger and item closures. `MenuItemState` exposes the highlight, nested expansion, check state, and pending or rejected action.
+GPUI exposes these styling inputs through the native part state.
+
+### MenuTrigger [#data-attributes-menutrigger]
+
+Use the trigger state for open and disabled styling.
+
+### MenuContextTrigger [#data-attributes-menucontexttrigger]
+
+Use the context trigger state for the active region and disabled styling.
+
+### MenuContent [#data-attributes-menucontent]
+
+Read the open state, depth, presentation and payload. Configure placement through the content props.
+
+### MenuItem [#data-attributes-menuitem]
+
+Read highlighted, disabled and checked state from the item renderer.
+
+### MenuCheckboxItem [#data-attributes-menucheckboxitem]
+
+Use the checkbox item state to render its checked or unchecked indicator.
+
+### MenuItemIndicator [#data-attributes-menuitemindicator]
+
+Paint the indicator from the item’s checked state.
+
+### MenuRadioItem [#data-attributes-menuradioitem]
+
+A radio item is checked when it matches its group’s value.
+
+### MenuItemIcon [#data-attributes-menuitemicon]
+
+Render the icon as decoration so typeahead and accessibility keep using the item label.
+
+### MenuArrow [#data-attributes-menuarrow]
+
+Read the resolved placement side to orient the decoration. The menu positions it along the edge.
 
 ## API Reference
 
@@ -195,20 +239,96 @@ Use the typed states passed to the trigger and item closures. `MenuItemState` ex
 
 <Fields file="src/menu.rs" name="MenuOptions" />
 
-### Menu parts and data
+### MenuTrigger
 
-<Fields file="src/menu.rs" name="MenuParts" />
+<Fields file="src/menu.rs" name="MenuTriggerProps" />
+
+### MenuContextTrigger
+
+<Fields file="src/menu.rs" name="MenuContextTriggerProps" />
+
+### MenuContent
+
+<Fields file="src/menu.rs" name="MenuContentProps" />
+
+### MenuItem
 
 <Fields file="src/menu.rs" name="MenuItemProps" />
 
+### MenuCheckboxItem
+
 <Fields file="src/menu.rs" name="MenuCheckboxItemProps" />
+
+### MenuRadioGroup
 
 <Fields file="src/menu.rs" name="MenuRadioGroupProps" />
 
-### State changes
+### MenuRadioItem
+
+<Fields file="src/menu.rs" name="MenuRadioItemProps" />
+
+### MenuItemIndicator
+
+<Fields file="src/menu.rs" name="MenuItemIndicatorProps" />
+
+### MenuItemIcon
+
+<Fields file="src/menu.rs" name="MenuItemIconProps" />
+
+### MenuArrow
+
+<Fields file="src/menu.rs" name="MenuArrowState" />
+
+### MenuSub
+
+Build a submenu with `MenuItem::submenu`. Its nested entries are part of the root menu’s action tree.
+
+### MenuSubTrigger
+
+<Fields file="src/menu.rs" name="MenuSubTriggerProps" />
+
+### MenuSubContent
+
+The native menu creates the submenu surface when the parent entry opens.
+
+### MenuGroup, MenuGroupLabel and MenuSeparator
+
+Use groups to label related commands and separators to divide distinct sets of commands.
+
+### State
+
+<Fields file="src/menu.rs" name="MenuTriggerState" />
+
+<Fields file="src/menu.rs" name="MenuContentState" />
+
+<Fields file="src/menu.rs" name="MenuItemState" />
+
+<Fields file="src/menu.rs" name="MenuCheckboxItemState" />
+
+<Fields file="src/menu.rs" name="MenuRadioGroupState" />
+
+### Reasons
 
 <Variants file="src/menu.rs" name="MenuOpenChangeReason" />
+
+<Variants file="src/menu.rs" name="MenuCheckedChangeReason" />
+
+<Variants file="src/menu.rs" name="MenuValueChangeReason" />
+
+<Variants file="src/menu.rs" name="MenuPayloadChangeReason" />
+
+### Controller
+
+<Methods file="src/menu.rs" of="MenuController" />
+
+### Events
+
+The action callback provides the selected value and input details. Open, payload, checkbox and radio callbacks report typed change reasons.
 
 ## Accessibility
 
 Use a descriptive trigger label and distinct labels for commands. The menu binds native roles, keyboard navigation and highlight announcements. The app controls the contrast of its focused and highlighted styles.
+
+### Tested Behavior
+
+Mounted tests exercise opening, keyboard navigation, selecting actions and dismissing the menu.

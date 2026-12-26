@@ -1,0 +1,170 @@
+---
+title: OTP Input
+description: Edit a short verification code with one text field and a slot for each character.
+---
+
+import { Fields, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/components/otp-input.mdx">UI SDK’s OTP Input guide</Upstream> for the GPUI port.
+
+Type or paste the code into a single native editor. The slots display individual characters and show the current selection.
+
+<Demo
+  name="otp-input/basic"
+  caption="Type a six-digit code or paste 123-456. Click a slot to edit it, use the arrow keys to move, and use your usual undo shortcut to undo a change."
+/>
+
+## Installation
+
+Add the [GPUI and SDK dependencies](/getting-started/) and import the parts from `gpui_ui_sdk::otp_input`.
+
+## Composition
+
+Add one `OtpInputControl` to `OtpInput`. Lay out indexed `OtpInputSlot` children inside `OtpInputGroup` and put separators between groups. Slots are visual targets for the same editor.
+
+## Usage
+
+Choose `max_length` to match the number of slots. A numeric code uses ASCII digits. Put instructions in the field description.
+
+## Four Digits
+
+Set the length to four and use `OtpInputTextAlign::Center` for a short PIN.
+
+<Demo
+  name="otp-input/four-digits"
+  caption="Enter four digits in PIN. Once it is full, typing another digit replaces the selected slot. Click another slot to edit it."
+/>
+
+## Alphanumeric
+
+Choose `OTPInputPattern::Alphanumeric` to accept ASCII digits and letters.
+
+<Demo
+  name="otp-input/alphanumeric"
+  caption="Type letters and digits into Recovery code, or paste ab12-cd34. The hyphen is removed and the eight characters fill the slots."
+/>
+
+## Custom Pattern
+
+Use `OTPInputPattern::Custom` with a predicate for each character. Display uppercase hexadecimal digits without changing the case of the saved value.
+
+<Demo
+  name="otp-input/pattern"
+  caption="Try typing 12zzab into Device code. The z characters are rejected; the accepted value is 12ab, displayed as 12AB."
+/>
+
+## Validation
+
+Use a required field for an empty code and a length check for incomplete input. For a server error, set the Field’s invalid state and explain the failure with a FieldError.
+
+<Demo
+  name="otp-input/invalid"
+  caption="Verification code is marked invalid, and the error below explains why. Edit any digit to clear the error."
+/>
+
+## Controlled
+
+Pass the current value on each render. Accept a proposal by updating the owner’s value in `on_value_change`.
+
+<Demo
+  name="otp-input/controlled"
+  caption="Enter, paste, or delete digits in One-time password. The console logs each new code and its reason."
+/>
+
+## On Complete
+
+`on_value_commit` runs for accepted changes that fill the code, including a replacement in a full code.
+
+<Demo
+  name="otp-input/complete"
+  caption="Fill all six slots. The console logs the complete code and the change reason. Replace a digit to log it again; deleting one logs nothing."
+/>
+
+## Forms
+
+Name each code for submission. An external field refers to the same form ID. The native registry handles validation, submission and reset.
+
+<Demo
+  name="otp-input/form"
+  caption="Choose Verify with an empty or partial code to see validation. Enter all six digits and choose Verify to log the form values. Recovery code sits outside the form but submits with it. Reset clears both fields."
+/>
+
+## Disabled and Read-Only
+
+A disabled code cannot be edited. A read-only code keeps its value when a write is requested.
+
+## Controller
+
+Create a controller with `create_otp_input_controller()`, pass it to the root and call `focus` to move to the editor.
+
+## Custom Rendering
+
+Use the slot index and current state to draw the character, selection or caret. Keep a single editing surface for paste and composition.
+
+## Styling
+
+Style groups and separators independently. Reserve the same width for empty and filled slots.
+
+## Data Attributes
+
+GPUI exposes state in Rust. Pass a closure to `with_state` on a part to style it.
+
+### OTPInput [#data-attributes-otpinput]
+
+The root publishes the value, focus, completion, disabled and read-only states.
+
+### OTPInputGroup [#data-attributes-otpinputgroup]
+
+Groups lay out the visual characters without adding a focus stop.
+
+### OTPInputSlot [#data-attributes-otpinputslot]
+
+Read `r#char`, `index`, `active` and `has_fake_caret` from the slot state.
+
+### OTPInputSeparator [#data-attributes-otpinputseparator]
+
+Use a decorative separator between groups. It consumes no index.
+
+## API Reference
+
+The Rust root is `OtpInput`. Its typed options and projected state follow the core OTP input.
+
+### OTPInput
+
+<Fields file="src/otp_input.rs" name="OTPInputOptions" />
+
+### OTPInputSlot
+
+<Fields file="src/otp_input.rs" name="OTPInputSlotProps" />
+
+### State
+
+<Fields file="src/otp_input.rs" name="OTPInputState" />
+
+<Fields file="src/otp_input.rs" name="OTPInputSlotState" />
+
+### Reasons
+
+<Variants file="src/otp_input.rs" name="OTPInputValueChangeReason" />
+
+### Controller
+
+`get_value` reads the current code. `set_value` and `clear` return whether the proposal was accepted. Equal values return false.
+
+### Events
+
+Change details carry the reason and originating input event. Prevent a change in the change listener before the completion callback.
+
+## Accessibility
+
+Use a FieldLabel for the accessible name. The editor owns focus and the visual slots are hidden from the accessibility tree. The operating system controls one-time-code autofill.
+
+### Keyboard
+
+Left and Right move the selection. Home and End jump to the boundaries. Backspace and Delete edit the code. Use the platform shortcuts for paste, undo and redo.
+
+### Tested Behavior
+
+The mounted native tests exercise code entry, selection, validation, canceled changes and the completion callback. Run `cargo test --locked --all-features --lib otp_input::tests`.

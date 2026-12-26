@@ -1,0 +1,114 @@
+---
+title: bindScrollPicker
+description: Pick a value by scrolling it to the center of a list, like a wheel.
+---
+
+import Demo from "@/components/Demo";
+import { Fields, Methods, Variants } from "@/components/Api";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/bind-scroll-picker.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+
+Track the option nearest the center of a native scrolling view and snap to a selectable option.
+
+<Demo
+  name="behaviors/scroll-picker-alarm"
+  caption="Scroll or drag a wheel, or flick it on a touch screen. Click a number and the wheel glides to it. Focus a wheel and use Up, Down, Home, End, Page Up and Page Down, or type a number."
+/>
+
+## What It Does
+
+Track the option nearest the center of a native scrolling view and snap to a selectable option.
+
+## Use It
+
+Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+
+### Start with a Listbox
+
+Use a stable key for each option. The picker can compose with an accessible native list.
+
+### Bind the Picker
+
+Bind the picker to its scroll handle and deliver current option geometry so center distances reflect the rendered positions.
+
+### Let the List Scroll and Snap
+
+Allow native scrolling, then settle on the nearest enabled option when the motion completes.
+
+## Draw a Wheel in CSS
+
+Use the native scroll offset and option centers to style distance from the wheel's center. The appearance belongs to GPUI layout.
+
+<Demo
+  name="behaviors/scroll-picker"
+  caption="Scroll or drag a wheel, or flick it on a touch screen. Click an hour, or focus a wheel and use Up, Down, Home and End. The console logs the time."
+/>
+
+## Pick Sideways
+
+Use horizontal extents and offset when the wheel runs along the horizontal axis.
+
+<Demo
+  name="behaviors/scroll-picker-pages"
+  caption="Scroll or drag the strip, or focus it and use Left and Right. The page in the middle is the current one, and the console logs it."
+/>
+
+## Skip an Option
+
+Mark unavailable choices as disabled so the picker moves to the nearest selectable position.
+
+## Set the Value from Code
+
+Call `set_selected` on the native wheel to set and reveal a new option.
+
+## Decide What Gets Selected
+
+The selection callback identifies the option and preserves the reason and event that led to the choice.
+
+## Bring Your Own List
+
+Use measured item centers for a custom layout. The picker geometry is independent of the styled option children.
+
+## Examples
+
+Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
+
+### Date of Birth
+
+Use a stable option list for each date segment and update any newly invalid day when the month or year changes.
+
+<Demo
+  name="behaviors/scroll-picker-birthday"
+  caption="Scroll to February and the day glides back to the last day it has. Try to scroll the day past it. Focus the month and type a name, or use Up and Down."
+/>
+
+### Kitchen Timer
+
+Compose wheels for minutes and seconds, each with its own selected index and scroll handle.
+
+<Demo
+  name="behaviors/scroll-picker-timer"
+  caption="Drag or scroll the ruler, or press Tea, Eggs, Pasta or Rice. Focus the ruler and use Left and Right, Home and End, or type a number of minutes."
+/>
+
+## Keyboard
+
+Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+
+## API Reference
+
+The native types expose the configuration and operations used by the app.
+
+### Options
+
+<Fields file="src/lists/scroll_picker.rs" name="ScrollPickerOptions" />
+
+### Select Details
+
+<Fields file="src/lists/scroll_picker.rs" name="ScrollPickerSelectDetails" />
+
+### Return Value
+
+The native binding returns the picker, options and subscription needed to keep the scroll geometry current.

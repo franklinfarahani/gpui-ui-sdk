@@ -1,0 +1,120 @@
+---
+title: createTransfer
+description: Move a keyed item among native lists while respecting destination policy.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-transfer.mdx">UI SDK’s createTransfer guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/transfer-teams"
+  height={410}
+  caption="Drag a person onto a team. With the keyboard, focus someone and press Space to pick them up, Left and Right to change teams, and Up and Down to place them. Space drops them, and Escape puts them back."
+/>
+
+## What It Does
+
+A transfer controller tracks a provisional list placement and commits it through the owning view.
+
+## Use It
+
+Create one controller across all connected lists.
+
+### Keep the Lists in State
+
+Use stable list identities and stable item identities, and store committed contents for each list.
+
+### Add the Behavior
+
+Construct `Transfer` with the starting lists and configure destination and grouping policies.
+
+### Connect the Lists and Items
+
+Bind stable item focus handles and report measured list and item bounds during the pointer gesture.
+
+<Demo
+  name="behaviors/transfer"
+  height={410}
+  caption="Drag an item between packing lists. With the keyboard, pick it up with Space, use Left and Right to change lists and Up and Down to place it, then Space to drop it."
+/>
+
+## Choose Where Items Can Go
+
+Supply an accepts predicate when only certain lists can take an item.
+
+<Demo
+  name="behaviors/transfer-board"
+  height={410}
+  caption="Move cards between columns. Doing holds at most two cards, Billing can't be picked up, and the check on a card moves it straight to Done."
+/>
+
+## Keep an Item in Place
+
+Return true from the disabled predicate for rows that should stay where they are.
+
+## Move Several at Once
+
+Use the group callback to collect the selected items whenever a selected item is picked up.
+
+## Move from Code
+
+Call `Transfer::move` with the item, destination list and insertion index.
+
+## Respond to a Move
+
+Use the setter to accept and apply the proposed list contents as a single operation.
+
+## Scroll While Dragging
+
+Update the edge scrolling controller from pointer samples and remeasure after scroll.
+
+## Glide Items into Place
+
+Animate each affected list from its previous measured layout after movement.
+
+## What's Read Out
+
+Render the controller’s announcement in a status or live region.
+
+## Examples
+
+Use transfer for a chooser or for scheduling items from a catalog.
+
+### Column Chooser
+
+Allow enabled columns to move between visible and hidden lists. Protect any column required by the view.
+
+<Demo
+  name="behaviors/transfer-columns"
+  height={410}
+  caption="Drag a column between Hidden and Shown, or click one and use the arrow buttons. Name can move up and down but always stays shown. With the keyboard, Space picks a column up and Left and Right carry it across."
+/>
+
+### Meal Planner
+
+Keep the available dishes and the current plan as distinct lists in the controller.
+
+<Demo
+  name="behaviors/transfer-meals"
+  height={410}
+  caption="Drag a dish to another day. Full days are striped and won't take it. With the keyboard, pick a dish up with Space and use Up and Down to carry it through the week, then Space to drop it."
+/>
+
+## Keyboard
+
+Pick up a focused item and use the arrows to propose a position. Escape restores the committed lists.
+
+## API Reference
+
+The module is `gpui_ui_sdk::drag_and_drop`.
+
+### Options
+
+`TransferOptions` includes destination policy, ordering, disabled and group callbacks and commit handling.
+
+### Methods
+
+Use `lists`, `grab`, `pointer_position`, `move_to`, `drop` and `cancel` during a transfer.

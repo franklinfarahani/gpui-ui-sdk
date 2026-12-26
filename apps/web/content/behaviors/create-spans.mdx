@@ -1,0 +1,125 @@
+---
+title: createSpans
+description: Draw, move and resize values along measured native tracks.
+---
+
+import { Fields, Methods } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-spans.mdx">UI SDK Create Spans guide</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  name="behaviors/spans-calendar"
+  caption="Drag down an empty stretch of a day to add an event, or click for an hour. Drag an event to another time or day, and pull its bottom edge to change how long it runs. Focus one and press Delete to remove it."
+/>
+
+## What It Does
+
+Draw, move or resize a range on a collection of native tracks. The same behavior handles hours on a calendar, weeks on a roadmap and seconds on a film timeline.
+
+## Use It
+
+Keep the behavior in the view that owns the tracks. Give each track and range a stable identity.
+
+### Keep Spans in State
+
+Store the track key, start, end and application data in a `Span`. The behavior keeps a transient preview while the gesture is active.
+
+### Add the Behavior
+
+Call `create_spans` with the initial ranges and `SpansOptions`. A creator callback supplies a stable identity and the application payload when a draw begins.
+
+### Connect Tracks and Spans
+
+Pass measured `SpanTrack` bounds to the pointer methods, or bind mounted native parts to use the supplied drag binding. Draw on empty track space. In each span, route the body press to move and the edge press to resize.
+
+<Demo
+  name="behaviors/spans"
+  caption="Drag on an empty stretch to book a room. Drag a booking to move it, or its end to resize it. Values snap to half hours, and bookings can't overlap."
+/>
+
+## Snap to a Step
+
+Set `step` to the increment used for pointer and keyboard input. The meeting rooms use 30-minute intervals.
+
+## Limit How Long a Span Runs
+
+Use `size` for a press without movement, and `min_size` and `max_size` to constrain resize and creation. The week example keeps each event between one and three hours.
+
+<Demo
+  name="behaviors/spans-week"
+  caption="Drag down a day to draw an event, or click for an hour. Move or resize events between one and three hours. Hold a drag near the top or bottom to scroll."
+/>
+
+## Decide How Spans Share a Track
+
+Set `overlap` to false to reject intersecting ranges on the same track. With overlap enabled, use `stack_spans` to assign simultaneous ranges to lanes.
+
+## Order the Tracks
+
+Supply track keys in reading order when that differs from measured order. Arrow navigation between tracks uses this order.
+
+## Keep a Span in Place
+
+Use the `disabled` policy for ranges that cannot move, resize or be removed. Disable both the pointer and keyboard route for a locked range.
+
+## Change Spans from Code
+
+Use `update` and `remove` to change an existing range. Test a candidate using `is_span_free` before adding it through `set_value`.
+
+<Demo
+  name="behaviors/spans-edit"
+  caption="Move, lengthen, or delete Standup with the buttons. Book noon checks whether the room is free. The board meeting is locked, and leaving the window during a drag cancels it."
+/>
+
+## Read a Track
+
+Use `spans_on` for each track’s display, `value_at` to convert a window point and `span_style` to calculate the axis position and extent.
+
+## Respond to a Change
+
+The `set` callback can accept, reject or defer a proposed change. `SpanChange` reports its action and reason. A controlled owner acknowledges an accepted drop by updating its held spans.
+
+## What's Read Out
+
+Provide a label and optional message for meaningful native announcements. The sample views send the announcement through `platform::announce`.
+
+## Examples
+
+Use the same range model for plans with different units and constraints.
+
+### Roadmap
+
+Each team has a horizontal track. Move a phase between teams, trim either end, or draw a new phase at a whole week.
+
+<Demo
+  name="behaviors/spans-roadmap"
+  caption="Drag a phase to another week or another team. Pull either end to change how long it runs, or drag across an empty stretch to plan a new one."
+/>
+
+### Video Timeline
+
+Clips snap to one second and stay at least two seconds long. The logo stays locked while other clips can move between layers and resize.
+
+<Demo
+  name="behaviors/spans-video"
+  caption="Pull the start or end of a clip to trim it, and watch its length. Drag a clip along its layer or onto another. The logo is locked."
+/>
+
+## Keyboard
+
+Focus a span to move it with the arrow keys, resize using Shift with an arrow, or remove it using Delete. Escape cancels a drag.
+
+## API Reference
+
+The API separates the track geometry, configuration and current spans.
+
+### Options
+
+<Fields file="src/direct_manipulation/spans.rs" name="SpansOptions" />
+
+### Methods
+
+<Methods file="src/direct_manipulation/spans.rs" of="Spans" />

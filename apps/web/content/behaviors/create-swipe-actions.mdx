@@ -1,0 +1,117 @@
+---
+title: createSwipeActions
+description: Reveal an action strip under a native row using a drag or the keyboard.
+---
+
+import { Fields, Methods } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-swipe-actions.mdx">UI SDK Create Swipe Actions guide</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  name="behaviors/swipe-mail"
+  caption="Swipe a message right to show Archive or left to show Delete, or keep going to do it at once. Focus a message and press Right or Left to reach its action, and Escape to close it. Undo brings the message back."
+/>
+
+## What It Does
+
+Move a row sideways to reveal its leading or trailing commands. The group keeps at most one row open and decides where the release settles.
+
+## Use It
+
+Create one shared native behavior for the collection and give each participating row its own identity.
+
+### Keep the Open Row in State
+
+The optional key shares the open row and side with the owner. Keep the live drag offset separate from the committed open state.
+
+### Add the Behavior
+
+Use `create_swipe_actions` when the owning view is created. Pass `SwipeActionsOptions` for release thresholds, optional full-swipe actions and row availability.
+
+### Connect the Row
+
+Pass a stable key and focus handle in `SwipeRow`. Give each side its measured width and ordered action handles.
+
+### Connect the Content
+
+Use `SwipeActions::bind_row` to connect pointer and keyboard handling to the row. It translates the native content and places the strip beneath it.
+
+### Connect the Actions
+
+The strip renderer receives its side and whether its controls are active. Only active actions enter the tab order. Keep the action order consistent with its focus handles.
+
+<Demo
+  name="behaviors/swipe-actions"
+  caption="Swipe a message left to reveal Delete. From the keyboard, focus a row and press Left to reach its action, then Escape to close it."
+/>
+
+## Run an Action with a Long Swipe
+
+Set `full_swipe` to the fraction of the row required for a full swipe, and use `on_full_swipe` to run the side’s default action. Return true to close after accepting the action.
+
+<Demo
+  name="behaviors/swipe-full"
+  caption="Swipe right to mark a message read or left to archive it. Past half the row, release to perform the action. The pinned message stays closed; Peek and Close control the actions from code."
+/>
+
+## Keep a Row in Place
+
+Supply `disabled` so a pinned or busy row ignores attempts to open its strips.
+
+## Open and Close from Code
+
+Call `show` with the row and side to reveal a strip. Choose whether to focus the first action. Call `close` to hide the strip.
+
+## Style a Swipe
+
+Read the current drag draft to reflect the displacement and whether releasing would invoke the action. The native wrapper applies the row translation.
+
+## Drag to Dismiss
+
+A toast can use either direction and a threshold of one third of its width. Use the live threshold flag to color the surface beneath the row, and remove the toast on an accepted full swipe.
+
+<Demo
+  name="behaviors/swipe-dismiss"
+  caption="Drag a toast sideways: past a third of its width, the layer behind turns red, and letting go dismisses it. Drag back, or press Escape, to keep it."
+/>
+
+## Examples
+
+The same group handles reversible notification actions and shopping-list changes.
+
+### Notifications
+
+A backup in progress stays put. For the other notifications, expose Mute and Clear on the trailing side and invoke Clear on a full swipe.
+
+<Demo
+  name="behaviors/swipe-alerts"
+  caption="Swipe a notification left to show Mute and Clear, or all the way to clear it. Focus one and press Left, then Right to reach Clear. The backup in progress can't be swiped. Restore All brings them back."
+/>
+
+### Grocery List
+
+Give each grocery a leading Bought action and a trailing Remove action. Keep the form and purchased state in the owner.
+
+<Demo
+  name="behaviors/swipe-groceries"
+  caption="Swipe an item right to mark it bought, or left to show Remove. Focus an item and press Space to mark it, or Right or Left to reach its actions. Add your own items at the top."
+/>
+
+## Keyboard
+
+Left and Right open a side and move between actions. Escape closes the strip and returns focus to the row. Native buttons handle their own Enter and Space activation.
+
+## API Reference
+
+The public options and methods cover the shared group and each row’s native bindings.
+
+### Options
+
+<Fields file="src/direct_manipulation/swipe.rs" name="SwipeActionsOptions" />
+
+### Methods
+
+<Methods file="src/direct_manipulation/swipe.rs" of="SwipeActions" />

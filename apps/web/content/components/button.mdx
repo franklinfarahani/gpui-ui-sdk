@@ -1,0 +1,133 @@
+---
+title: Button
+description: Run a native action and report pending or failed work.
+---
+
+import { Fields, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/button.mdx">UI SDK Button page</Upstream> at <Revision of="upstream" />.
+
+A button runs an action in response to a click, Enter, Space, or a native accessibility action. Use `Button::new()` with `on_click` for an action and ordinary GPUI styles for its appearance.
+
+<Demo
+  name="button/basic"
+  caption="Click Button, or focus it and press Enter or Space. The console logs each press."
+/>
+
+## Installation
+
+Import `gpui_ui_sdk::button::Button` in a GPUI view.
+
+## Usage
+
+Use `Button::new().child("Save").on_click(...)` to give a native button its name and action.
+
+## Pending
+
+Return a GPUI task from `on_click`. The button suppresses additional presses until the task settles.
+
+<Demo
+  name="button/pending"
+  caption="Press Save, then press it again while it saves. Nothing happens until the first action finishes."
+/>
+
+## Pending Content
+
+Use `with_state` to replace an icon while `state.pending` is true. Keep the action name stable.
+
+<Demo
+  name="button/pending-content"
+  caption="Press Save. Its arrow turns into a spinner while it saves."
+/>
+
+## Handling Errors
+
+When a task returns an error, read `state.error` in the renderer. The next attempt clears the previous error.
+
+<Demo
+  name="button/render"
+  caption="Choose Save Changes. Saving always fails here: the console shows the error and the label changes to Try Again."
+/>
+
+## Changes After an Await
+
+Capture an entity handle and return to the app context before updating the view. Use the async window or app context from the task.
+
+## Disabled
+
+Use `disabled(true)` to skip the button in Tab order and suppress its action.
+
+<Demo
+  name="button/disabled"
+  caption="Try clicking the button. It does nothing, and Tab skips it."
+/>
+
+## Focusable When Disabled
+
+Use `focusable_when_disabled(true)` to keep its tab stop so users can read its label while activation remains disabled.
+
+<Demo
+  name="button/focusable-when-disabled"
+  caption="Focus Title, then press Tab to reach Publish while it is disabled. Enter a title to enable it, then choose Publish. The console logs what was published."
+/>
+
+## Links
+
+A custom GPUI renderer can expose the native Link role and retain the Button event bindings. The web preview follows the Installation fragment on this page. The native runner reveals the Installation target inside the example.
+
+<Demo
+  name="button/link"
+  caption="Choose Get Started to jump to Installation on this page. Changelog is disabled and does not navigate."
+/>
+
+## Forms
+
+Assign `ButtonType::Submit` or `ButtonType::Reset` within a `Form`.
+
+<Demo
+  name="button/form"
+  caption="Edit the email and choose Subscribe, or press Enter in the field. The console logs each submission, and Reset restores the original email."
+/>
+
+## Styling
+
+Style the Button directly or supply a renderer that applies the part props to the native element.
+
+## Data Attributes
+
+GPUI exposes state to the part renderer and the native accessibility tree.
+
+### Button [#data-attributes-button]
+
+Read `pending`, `disabled` and `error` in `with_state`.
+
+## API Reference
+
+### Button
+
+<Fields file="src/button.rs" name="ButtonOptions" />
+
+<Variants file="src/button.rs" name="ButtonType" />
+
+### State
+
+<Fields file="src/button.rs" name="ButtonState" />
+
+### Events
+
+`on_click` runs an action and reports its input source.
+
+## Accessibility
+
+Enter activates on press, Space on release. Native accessibility can invoke the same action.
+
+### Pending Buttons
+
+Set `pending_announcement` to customize the delayed status announcement. The pending button stays focusable if it already had focus.
+
+### Tested Behavior
+
+Native tests cover pending exclusion, error and retry, disabled focus, and keyboard activation.

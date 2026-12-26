@@ -1,0 +1,104 @@
+---
+title: Number
+description: Apply shared numeric movement, scaling, formatting and parsing to native controls.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/number.mdx">UI SDK’s Number guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Bounds and Steps
+
+Use a finite range and a step interval to keep a numeric field and a native slider consistent.
+
+### Snap to a Step
+
+Use `step_value` for directed moves on a grid and `step_by` for a supplied native movement request. For an editor’s explicit commit, round to the nearest valid interval and clamp it to the range.
+
+### Loops
+
+`wrap` maps a number into a half-open interval when the interaction wraps at either end.
+
+## Keys
+
+Share one key map across controls that should interpret arrows, Home and End the same way.
+
+### One Keyboard Map
+
+Use `step_from_key` to interpret a GPUI keystroke with arrow direction, axis and modifier policies. Pass both ordinary and modified moves to the same range helper.
+
+<Demo
+  name="behaviors/number-steps"
+  height={340}
+  caption="Focus the quantity and press the arrows, with Shift or Alt for bigger and smaller steps, then Home and End. Type a weight and press Enter: it snaps to the step."
+/>
+
+## Positions and Scales
+
+Keep the native track position normalized separately from the underlying domain value.
+
+### Value to Position
+
+`fraction_of` returns the normalized track point and `value_at` translates it back to the original range.
+
+### Log and Custom Scales
+
+Select `NumberScale::Log` for positive bounds, or provide finite inverse functions when the application has its own scale.
+
+<Demo
+  name="behaviors/number-scale"
+  height={340}
+  caption="Drag the slider to turn the needle from 1° to 180°, then switch between Linear and Log. On the log scale, small angles get most of the slider: 45° sits 73% along, and halfway turns it only 13°."
+/>
+
+## Scrubbing
+
+Compute the preview value from the current pointer and track geometry.
+
+### Snap While Scrubbing
+
+Give `scrub_to` snap points and an attraction threshold. A key step can use the same points with `step_by`.
+
+<Demo
+  name="behaviors/number-scrub"
+  height={340}
+  caption="Drag the slider: the playhead snaps to each section as it comes within 1.5 seconds, and arrow keys stop at each one. Hold Command or Ctrl to scrub and step freely."
+/>
+
+## Formatting
+
+Use a shared locale profile for labels, parts, ranges and editable values.
+
+### Numbers in Any Language
+
+Choose a BCP 47 tag and `NumberFormatOptions` for decimal, percent, currency or unit output.
+
+### Ranges and Parts
+
+Use `format_number_to_parts` when fractional digits, symbols or units need distinct styling. Use `format_number_range` for a pair of values.
+
+<Demo
+  name="behaviors/number-format"
+  height={340}
+  caption="Pick a locale and a style. The large number is built from its parts, with the fraction and currency dimmed, and the range shares what both ends have."
+/>
+
+## Typing a Number
+
+Keep text during editing so users can enter valid intermediate values.
+
+### Read What People Type
+
+Use `parse_number` to read a finite number and `is_partial_number` to distinguish incomplete input from invalid text.
+
+<Demo
+  name="behaviors/number-parse"
+  height={340}
+  caption="Type an amount the way the locale writes it, or switch the locale. A number that's on its way waits; text that can't become one is marked."
+/>
+
+## API Reference
+
+These APIs are in `gpui_ui_sdk::number`, including `NumberRange`, `NumberMove`, `NumberScale`, `NumberScrub` and `NumberFormatOptions`.

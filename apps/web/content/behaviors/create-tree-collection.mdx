@@ -1,0 +1,132 @@
+---
+title: createTreeCollection
+description: Look up parents, children, levels and the rows that show in a tree.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-tree-collection.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+
+Index hierarchical data and derive a visible sequence while the app owns expansion and focus.
+
+<Demo
+  name="behaviors/tree-explorer"
+  caption="Click a folder to open it and see what's inside. Focus a row and use Up and Down to move, Right and Left to open and close folders, and a letter to jump to a name."
+/>
+
+## What It Does
+
+Index hierarchical data and derive a visible sequence while the app owns expansion and focus.
+
+## Use It
+
+Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+
+### List the Nodes
+
+Pass stable keys and parent relationships to `create_tree_collection`.
+
+### Read Levels and Places
+
+Use `level` and `position` to expose indentation and sibling position without walking the rendered views.
+
+<Demo
+  name="behaviors/tree-outline"
+  caption="Read the level and position beside each section. Setup and Hello are siblings under Basics; Extras is a branch with no loaded children."
+/>
+
+### Show Open Branches
+
+Pass the expanded branch keys to `visible`. The result preserves depth-first display order.
+
+<Demo
+  name="behaviors/tree-expand"
+  caption="Open lib, then choose date.ts; the console logs its path. Close src to hide its descendants, or use Expand All to reveal every folder."
+/>
+
+### Connect the Rows
+
+Use each row's key when associating native focus or selection. The collection works even when rows are not currently mounted.
+
+## Walk Up and Down
+
+Use parent, ancestors, children, or descendants to move between related nodes.
+
+## Start from Nested Data
+
+Use tree_data_nodes or visible_tree_rows to flatten the part of nested TreeItemData that the app needs.
+
+## Start from File Paths
+
+Turn path strings into tree data with `tree_from_paths` and render the visible result.
+
+<Demo
+  name="behaviors/tree-paths"
+  caption="Edit the paths, one per line. Folders appear before files; add a trailing slash to create an empty folder."
+/>
+
+## Render Flat Rows
+
+Use `visible_tree_rows` to read each visible item, its parent, and its depth for a flat virtual list.
+
+<Demo
+  name="behaviors/tree-flat"
+  caption="Open Guides to reveal its rows. The labels show each row's index and parent; Old setup remains unavailable."
+/>
+
+## Nest Items in Markup
+
+The collection can remain the source for keys and relationships when the GPUI views render child branches inside their parent's view.
+
+## Examples
+
+Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
+
+### Docs Sidebar
+
+Build stable page keys from the navigation tree and preserve expansion separately from the currently selected page.
+
+<Demo
+  name="behaviors/tree-nav"
+  caption="Open Guides, then Writing Content, and pick a page. Next and Previous walk every page in order and open the section they land in. Tab and Enter work too."
+/>
+
+### Comment Thread
+
+Use parent keys and levels for replies so comments preserve hierarchy when a branch folds.
+
+<Demo
+  name="behaviors/tree-replies"
+  caption="Press Show 2 Replies to read the rest of the thread, or click the line beside a comment to fold its replies. Tab to a Hide Replies button and press Enter to do the same."
+/>
+
+## Keyboard
+
+Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+
+## API Reference
+
+The native types expose the configuration and operations used by the app.
+
+### Nodes
+
+<Fields file="src/lists/tree_collection.rs" name="TreeCollectionNode" />
+
+### Methods
+
+<Methods file="src/lists/tree_collection.rs" of="TreeCollection" />
+
+### Tree Data
+
+<Fields file="src/lists/tree_collection.rs" name="TreeItemData" />
+
+### Rows
+
+<Fields file="src/lists/tree_collection.rs" name="TreeRow" />
+
+### Functions
+
+The native helpers include tree_data_nodes, tree_from_paths and visible_tree_rows, alongside the collection constructor.

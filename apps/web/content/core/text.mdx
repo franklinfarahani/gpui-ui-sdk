@@ -1,0 +1,92 @@
+---
+title: Text
+description: Match, rank and edit text with locale-aware behavior.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/text.mdx">UI SDK's Text guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Find an Item by Typing
+
+Use `create_typeahead` to move to the next matching item in a list. The caller passes keys and chooses how to move focus or update active state.
+
+<Demo name="core/fruit-picker" height={260} />
+
+## What an Item Is Called
+
+Use a meaningful label as the search input. A visible shortcut or decorative icon should not change the name used to match it.
+
+<Demo name="core/command-list" height={220} />
+
+## Names with Spaces
+
+A space continues an active query. Separately handle Space as activation when there is no query.
+
+<Demo name="core/city-picker" height={260} />
+
+## Rank What Someone Searches For
+
+Use `fuzzy_score` to rank candidates, or use the list filter when results should retain their order.
+
+<Demo name="core/command-search" height={385} />
+
+## Highlight What Matched
+
+`match_ranges` reports matched ranges in UTF-8 byte offsets. `match_segments` splits text into matched and unmatched runs for rendering.
+
+<Demo name="core/command-highlights" height={420} />
+
+## The Page's Language
+
+Pass an explicit locale or let the page scope supply it. The native environment can provide a fallback.
+
+<Demo name="core/price-list" height={285} />
+
+## Tags from Elsewhere
+
+`to_locale` canonicalizes a supported language tag, returning `None` when it cannot be used. Use fallback precedence for labels and formatting.
+
+<Demo name="core/language-tag" height={225} />
+
+## Properly Handle Input Method Editors
+
+Composition produces intermediate marked text while someone chooses characters. Check the adapter's composition state before applying a query or keyboard shortcut.
+
+### Search as Someone Types
+
+Keep reporting changes when composition finishes. The toggle in the example compares waiting for committed text with reacting to every edit.
+
+<Demo
+  name="core/search-as-you-type"
+  height={240}
+  caption="Type with a Japanese or Chinese input method: the search waits for the text you confirm. Turn off the waiting to see a search for every step of the composition."
+/>
+
+### Enter to Send
+
+For native multiline input, configure the submit shortcut in the editor. Shift+Enter inserts a line break when plain Enter is the submit shortcut.
+
+## Bring Back Earlier Messages
+
+Give the text editor earlier entries in oldest-first order. It recalls earlier entries only when the caret can yield the arrow to history, and restores the draft as it returns to the end.
+
+<Demo
+  name="core/message-history"
+  height={150}
+  caption="Press ArrowUp to bring back an earlier message, and ArrowDown to return to what you were typing. Send a message with Enter, and it's the first one ArrowUp brings back."
+/>
+
+### Report It as a Change
+
+Proposals carry typed reasons and initiating input. Cancel the proposal to refuse it, without changing the editor state.
+
+### Values That Aren't Text
+
+Use the generic input history API with a read and write callback when the recalled value includes typed data.
+
+## API Reference
+
+The `text` module provides typeahead, labels, match scoring and ranges, locale resolution, editor adapters and history.

@@ -1,0 +1,128 @@
+---
+title: createTreeReorder
+description: Move keyed subtrees and adjust nesting in a native outline.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-tree-reorder.mdx">UI SDK’s createTreeReorder guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/tree-reorder-outline"
+  height={410}
+  caption="Drag a section up or down, and sideways to change its level. Its subsections come along. With the keyboard, focus a section, press Space, move it with the arrows, then press Space to drop it. Escape puts it back."
+/>
+
+## What It Does
+
+Tree reordering moves an outline row together with its descendants, preserving a valid contiguous subtree.
+
+## Use It
+
+Create one tree reorder controller for each independent outline.
+
+### Keep Rows in State
+
+Represent a tree as a depth-first list of stable keys and depths. Start root rows at zero.
+
+### Add the Behavior
+
+Construct the controller with valid rows and a configured depth and movement policy.
+
+### Render the Rows
+
+Render the rows reported by the controller and indent from their current depth.
+
+### Connect the Row
+
+Keep each native focus handle stable and forward its movement keys to the tree controller.
+
+<Demo
+  name="behaviors/tree-reorder"
+  height={410}
+  caption="Drag an outline row up or down, and sideways to change its depth. With the keyboard, pick it up with Space, use Up and Down to place it, and Left and Right to change its level."
+/>
+
+## Nest by Dragging Sideways
+
+Use the pointer’s vertical position to choose a slot and horizontal displacement to choose the nesting level.
+
+## Limit the Depth
+
+Configure max_depth to cap the deepest node after a move, including descendants.
+
+## Keep an Item in Place
+
+Use the disabled predicate to protect fixed rows from pickup.
+
+## Hide Closed Rows
+
+Filter rows beneath a collapsed branch from presentation while preserving them in the stored outline.
+
+## Drag a Copy
+
+When using a preview, draw the current root of the moving subtree separately from the outline.
+
+## Move from Code
+
+Call `TreeReorder::move` with a key, an optional following row, and the requested depth.
+
+<Demo
+  name="behaviors/tree-reorder-limits"
+  height={410}
+  caption="Use a folder's arrow buttons to indent or outdent it with its contents. The tree allows two levels, and Inbox can't be picked up."
+/>
+
+## Respond to a Move
+
+Use the setter to commit a proposed outline after verifying the current business rules.
+
+## What's Read Out
+
+Propagate the controller’s latest announcement through an accessible status element.
+
+## Examples
+
+A folder sidebar and a layers list share the same subtree movement rules.
+
+### Folders in a Sidebar
+
+Keep disclosure controls while allowing sibling and subtree movement from each row.
+
+<Demo
+  name="behaviors/tree-reorder-folders"
+  height={410}
+  caption="Drag a folder up or down, and sideways to put it inside another. The folder it lands in opens. Click a folder to see its files. With the keyboard, Enter opens a folder, Right and Left show and hide what's in it, and Space picks it up."
+/>
+
+### Layers Panel
+
+Apply a disabled policy to locked rows and keep their depth visible in the list.
+
+<Demo
+  name="behaviors/tree-reorder-layers"
+  height={410}
+  caption="Drag a layer into another group, or select one and use Move Up and Move Down. Lock a layer to keep it in place. With the keyboard, Space picks up the focused layer and the arrows move it."
+/>
+
+## Keyboard
+
+Use Space or Enter to pick up and commit. Use arrow keys to change placement and depth, and Escape to cancel.
+
+## API Reference
+
+The tree reorder controller belongs to `gpui_ui_sdk::drag_and_drop`.
+
+### Options
+
+`TreeReorderOptions` configures depth, indentation, disabling, preview and acceptance.
+
+### Methods
+
+Use `rows`, `grab`, `place`, `drop` and `cancel` during an active move.
+
+### Helpers
+
+`subtree_end` finds the end of the contiguous descendant range after a row.

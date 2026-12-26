@@ -1,0 +1,106 @@
+---
+title: Create Area
+description: Choose two values on one bounded surface.
+---
+
+import { Fields, Methods } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-area.mdx">UI SDK Create Area page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  name="behaviors/area-picker"
+  caption="Drag on the square to pick saturation and brightness, and drag the bar below it to change the hue. Focus the thumb on the square and use the arrow keys, with Shift for larger steps. A preset sets the color from code."
+/>
+
+## What It Does
+
+The native behavior keeps a committed value and updates the surface during input. The examples below bind GPUI pointer and keyboard events to the behavior.
+
+## Use It
+
+Retain the behavior in the view and rebuild its elements from the current model on each render.
+
+### Keep the Point in State
+
+Store a `Point` with one value for each axis.
+
+### Add the Behavior
+
+Create the model with `create_area` and retain it for the life of the view.
+
+### Connect the Surface and the Thumb
+
+Measure the surface during prepaint. Pass its bounds into `pointerdown` and `pointer_move`, and render a focusable thumb from `thumb_style`.
+
+<Demo
+  name="behaviors/area"
+  caption="Click or drag on the pad to change warmth and energy. Focus the thumb and use the arrows, with Shift for larger steps."
+/>
+
+## Choose Each Axis
+
+Set the minimum, maximum, normal step and large step on each `AreaAxis`.
+
+## Act When It Settles
+
+Use `on_commit` to save on release or after an accepted keyboard change.
+
+<Demo
+  name="behaviors/area-color"
+  caption="Drag to adjust saturation and brightness. The swatch follows immediately; the saved value is logged on release or after a keyboard change. Lock disables the picker, and Reset sets its value from code."
+/>
+
+## Turn It Off
+
+Call `set_disabled` when the application locks the surface.
+
+## Set It from Code
+
+Use `set` for a preset or reset action.
+
+## Draw from the Value
+
+Use the current point to update the preview as the user drags.
+
+## Respond to a Change
+
+Use `on_change` for live effects and `on_commit` to save the settled value.
+
+## What's Read Out
+
+Give focusable parts an accessible label and use the behavior’s change information to announce updates.
+
+## Examples
+
+### Focal Point
+
+<Demo
+  name="behaviors/area-focal"
+  caption="Drag the point onto the part of the photo that matters, and watch the crops follow it. Focus the point and use the arrow keys to fine tune it."
+/>
+
+The GPUI preview uses a drawn landscape for the source and both crop shapes. Moving the focal point changes which portion each preview shows.
+
+### Effect Pad
+
+<Demo
+  name="behaviors/area-effect"
+  caption="Drag on the pad to sweep the filter, and let go to send it back. Turn on Hold to keep it where you leave it. Focus the thumb and use the arrow keys to set it exactly."
+/>
+
+## Keyboard
+
+Focus the part before using arrow keys. Escape cancels the active gesture where the behavior supports cancellation.
+
+## API Reference
+
+### Options
+
+<Fields file="src/direct_manipulation/area.rs" name="AreaOptions" />
+
+### Methods
+
+<Methods file="src/direct_manipulation/area.rs" of="Area" />

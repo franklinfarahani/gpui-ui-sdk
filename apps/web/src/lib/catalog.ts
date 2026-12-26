@@ -39,11 +39,20 @@ export function titleOf(slug: string) {
     .join(" ");
 }
 
+const utilityGuides: Record<string, string> = {
+  agent: "/agents/connect-an-agent/index",
+  "async-options": "/gpui/hooks/async-options",
+  gesture: "/behaviors/gestures",
+  history: "/agents/connect-an-agent/history-and-undo",
+  primitive: "/core/kernel/define-a-primitive",
+  renderer: "/core/kernel/render-a-primitive",
+  testing: "/testing",
+  "text-match": "/core/text",
+};
+
 /** The path of a guide for an inventory entry, when the guide exists. */
 export function guidePath(group: string, slug: string) {
-  return group === "Components"
-    ? `/components/${slug}`
-    : group === "Behaviors"
-      ? `/behaviors/${slug}`
-      : `/${slug}`;
+  if (group === "Components") return `/components/${slug}`;
+  if (group === "Behaviors") return `/behaviors/${slug}`;
+  return utilityGuides[slug] ?? `/core/${slug}`;
 }

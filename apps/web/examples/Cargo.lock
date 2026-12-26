@@ -1542,12 +1542,15 @@ name = "gpui-ui-sdk"
 version = "0.1.0"
 dependencies = [
  "futures-channel",
+ "futures-util",
  "gpui",
  "image",
  "jiff",
+ "log",
  "serde",
  "serde_json",
  "time",
+ "unicode-bidi",
  "unicode-normalization",
  "unicode-segmentation",
  "web-time",
@@ -1563,6 +1566,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "serde_json",
+ "time",
  "wasm-bindgen",
 ]
 

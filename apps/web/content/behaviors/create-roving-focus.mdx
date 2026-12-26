@@ -1,0 +1,160 @@
+---
+title: createRovingFocus
+description: Give a group one tab stop and move between its items with the arrow keys.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-roving-focus.mdx">UI SDK's createRovingFocus guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/roving-focus-toolbar"
+  height={480}
+  caption="Click a button to format the message. Tab into the toolbar and use Left, Right, Home and End to move between the buttons, then Tab again to reach the message. Clear Formatting stays dimmed until there's something to clear, and the arrows still reach it."
+/>
+
+## What It Does
+
+A roving group makes one child a tab stop and lets arrow keys move to its neighbors. Focus lands on the actual item.
+
+## Use It
+
+Keep one `RovingFocus` for the group. Bind mounted item handles under their stable keys.
+
+### Keep the Tab Stop in State
+
+Connect `RovingFocusKey` to the application field that stores the current tab-stop key.
+
+### Add the Behavior
+
+Create the group with `create_roving_focus` and choose orientation, wrapping and eligibility in its options.
+
+### Connect the Items
+
+Commit item props to native handles, retain each binding for the part lifetime, and use the reported tab index when rendering.
+
+<Demo
+  name="behaviors/roving-focus"
+  height={300}
+  caption="Tab into the toolbar. Use Left, Right, Home or End to move between buttons; Tab leaves the group."
+/>
+
+## Choose the Arrow Keys
+
+Choose horizontal, vertical or both axes. Pass reading direction when handling a key.
+
+## Reach Disabled Items
+
+A disabled item can still be focusable. Use eligibility and disabled rules separately to preserve access to the item and prevent activation.
+
+<Demo
+  name="behaviors/roving-focus-disabled"
+  height={300}
+  caption="Tab to Cut, then press Up to reach the disabled Redo action. Keep pressing Up or Down to wrap around."
+/>
+
+## Wrap at the Ends
+
+Enable the loop rule when a move past an end should continue from the opposite end.
+
+<Demo
+  name="behaviors/roving-focus-ring"
+  height={300}
+  caption="Focus an action, then keep pressing Left or Right to cycle around the ring. Home and End jump to the first and last actions."
+/>
+
+## Start on the Selected Item
+
+Supply a preferred rule based on the selected key. An existing focused item takes precedence.
+
+<Demo
+  name="behaviors/roving-focus-selected"
+  height={300}
+  caption="Choose a size with a click or the arrow keys. Tab away and back: focus returns to the chosen size."
+/>
+
+## Select as Focus Moves
+
+Use the movement result to update a selection when the application wants selection to follow focus.
+
+## Skip Items That Can't Take Focus
+
+The focusable rule can exclude a hidden or unreachable item. Drop the item binding when the part leaves.
+
+<Demo
+  name="behaviors/roving-focus-focusable"
+  height={480}
+  caption="Use the arrows to reach Labels. Press Enter to open it, then Down to reach Work."
+/>
+
+## Focus Items That Come and Go
+
+Update membership with the rendered items, and retain stable keys across reordering or replacement.
+
+<Demo
+  name="behaviors/roving-focus-items"
+  height={300}
+  caption="Type a tag and press Enter. The new tag receives focus, and the console logs the count."
+/>
+
+## Move the Tab Stop Without Moving Focus
+
+Use `remember` to record a key as a future tab stop while leaving native focus with the active editor.
+
+<Demo
+  name="behaviors/roving-focus-remember"
+  height={300}
+  caption="In Notes, press Control or Command with U, then Shift+Tab. Focus returns to Underline."
+/>
+
+## Fit Any Layout
+
+Provide a move rule for a grid or alternate spatial layout. It receives the item, candidates and reading direction.
+
+<Demo
+  name="behaviors/roving-focus-move"
+  height={300}
+  caption="Focus a number. Use Up and Down to move a row, or Left and Right to move one item."
+/>
+
+## Examples
+
+The examples use the same roving group with different item data and rules.
+
+### Issue Labels
+
+Arrow between labels and activate a label to select or deselect it.
+
+<Demo
+  name="behaviors/roving-focus-labels"
+  height={300}
+  caption="Click a label to add it to the issue or take it off. Focus one, then use Left and Right to go through the labels in order and Up and Down to change rows. Space adds or removes the focused label."
+/>
+
+### Message Reactions
+
+Move among reaction choices using the keyboard and activate a reaction.
+
+<Demo
+  name="behaviors/roving-focus-reactions"
+  height={300}
+  caption="Press the smiley and pick a reaction: focus follows it into the bar. Press a reaction to add yours or take it back. Left and Right move along the bar and wrap around, and Escape closes the picker."
+/>
+
+## Keyboard
+
+Tab enters or leaves the group. Directional keys move within it. Enter and Space belong to the focused item.
+
+## API Reference
+
+The native types and behavior live in `gpui_ui_sdk::focus`.
+
+### Options
+
+`RovingFocusOptions` defines the slot, key accessors, navigation, eligibility and optional custom movement or reveal.
+
+### Methods
+
+Use `bind`, `items`, `tab_index`, `keydown`, `focus` and `remember` to connect a rendered group.

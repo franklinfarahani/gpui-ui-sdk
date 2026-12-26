@@ -1,0 +1,237 @@
+---
+title: Date Input
+description: Type a date one part at a time, in the order your user's language writes it.
+---
+
+import { Fields, Specs, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/date-input.mdx">UI SDK Date Input page</Upstream> at <Revision of="upstream" />.
+
+Enter a date in the order the chosen locale writes its segments.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/basic"
+  caption="Click the month and type 11042026. Each part moves to the next as it fills. Press ArrowUp or ArrowDown on a part to step it."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+DateInput
+└── DateInputSegment for each editable or literal segment
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::date_input::{DateInput, DateInputSegment};
+
+DateInput::new()
+    .default_value("2026-11-02")
+    .with_state(|part, state| {
+        part.flex().children(
+            state.segments.iter().map(|segment| DateInputSegment::new(segment.key.clone())),
+        )
+    });
+```
+
+The application receives a complete ISO value. The clock uses 24-hour ISO time even when the UI shows AM and PM.
+
+## Field
+
+The enclosing `FieldLabel` names the group and moves focus to its first segment when clicked. `FieldDescription` can explain the date's purpose.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/field"
+  caption="Click Birthday to focus the month, then type a date. Screen readers read the description with the input."
+/>
+
+## Date and Time
+
+Set `DateInputGranularity::Hour`, `Minute`, or `Second` to add local clock segments. The value uses ISO local date-time form, such as `2026-11-02T14:30`. For a clock without a date, use [Time Input](/components/time-input/).
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/date-time"
+  caption="Tab through the date and time. Type a P or an A in the last segment to switch between AM and PM."
+/>
+
+## Min and Max
+
+Pass ISO strings to `min` and `max`. A complete value outside the range remains editable and invalid until it returns to the permitted range.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/min-max"
+  caption="Change the year of Check-in to 2027 to see it turn invalid, then back to 2026."
+/>
+
+## Unavailable Dates
+
+Pass matchers to `unavailable` to identify dates a person may enter but cannot submit.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/unavailable"
+  caption="Step the day of Delivery date back from Monday the 2nd to Sunday the 1st. The input turns invalid until you pick a weekday again."
+/>
+
+## Locale
+
+Pass a BCP 47 locale to select the order, labels, separators, and resolved hour cycle. The committed value remains ISO.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/locale"
+  caption="The same date in British English, German and Japanese. Each orders its parts its own way."
+/>
+
+## Disabled
+
+A disabled field skips keyboard traversal and blocks user edits.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/disabled"
+  caption="Click Start date or press Tab to reach it. Focus skips it, and the date stays November 2, 2026."
+/>
+
+## Read-Only
+
+Read-only segments stay in keyboard traversal and block edits.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/read-only"
+  caption="Focus Signed on and press ArrowUp or type a digit. The date stays the same."
+/>
+
+## Form
+
+Set `name` to submit an ISO value through the native form registry. Use `required` to prevent a blank submission and `form` to associate the input with a named form elsewhere.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/form"
+  caption="Clear the day of Date with Backspace and choose Book to see the form stop. Fill it in and choose Book: the console logs the values. Reset brings back the defaults."
+/>
+
+## Controlled
+
+Pass `value(Some(...))` or `value(None)` and accept proposed changes through `on_value_change`. An explicitly empty controlled value differs from an omitted value.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/controlled"
+  caption="Change Due date: the console logs each whole date. Clear sets the value to null."
+/>
+
+## Controller
+
+Pass the result of `create_date_input_controller()` to `controller`. The controller supports `get_value`, `set_value`, `clear`, and `focus`. A write accepts change options with a reason and event.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/controller"
+  caption="Choose Christmas to set the date, Edit Year to focus the year, or Clear to empty it."
+/>
+
+## Custom Rendering
+
+Use `with_state` on the input to create the segments in `state.segments` order. Give a literal segment children to replace its default separator.
+
+<Demo
+  file="examples/demos/date_input/mod.rs"
+  name="date-input/segments"
+  caption="The segments here are separated by dashes in place of the locale's slashes. The order stays the locale's."
+/>
+
+## Styling
+
+Style the root and segments with GPUI's element methods. Use `with_state` on a part to apply styles for the segment kind, empty state, or validity.
+
+## Data Attributes
+
+Read the native equivalent of the upstream data attributes from the slot state.
+
+### DateInput [#data-attributes-dateinput]
+
+Read `DateInputState` on the root and `DateInputSegmentState` in each segment style callback.
+
+### DateInputSegment [#data-attributes-dateinputsegment]
+
+Read `DateInputState` on the root and `DateInputSegmentState` in each segment style callback.
+
+## API Reference
+
+The native parts take the following options and expose state for rendering.
+
+### DateInput
+
+<Fields file="src/date_input.rs" name="SegmentedOptions" />
+
+### DateInputSegment
+
+<Fields file="src/date_input.rs" name="DateInputSegmentProps" />
+
+### State
+
+<Fields file="src/date_input.rs" name="DateInputState" />
+
+<Fields file="src/date_input.rs" name="DateInputSegmentState" />
+
+### Reasons
+
+<Variants file="src/date_input/editor.rs" name="DateInputValueChangeReason" />
+
+### Controller
+
+Pass the result of `create_date_input_controller()` to `controller`. The controller supports `get_value`, `set_value`, `clear`, and `focus`. A write accepts change options with a reason and event.
+
+### Events
+
+Use `on_value_change(|value, details| { ... })` to receive a proposed whole value and its reason. Call `details.cancel()` to refuse the proposal.
+
+## Accessibility
+
+The root is a group named by its Field label or its accessible label. Each editable segment announces its name, value, and range as a spin button. Separators are omitted from accessibility traversal.
+
+### Keyboard
+
+| Key                | Action                                         |
+| ------------------ | ---------------------------------------------- |
+| Digits             | Fill the segment and advance                   |
+| Arrow Up / Down    | Step the selected segment                      |
+| Page Up / Down     | Take a larger step                             |
+| Home / End         | Use the segment's first or last value          |
+| Arrow Left / Right | Move across segments in visual order           |
+| Backspace / Delete | Clear a digit or segment                       |
+| A / P              | Choose AM or PM on a 12-hour clock             |
+| Enter              | Commit and submit the enclosing form           |
+| Tab / Shift+Tab    | Move through the segments and out of the input |
+
+### Tested Behavior
+
+<Specs
+  file="src/date_input/editor.rs"
+  only={[
+    "digits_advance_and_year_edit_preserves_leap_day",
+    "date_segment_navigation_respects_direction_and_bounds",
+    "controlled_date_proposes_completed_segment_and_restores_display",
+    "native_date_backspace_clears_then_moves_to_previous_segment",
+  ]}
+/>

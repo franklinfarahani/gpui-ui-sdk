@@ -1,0 +1,114 @@
+---
+title: Gestures
+description: Use native pointer samples to project movement, settle a spring and choose a direction.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/gestures.mdx">UI SDK's Gestures guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/gesture-sheet"
+  height={360}
+  caption="Drag the sheet up by its top and let go, then try a quick flick: a flick carries farther than a slow drag. Pull past the top or bottom and it resists. Tap the top to open it halfway, or to close it. Focus the handle and press Up, Down, Home or End to change its size."
+/>
+
+## What It Does
+
+The gesture helpers calculate motion from pointer samples. The app owns input admission, layout, and what happens when a gesture settles.
+
+## Use It
+
+Collect logical pixel positions and times from a single clock.
+
+### Keep the Position in State
+
+Retain the starting position, current position and committed target separately so a new gesture can interrupt settling.
+
+### Track the Pointer
+
+Add timestamp and position samples with `VelocityTracker::add`. Use the same clock and axis for every sample.
+
+### Read the Speed on Release
+
+Call `velocity` at the release timestamp. A stale sample contributes no fling.
+
+## Throw It Farther
+
+Use `project_distance` to estimate travel after release and choose the closest available target.
+
+<Demo
+  name="behaviors/gestures"
+  height={360}
+  caption="Drag the fan control slowly, then try a quick flick. A faster release travels farther. Left and Right also change the speed."
+/>
+
+## Settle with a Spring
+
+Use `solve_spring` with displacement from the target and initial velocity. Read position over time until the spring settles.
+
+## Resist Past an Edge
+
+Apply `rubber_band` beyond a boundary. The returned visual travel grows more slowly than physical travel.
+
+<Demo
+  name="behaviors/gesture-band"
+  height={360}
+  caption="Pull the inbox down far enough to refresh, then release. Try a short pull held still before release; it returns without refreshing. Refresh also works by button."
+/>
+
+## Pick a Direction
+
+Use `sector_of` with x and y displacement, the number of choices, and the dead zone and rotation. A short gesture inside the dead zone returns no choice.
+
+<Demo
+  name="behaviors/gesture-sector"
+  height={360}
+  caption="Drag from the center toward a reaction and release to choose it. A short stroke chooses nothing. You can also click a reaction directly."
+/>
+
+## Tune the Tracker
+
+Set capacity, horizon, stale cutoff and maximum speed with `VelocityOptions`.
+
+## Give Every Gesture Another Way
+
+Supply keyboard support or a button that produces the same state change as the gesture.
+
+## Examples
+
+These examples use native pointer movement and keyboard alternatives. The examples use mouse input for dragging.
+
+### Pull to Refresh
+
+The list decides whether a pull is admissible at the top of its scroll area. A long enough pull releases new activity.
+
+<Demo
+  name="behaviors/gesture-refresh"
+  height={360}
+  caption="Pull the list down until the arrow turns, then let go to load new activity. A short pull springs back. Scroll down first and the pull stays off. The Refresh button does the same from the keyboard."
+/>
+
+### Radial Menu
+
+Select a direction from the pointer displacement or open and navigate the menu from the keyboard.
+
+<Demo
+  name="behaviors/gesture-radial"
+  height={360}
+  caption="Press anywhere on the board and drag toward an item, then let go to add it there. Focus the board and press Enter to open the menu, the arrow keys to go around it, Enter to add and Escape to close."
+/>
+
+## API Reference
+
+The native motion helpers live in `gpui_ui_sdk::motion`.
+
+### createVelocityTracker
+
+`create_velocity_tracker` builds a tracker from `VelocityOptions`. Add samples, read velocity, or reset it for a new gesture.
+
+### Functions
+
+`project_distance`, `rubber_band`, `solve_spring` and `sector_of` calculate motion and direction without rendering.

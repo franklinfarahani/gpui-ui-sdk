@@ -3,7 +3,7 @@ title: Autocomplete
 description: Suggest text while someone types, without limiting what they can enter.
 ---
 
-import { Fields } from "@/components/Api";
+import { Fields, Methods } from "@/components/Api";
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
@@ -62,7 +62,7 @@ Set `open_on_focus` for a field with useful suggestions before the first keystro
 
 <Demo
   name="autocomplete/open-on-focus"
-  caption="Focus Search docs to see recent searches before typing. Escape closes them and pressing the field opens them again."
+  caption="Focus Search docs to see recent searches before typing. Escape closes them; pressing the field opens them again."
 />
 
 ## Auto Highlight
@@ -80,7 +80,7 @@ The editor selects the suggested suffix. The owner still reads the typed prefix 
 
 <Demo
   name="autocomplete/inline"
-  caption="Type “bl” to complete blackberry inline. Backspace removes the completion and Down Arrow fills in Blueberry. Press End to accept the text."
+  caption="Type “bl” to complete blackberry inline. Backspace removes the completion; Down Arrow fills in Blueberry. Press End to accept the text."
 />
 
 ## Highlight Matches
@@ -107,7 +107,7 @@ Place related choices in a `ListEntry::Group`. Each group has a label and a sequ
 
 <Demo
   name="autocomplete/groups"
-  caption="Type “an”. Banana and Mango remain in Tropical and groups with no matches disappear."
+  caption="Type “an”. Banana and Mango remain in Tropical; groups with no matches disappear."
 />
 
 ## Icons
@@ -157,11 +157,11 @@ Set the side and alignment on the popup content. An explicit anchor overrides th
 
 ## Animation
 
-Use GPUI animation on your content element. The keep-mounted option preserves popup content when closed.
+Set `enter_duration` and `exit_duration` on the content. The list keeps its last results while closing.
 
 <Demo
   name="autocomplete/animation"
-  caption="Open the list and press Escape. The results fade out before the list unmounts."
+  caption="Type to open the suggestions. They slide and fade in, and fade out before they unmount."
 />
 
 ## Presentation
@@ -215,34 +215,154 @@ Supply a row renderer that reads `highlighted` and `disabled`. Keep the native i
 
 <Demo
   name="autocomplete/custom-rendering"
-  caption="Type “sty” and press Enter to jump to Styling on this page."
+  caption="Type “sty” and press Enter to jump to the Styling section of this page."
 />
 
 ## Styling
 
-Style the editor and the popup separately. Limit the popup height to leave room for scrolling.
+Style the app-owned visual surfaces independently.
+
+### AutocompleteContent [#styling-autocompletecontent]
+
+Apply GPUI sizing, spacing and color properties to this part.
+
+### Viewport [#styling-viewport]
+
+Apply GPUI sizing, spacing and color properties to this part.
 
 ## Data Attributes
 
-GPUI sends typed state to render functions. Use the row state for highlighting and the input state for disabled or read-only styling.
+Native renderers consume typed part state.
+
+### AutocompleteLabel [#data-attributes-autocompletelabel]
+
+Use the part state and native accessibility attributes for this element.
+
+### AutocompleteInput [#data-attributes-autocompleteinput]
+
+Use the part state and native accessibility attributes for this element.
+
+### AutocompleteTrigger [#data-attributes-autocompletetrigger]
+
+Use the part state and native accessibility attributes for this element.
+
+### AutocompleteClear [#data-attributes-autocompleteclear]
+
+Use the part state and native accessibility attributes for this element.
+
+### AutocompleteContent [#data-attributes-autocompletecontent]
+
+Use the part state and native accessibility attributes for this element.
+
+### AutocompleteItem [#data-attributes-autocompleteitem]
+
+Use the part state and native accessibility attributes for this element.
+
+### AutocompleteItemText [#data-attributes-autocompleteitemtext]
+
+Use the part state and native accessibility attributes for this element.
+
+### AutocompleteEmpty [#data-attributes-autocompleteempty]
+
+Use the part state and native accessibility attributes for this element.
+
+### AutocompleteStatus [#data-attributes-autocompletestatus]
+
+Use the part state and native accessibility attributes for this element.
+
+### AutocompleteArrow [#data-attributes-autocompletearrow]
+
+Use the part state and native accessibility attributes for this element.
+
+### AutocompleteItemIcon [#data-attributes-autocompleteitemicon]
+
+Use the part state and native accessibility attributes for this element.
 
 ## API Reference
 
-### AutocompleteOptions
+### Autocomplete
 
 <Fields file="src/autocomplete.rs" name="AutocompleteOptions" />
 
-### AutocompleteItemProps
+### AutocompleteLabel
 
-<Fields file="src/autocomplete/parts.rs" name="AutocompleteItemProps" />
+Set the editor label in the root options or apply a connected field label.
 
-### AutocompleteContentProps
+### AutocompleteInput
+
+Decorate the native editor with the input renderer. Leave editor focus and input dispatch intact.
+
+### AutocompleteTrigger
+
+Bind the trigger to the owning autocomplete so it opens the current suggestions.
+
+### AutocompleteClear
+
+Bind a clear action to the editor. Its visibility follows whether the field is empty.
+
+### AutocompleteContent
 
 <Fields file="src/autocomplete/parts.rs" name="AutocompleteContentProps" />
 
-### AutocompleteItemState
+### AutocompleteArrow
+
+Style the optional arrow if the positioned popup uses one.
+
+### AutocompleteStatus
+
+Supply a status renderer for current results or pending text.
+
+### AutocompleteEmpty
+
+Render empty content when the result set has no enabled item.
+
+### AutocompleteList
+
+The list lays out the filtered rows and scrolls the active suggestion into view.
+
+### AutocompleteGroup
+
+Group data is visible only while it has matching children.
+
+### AutocompleteGroupLabel
+
+Use the group label renderer to separate result categories.
+
+### AutocompleteItem
+
+<Fields file="src/autocomplete/parts.rs" name="AutocompleteItemProps" />
+
+### AutocompleteItemIcon
+
+Keep decoration separate from the suggestion text.
+
+### AutocompleteItemText
+
+The item text renderer can highlight matched fragments without changing the inserted text.
+
+### AutocompleteSeparator
+
+Supply a separator in the data to divide result groups.
+
+### Items as Data
+
+Supply item keys, display labels, keywords and optional groups as list data.
+
+### State
 
 <Fields file="src/autocomplete/parts.rs" name="AutocompleteItemState" />
+
+### Reasons
+
+The event details distinguish typed text, selection, pointer and imperative changes.
+
+### Controller
+
+<Methods file="src/autocomplete.rs" of="AutocompleteController" />
+
+### Events
+
+Use the root callbacks for value changes, open changes, highlight and submission.
 
 ## Accessibility
 

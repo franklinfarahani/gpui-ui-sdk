@@ -1,0 +1,102 @@
+---
+title: treeCheckedStates
+description: Check a branch and everything in it, and show which branches are partly checked.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/tree-checked-states.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+
+Derive checked, unchecked and mixed indicators for a hierarchy without storing extra per-row state.
+
+<Demo
+  name="behaviors/tree-check-access"
+  caption="Check Pages to grant every page permission, then press it again. View pages stays checked, since every editor needs it, so Pages turns mixed. Tab moves between the boxes and Space checks one."
+/>
+
+## What It Does
+
+Derive checked, unchecked and mixed indicators for a hierarchy without storing extra per-row state.
+
+## Use It
+
+Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+
+### Describe the Tree
+
+Provide the same keys and parent relationships used to render the tree.
+
+### Read Each Node
+
+Use `tree_checked_states` to inspect a branch's derived state, including checked, mixed and unchecked.
+
+### Toggle a Node
+
+Pass the node, held keys and policy to `toggle_tree_checked`. Accept and store the returned value.
+
+### Connect the Checkboxes
+
+Use the derived state for the visible checkbox and route its press through the tree toggle behavior.
+
+<Demo
+  name="core/tree-checkboxes"
+  caption="Check a folder to check its contents. Uncheck one file to make its folder mixed, then change the strategy and compare the values in the console."
+/>
+
+## Choose What the Value Lists
+
+Choose a TreeCheckStrategy to control which keys are written when a branch is checked.
+
+<Demo
+  name="behaviors/tree-check-strategies"
+  caption="Check Photos to select its editable files, then press it again to clear them. Try each strategy; the locked file stays unchecked."
+/>
+
+## A Branch in the Value
+
+A parent key can represent checked descendants depending on the chosen strategy.
+
+## Lock Items
+
+Supply the disabled keys in the policy so toggling a branch preserves locked descendants.
+
+## Examples
+
+Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
+
+### Folders to Back Up
+
+Use stable paths and allow the parent indicators to show when only part of a folder is selected.
+
+<Demo
+  name="behaviors/tree-check-backup"
+  caption="Click a folder to check it, or its arrow to open it. A closed folder shows mixed when only some of it is checked. Use the arrow keys to move and open folders, and Space to check one. Back Up Now logs the value."
+/>
+
+### Shop Filters
+
+Present category selection independently from whether the branch is expanded.
+
+<Demo
+  name="behaviors/tree-check-filters"
+  caption="Check Jackets and the Tops chip becomes Clothing. Remove a chip to clear its category. Tab moves through the boxes and chips, and Space toggles them."
+/>
+
+## API Reference
+
+The native types expose the configuration and operations used by the app.
+
+### Functions
+
+Use `tree_checked_states` to read derived state and `toggle_tree_checked` to propose a new checked key list.
+
+### Options
+
+<Variants file="src/lists/tree_checked.rs" name="TreeCheckStrategy" />
+
+### Types
+
+<Variants file="src/lists/tree_checked.rs" name="TreeCheckedState" />

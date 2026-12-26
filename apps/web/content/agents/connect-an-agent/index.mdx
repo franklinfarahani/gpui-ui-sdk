@@ -1,0 +1,49 @@
+---
+title: Get Started
+description: Create a registry, expose a mounted control and read or change its value.
+---
+
+import Upstream from "@/components/Upstream";
+import Snippet from "@/components/Snippet";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/index.mdx">UI SDK’s Get Started guide</Upstream> for GPUI.
+
+## Create the Bridge
+
+Call `gpui_ui_sdk::page::create_agent(cx)` once per independent registry. Retain the returned `PageAgent` on the owning view.
+
+<Snippet file="src/page.rs" item="fn create_agent" />
+
+## Add a Component
+
+Register a mounted binding with `page.entity().update`. `Agent::track` keeps a weak reference. Keep the binding itself alive with the view.
+
+<Snippet
+  file="tests/agent/composed.rs"
+  item="fn render"
+  line="agent.track(&host, Access::Interactive, cx);"
+/>
+
+## Read the Page
+
+Call `page.snapshot(cx)` to inspect visible controls. Use each component’s reference to distinguish repeated labels.
+
+## Change a Value
+
+Send `page.act` an ordered slice of `AgentStep` values. Use a method advertised by the snapshot. If a step fails, earlier successful changes remain applied.
+
+## Find List Items
+
+Use `page.query` to filter by label or kind. A component with additional choices reports how many remain. Read another page with `from`.
+
+## Connect the Tools
+
+Pass the page and an approval callback to `register_tools`. Your application owns the transport and invokes the returned dispatcher on the GPUI thread.
+
+## Your Own Components
+
+For a custom entity, use `Agent::bind` to pair its current state with its permitted methods. Try the [rating example](/agents/connect-an-agent/your-components/).
+
+## Next Steps
+
+Follow the [guide](/agents/connect-an-agent/guide/) or review [permissions](/agents/connect-an-agent/permissions/) before exposing writes.

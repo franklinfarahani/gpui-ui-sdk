@@ -1,0 +1,68 @@
+---
+title: Compose Behaviors
+description: Build up a rating interaction using shared state, individual parts and keyboard focus.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/compose-behaviors.mdx">UI SDK’s Compose Behaviors guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Start with Shared State
+
+Keep the selected rating in one application model. Start by setting and clearing the value directly.
+
+<Demo name="core/rating-state" height={345} caption="Press Set to 3, then Reset to return to 0." />
+
+## Add a Star
+
+Bind an individual star to a setter and derive its visible state from the shared rating.
+
+<Demo
+  name="core/rating-star"
+  height={345}
+  caption="Press the star. The rating becomes 1 and the star fills in."
+/>
+
+## Put Five Stars in the Group
+
+Give each star a stable part identity. Keep hover preview separate from the committed rating.
+
+<Demo
+  name="core/rating-stars"
+  height={345}
+  caption="Hover to preview a rating, then click to choose it. Try Tab: each star still has its own Tab stop."
+/>
+
+## Give the Group One Tab Stop
+
+Let one radio in the native rating group participate in Tab traversal. Use the selected radio as the next return stop.
+
+<Demo
+  name="core/rating-focus"
+  height={345}
+  caption="Choose a star. Tab leaves the group; Shift+Tab returns to your selection."
+/>
+
+## Move with the Arrow Keys
+
+Publish arrow and boundary changes through the same rating setter so the displayed value follows keyboard interaction.
+
+<Demo
+  name="core/rating"
+  height={345}
+  caption="Use the arrows to change the rating. Home and End jump to the first and last star."
+/>
+
+## Check the Behavior
+
+Mount the actual parts and test their visible and accessible state after keyboard and pointer interaction.
+
+## Complete Primitive
+
+Keep model state, radio slots and native keyboard navigation together. Part rendering can add the application’s own styling.
+
+## Keep Building
+
+Use [Customize a Behavior](/core/customize-a-behavior/) to add another key without losing the group behavior.

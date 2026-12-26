@@ -372,10 +372,14 @@ impl PartSpec for ButtonPart {
                 if !window.default_prevented()
                     && stroke.key == "enter"
                     && !stroke.modifiers.modified()
-                    && !event.is_held
                 {
                     window.prevent_default();
-                    part.instance.press(ChangeSource::Keyboard, window, cx);
+                    // GPUI Web cancels the browser's line break only when propagation
+                    // stops. Otherwise beforeinput sends a second Enter, even on repeat.
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        part.instance.press(ChangeSource::Keyboard, window, cx);
+                    }
                 }
             })
             .press(|part, press, window, cx| {

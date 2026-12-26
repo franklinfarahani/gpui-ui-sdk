@@ -1,0 +1,224 @@
+---
+title: Resizable
+description: Split a space into panels with pointer and keyboard resizing.
+---
+
+import { Fields, Methods, Specs } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/resizable.mdx">UI SDK Resizable page</Upstream> at <Revision of="upstream" />.
+
+Place `ResizablePanel` and `ResizableHandle` elements in a `Resizable` group. Give every panel a stable ID. Handles move space between neighboring panels while respecting their bounds.
+
+<Demo
+  name="resizable/basic"
+  caption="Drag the handle beside Files, then the one between page.tsx and Terminal."
+/>
+
+## Installation
+
+Import the component and its parts from `gpui_ui_sdk::resizable`.
+
+## Composition
+
+Interleave panel and handle parts in a Resizable group.
+
+## Usage
+
+Use one stable identifier for each panel.
+
+## Build Your Own
+
+Use native panel children and style grip content independently. Groups can nest.
+
+## Vertical
+
+Set the axis to `ResizableOrientation::Vertical` and render the group as a column.
+
+<Demo
+  name="resizable/vertical"
+  caption="Drag the handle between Inbox and Quarterly report, or focus it and use ArrowUp and ArrowDown."
+/>
+
+## Handle
+
+Give the separator its sizing and grip appearance.
+
+<Demo
+  name="resizable/handle"
+  caption="Grab the grip beside Channels, or focus the handle and use the arrow keys."
+/>
+
+## Collapsible
+
+Configure a minimum expanded size and a smaller collapsed size.
+
+<Demo
+  name="resizable/collapsible"
+  caption="Drag the sidebar closed to leave only its icons, or focus its handle and press Enter to collapse and restore it."
+/>
+
+## Sizes in Pixels
+
+Use `gpui::px` for constraints that stay fixed as the container changes.
+
+<Demo
+  name="resizable/sizes"
+  caption="Resize Docs. It stays between 160 and 320 pixels wide, whatever the width of the group."
+/>
+
+## Default Layout
+
+Supply initial percentages in panel order.
+
+<Demo
+  name="resizable/default-layout"
+  caption="The three mail panels start at 25, 35 and 40 percent. Resize any of them."
+/>
+
+## Controlled
+
+Supply `layout` and update it after accepting a proposal.
+
+<Demo
+  name="resizable/controlled"
+  caption="Resize Files to log the layout and its reason. Split Evenly and Reset set the layout from outside."
+/>
+
+## Saving on Complete
+
+Persist a layout in the commit callback, after the interaction settles.
+
+<Demo
+  name="resizable/complete"
+  caption="Drag the handle and release it, or press an arrow key. The console logs the layout once, when you let go."
+/>
+
+## Persistence
+
+A stable auto-save id identifies the layout across mounts.
+
+<Demo
+  name="resizable/persistence"
+  caption="Resize Outline, then reload this page to restore its saved width."
+/>
+
+## Storage
+
+A supplied storage backend can narrow the persistence lifetime. This demo uses an in-memory window-local entry.
+
+<Demo
+  name="resizable/storage"
+  caption="Resize Messages and return to the demo in the same window. The supplied storage keeps the committed width in this window."
+/>
+
+## Controller
+
+Use external panel ids to collapse, expand, resize or read the layout.
+
+<Demo
+  name="resizable/controller"
+  caption="Use Collapse, Expand and 240px to move Files from outside the group, and Read to log its sizes."
+/>
+
+## Step Size
+
+Set separate ordinary and large key steps in percentage points.
+
+<Demo
+  name="resizable/keyboard"
+  caption="Focus the handle between Original and Changes. The arrow keys move it 5%, Shift with an arrow 25%, and Home and End as far as it goes."
+/>
+
+## Disabled
+
+Disable a particular handle or the whole group.
+
+<Demo
+  name="resizable/disabled"
+  caption="The handle after Pinned stays fixed. Drag the one after Inbox, then check Lock layout to fix it too."
+/>
+
+## Custom Rendering
+
+A panel renderer can display the current size or collapsed state.
+
+<Demo
+  name="resizable/render"
+  caption="Resize Files to see both panels report their size, or collapse it to see Collapsed."
+/>
+
+## Styling
+
+Style panels and separators independently.
+
+### ResizablePanel [#styling-resizablepanel]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+## Data Attributes
+
+Native parts expose state to their render callbacks and to GPUI accessibility.
+
+### Resizable [#data-attributes-resizable]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### ResizablePanel [#data-attributes-resizablepanel]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+### ResizableHandle [#data-attributes-resizablehandle]
+
+Use the part state in `with_state` to style the corresponding GPUI element.
+
+## API Reference
+
+### Resizable
+
+<Fields file="src/resizable.rs" name="ResizableOptions" />
+
+### ResizablePanel
+
+<Fields file="src/resizable.rs" name="ResizablePanelProps" />
+
+### ResizableHandle
+
+<Fields file="src/resizable.rs" name="ResizableHandleProps" />
+
+### State
+
+<Fields file="src/resizable.rs" name="ResizablePanelState" />
+
+### Reasons
+
+Read the typed reason in the layout event details.
+
+### Controller
+
+<Methods file="src/resizable.rs" of="ResizableController" />
+
+### Events
+
+`on_layout_change` receives proposals and can veto them. `on_layout_commit` receives the accepted final layout.
+
+## Accessibility
+
+The handle exposes a native splitter with its current value.
+
+### Keyboard
+
+Arrow keys follow the axis. Shift uses the large step. Home and End go to the limits, and Enter toggles a collapsible panel.
+
+### Tested Behavior
+
+<Specs
+  file="src/resizable/tests.rs"
+  only={[
+    "saved_layout_restores_only_for_the_same_panel_order",
+    "controlled_splitter_commits_only_when_owner_applies_latest_drag",
+    "disabling_group_or_handle_finishes_drag_and_saves_new_bounds_once",
+  ]}
+/>

@@ -1,0 +1,122 @@
+---
+title: createColorScheme
+description: Choose a native appearance or follow the window appearance.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-color-scheme.mdx">UI SDK's createColorScheme guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/color-scheme-header"
+  height={400}
+  caption="Press the sun or moon button in the header to switch the site between light and dark, then reload the page. Your choice stays. Switch back to what your system uses and the site follows the system again. Tab to the button and press Enter or Space to switch from the keyboard."
+/>
+
+## What It Does
+
+A color scheme stores a user choice and combines it with the platform appearance. Render from the resolved scheme.
+
+## Use It
+
+Give the feature its own scheme entity or share a single entity with the views that should use the same choice.
+
+### Create the Color Scheme
+
+Call `create_color_scheme` with `ColorSchemeOptions`. Supply `view` to observe the native window and `storage` to persist the choice.
+
+### Put It on the Page
+
+Keep the entity for the lifetime of its owner. Read its state when building the view and retain a subscription to repaint when it changes.
+
+### Style by the Attribute
+
+A browser adapter maps the value to an attribute. GPUI uses `ColorSchemeState::resolved` directly to set background, ink and other styles.
+
+### Read It in a Primitive
+
+Either project the current scheme into your typed state with `ColorScheme::follow` or read it from an application scope. The retained binding supplies updates after attachment.
+
+## Choose a Color Scheme
+
+Pass `ColorSchemeValue::System`, `Light` or `Dark` to `ColorScheme::set`. A veto from the change callback leaves the previous value in place.
+
+<Demo
+  name="behaviors/color-scheme"
+  height={250}
+  caption="Choose Light or Dark. Choose Default (System), then change your system's color scheme to see it follow."
+/>
+
+## Read the Color Scheme
+
+`get` returns the selected value, the current system value and the resolved scheme. A fixed choice changes the resolved scheme while the system field continues to report the window.
+
+## Follow the Browser's Scheme
+
+Native subscribers to a scheme share the window appearance observation. The window reports its own appearance independently of other windows.
+
+## Remember the Choice
+
+Give the scheme a `ValueStorage` under a key unique to its scope. Unavailable storage does not stop the live choice.
+
+## Give Part of the Page Its Own Scheme
+
+Make a separate entity for a local override, then use its resolved colors inside that view.
+
+## Inside a Frame
+
+A GPUI window supplies its own appearance input. Mount an independent scheme for each window that needs its own choice.
+
+## Render on the Server
+
+The native window has no server-rendered HTML or hydration phase. The initial value comes from options and any configured storage.
+
+### Browser Preferences on the Server
+
+The browser combines a request cookie with a client appearance sample. A native application can supply an initial scheme until its window reports appearance.
+
+## Examples
+
+These examples use the same typed scheme state for different scopes.
+
+### Appearance Settings
+
+Choose the color scheme the app uses for its appearance settings.
+
+<Demo
+  name="behaviors/color-scheme-appearance"
+  height={300}
+  caption="Choose Light or Dark and the panel changes with it. Choose System to follow your device. Tab to the choices and use the arrow keys to move between them."
+/>
+
+### Code Editor
+
+The editor has its own scheme and defaults to dark. Its text and code background follow that scheme.
+
+<Demo
+  name="behaviors/color-scheme-editor"
+  height={385}
+  caption="Pick Light, Dark or System from the Theme menu. Type in the editor to try it. Tab to the menu and press Enter or the Down arrow to open it."
+/>
+
+## API Reference
+
+The implementation lives in `gpui_ui_sdk::preferences`.
+
+### Options
+
+`ColorSchemeOptions` supplies the default, storage, initial sample, window and change callbacks.
+
+### State
+
+`ColorSchemeState` contains `value`, `system` and `resolved`.
+
+### Methods
+
+Use `get` and `set` for the current state and choice, `subscribe` for observation or `follow` for a projected store field.
+
+### Functions
+
+`create_color_scheme` builds the entity. `color_scheme_of` maps a host hint into the known system values.

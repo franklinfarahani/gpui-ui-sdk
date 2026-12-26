@@ -1,0 +1,34 @@
+---
+title: Style a Component
+description: Style rendered parts with native GPUI layout and appearance.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/kernel/style-a-component.mdx">UI SDK’s Style a Component guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Find the Part
+
+Use the exported part types or custom typed render callbacks to choose the correct element.
+
+## Style Its State
+
+Read typed part state, then use GPUI styles to reflect focus, selection and availability.
+
+## Pass Values as CSS Variables
+
+Pass native colors, offsets and lengths through Rust props and render callbacks. Browser CSS variables have no native role in the component.
+
+## Parts That Come and Go
+
+Place and style parts conditionally while retaining stable identities for the parts that continue to render.
+
+## In Your Framework
+
+The same GPUI styles and typed part state are available to desktop and WASM app views.
+
+## Next
+
+See the [behavior guides](/behaviors/) for reusable native interaction patterns.

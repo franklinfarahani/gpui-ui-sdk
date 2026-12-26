@@ -186,7 +186,7 @@ Use `render` and apply its `PartProps` to the GPUI element you supply. Use `with
 
 <Demo
   name="listbox/render"
-  caption="Focus Remix and press Enter or choose it with the pointer. The selected option updates the URL fragment."
+  caption="Focus Remix and press Enter, or choose it with the pointer. The option is selected and its link updates the URL hash."
 />
 
 ## Styling
@@ -197,19 +197,19 @@ Give the root its layout and surface style. Adapt each part with `with_state` to
 
 GPUI exposes the corresponding values in typed part state instead of HTML attributes.
 
-### Listbox
+### Listbox [#data-attributes-listbox]
 
 Read `multiple`, `orientation`, `disabled`, `read_only` and `required` from `ListboxState`.
 
-### ListboxItem
+### ListboxItem [#data-attributes-listboxitem]
 
 Read `selected`, `highlighted` and `disabled` from `ListboxItemState`.
 
-### ListboxItemIndicator
+### ListboxItemIndicator [#data-attributes-listboxitemindicator]
 
 Read `selected` from `ListboxItemIndicatorState` when retaining the indicator.
 
-### ListboxItemIcon
+### ListboxItemIcon [#data-attributes-listboxitemicon]
 
 Read `mirror` and supply the corresponding icon orientation.
 

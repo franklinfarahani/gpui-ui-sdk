@@ -1,0 +1,167 @@
+---
+title: Progress
+description: Show a task’s progress, or an indeterminate state while its progress is unknown.
+---
+
+import { Fields, Specs } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/progress.mdx">UI SDK Progress page</Upstream> at <Revision of="upstream" />.
+
+Show how much of an ongoing task has finished, or represent an unknown amount of progress.
+
+<Demo
+  file="examples/demos/gauges/mod.rs"
+  name="progress/basic"
+  caption="Read the export bar. Its label and 60% value are available both visually and to a screen reader."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Progress
+├── ProgressLabel
+├── ProgressValue
+└── ProgressTrack
+    └── ProgressIndicator
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::progress::{Progress, ProgressLabel, ProgressValue};
+
+Progress::new().value(60.)
+    .child(ProgressLabel::new().child("Exporting video"))
+    .child(ProgressValue::new());
+```
+
+## Build Your Own
+
+Put `ProgressIndicator` inside `ProgressTrack` and give the track a height. The indicator's determinate width is relative to its available track.
+
+## Indeterminate
+
+Omit the reading or pass `None` when completion is unknown. The root has no numeric current value, and the Value part is empty. Style the indicator for that state if you want to show activity.
+
+<Demo
+  file="examples/demos/gauges/mod.rs"
+  name="progress/indeterminate"
+  caption="Read the Connecting to server bar. It shows an ongoing task without announcing a percentage."
+/>
+
+## Changing the Value
+
+Supply the new reading on the next render with the `value` builder. The app owns the reading and the parts update together.
+
+<Demo
+  file="examples/demos/gauges/mod.rs"
+  name="progress/controlled"
+  caption="Click Upload Next to add one photo, or 20%, and watch the console count them. At 100%, the button stops advancing the bar. Click Reset to start at 0%."
+/>
+
+## Bounds
+
+Use `min` and `max` to set the scale. The fill shows the clamped fraction across that scale. If the maximum is lower than the minimum, the scale collapses to the minimum.
+
+<Demo
+  file="examples/demos/gauges/mod.rs"
+  name="progress/min-max"
+  caption="Compare step 3 of 5 with the fill. Because the range starts at 1, the value is halfway through the range."
+/>
+
+## Format and Locale
+
+The default display formats the fraction across the range as a percent. A non-percent number format receives the value itself. Use `locale` for the component language or return your own text from a custom formatter.
+
+<Demo
+  file="examples/demos/gauges/mod.rs"
+  name="progress/format"
+  caption="Compare the progress readings. They show downloaded data, a precise percentage, time remaining, and a localized percentage."
+/>
+
+## Value Label
+
+Set `get_value_label` to describe the reading with more context. The callback receives the raw reading, bounds, clamped percent and formatted value. It changes the value text announced by assistive technology independently of the visible Value part.
+
+<Demo
+  file="examples/demos/gauges/mod.rs"
+  name="progress/value-label"
+  caption="Read Copying files with a screen reader. It announces 3 of 12 files and 25%, while the visible value stays compact."
+/>
+
+## Custom Rendering
+
+Compose the supported parts with GPUI child elements. Use their `with_state` callbacks to render the current state and style any added elements.
+
+## Styling
+
+The native parts are unstyled except for the semantic sizing and input behavior they provide. Use GPUI styles for the presentation.
+
+### Progress [#styling-progress]
+
+Style the part with GPUI element methods such as spacing, colors, and layout.
+
+## Data Attributes
+
+The corresponding values are available from native slot state.
+
+### Progress [#data-attributes-progress]
+
+Use the `ProgressState` slot state when rendering this part.
+
+### ProgressLabel [#data-attributes-progresslabel]
+
+Use the `ProgressLabelState` slot state when rendering this part.
+
+### ProgressValue [#data-attributes-progressvalue]
+
+Use the `ProgressValueState` slot state when rendering this part.
+
+### ProgressTrack [#data-attributes-progresstrack]
+
+Use the `ProgressTrackState` slot state when rendering this part.
+
+### ProgressIndicator [#data-attributes-progressindicator]
+
+Use the `ProgressIndicatorState` slot state when rendering this part.
+
+## API Reference
+
+Use the native options and slot states below when configuring or rendering the primitive.
+
+### Progress
+
+<Fields file="src/progress.rs" name="ProgressOptions" />
+
+### State
+
+<Fields file="src/progress.rs" name="ProgressState" />
+
+<Fields file="src/progress.rs" name="ProgressValueState" />
+
+## Accessibility
+
+The root is a native progress indicator with a named numeric range and current value when known. A ProgressLabel supplies its accessible name. Indeterminate progress omits the current numeric value.
+
+### Tested Behavior
+
+<Specs
+  file="src/progress.rs"
+  only={[
+    "progress_exposes_indeterminate_and_clamped_readings",
+    "progress_reads_its_range_and_value",
+    "mounted_progress_updates_zero_and_unknown_and_releases_its_agent_reading",
+  ]}
+/>

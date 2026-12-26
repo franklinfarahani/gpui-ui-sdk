@@ -6,6 +6,7 @@ description: Test a primitive's interactions, accessibility, render output, and 
 import Revision from "@/components/Revision";
 import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
+import Demo from "@/components/Demo";
 
 A GPUI port of the <Upstream path="apps/docs/content/docs/core/testing.mdx">UI SDK Testing page</Upstream> at <Revision of="upstream" />.
 
@@ -14,6 +15,13 @@ Enable the `test-support` feature to use `gpui_ui_sdk::testing`. Interaction tes
 ## Check a Pattern
 
 Use `check_pattern` to check the roles, names, relationships and keyboard behavior of a mounted widget. Pass the pattern and a function that projects the relevant controls into a `PatternSnapshot`. The returned error groups the problems it found.
+
+<Demo
+  name="core/check-tabs"
+  caption="Press Check the Tabs Pattern. Then select Leave the tab list unnamed and run the check again to see the missing-name error."
+/>
+
+The interactive check reads native AccessKit roles, names and states and dispatches GPUI keystrokes in the displayed fixture. Browser ID relationships and DOM attributes require browser tests.
 
 Open a menu or dialog before checking it. A menu check can activate an item. Use test actions that are safe to run. The native Alert Dialog and Dialog check reads their rendered accessibility trees and exercises the focus boundary:
 
@@ -25,6 +33,11 @@ Open a menu or dialog before checking it. A menu check can activate an item. Use
 ## Mount a Primitive
 
 Use `mount` to build a GPUI view in a fresh test window. Construct the view with its real controls. `Mounted::part` finds the center of an element tagged with a debug selector, and `read` inspects the root and its current focus. Drop the mount or call `unmount` to close its window.
+
+<Demo
+  name="core/test-confirm-button"
+  caption="Press Run the Test to click the confirm button, press Enter, and inspect the resulting state, change reasons, and input sources."
+/>
 
 ```rust
 use gpui_ui_sdk::{testing::mount, text::TextInput};
@@ -40,30 +53,45 @@ fn mounts_an_editor(cx: &mut gpui::TestAppContext) {
 
 Focus a native input before calling `type_text`. Use `keys("shift-tab enter")` for special keys. Pass a coordinate to `hover`, or start and end coordinates to `drag`. For a custom event from the view, subscribe with its event log and check the recorded events.
 
-Screen reader announcements are exposed through the mounted view's accessibility tree. Call `settle` before reading after a scheduled update. It runs ready work and advances the test clock through two frame intervals.
+<Demo
+  name="core/test-inputs"
+  caption="Press Run the Tests to type and clear a search, hover a seat, and check the announcement from an empty sign-up form."
+/>
+
+The interactive form check reads the invalid field’s native live status node. Delivery by a specific screen reader requires testing that screen reader. Screen reader announcements are exposed through the mounted view's accessibility tree. Call `settle` before reading after a scheduled update. It runs ready work and advances the test clock through two frame intervals.
 
 <Snippet file="src/testing.rs" item="fn settle_runs_a_frame_requested_after_input" />
 
 ## The Server's HTML
 
-GPUI does not produce server HTML. `check_server` compares the output of two fresh, windowless Rust render projections. Construct the primitive inside the closure each time, then return the attributes, state, or presence you care about. It reports unstable output. A clock read that produces the same value in both runs can go undetected.
+GPUI does not produce server HTML. `check_server` compares the output of two fresh, windowless Rust render projections. Construct the primitive inside the closure each time, then return the attributes, state, or presence you care about. It reports unstable output. A clock read that produces the same value in both runs can go undetected. The demo samples the clock on separate ticks and shows both observed native projections when they differ.
 
-```rust
-use gpui_ui_sdk::testing::check_server;
+<Demo
+  name="core/check-server"
+  caption="Press Check the Native Projection to read the rendered parts. Then select Read the clock in attrs and run it again to see the dependency reported."
+/>
 
-let projection = check_server(|| ("Read more", false)).unwrap();
-assert_eq!(projection, ("Read more", false));
-```
+<Snippet file="src/testing.rs" item="fn windowless_part_reads_and_fresh_render_comparison" />
 
 ## Both Directions
 
-Use `check_direction` to mount a fresh widget for each direction and compare navigation. Left in right-to-left text should match Right in left-to-right text, and vice versa. The checker also requires movement to compare.
+Use `check_direction` to mount a fresh widget for each direction and compare navigation. Left in right-to-left text should match Right in left-to-right text, and vice versa. The checker also requires movement to compare. The demo resets and focuses each mounted pager before dispatching an arrow through its native key handler.
+
+<Demo
+  name="core/check-direction"
+  caption="Press Check Both Directions. Then select Ignore the direction to try a pager whose horizontal arrows never swap."
+/>
 
 <Snippet file="src/testing.rs" item="fn direction_checker_compares_native_tabs_and_slider" />
 
 ## Reading Parts
 
 Use `kernel::part_attrs`, `kernel::part_state`, and `kernel::part_present` to inspect a primitive's part without mounting its GPUI view. Attributes are typed native properties. Part state is what the renderer receives.
+
+<Demo
+  name="core/read-parts"
+  caption="Select Open it and compare the trigger's attributes and public state with the panel's presence."
+/>
 
 <Snippet
   file="src/kernel/primitive_tests.rs"
@@ -84,5 +112,7 @@ assert!(format_shortcut("mod+b", ShortcutPlatform::Other).contains("Ctrl+B"));
 ## Testing in a Framework
 
 Render the containing GPUI view to test composition, focus restoration, overlays, and native input. Drive it through the window with `testing::mount`. Inspect its accessibility tree as well as its state. The linked native tests are the runnable counterparts to the browser harness examples on the upstream page.
+
+The mount closes its window when a test assertion outside GPUI unwinds. The native renderer owns the recovery behavior for panics raised inside application build or draw callbacks.
 
 Run `cargo test --locked --lib --all-features testing::` to exercise the harness against native controls. Test the finished application with a keyboard and a screen reader as part of accessibility verification.

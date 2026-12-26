@@ -1,0 +1,24 @@
+---
+title: Forms
+description: Submit, validate and reset controls in a native GPUI form.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/forms.mdx">UI SDK’s Forms guide</Upstream> for GPUI.
+
+## Submit a Value
+
+Put a named control under Form. Its submission callback receives native form entries. File inputs can supply file metadata or bytes.
+
+## Reset a Controlled Value
+
+Give the reset action a reset button type. Reflect requested changes in the owning view for controlled values.
+
+## Label and Validate a Field
+
+Wrap the control with Field. Add FieldLabel and FieldError to describe a missing or invalid value. See [Field](/components/field/).
+
+## Handle a Submission
+
+Read the submission in `on_submit`. Show the result or send it to your application service. GPUI does not perform browser form navigation.

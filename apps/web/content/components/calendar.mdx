@@ -1,0 +1,415 @@
+---
+title: Calendar
+description: Choose one date, several dates, or a range from a month grid.
+---
+
+import { Fields, Methods, Specs } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/calendar.mdx">UI SDK Calendar page</Upstream> at <Revision of="upstream" />.
+
+Show one or more months directly on the page for a schedule, booking, or date range. For calendar selection attached to a field, use [Date Picker](/components/date-picker/).
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/basic"
+  caption="Choose a date, then use Previous or Next to change the month. Arrow keys move through the days."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Calendar
+├── CalendarPrevious
+├── CalendarHeading
+├── CalendarNext
+├── CalendarMonthSelect
+├── CalendarYearSelect
+└── CalendarGrid
+    ├── CalendarWeekdays
+    │   └── CalendarWeekday
+    └── CalendarWeek
+        └── CalendarDay
+```
+
+## Usage
+
+Choose a starting value and compose visible dates from the grid state. Use the offset to associate a day with its month.
+
+```rust
+use gpui::{div, prelude::*, px};
+use gpui_ui_sdk::calendar::{Calendar, CalendarDay, CalendarGrid, CalendarValue, CalendarWeek};
+
+Calendar::new()
+    .default_value(CalendarValue::Single(Some("2026-10-16".into())))
+    .child(CalendarGrid::new(0).with_state(|grid, state| {
+        grid.flex().flex_col().children(state.weeks.iter().map(|week| {
+            CalendarWeek::new().flex().children(week.iter().map(|cell| {
+                if cell.hidden {
+                    div().size(px(30.)).into_any_element()
+                } else {
+                    CalendarDay::new(cell.date.clone(), 0)
+                        .size(px(30.))
+                        .into_any_element()
+                }
+            }))
+        }))
+    }));
+```
+
+## Values
+
+Calendar selections are ISO dates. Use `CalendarValue::Single`, `CalendarValue::Multiple`, or `CalendarValue::Range` with its corresponding mode. The displayed month is a separate `YYYY-MM` value.
+
+## Range
+
+Choose the first endpoint to start a draft. Focus or hover another date to preview the range, and choose its endpoint to commit. Press Escape to clear the unfinished anchor.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/range"
+  caption="Choose a start date, then move to an end date to preview the range. Choose the end to finish, or press Escape to cancel the unfinished range."
+/>
+
+## Multiple
+
+Multiple selection toggles individual dates and keeps the committed list in ISO order.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/multiple"
+  caption="Choose another date to add it, or choose a selected date to remove it."
+/>
+
+## Unavailable Dates
+
+Pass date, interval, weekday or predicate matchers to `unavailable`. A blocked date can receive focus so its accessible state can be heard.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/unavailable"
+  caption="Try an unavailable date, then choose an available one. Unavailable days remain focusable so their state can be heard."
+/>
+
+## Deselect
+
+Enable `deselectable` to clear the held value by pressing the selected date again in single mode.
+
+## Min and Max
+
+Give inclusive ISO bounds to `min` and `max`. The bounds apply both to choosing dates and to month navigation.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/min-max"
+  caption="Move toward either end of the allowed dates. Keyboard navigation and month buttons stop at the limits."
+/>
+
+## Disabled and Read Only
+
+Disabled calendars block interaction. Read-only calendars allow focus and month navigation while preserving the selected value.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/disabled"
+  caption="Try choosing a date or changing months. A disabled calendar has no available controls."
+/>
+
+A read-only Calendar permits navigation while retaining its selected date.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/read-only"
+  caption="Move through dates and months. The selected value stays unchanged."
+/>
+
+## Two Months
+
+Set `months(2)` and compose grids at offsets zero and one. Use `CalendarPageBy::Page` to move both visible months at a time.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/two-months"
+  caption="Move between October and November with arrow keys. Next advances both visible months to December and January."
+/>
+
+## Fixed Weeks
+
+Enable `fixed_weeks` to keep six rows for each grid. Use `show_outside_days(false)` to leave adjacent dates blank.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/fixed-weeks"
+  caption="Move from February to March. Both grids keep six week rows, and dates outside each month are hidden."
+/>
+
+## Month and Year Selects
+
+Use the month and year selector slots to get their values and valid choices. Their `select` methods route the choice through the corresponding Calendar controller.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/month-year-select"
+  caption="Choose a year and month to jump directly to a birthday, then choose the day."
+/>
+
+## Custom Month and Year Selects
+
+Compose an SDK Select from each selector slot's options and pass the chosen number to the slot's `select` method.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/custom-select"
+  caption="Choose a month or a year from the selects. The calendar follows, and the arrow keys still move between days."
+/>
+
+## Language
+
+The locale determines date names, numbers, and first weekday. Set `week_starts_on` to override the first weekday.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/locale"
+  caption="Move through the calendar. Month names, weekday headers, and full date labels are in German, with Monday first."
+/>
+
+## Name Formats
+
+Use `weekday_format` and `month_format` to choose the label widths without changing the date values.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/formats"
+  caption="The weekday headers use two letters and the heading uses short month names: Oct – Nov 2026."
+/>
+
+## Custom Days
+
+Use each day's state to add secondary content such as a price. Keep the day part so keyboard and accessibility behavior remain attached.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/custom-day"
+  caption="Choose a date to see its price selected with it. Dates outside the current month have no price."
+/>
+
+## Range Limits
+
+Use `min_days` and `max_days` for inclusive range length. With `allow_unavailable`, an unavailable day may be inside the range while endpoints still need to be selectable.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/range-limits"
+  caption="In October 2026, choose October 15 then October 20. This example accepts 3–8 days and allows the range to span the unavailable weekend."
+/>
+
+## Range in Progress
+
+Listen to `on_anchor_change` for the first endpoint and when the draft ends. Listen to `on_focused_change` for the current focused date.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/range-progress"
+  caption="Choose a start date, then move with the arrow keys. The console logs the start and each focused date until Enter picks the end."
+/>
+
+## Controlled
+
+Supply `value` and `month` to control selection and the first displayed month independently. Accept the proposed value in its change callback.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/controlled"
+  caption="Choose a date or change the month. The console logs each change and its reason."
+/>
+
+## Today
+
+The current date is marked independently of selection. Pass `today` to pin it or `time_zone` to calculate it using a named time zone.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/time-zone"
+  caption="Find the marked date for today in Pacific/Kiritimati, which may differ from today in your time zone."
+/>
+
+## Driving It from Anywhere
+
+Pass the result of `create_calendar_controller()` into `controller`. Use it to set a date, change the visible month, or focus a date even when a different month is displayed.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/controller"
+  caption="Press Go to Christmas to select December 25 and move focus there, or Today to jump back to today and select it."
+/>
+
+## Presets
+
+Use the controller to set each preset's range, then focus its first date to reveal that month.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/presets"
+  caption="Choose Last 7 Days, This Month or Next 30 Days. The range is selected and the calendar shows its start."
+/>
+
+## Custom Rendering
+
+Build the table with `CalendarGridState::weeks`, preserving blank cells when `hidden` is set. The native grid has a `CalendarWeek` part for each row.
+
+<Demo
+  file="examples/demos/calendar/mod.rs"
+  name="calendar/custom-grid"
+  caption="The table is your own markup, built from the grid's state. Navigate and select as usual."
+/>
+
+## Styling
+
+Use slot state and GPUI styles to distinguish today, selection, range endpoints, outside dates, and unavailable days.
+
+## Data Attributes
+
+The native part state carries the values represented by upstream data attributes.
+
+### Calendar [#data-attributes-calendar]
+
+The root state exposes the selection, focused date, and disabled state.
+
+### CalendarPrevious [#data-attributes-calendarprevious]
+
+Use the state to show whether backward navigation is disabled.
+
+### CalendarNext [#data-attributes-calendarnext]
+
+Use the state to show whether forward navigation is disabled.
+
+### CalendarMonthSelect [#data-attributes-calendarmonthselect]
+
+Use the current month choice and the selector's disabled state.
+
+### CalendarYearSelect [#data-attributes-calendaryearselect]
+
+Use the current year choice and the selector's disabled state.
+
+### CalendarGrid [#data-attributes-calendargrid]
+
+Use the offset, month, and week data for a single grid.
+
+### CalendarDay [#data-attributes-calendarday]
+
+Use the day's selection, outside, unavailable, and range fields.
+
+## API Reference
+
+Calendar is a standalone primitive. Its native parts compose in GPUI and use typed change options and callbacks.
+
+### Calendar
+
+<Fields file="src/calendar/primitive.rs" name="CalendarOptions" />
+
+### CalendarPrevious
+
+The previous button exposes the destination month and whether the step is disabled.
+
+### CalendarHeading
+
+The heading exposes the first month and the localized visible month label.
+
+### CalendarNext
+
+The next button exposes the destination month and whether the step is disabled.
+
+### CalendarMonthSelect
+
+The month selector provides month numbers, labels and disabled states for the active year.
+
+### CalendarYearSelect
+
+The year selector provides year numbers, labels and bounds.
+
+### CalendarGrid
+
+<Fields file="src/calendar/primitive/parts.rs" name="CalendarGridProps" />
+
+### CalendarWeekdays
+
+Compose the seven weekday headers in the weekday row.
+
+### CalendarWeekday
+
+Set the zero-based column index. The part exposes the short label and the full accessible weekday name.
+
+### CalendarWeeks
+
+Render the rows from the grid state as `CalendarWeek` parts.
+
+### CalendarDay
+
+<Fields file="src/calendar/primitive/parts.rs" name="CalendarDayProps" />
+
+### State
+
+<Fields file="src/calendar/primitive.rs" name="CalendarState" />
+
+<Fields file="src/calendar/primitive/parts.rs" name="CalendarGridState" />
+
+<Fields file="src/calendar/primitive/parts.rs" name="CalendarDayState" />
+
+### Reasons
+
+Each change callback has its own reason enum. Calendar months can change through navigation, day presses, selectors and imperative calls. Date Picker extends that set for its additional input and preset operations.
+
+### Controller
+
+<Methods file="src/calendar/primitive.rs" of="CalendarController" />
+
+### Events
+
+The selection, month, focused date and unfinished range each have their own callback. The details include what prompted the request and a cancellation method.
+
+## Accessibility
+
+Each month is a grid named by the month, with column headers named by the full weekdays and grid cells named by their dates. Selection and availability are exposed on the individual date cells.
+
+### Keyboard
+
+| Key                             | Action                                         |
+| ------------------------------- | ---------------------------------------------- |
+| Left / Right Arrow              | Move one date in the reading direction         |
+| Up / Down Arrow                 | Move one week                                  |
+| Home / End                      | Move to the start or end of the displayed week |
+| Page Up / Page Down             | Move one month                                 |
+| Shift+Page Up / Shift+Page Down | Move one year                                  |
+| Enter / Space                   | Select the focused day                         |
+| Escape                          | Clear the unfinished range anchor              |
+
+### Tested Behavior
+
+<Specs
+  file="src/calendar/primitive/tests/navigation.rs"
+  only={[
+    "calendar_shows_edge_dates_by_default_and_can_hide_them_live",
+    "calendar_locale_updates_heading_and_home_navigation",
+    "rtl_navigation_crosses_visible_months_before_turning_the_page",
+  ]}
+/>
+
+<Specs
+  file="src/calendar/primitive/tests/selection.rs"
+  only={[
+    "calendar_unavailable_day_takes_focus_without_committing",
+    "range_hover_returns_to_keyboard_focus_when_pointer_leaves",
+    "keyboard_commits_and_cancels_ranges",
+    "calendar_accessible_range_dates_are_disabled_only_while_they_cannot_end_the_range",
+  ]}
+/>

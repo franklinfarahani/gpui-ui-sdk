@@ -1,0 +1,127 @@
+---
+title: Meter
+description: Show a measurement within a known range, such as storage used or an account quota.
+---
+
+import { Fields, Specs } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/meter.mdx">UI SDK Meter page</Upstream> at <Revision of="upstream" />.
+
+Show a bounded reading such as storage used, a credit score, or API quota.
+
+<Demo
+  file="examples/demos/gauges/mod.rs"
+  name="meter/basic"
+  caption="Read the storage meter. The label names it, and both the visible value and screen reader value report 68%."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Meter
+├── MeterLabel
+├── MeterValue
+└── MeterTrack
+    └── MeterIndicator
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::meter::{Meter, MeterLabel, MeterValue};
+
+Meter::new(68.)
+    .child(MeterLabel::new().child("Storage used"))
+    .child(MeterValue::new());
+```
+
+## Build Your Own
+
+Put `MeterIndicator` inside `MeterTrack` and give the track a height. The indicator's determinate width is relative to its available track.
+
+## Bounds
+
+Use `min` and `max` to set the scale. The fill shows the clamped fraction across that scale. If the maximum is lower than the minimum, the scale collapses to the minimum.
+
+<Demo
+  file="examples/demos/gauges/mod.rs"
+  name="meter/min-max"
+  caption="Compare the score with the filled track. The number shows 720; the fill shows its position between 300 and 850."
+/>
+
+## Format and Locale
+
+The default display formats the fraction across the range as a percent. A non-percent number format receives the value itself. Use `locale` for the component language or return your own text from a custom formatter.
+
+<Demo
+  file="examples/demos/gauges/mod.rs"
+  name="meter/format"
+  caption="Compare the readings. Each meter formats its own value as a unit, currency, custom text, or localized percentage."
+/>
+
+## Value Label
+
+Set `get_value_label` to describe the reading with more context. The callback receives the raw reading, bounds, clamped percent and formatted value. It changes the value text announced by assistive technology independently of the visible Value part.
+
+<Demo
+  file="examples/demos/gauges/mod.rs"
+  name="meter/value-label"
+  caption="Read API requests with a screen reader. It announces 750 of 1000 requests and 75%, while the visible value stays compact."
+/>
+
+## Changing the Value
+
+Supply the new reading on the next render with the `value` builder. The app owns the reading and the parts update together.
+
+## Custom Rendering
+
+Compose the supported parts with GPUI child elements. Use their `with_state` callbacks to render the current state and style any added elements.
+
+## Styling
+
+The native parts are unstyled except for the semantic sizing and input behavior they provide. Use GPUI styles for the presentation.
+
+### Meter [#styling-meter]
+
+Style the part with GPUI element methods such as spacing, colors, and layout.
+
+## API Reference
+
+Use the native options and slot states below when configuring or rendering the primitive.
+
+### Meter
+
+<Fields file="src/meter.rs" name="MeterOptions" />
+
+### State
+
+<Fields file="src/meter.rs" name="MeterState" />
+
+<Fields file="src/meter.rs" name="MeterValueState" />
+
+## Accessibility
+
+The Meter has the native meter role. Its numeric value stays within the configured range, and a mounted MeterLabel supplies the accessible name.
+
+### Tested Behavior
+
+<Specs
+  file="src/meter.rs"
+  only={[
+    "meter_exposes_measurement_and_range_without_progress_status",
+    "meter_indicator_uses_the_available_track_width",
+    "meter_uses_the_remaining_label_until_the_last_one_unmounts",
+  ]}
+/>

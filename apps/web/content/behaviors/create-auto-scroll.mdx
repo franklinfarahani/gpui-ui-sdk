@@ -1,0 +1,120 @@
+---
+title: createAutoScroll
+description: Scroll a native drag target when the pointer approaches an edge.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-auto-scroll.mdx">UI SDK’s createAutoScroll guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/auto-scroll-queue"
+  height={410}
+  caption="Drag an episode by its handle to the top or bottom edge of the queue, and hold it there to scroll. With the keyboard, focus an episode, press Space to pick it up, move it with the arrows, and press Space to drop it."
+/>
+
+## What It Does
+
+Auto-scroll advances a scrollable target while the active pointer is near its edge.
+
+## Use It
+
+Keep one helper for each retained drag and feed it the current pointer and target geometry.
+
+### Start from a Drag
+
+Capture the starting target path with the drag data once the movement threshold is crossed.
+
+### Create It for the Drag
+
+Construct `AutoScrollOptions` for the drag and retain the controller while the gesture is active.
+
+### Report Every Move
+
+Call `update` with the latest pointer and candidate targets, including refreshed viewport bounds.
+
+### Stop on Every Exit
+
+Call `stop` whether the gesture ends normally or is cancelled, including an early unmount.
+
+<Demo
+  name="behaviors/auto-scroll"
+  height={410}
+  caption="Drag the bookmark near the chapter list's top or bottom edge. Keep holding it there to scroll, then release it over a chapter."
+/>
+
+## Set the Edge and the Speed
+
+Choose an edge distance and speed appropriate for the size and density of the viewport.
+
+## Find the Target Again
+
+Use `with_hit_path` to refresh the active target as layout moves under a stationary pointer.
+
+## Keep the Item Under the Pointer
+
+Refresh measured item positions on each scroll notification and use them for the next placement proposal.
+
+## Leave Room for Sticky Headers
+
+Pass an inset to keep the active scrolling zone clear of persistent headers.
+
+## Skip the Dragged Element
+
+Resolve the scrollable target from the host hit path, with the transient preview excluded from hit testing.
+
+## What Scrolls
+
+Scroll a measured GPUI target using its retained scroll handle.
+
+## Scroll the Built-In Drags
+
+Use the drag controller’s integration so scrolling refreshes placement as well as layout.
+
+<Demo
+  name="behaviors/reorder-preview"
+  height={410}
+  caption="Drag a track and hold it near the playlist's top or bottom edge to scroll. Its placeholder shows where it will drop."
+/>
+
+## Examples
+
+Schedules use the same controller whether their available scroll range is horizontal or vertical.
+
+### Week Planner
+
+Use a scrollable week with a placement target in each visible day column.
+
+<Demo
+  name="behaviors/auto-scroll-board"
+  height={410}
+  caption="Drag a task to the right edge and hold it there to reach the weekend. Hold one at the bottom of Monday to scroll that list. With the keyboard, pick a task up with Space, change days with Left and Right, and press Space to drop it."
+/>
+
+### Day Schedule
+
+Use a vertical scroller with time-based placement and adjust the candidate slot after movement.
+
+<Demo
+  name="behaviors/auto-scroll-day"
+  height={410}
+  caption="Drag an event to the bottom edge and hold it there to reach the evening, then drop it on a free hour. Focus an event and press Alt with Up or Down to move it to the next free hour."
+/>
+
+## Keyboard
+
+The key path scrolls focused handles into view when needed. Pointer edge scrolling is tied to an active drag.
+
+## API Reference
+
+Use the `gpui_ui_sdk::drag_and_drop` module for auto-scroll options and methods.
+
+### Options
+
+`AutoScrollOptions` configures threshold, movement speed and the scroll callback.
+
+### Methods
+
+`with_hit_path`, `update` and `stop` connect the active drag to updated scroll targets.

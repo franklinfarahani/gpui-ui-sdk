@@ -1,0 +1,131 @@
+---
+title: Create Move
+description: Move keyed objects individually or as a group.
+---
+
+import { Fields, Methods } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-move.mdx">UI SDK Create Move page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  name="behaviors/move-board"
+  caption="Drag a note to rearrange the board. Focus a note and hold Alt with an arrow key to nudge it. Plain arrows move between notes."
+/>
+
+## What It Does
+
+The native behavior keeps a committed value and updates the surface during input. The examples below bind GPUI pointer and keyboard events to the behavior.
+
+## Use It
+
+Retain the behavior in the view and rebuild its elements from the current model on each render.
+
+### Keep Positions in State
+
+Store a `Positions` map keyed by stable item IDs. `positions` returns committed positions. Add the displacement from `style` while an item is moving.
+
+### Add the Behavior
+
+Create the model with `create_move` and retain it for the life of the view.
+
+### Connect the Item
+
+Forward each item’s keyed pointer press. Deliver movement and release at the surface level so the gesture continues between items.
+
+<Demo
+  name="behaviors/move"
+  caption="Drag a sticker, or focus it and press Alt with an arrow to move it 4 pixels. Add Shift to move ten times as far. Escape during a drag puts it back."
+/>
+
+## Snap to a Grid
+
+Set `step` to round the committed values and configure normal keyboard increments.
+
+## Snap to What's Near
+
+Supply a `snap` callback to adjust the draft and return alignment guides. Draw the guides while the draft is active.
+
+<Demo
+  name="behaviors/move-snap"
+  caption="Drag a widget near another one. It lines up with the other's edges and middle, and a line shows what it lined up with. Hold Alt to place it freely."
+/>
+
+## Stay Inside an Area
+
+Use `bounds` to constrain the model coordinates before committing them.
+
+## Move Several at Once
+
+Keep a selection by key and return its members from `group` when movement starts on a selected item.
+
+<Demo
+  name="behaviors/move-group"
+  caption="Click a note to select it, or Shift-click to add one. Drag a selected note to move the group. Alt with an arrow nudges it 20 pixels; the pinned note stays put."
+/>
+
+## Keep an Item in Place
+
+Use `disabled` to keep pinned items out of pointer and keyboard movement.
+
+## Move on a Zoomed Surface
+
+Set `scale` to screen pixels per model unit and use the same scale when rendering coordinates.
+
+<Demo
+  name="behaviors/move-zoom"
+  caption="Change the zoom, then drag a shape. Use the buttons to move the circle without dragging."
+/>
+
+## Move from Code
+
+Use `move_by` or `move_to` for application commands and `sync_positions` for external updates.
+
+## Respond to a Move
+
+Use the setter to accept or reject the next position map together with its change details.
+
+## Follow a Drag
+
+Read the current draft and render its geometry in every view that previews the gesture.
+
+<Demo
+  name="behaviors/move-live"
+  caption="Drag a sticker and watch the small board follow it before you let go. Press Escape during a drag to put both back."
+/>
+
+## What's Read Out
+
+Give focusable parts an accessible label and use the behavior’s change information to announce updates.
+
+## Examples
+
+### Seating Chart
+
+<Demo
+  name="behaviors/move-seating"
+  caption="Drag a table and it settles on the grid. Focus one and hold Alt with an arrow to move it a square. The stage stays where it is."
+/>
+
+### Desktop Icons
+
+<Demo
+  name="behaviors/move-desktop"
+  caption="Drag across the desktop to select several icons, then drag one of them to move them all. Space selects the focused icon."
+/>
+
+## Keyboard
+
+Focus the part before using arrow keys. Escape cancels the active gesture where the behavior supports cancellation.
+
+## API Reference
+
+### Options
+
+<Fields file="src/direct_manipulation/movement.rs" name="MoveOptions" />
+
+### Methods
+
+<Methods file="src/direct_manipulation/movement.rs" of="Move" />

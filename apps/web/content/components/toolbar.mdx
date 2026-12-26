@@ -1,0 +1,194 @@
+---
+title: Toolbar
+description: Combine commands, links, and fields into one roving keyboard group.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/toolbar.mdx">UI SDK Toolbar page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  name="toolbar/demo"
+  caption="Tab into the toolbar, then use Left and Right to move between Bold, Italic, Underline and Insert link. Press Space to toggle the focused style. The console logs each change."
+/>
+
+## Installation
+
+Import Toolbar and its parts from `gpui_ui_sdk::toolbar`.
+
+## Composition
+
+Put ToolbarButton commands, ToolbarLink links, ToolbarInput editors and ToolbarGroup members inside one Toolbar root. Use ToolbarSeparator between related groups.
+
+## Usage
+
+Tab into the toolbar once, then use arrows to move among its registered members. Enter or Space activates the focused command.
+
+## Toggle Groups
+
+ToggleGroup joins the toolbar’s arrow sequence while keeping its selection policy. Separate the alignment and list groups with a divider.
+
+<Demo
+  name="toolbar/toggle-group"
+  caption="Arrow from the alignment group to the list group, then press Space on Align center or Numbered list. The console logs each choice."
+/>
+
+## Groups
+
+Use ToolbarGroup to name a subset or disable all of its commands. Disabled members may remain focusable when that helps users discover them.
+
+<Demo
+  name="toolbar/group"
+  caption="Move through Cut, Copy and Paste into History with the arrow keys. Undo and Redo stay focusable but do nothing."
+/>
+
+## Menus
+
+Open a menu from its toolbar button. Down opens the sample Share menu, and Escape returns to the trigger.
+
+<Demo
+  name="toolbar/menu"
+  caption="Focus Share and press Down, then choose Email or Copy Link. Escape closes the menu and returns focus to Share."
+/>
+
+## Selects
+
+Pair an application-controlled Select with toolbar step commands so all three use the same value. The GPUI Select trigger has its own native focus stop.
+
+<Demo
+  name="toolbar/select"
+  caption="Open Zoom and choose a value, or step it with Zoom out and Zoom in. Each button turns off at the end of the range."
+/>
+
+## Fields
+
+ToolbarInput only leaves a horizontal editor at the relevant caret edge. NumberInput handles its own vertical stepping and native focus.
+
+<Demo
+  name="toolbar/input"
+  caption="Move into Font size and press Up or Down to change it. In Find, type a word, then move the caret to an edge before that arrow leaves the field."
+/>
+
+## Links
+
+ToolbarLink participates in the arrow sequence and keeps its native link role.
+
+<Demo
+  name="toolbar/link"
+  caption="Arrow to Files Changed and press Enter. The console logs the page it opened."
+/>
+
+## Vertical
+
+Use vertical orientation with a column layout to use Up and Down. The native RTL fixture keeps physical arrows consistent with the reading direction.
+
+<Demo
+  name="toolbar/vertical"
+  caption="Use Up and Down to move between the tools and Delete. Space picks the focused tool."
+/>
+
+## Disabled
+
+Disabled members can stay focusable without running their action. Explicitly disable focusability to skip one.
+
+<Demo
+  name="toolbar/disabled"
+  caption="Arrow from Reply to Archive, which is disabled but focusable. Delete is skipped. Only Reply logs a press."
+/>
+
+## Loop
+
+Set the loop option to false to stop arrow navigation at the ends while keeping Home and End available.
+
+<Demo
+  name="toolbar/loop"
+  caption="Focus Last and press Right. Focus stays there; Home still moves to First."
+/>
+
+## Controller
+
+<Methods file="src/toolbar.rs" of="ToolbarController" />
+
+<Demo
+  name="toolbar/controller"
+  caption="Type in Notes, then press Alt+F10 or choose Focus Toolbar. Press a toolbar button and the console logs it."
+/>
+
+## Custom Rendering
+
+Apply the part props in a render callback to keep its native focus and event handlers.
+
+## Styling
+
+Use GPUI builder styles and focus-visible styling on the individual members.
+
+## Data Attributes
+
+Use native part state and the accessibility tree in place of data attributes.
+
+### Toolbar [#data-attributes-toolbar]
+
+The root exposes orientation and disabled state.
+
+### ToolbarButton [#data-attributes-toolbarbutton]
+
+The command exposes availability and focus.
+
+### ToolbarLink [#data-attributes-toolbarlink]
+
+The link preserves its role as it joins toolbar navigation.
+
+### ToolbarInput [#data-attributes-toolbarinput]
+
+The editor keeps its text interaction and notifies the toolbar at an eligible boundary.
+
+### ToolbarGroup [#data-attributes-toolbargroup]
+
+A disabled group applies availability to its members.
+
+### ToolbarSeparator [#data-attributes-toolbarseparator]
+
+The divider preserves the orientation and semantic relationship between commands.
+
+## API Reference
+
+Use the native Toolbar root, parts and controller.
+
+### Toolbar
+
+<Fields file="src/toolbar.rs" name="ToolbarOptions" />
+
+### ToolbarButton
+
+Create a command with a stable key and an `on_press` handler.
+
+### ToolbarInput
+
+Provide a native editor with `editor` and an accessible label.
+
+### ToolbarGroup
+
+Mount a group around related members without introducing a new tab sequence.
+
+### State
+
+<Fields file="src/toolbar.rs" name="ToolbarState" />
+
+### Controller
+
+<Methods file="src/toolbar.rs" of="ToolbarController" />
+
+## Accessibility
+
+The toolbar exposes one roving tab stop for its members. Each command, link and editor retains its role.
+
+### Keyboard
+
+Use the toolbar axis to reach other members, Home or End to reach an edge, and Enter or Space to activate a focused command.
+
+### Tested Behavior
+
+Native tests cover nested groups, disabled members, loop boundaries and text editor caret behavior.

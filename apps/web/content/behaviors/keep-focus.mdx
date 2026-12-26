@@ -1,0 +1,98 @@
+---
+title: keepFocus
+description: Restore focus after updating or moving the control that held it.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/keep-focus.mdx">UI SDK's keepFocus guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/keep-focus-todo"
+  height={560}
+  caption="Click a task to check it off, or Tab to one and press Space. Focus goes with it to Done, so pressing Space again brings it straight back."
+/>
+
+## What It Does
+
+Keep focus on the equivalent control when a rendered item moves or is replaced. The helper checks focus after the current update and after the next frame.
+
+## Use It
+
+Associate each logical item with a stable key and give its controls native focus handles.
+
+### Keep Each Item's Place in State
+
+Keep keyed item data independently of the section or rank where it appears, so a move retains its identity.
+
+### Call It After the Change
+
+Call `keep_focus` with a deferred lookup for the target. Resolve the handle that belongs to the item after the change.
+
+### Give Each Part a Key
+
+Use the item identity together with the intended control to distinguish several controls in a row.
+
+<Demo
+  name="behaviors/keep-focus"
+  height={560}
+  caption="Focus a task and press Enter. Focus follows it between lists. Turn off Keep focus on the task to compare."
+/>
+
+## Choose Where Focus Lands
+
+Return the equivalent control when possible. At an edge of a reorder list, use the remaining enabled control.
+
+## Items with Several Controls
+
+Keep separate handles for each action. Resolving focus by item and action makes the change predictable.
+
+## When Focus Counts as Lost
+
+The helper restores focus when the old target left the rendered tree or focus is on an ancestor of the target. A later focus choice elsewhere is preserved.
+
+## Time to Render
+
+The helper retries after layout because a target may be mounted as part of the next frame.
+
+## Outside a Primitive
+
+The only inputs are a native window, app and a callback for the target handle.
+
+## Behaviors That Already Keep Focus
+
+Native SDK parts with panel and popup dismissal manage focus according to their own contracts. Use the helper for custom moves and removals.
+
+## Examples
+
+These examples use the same helper with different destinations.
+
+### Priority List
+
+Move an item up and down. If the old action becomes disabled, focus can follow the opposite action.
+
+<Demo
+  name="behaviors/keep-focus-priorities"
+  height={560}
+  caption="Click an arrow, or Tab to one and press Enter a few times. Focus travels with the project. At the top or bottom, it steps to the arrow that still works."
+/>
+
+### Hiring Pipeline
+
+Advance an applicant to the next stage. The corresponding card keeps its identity across sections.
+
+<Demo
+  name="behaviors/keep-focus-stages"
+  height={560}
+  caption="Click the arrow on a card, or Tab to it and press Enter twice. Focus goes with the card from stage to stage and rests on the card in Offer. Start Over puts everyone back."
+/>
+
+## API Reference
+
+The helper lives in `gpui_ui_sdk::focus`.
+
+### keepFocus
+
+`keep_focus(target, window, cx)` accepts a callback returning an optional native `FocusHandle`. It considers a target only when it is currently rendered.

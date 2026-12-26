@@ -1,0 +1,143 @@
+---
+title: Field
+description: Connect a control to its label, instructions, validation, and form.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/field.mdx">UI SDK Field page</Upstream> at <Revision of="upstream" />.
+
+<Demo name="field/input" caption="Press Username to focus the input, then type a name." />
+
+## Installation
+
+Import the Field parts from `gpui_ui_sdk::field` and use the same SDK dependency as your other controls.
+
+## Composition
+
+Use `Field` around a `FieldLabel`, a control, and optional description and error parts.
+
+## Usage
+
+Give the field a name for form submission. Its label follows the primary control and can focus it when pressed.
+
+## Controls
+
+Input, Textarea, selection controls and check controls participate in field state. A standalone Label can also target a fixed control ID.
+
+## Validation
+
+Set the control’s constraints and use FieldError matching to explain specific validity states. Form submission reveals errors and focuses the first invalid control.
+
+<Demo
+  name="field/validation"
+  caption="Press Subscribe with an empty or invalid email, then correct it to clear the error."
+/>
+
+## Errors from Your Code
+
+Use the field controller to set a custom error if validation happens in application code.
+
+## Required and Disabled
+
+Use the field and control options to reflect required or disabled state. Native controls inherit disabled state from an enclosing fieldset.
+
+## Character Count
+
+Read the control’s value in the owner and render its current length in the description or in adjacent text.
+
+## Forms
+
+Use a named field inside Form to participate in form data, validation and reset.
+
+## Field Sets
+
+Mount FieldSetLegend to name the group and FieldSetDescription to provide instructions for all of its fields.
+
+<Demo
+  name="field/field-set"
+  caption="Move through the address fields. Their legend and description name the group."
+/>
+
+## Disabled Field Sets
+
+Set the fieldset’s disabled option to disable its descendant controls together.
+
+## Groups in a Field Set
+
+FieldGroup arranges nested fields without introducing a second semantic group.
+
+## Custom Rendering
+
+A native part render callback receives the current state and props that preserve behavior.
+
+## Custom Controls
+
+A custom editor can bind to the field controller to contribute its value, validity, label target and reset behavior.
+
+## Styling
+
+Style each part through GPUI builders or apply a conditional style from its render state.
+
+## Data Attributes
+
+Use native part state and the accessibility tree to read the semantic and visual states upstream exposes as attributes.
+
+### Field [#data-attributes-field]
+
+The field state exposes its validity, touched and dirty flags.
+
+### FieldLabel [#data-attributes-fieldlabel]
+
+The label follows the owning field’s accessible control association.
+
+### FieldControl [#data-attributes-fieldcontrol]
+
+The control exposes its native role, validity and value.
+
+### FieldDescription [#data-attributes-fielddescription]
+
+A description adds context to its associated control.
+
+### FieldError [#data-attributes-fielderror]
+
+An error appears when its rule matches the current revealed validation state.
+
+### FieldSet [#data-attributes-fieldset]
+
+The fieldset exposes its name, description and disabled state as a group.
+
+### FieldLegend [#data-attributes-fieldlegend]
+
+The legend supplies the group’s accessible name.
+
+### FieldDescription in a FieldSet [#data-attributes-fieldset-description]
+
+Mount the native FieldSetDescription part for a description of the whole group.
+
+## API Reference
+
+The Rust parts and field state match the native form lifecycle.
+
+### Field
+
+<Fields file="src/field.rs" name="FieldOptions" />
+
+### FieldError
+
+<Variants file="src/field.rs" name="FieldErrorMatch" />
+
+### FieldSet
+
+<Fields file="src/field.rs" name="FieldSetState" />
+
+### State
+
+<Fields file="src/field.rs" name="FieldState" />
+
+## Accessibility
+
+Pressing a field label focuses or activates the primary control. Explicit control names take precedence over the field label.

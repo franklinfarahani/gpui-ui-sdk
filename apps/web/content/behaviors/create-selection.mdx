@@ -1,33 +1,130 @@
 ---
-title: Selection
-description: Track chosen items apart from the highlight, in single or multiple mode, with Shift ranges.
+title: createSelection
+description: "Track which items are selected: one, many, ranges, and select all."
 ---
 
-import Snippet from "@/components/Snippet";
+import Demo from "@/components/Demo";
+import { Fields, Methods } from "@/components/Api";
+import Revision from "@/components/Revision";
 import Source from "@/components/Source";
+import Upstream from "@/components/Upstream";
 
-## Highlight and choice
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-selection.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
 
-Moving the highlight does not choose an item. In the [Select demo](/components/select/), the arrow keys move the highlight. The value changes only when you press Enter.
-
-For a custom list, call `selection::create_selection(context, options)` during setup. Supply a reader for the selected keys in state, a callback that accepts or refuses changes, and the keys in display order.
-
-<Snippet file="src/selection.rs" item="struct SelectionOptions" />
-
-## Single and multiple mode
-
-In single mode, `choose` replaces the previous choice. Calling `toggle` on the chosen item clears it. To allow more than one item, set `multiple` to a callback that returns true. Use `selectable` to skip disabled items.
-
-## Shift ranges
-
-Call `set_anchor` when focus moves without changing the selection. In multiple mode, `extend` selects the enabled items from the anchor to the target. By default the range keeps the selection that existed when the anchor was set. Pass `Some(false)` for `additive` to replace it.
+Use `selection::create_selection` to track chosen keys separately from focus or highlight. The app owns the value, display order, and acceptance policy.
 
 <Source file="src/selection/tests.rs" item="fn controlled_selection_recognizes_reordered_requests">
-  The controlled example
+  Controlled selection with reordered values
 </Source>
-returns the same keys in a different order. The anchor survives that update. A new selection from
-outside resets it.
+.
 
-## Select all
+<Demo
+  name="behaviors/selection-files"
+  caption="Click a file, then Shift-click another to select everything between them. Control or Command-click adds or removes one. With the keyboard, move with the arrows, press Space to select, and hold Shift with an arrow for a range. Delete removes the selected files."
+/>
 
-In multiple mode, `toggle_all` selects every selectable key. Call it again to clear those keys. <Source file="src/selection/tests.rs" item="fn selection_chooses_toggles_and_preserves_disabled_keys">The test</Source> shows how a disabled item that was already selected keeps its selection.
+## What It Does
+
+Choose one key, toggle a key, extend a range, or toggle every selectable key. The behavior uses string keys, so moving an item does not erase its identity.
+
+## Use It
+
+Create a selection model during primitive setup. Keep the app's state field and visible keys available to the operation callbacks.
+
+### Keep the Selection in State
+
+Store a `Vec<String>` for the selected keys. The typed `key` option points to this field, and `set` is responsible for committing or vetoing a proposal.
+
+### Add the Behavior
+
+Call `create_selection(context, options)`. Set `multiple` to return true for a multi-select view, and use `order` for the current displayed key order.
+
+### Connect the Items
+
+Use `is_selected` to expose checked or selected state. Call `choose` on normal activation, `toggle` on a modifier press, and `extend` for a shift range.
+
+<Demo
+  name="behaviors/selection-single"
+  caption="Click a plan, or use the arrows and Space to choose one. Space on the chosen plan clears it; Enter continues with it, and the console logs each step."
+/>
+
+## Choose Many
+
+Set the `multiple` callback to true. Toggling an item changes only that key and retains the selection order.
+
+<Demo
+  name="behaviors/selection-multiple"
+  caption="Click toppings to add or remove them. With the keyboard, use Left and Right, then Space."
+/>
+
+## Select a Range
+
+Call `extend` with the target and optional fallback anchor. Pass `Some(false)` for additive selection to replace the prior range baseline.
+
+<Demo
+  name="behaviors/selection"
+  caption="Click a file, then Shift-click another for a range. Control or Command-click toggles one file. Turn on Ranges replace the selection to compare."
+/>
+
+## Start a Range from Focus
+
+Call `set_anchor` with the focused key when focus moves without choosing. The model saves the current selection as a range baseline.
+
+## Select All
+
+Call `toggle_all`. It selects all permitted displayed keys or removes them if all are already selected.
+
+## Keep Items Out
+
+Supply `selectable` to exclude disabled keys. Existing selected disabled keys remain held when toggling the rest.
+
+<Demo
+  name="behaviors/selection-selectable"
+  caption="Focus a member and press Control or Command+A twice. Hollis Grant stays selected while the other members are selected, then cleared."
+/>
+
+## Set a Limit
+
+Reject a proposed selection beyond the app's limit in `set`. The model preserves the range anchor from the last accepted edit.
+
+## Clear the Selection
+
+Write an empty list to the app's held state to clear the selection. The model observes that change and drops the anchor.
+
+## Examples
+
+The [Listbox guide](/components/listbox/) shows native selection and focus in a collection. The [Select guide](/components/select/) shows a popup selection.
+
+### Photo Picker
+
+Use multiple selection so each photo can be toggled independently. An explicit order lets Shift select a contiguous group in the visible gallery.
+
+<Demo
+  name="behaviors/selection-gallery"
+  caption="Click up to four photos, then press Share Photos. Shift-click picks a run of them. With the keyboard, move with the arrow keys and press Space to pick."
+/>
+
+### Team Table
+
+Use stable member keys and preserve the table's current row order when extending a range.
+
+<Demo
+  name="behaviors/selection-members"
+  caption="Click rows to select them, or use the checkbox in the header to select everyone but the owner. With the keyboard, move with Up and Down, press Space to select, and hold Shift with an arrow for a range."
+/>
+
+## Keyboard
+
+The selection model does not bind keys. Route the focused key from your list navigation and include modifiers when choosing, toggling, or extending.
+
+## API Reference
+
+The native options and methods describe how the behavior hooks into your app.
+
+### Options
+
+<Fields file="src/selection.rs" name="SelectionOptions" />
+
+### Methods
+
+<Methods file="src/selection.rs" of="SelectionModel" />

@@ -74,8 +74,8 @@ test("Select is the upstream page: same sections in the same order, no extras", 
   await expect(main.locator('dl[aria-label="SelectItemState"]')).toContainText("highlighted");
 });
 
-test("the built revision shows on Port status and matches the links", async ({ page }) => {
-  await hydrated(page, "/port-status/");
+test("the built revision shows on the introduction and matches the links", async ({ page }) => {
+  await hydrated(page, "/");
   const revisions = page
     .getByRole("main")
     .getByRole("link")
@@ -108,7 +108,7 @@ test("search converges UI SDK and Rust names on one page", async ({ page }) => {
   };
   const firsts = new Set<string | null>();
   for (const [query, url] of Object.entries(landing)) {
-    await hydrated(page, "/inventory/");
+    await hydrated(page, "/components/");
     const input = await search(page, query);
     const first = page.getByRole("option").first();
     await expect(first).toBeVisible();
@@ -126,8 +126,8 @@ test("search converges UI SDK and Rust names on one page", async ({ page }) => {
 test("a deep link opens the requested section in a fresh context", async ({ browser, baseURL }) => {
   for (const [path, heading] of [
     ["/components/select/#clear-button", "Clear Button"],
-    ["/examples/#select", "Select"],
-    ["/agent/#undo-only-the-agent", "Undo only the agent"],
+    ["/agents/#agents-use-your-components", "Agents Use Your Components"],
+    ["/agents/connect-an-agent/history-and-undo/#read-the-history", "Read the History"],
   ]) {
     const context = await browser.newContext({ baseURL });
     const page = await context.newPage();
@@ -139,29 +139,13 @@ test("a deep link opens the requested section in a fresh context", async ({ brow
   }
 });
 
-test("inventory results point to the matching Rust entry", async ({ page }) => {
+test("the retired project pages no longer appear in navigation", async ({ page }) => {
   await hydrated(page, "/");
-  await page
-    .locator("aside")
-    .getByRole("button", { name: /^Search/ })
-    .click();
-  await page.getByPlaceholder("Search", { exact: true }).fill("createLasso");
-  await page.getByRole("option").filter({ hasText: "selection::create_lasso" }).click();
-  await expect(page).toHaveURL(/inventory\/?#create-lasso$/);
-  await expect(page.locator("#create-lasso")).toContainText("selection::create_lasso");
-  await expect(page.locator("tbody tr")).toHaveCount(109);
-});
-
-test("inventory rows link to the guides that now exist", async ({ page }) => {
-  await hydrated(page, "/inventory/");
-  for (const [slug, path] of [
-    ["select", "/components/select"],
-    ["slider", "/components/slider"],
-    ["agent", "/agent"],
-    ["create-popup", "/behaviors/create-popup"],
-    ["create-selection", "/behaviors/create-selection"],
-  ])
-    await expect(page.locator(`#${slug} th a`)).toHaveAttribute("href", path);
+  for (const slug of ["agent", "examples", "port-status", "inventory"]) {
+    await expect(page.locator(`aside a[href="/${slug}"], aside a[href="/${slug}/"]`)).toHaveCount(
+      0,
+    );
+  }
 });
 
 test("Markdown exports include native evidence, source links and snippets", async ({ request }) => {
@@ -183,28 +167,36 @@ test("Markdown exports include native evidence, source links and snippets", asyn
   );
   expect(select).toContain("Select::new()");
   expect(select).toContain("cargo run --locked --example demos -- select/demo");
-  const agent = await (await request.get("/agent.md")).text();
-  expect(agent).toContain("agent.undo_source(Source::Agent, cx)");
-  expect(agent).toContain("pub enum Access");
-  const inventory = await (await request.get("/inventory.md")).text();
-  expect(inventory).toContain("text::create_typeahead");
-  expect(inventory).not.toContain("<Inventory");
+  const permissions = await (await request.get("/agents/connect-an-agent/permissions.md")).text();
+  expect(permissions).toContain("pub enum Access");
+  const custom = await (await request.get("/agents/connect-an-agent/your-components.md")).text();
+  expect(custom).toContain("agent.bind(");
+  expect(custom).toContain("core/rating-agent");
 });
 
 test("the main documentation remains readable without JavaScript", async ({ browser, baseURL }) => {
   const page = await browser.newPage({ javaScriptEnabled: false, baseURL });
   await page.goto("/components/slider/");
-  await expect(page.getByRole("main")).toContainText("Range and step");
+  // The heading also contains the Copy Anchor Link button.
+  const heading = (name: string) =>
+    page
+      .getByRole("main")
+      .getByRole("heading", { level: 2 })
+      .getByRole("link", { name, exact: true });
+  await expect(heading("Step and Bounds")).toBeVisible();
   // The demo keeps its Rust file and desktop command, and drops the live frame.
-  const code = page.locator("[data-demo] [data-panel=code]");
+  const demo = page.locator('[data-demo="slider/basic"]');
+  const code = demo.locator("[data-panel=code]");
   await expect(code).toBeVisible();
-  await expect(code).toContainText("struct Gallery");
-  await expect(page.locator("[data-demo] [role=tablist]")).toBeHidden();
-  await expect(page.locator("[data-demo]")).toContainText("cargo run --locked --example gallery");
+  await expect(code).toContainText("Slider::new()");
+  await expect(demo.getByRole("tablist")).toBeHidden();
+  await expect(demo).toContainText("cargo run --locked --example demos -- slider/basic");
   await expect(page.locator("[data-demo] iframe")).toHaveCount(0);
-  await expect(page.getByRole("main").getByText("step: 15.,").first()).toBeVisible();
-  await page.locator("aside").getByRole("link", { name: "Port status" }).click();
-  await expect(page.getByRole("main")).toContainText("How to read the evidence");
+  for (const name of ["Form", "Accessibility"]) {
+    await expect(heading(name)).toBeVisible();
+  }
+  await page.locator("aside").getByRole("link", { name: "Introduction" }).click();
+  await expect(page.getByRole("main")).toContainText("Attribution");
   await page.close();
 });
 
@@ -221,15 +213,14 @@ test("the introduction and the component grid lead into the guides", async ({ pa
   const cards = page.locator("[data-components] a");
   await expect(cards).toHaveCount(55);
   const guides = page.locator('[data-components] a[data-guide="yes"]');
-  await expect(guides).toHaveCount(27);
+  await expect(guides).toHaveCount(55);
   await expect(page.locator('[data-components] a[href="/components/select/"]')).toBeVisible();
   const api = page.locator('[data-components] a[data-guide="api-only"]');
-  await expect(api).toHaveCount(28);
+  await expect(api).toHaveCount(0);
   await expect(guides.filter({ hasText: "Alert Dialog" })).toHaveAttribute(
     "href",
     "/components/alert-dialog/",
   );
-  await expect(api.first()).toContainText("API only");
   await page.locator('[data-components] a[href="/components/select/"]').click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Select");
 });
@@ -242,9 +233,9 @@ test("the sidebar orders Behaviors, Agents and Components like upstream", async 
     .evaluateAll((all) => all.map((a) => a.getAttribute("href")));
   const at = (path: string) => links.findIndex((href) => href?.replace(/\/$/, "") === path);
   expect(at("/behaviors/create-typeahead")).toBeGreaterThan(at("/getting-started"));
-  expect(at("/agent")).toBeGreaterThan(at("/behaviors/create-popup"));
-  expect(at("/components/select")).toBeGreaterThan(at("/agent"));
-  expect(at("/examples")).toBeGreaterThan(at("/components/slider"));
+  expect(at("/agents/build-with-an-agent")).toBeGreaterThan(at("/behaviors/create-popup"));
+  expect(at("/components/select")).toBeGreaterThan(at("/agents/build-with-an-agent"));
+  expect(at("/examples")).toBe(-1);
 });
 
 test("the demo frame shows the Rust file verbatim, its command and a Reset", async ({ page }) => {

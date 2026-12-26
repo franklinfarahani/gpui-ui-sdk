@@ -1,0 +1,76 @@
+---
+title: Label
+description: Give a native control an accessible name and a larger activation target.
+---
+
+import { Fields, Methods, Variants } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/label.mdx">UI SDK Label page</Upstream> at <Revision of="upstream" />.
+
+<Demo
+  name="label/basic"
+  caption="Press Shipping speed. Focus moves to the checked option, and a screen reader names the group Shipping speed."
+/>
+
+## Installation
+
+Import `Label` from `gpui_ui_sdk::label`.
+
+## Usage
+
+Use `html_for` with the native ID of the control. When the label wraps the control, the association can be inferred.
+
+## Build Your Own
+
+Use the native label association from a reusable part if its visible name and control live in different parts of your view.
+
+## Slider
+
+A label can name and focus the range control. The slider uses that name while reporting the current value.
+
+<Demo
+  name="label/slider"
+  caption="Press Volume, then use the arrow keys. The thumb moves, and a screen reader reads it as Volume."
+/>
+
+## Switch
+
+Pressing an associated label activates the switch. Press Space when the switch has focus to toggle it again.
+
+<Demo name="label/switch" caption="Press Email me product updates. The switch turns on." />
+
+## Wrapping a Control
+
+Wrap the control and its visible text in Label to link them without supplying an explicit ID.
+
+<Demo
+  name="label/wrap"
+  caption="Press Accept terms and conditions. The checkbox checks, and a double click doesn't select the text."
+/>
+
+## Custom Rendering
+
+Keep the label’s native association and press props in the render callback.
+
+## Styling
+
+Use GPUI layout and typography builders on the label, and style its referenced control independently.
+
+## API Reference
+
+Label provides a native control association and a customizable host.
+
+### Label
+
+Use `new` to create a label and `html_for` to specify its target.
+
+## Accessibility
+
+Labels provide an accessible name and a larger activation target. Nested independent actions retain their own press behavior.
+
+### Tested Behavior
+
+Native tests cover an explicit control ID, wrapping, group focus and nested controls.

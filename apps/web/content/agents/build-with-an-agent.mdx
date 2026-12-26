@@ -1,0 +1,28 @@
+---
+title: Build with an Agent
+description: Describe a GPUI interaction and check the result with a real mounted control.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/build-with-an-agent.mdx">UI SDK’s Build with an Agent guide</Upstream> for GPUI.
+
+## Give It the Docs
+
+Give the agent the [component guide](/components/) and the Rust file behind the closest demo. Ask it to use the same public parts and to keep styling in your application.
+
+## Add the Skill
+
+The upstream skill teaches the JavaScript packages. For GPUI, give the agent the native build instructions and the relevant examples in the checkout.
+
+## Describe the Interaction
+
+Specify what gets focus, which keys work and what happens on cancellation. For example, ask for a role picker where arrows move the highlight and Escape discards it.
+
+## Start Small
+
+Start with `cargo run --locked --example demos -- select/demo`. Add controlled values or search once the basic list works.
+
+## Check the Result
+
+Try the keyboard path and inspect the accessible name, the selected value and the callback count. Compare a live update with opening a fresh window.

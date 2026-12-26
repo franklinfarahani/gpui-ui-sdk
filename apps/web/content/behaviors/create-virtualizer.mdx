@@ -1,0 +1,141 @@
+---
+title: createVirtualizer
+description: Render only the rows in view, so a list of any length stays fast.
+---
+
+import Demo from "@/components/Demo";
+import { Fields, Methods, Variants } from "@/components/Api";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/core/behaviors/create-virtualizer.mdx">UI SDK behavior guide</Upstream> at <Revision of="upstream" />.
+
+Render only the list items near the native viewport and update their positions from measurements.
+
+<Demo
+  name="behaviors/virtualizer-contacts"
+  caption="Scroll the contacts, or click a letter on the right and drag along the letters to jump. Focus the list to move with the arrow keys, Page Up, Page Down, Home and End, or type a letter. Enter or a click picks a contact."
+/>
+
+## What It Does
+
+Render only the list items near the native viewport and update their positions from measurements.
+
+## Use It
+
+Create the native behavior within the owning view and attach its inputs to the app's data and focus lifecycle.
+
+### Create the Virtualizer
+
+Pass the item count, size estimates, and overscan to `create_virtualizer`.
+
+### Connect the Scroller
+
+Connect a GPUI ScrollHandle so the behavior knows the viewport and current offset.
+
+### Render the Rows
+
+Use `items()` for the visible sequence and `size()` for the scrollable extent. Place each child at its offset.
+
+<Demo
+  name="behaviors/virtualizer"
+  caption="Scroll through the ledger. The count shows how few of its 10,000 rows are rendered at once."
+/>
+
+## Rows of Any Height
+
+Call `measure(index, key, size, cx)` after laying out a row. Stable keys keep measurement associated with the right item.
+
+<Demo
+  name="behaviors/virtualizer-measure"
+  caption="Scroll through the notes, then try Newest First and Larger Text. Row positions adjust to their measured heights."
+/>
+
+## Jump to a Row
+
+Use `scroll_to_index` with a VirtualAlign for the destination.
+
+<Demo
+  name="behaviors/virtualizer-jump"
+  caption="Try Center 50 and Last. Near the end, more contacts load. Click a contact and scroll away; its focused element stays rendered."
+/>
+
+## Leave Room for a Sticky Header
+
+Reserve header space in the app's layout. MeasuredVirtualizer also supports a scroll margin.
+
+## Keep a Row Rendered
+
+Keep important rows, such as the focused or edited row, in the measured virtualizer's retained index set.
+
+## Load More at the End
+
+Test the visible end against the loaded row count. Ask the app's loader for more data when the last visible row crosses your threshold.
+
+## Scroll Sideways
+
+Use the viewport's horizontal axis for the measured item sizes and offsets.
+
+<Demo
+  name="behaviors/virtualizer-horizontal"
+  caption="Scroll sideways through the days. Only the visible days and a few nearby ones are rendered."
+/>
+
+## Find in Page
+
+Supply searchable text for entries that are not rendered and reveal a matching index from application search.
+
+<Demo
+  name="behaviors/virtualizer-find"
+  caption="Press ⌘F or Ctrl+F and search for Acme. The find bar counts every Acme invoice, rendered or not; press Enter to step through them, and the list scrolls to each one."
+/>
+
+### Mark the Row It Found
+
+The measured Virtualizer exposes the found row. In the app route, use it to render a distinct match indication.
+
+### How It Works
+
+Measurements refine estimated positions. The visible slice follows the current scroll offset and adds overscan.
+
+## Examples
+
+Use the same behavior with a different presentation by retaining stable keys and forwarding the native input events from the mounted view.
+
+### Server Log
+
+Use stable message IDs and measure each rendered line's height; new entries remain independent of the mounted slice.
+
+<Demo
+  name="behaviors/virtualizer-logs"
+  caption="Scroll the log, or focus it and use the arrow keys and Page Down. Switch to Errors to see the stack traces, then turn Wrap Lines off and on. Every line still sits right below the one before it, and the line on top stays in place."
+/>
+
+### Filmstrip
+
+Use horizontal item widths as the measured sizes and reveal the active frame at the nearest edge.
+
+<Demo
+  name="behaviors/virtualizer-frames"
+  caption="Scroll the strip and click a frame to show it. Focus the strip and use Left and Right, add Shift to move ten frames, or use Page Up, Page Down, Home and End. The arrows by the title jump a scene."
+/>
+
+## Keyboard
+
+Route native keys from your focusable parts to the behavior. The app owns focus restoration and can decline unsupported keys.
+
+## API Reference
+
+The native types expose the configuration and operations used by the app.
+
+### Options
+
+<Fields file="src/lists/virtualizer.rs" name="VirtualizerOptions" />
+
+### Methods
+
+<Methods file="src/lists/virtualizer.rs" of="Virtualizer" />
+
+### Items
+
+<Fields file="src/lists/virtualizer.rs" name="VirtualItem" />

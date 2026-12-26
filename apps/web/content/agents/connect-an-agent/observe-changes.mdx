@@ -1,0 +1,27 @@
+---
+title: Observe Changes
+description: Subscribe to committed changes and distinguish live previews from final values.
+---
+
+import Upstream from "@/components/Upstream";
+import Snippet from "@/components/Snippet";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/observe-changes.mdx">UI SDK’s Observe Changes guide</Upstream> for GPUI.
+
+## Collect Changes
+
+Keep the subscription from `page.subscribe` in the owning view. Its listener receives `ObservedChange` and the app context.
+
+<Snippet file="src/page.rs" item="fn subscribe" />
+
+## Read a Change
+
+Use the component reference and the source of the edit to update your interface. Keep private fields out of logs.
+
+## When Changes Arrive
+
+The page subscription publishes committed changes. Hidden controls are omitted except when opening or closing. Use the live observation mode for a drag preview.
+
+## Stop Listening
+
+Drop the subscription when the view or listener goes away. Replacing the registration should release the old subscription.

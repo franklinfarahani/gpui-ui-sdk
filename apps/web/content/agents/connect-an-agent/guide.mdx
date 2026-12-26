@@ -1,0 +1,45 @@
+---
+title: Guide
+description: Run a native Select and connect it to in-process agent tools.
+---
+
+import Upstream from "@/components/Upstream";
+import Source from "@/components/Source";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/guide.mdx">UI SDK’s Guide guide</Upstream> for GPUI.
+
+## Create a Vite App
+
+For the GPUI equivalent, clone the Rust project and follow [Get started](/getting-started/). The native demo uses Cargo.
+
+## Add a Select
+
+Run `cargo run --locked --example demos -- select/demo`. Keep a `SelectController` on the view and pass it to the root. Use the same controller in `SelectBinding::new`.
+
+## Initialize the Agent
+
+Retain a page registry on the view. After the Select mounts, register the binding with `Access::Interactive`. The <Source file="tests/agent/composed.rs" item="fn render">composed integration test</Source> registers three mounted controls.
+
+## Read It from the Console
+
+There is no browser console in the desktop window. From a GPUI callback call `page.snapshot(cx)` and inspect the labels, references and available actions.
+
+## Change the Selection
+
+Construct a step whose `r#ref` identifies the Select and whose action is `setValue`. Supply the item key in `args`. The <Source file="tests/agent/composed.rs" item="fn apply_preset">example sequence</Source> updates all three controls.
+
+## Register the WebMCP Tools
+
+Use the [native dispatcher](/agents/connect-an-agent/webmcp/) to connect your host to the tools. GPUI cannot register a browser navigator service.
+
+## Open the App in ChatGPT
+
+Opening a desktop window does not publish its registry to ChatGPT. A separate application integration would have to expose the approved tools.
+
+## If the Tools Don't Appear
+
+Check that the view still owns the registered entity, that it has mounted and that the requested action appears in the current snapshot.
+
+## Keep Going
+
+Run `cargo test --locked --all-features --test agent composed::` to exercise selective undo and keyboard navigation.

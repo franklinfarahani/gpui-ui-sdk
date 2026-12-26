@@ -1,0 +1,59 @@
+---
+title: The Agent Key
+description: Expose a custom rating action and read it from the page registry.
+---
+
+import Upstream from "@/components/Upstream";
+import Snippet from "@/components/Snippet";
+import Source from "@/components/Source";
+import Demo from "@/components/Demo";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/your-components.mdx">UI SDK’s The Agent Key guide</Upstream> for GPUI.
+
+## Try It
+
+Choose **Read the page**, then **Ask for 4 stars**. Read again to see the changed value.
+
+<Demo name="core/rating-agent" />
+
+## Add the Agent Key
+
+The native equivalent of the agent key is a registration on the mounted entity. The rating uses `bind` to expose its number and its `rate` action.
+
+<Snippet file="examples/demos/core/rating_agent.rs" item="fn new" />
+
+## Choose What an Agent Calls
+
+List only the operations this component implements. In the example, a star press and the registered action both call `Rating::rate`.
+
+## Without the Key
+
+An unregistered entity stays out of the page snapshot. A visible GPUI element alone does not opt into automation.
+
+## Arguments
+
+Validate argument count, type and range before updating the entity. The rating accepts one integer between one and five.
+
+## Lists
+
+For lists, expose stable item keys and human-readable labels. Use `query` to page through longer results.
+
+## Content Behind Items
+
+Associate controls with their containing section so callers can ask for content behind a closed item.
+
+## Show It When It Matters
+
+Publish current disabled and pending states. When availability changes, update the entity so observers see a fresh snapshot.
+
+## Secret Values
+
+Publish a filled flag for a password. Never return its text from the state reader.
+
+## In ui-sdk's Components
+
+The composed fixture uses `SelectBinding` and `SliderBinding`. Its custom format selector implements `agent::Control`.
+
+## API Reference
+
+See <Source file="src/agent.rs" item="fn bind">Agent::bind</Source> and the [page reference](/agents/connect-an-agent/reference/).

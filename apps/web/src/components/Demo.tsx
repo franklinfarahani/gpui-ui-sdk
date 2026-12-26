@@ -14,7 +14,7 @@ export interface DemoProps {
   height?: number;
   /** Height below 680 pixels of width, when the demo needs more room there. */
   narrowHeight?: number;
-  /** For examples outside `examples/demos`: the Rust file, such as `examples/gallery.rs`. */
+  /** For examples outside `examples/demos`: the Rust file, such as `examples/demos/shared.rs`. */
   file?: string;
   /** For `file`: show one item of it, as `Source` does. */
   item?: string;
@@ -172,20 +172,18 @@ export default function Demo({
           <p data-status className="sr-only" aria-live="polite">
             Rust · WebAssembly
           </p>
-          {logs && (
-            <div className="border-t text-xs">
-              <div className="border-b px-4 py-1.5 text-fd-muted-foreground">Console</div>
-              <div
-                role="log"
-                aria-label="Console"
-                // A scrollable region must be focusable for keyboard readers.
-                // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
-                tabIndex={0}
-                data-console
-                className="h-[6.5rem] overflow-y-auto px-4 py-1 font-mono leading-5"
-              ></div>
-            </div>
-          )}
+          <div data-console-panel hidden={!logs} className="border-t text-xs">
+            <div className="border-b px-4 py-1.5 text-fd-muted-foreground">Console</div>
+            <div
+              role="log"
+              aria-label="Console"
+              // A scrollable region must be focusable for keyboard readers.
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+              tabIndex={0}
+              data-console
+              className="h-[6.5rem] overflow-y-auto px-4 py-1 font-mono leading-5"
+            ></div>
+          </div>
         </div>
         <div
           role="tabpanel"

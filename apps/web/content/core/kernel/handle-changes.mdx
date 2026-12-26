@@ -1,0 +1,120 @@
+---
+title: Handle Changes
+description: Coordinate controlled state, change reasons, callbacks and undo in a native primitive.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/kernel/handle-changes.mdx">UI SDK’s Handle Changes guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Control the State
+
+Keep a controlled value in the app. The primitive proposes an update and observes the new value when the owner publishes it.
+
+### Connect the State
+
+Bind the supplied value and change handler through the typed options so both writes and external changes reach the part.
+
+<Demo
+  name="core/mute-button-controlled"
+  height={345}
+  caption="Click to switch between Mute and Unmute. The parent component controls the value, icon and label."
+/>
+
+## Changes
+
+Send a requested update with its event and typed cause. The confirmation control demonstrates a temporary state before commit.
+
+<Demo name="core/confirm-button" />
+
+## What a Change Reports
+
+Inspect the change reason and input event in the callback. The application may reject a requested state change.
+
+<Demo name="core/confirm-button-details" />
+
+## Reasons
+
+Reasons distinguish how a value changed and let the application decide whether to accept it.
+
+<Demo name="core/notice" />
+
+## State a User Controls
+
+Use one owner for shared values when multiple controls represent the same disclosure or selection.
+
+<Demo name="core/disclosure" />
+
+## Events That Aren't State
+
+Use a callback for an action that does not itself update component state.
+
+<Demo name="behaviors/dispatch" />
+
+## Commits
+
+Commit at an interaction boundary. A separate commit callback can report the final value of a drag or grouped edit.
+
+<Demo name="core/volume" />
+
+## Live State
+
+Keep rapidly changing preview values independent from committed application state.
+
+<Demo name="core/seats" />
+
+## Attributes Kept Current
+
+Derive attributes from live state so the mounted accessibility tree reflects an edit.
+
+<Demo name="core/filter-list" />
+
+## Controllers
+
+Use a retained typed controller when application code needs the same commands as an in-view control.
+
+<Demo name="core/timer-controller" />
+
+## Undo
+
+Create an `UndoStack` for the edited value. Record snapshots and share undo and redo between keys and buttons.
+
+<Demo name="behaviors/undo-stack" />
+
+### Undo for Typing
+
+Group nearby text edits into one snapshot. Use `map` for updates such as correcting a typo through all retained states.
+
+<Demo name="core/notes-history" />
+
+## How People Are Working
+
+Inspect input modality to provide feedback appropriate for a keyboard, pointer or accessibility action.
+
+<Demo name="core/input-source" />
+
+## Changes from Elsewhere
+
+External state changes should use the same observer and synchronization route as native changes.
+
+## API Reference
+
+Typed details carry state-change information, while the history helper stores application snapshots.
+
+### What a Change Reports
+
+`ChangeDetails` reports reason, source and input event. Call `cancel` while the callback owns the request.
+
+### What a Commit Reports
+
+`CommitDetails` reports why a value was committed and the associated native event when supplied.
+
+### Undo
+
+`UndoStackOptions` sets history size and grouping delay. The stack provides record, map, reset, undo and redo.
+
+## Next
+
+Use [Observe Changes](/core/observe/) to inspect changes beyond one control.

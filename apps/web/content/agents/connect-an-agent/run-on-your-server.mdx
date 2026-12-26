@@ -1,0 +1,28 @@
+---
+title: Run the Model on Your Server
+description: Keep the model on a server while applying approved actions in the GPUI app.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/agents/connect-an-agent/run-on-your-server.mdx">UI SDK’s Run the Model on Your Server guide</Upstream> for GPUI.
+
+## Declare the Tools on the Server
+
+Expose the schemas returned by `page.tools()` to the model in your own service. Keep the registry in the app that owns the controls.
+
+## Run the Calls in the Browser
+
+For a desktop client, forward each requested tool and its JSON arguments to the GPUI thread. Run the dispatcher there and return its JSON result.
+
+## Refs Between Calls
+
+References belong to one registry. Refresh the snapshot after navigation or removal and avoid sharing references across windows.
+
+## Stopping a Turn
+
+Use `AgentActOptions.signal` to cancel pending steps. A failure can include earlier successful writes. Cancellation does not undo them.
+
+## Next Steps
+
+Review the [approval policy](/agents/connect-an-agent/permissions/) and [observation options](/agents/connect-an-agent/observe-changes/).

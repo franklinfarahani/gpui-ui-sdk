@@ -1,0 +1,193 @@
+---
+title: Timeline
+description: Show dated events in order, like an activity feed, a changelog or an order's progress, with arrow keys between them.
+---
+
+import { Fields, Methods, Specs } from "@/components/Api";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+A GPUI port of the <Upstream path="apps/docs/content/docs/react/components/timeline.mdx">UI SDK Timeline page</Upstream> at <Revision of="upstream" />.
+
+Present events in time order, such as a changelog, order status, or activity feed.
+
+<Demo
+  file="examples/demos/timeline/mod.rs"
+  name="timeline/demo"
+  caption="Tab into the activity, then use Up and Down to move between events. Home and End jump to the first and last."
+/>
+
+## Installation
+
+```toml
+[dependencies]
+gpui = "0.3"
+gpui-ui-sdk = { git = "https://github.com/franklinfarahani/gpui-ui-sdk.git" }
+```
+
+## Composition
+
+```text
+Timeline
+└── TimelineItem
+    ├── TimelineMarker
+    ├── TimelineConnector
+    ├── TimelineTitle
+    ├── TimelineTime
+    └── TimelineDescription
+```
+
+## Usage
+
+```rust
+use gpui::prelude::*;
+use gpui_ui_sdk::timeline::{Timeline, TimelineDescription, TimelineItem, TimelineTime, TimelineTitle};
+
+Timeline::new().aria_label("Activity").child(
+    TimelineItem::new()
+        .value("deployed")
+        .child(TimelineTitle::new().child("Deployed to production"))
+        .child(TimelineTime::new().child("Today, 2:32 PM"))
+        .child(TimelineDescription::new().child("Version 2.4.1 is live in every region.")),
+);
+```
+
+## Horizontal
+
+Set `TimelineOrientation::Horizontal` and lay out the event parts across a row. Use `r#loop(false)` to stop at the first or last event. A horizontal right-to-left layout also sets `rtl(true)`.
+
+<Demo
+  file="examples/demos/timeline/mod.rs"
+  name="timeline/horizontal"
+  caption="Tab into the roadmap and press Right to reach Launch. Right again stays there."
+/>
+
+## Status
+
+Choose Complete, Current, or Upcoming to present a process. The Current event is the preferred first focus target. Use the external controller to move focus back to it.
+
+<Demo
+  file="examples/demos/timeline/mod.rs"
+  name="timeline/status"
+  caption="Tab into the order status. Focus starts on Shipped, the current step. Move away, then choose Go to Current Step."
+/>
+
+## Details
+
+Place interactive elements within an event to reveal its details. The event's arrow navigation and the inner controls' ordinary keyboard handling have their own focus targets.
+
+<Demo
+  file="examples/demos/timeline/mod.rs"
+  name="timeline/details"
+  caption="Tab to What Changed under Version 2.4 and press Enter. Shift+Tab back to the event, then press Down for Version 2.3."
+/>
+
+## Feed
+
+Enable `feed(true)` to present events as articles. Set `busy(true)` while loading, then append events with stable values to preserve focus as the feed grows.
+
+<Demo
+  file="examples/demos/timeline/mod.rs"
+  name="timeline/feed"
+  caption="Tab into the updates and press Page Down. Choose Load More: the feed is busy until three more updates arrive. The console logs each load."
+/>
+
+## Custom Rendering
+
+Compose any GPUI content alongside the parts. Give each event a TimelineTitle so it has an accessible name. Use the time and description parts to add context.
+
+## Styling
+
+The Timeline supplies focus and accessibility semantics. Style the rail, markers, and event spacing with GPUI element methods.
+
+### Timeline [#styling-timeline]
+
+Apply spacing and layout to this part with ordinary GPUI style methods.
+
+### TimelineItem [#styling-timelineitem]
+
+Apply spacing and layout to this part with ordinary GPUI style methods.
+
+## Data Attributes
+
+Read orientation, feed, busy or event status from native slot state.
+
+### Timeline [#data-attributes-timeline]
+
+Use the part's native render state for conditional styles.
+
+### TimelineItem [#data-attributes-timelineitem]
+
+Use the part's native render state for conditional styles.
+
+### TimelineMarker [#data-attributes-timelinemarker]
+
+Use the part's native render state for conditional styles.
+
+### TimelineConnector [#data-attributes-timelineconnector]
+
+Use the part's native render state for conditional styles.
+
+### TimelineTime [#data-attributes-timelinetime]
+
+Use the part's native render state for conditional styles.
+
+### TimelineTitle [#data-attributes-timelinetitle]
+
+Use the part's native render state for conditional styles.
+
+### TimelineDescription [#data-attributes-timelinedescription]
+
+Use the part's native render state for conditional styles.
+
+## API Reference
+
+The options and state below are the native types used by the parts.
+
+### Timeline
+
+<Fields file="src/timeline.rs" name="TimelineOptions" />
+
+### TimelineItem
+
+<Fields file="src/timeline.rs" name="TimelineItemProps" />
+
+### State
+
+<Fields file="src/timeline.rs" name="TimelineState" />
+
+<Fields file="src/timeline.rs" name="TimelineItemState" />
+
+### Controller
+
+<Methods file="src/timeline.rs" of="TimelineController" />
+
+## Accessibility
+
+Set an accessible label on the root. Events in a list are list items, and events in a feed are articles. Feed articles expose their position and set size. TimelineTitle names an event, and TimelineTime and TimelineDescription provide context. The Current status identifies a current step.
+
+### Keyboard
+
+The events share one tab stop. Entering the timeline prefers the current event, then the first one. Once a user moves focus, tabbing back restores the latest event.
+
+| Key                 | Action                                                 |
+| ------------------- | ------------------------------------------------------ |
+| Up / Down           | Move between vertical events                           |
+| Left / Right        | Move between horizontal events                         |
+| Home / End          | Move to the first or last event                        |
+| Page Up / Page Down | Move between feed articles                             |
+| Tab                 | Move through controls inside an event and continue out |
+
+### Tested Behavior
+
+<Specs
+  file="src/timeline/tests.rs"
+  only={[
+    "feed_uses_current_stop_and_exposes_positions",
+    "timeline_item_exposes_its_title_time_and_description",
+    "timeline_feed_busy_follows_options",
+    "feed_page_navigation_respects_a_child_that_prevents_default",
+    "timeline_default_list_is_vertical_with_a_single_initial_tab_stop",
+  ]}
+/>

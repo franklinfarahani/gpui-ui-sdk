@@ -85,11 +85,11 @@ A disabled tab is available during arrow navigation but cannot be selected.
 
 ## Icons
 
-Place an app icon in `TabsTabIcon` inside a tab.
+Place an app icon in `TabsTabIcon` inside a tab. With a directional icon, use the part’s mirror flag and the app’s writing direction to choose its visual orientation. Use Right to left in the example to compare the glyphs.
 
 <Demo
   name="tabs/icons"
-  caption="Choose Replies. The icon is authored with the Tabs tab icon part."
+  caption="Choose Replies. Its directional icon mirrors when the surrounding page uses right-to-left text."
 />
 
 ## Manual Activation
@@ -130,11 +130,16 @@ Set `keep_mounted` on a panel when its GPUI children should remain mounted while
 
 ## Find in Page
 
-GPUI has no native equivalent to an HTML find-in-page panel. The application can search its own data and select a tab through its controller.
+Set `hidden_until_found` on the tabs or an individual panel to keep its children mounted while hidden. When application search finds a match, call `TabsController::select` with `TabsValueChangeReason::FindInPage`. GPUI leaves indexing and search to the application.
+
+<Demo
+  name="tabs/find-in-page"
+  caption="Type “restocking fee” in Find in page. Returns opens to reveal the match."
+/>
 
 ## Animation
 
-Use the indicator's `direction` to choose an app animation when selection changes. Panel exit transitions need an app-owned presence element.
+Use the indicator's `direction` to choose an app animation when selection changes. Set `TabsPanelProps::exit_duration` to keep a closing panel mounted for an exit animation. Read `TabsPanelState::exiting` to style that phase.
 
 <Demo
   name="tabs/animation"
@@ -156,7 +161,7 @@ Render a tab as a native control and route the action to the application. Keep t
 
 <Demo
   name="tabs/links"
-  caption="Choose Activity to open its panel and update the URL fragment. Native tabs handle activation through the selection callback."
+  caption="Choose Activity. Its panel opens and the URL hash changes in the web preview. Modified clicks leave the current tab selected."
 />
 
 ## Query String
@@ -165,7 +170,7 @@ Use the active tab value in your application's route state if the app supports s
 
 ## URL Hash
 
-A native window has no browser hash. Translate any external route fragment into the controlled tab value.
+The web fixture updates the URL fragment after an accepted selection. In a desktop window, use the native application’s route state to represent the same value.
 
 ## Route Tabs
 
@@ -181,14 +186,14 @@ Call `render` with a custom GPUI element, applying the part props for focus, inp
 
 <Demo
   name="tabs/render"
-  caption="Each tab renders its own native element with an unread count after the label. Choose Unread to see who wrote to you."
+  caption="Each tab renders its own button with an unread count after the label. Choose Unread to see who wrote to you."
 />
 
 ## Styling
 
 Use state-based rendering in place of DOM attributes. The parts supply no paint or layout.
 
-### TabsIndicator
+### TabsIndicator [#styling-tabsindicator]
 
 Position the indicator from its native measured bounds. Use the direction to choose an animation origin.
 
@@ -196,27 +201,27 @@ Position the indicator from its native measured bounds. Use the direction to cho
 
 GPUI exposes the corresponding values in typed part state instead of HTML attributes.
 
-### Tabs
+### Tabs [#data-attributes-tabs]
 
 The root state provides `value`, `orientation` and `direction`.
 
-### TabsList
+### TabsList [#data-attributes-tabslist]
 
 Read `orientation` to style the list.
 
-### TabsTab
+### TabsTab [#data-attributes-tabstab]
 
 Read `selected` and `disabled` to style a tab.
 
-### TabsTabIcon
+### TabsTabIcon [#data-attributes-tabstabicon]
 
 Read `mirror` when orienting the icon.
 
-### TabsIndicator
+### TabsIndicator [#data-attributes-tabsindicator]
 
 Read `orientation`, `direction` and `bounds`.
 
-### TabsPanel
+### TabsPanel [#data-attributes-tabspanel]
 
 Read `selected` on the panel.
 

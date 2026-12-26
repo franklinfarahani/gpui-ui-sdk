@@ -1,0 +1,56 @@
+---
+title: Customize a Behavior
+description: Adjust a native behavior while retaining the rest of its interaction contract.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/customize-a-behavior.mdx">UI SDK’s Customize a Behavior guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+## Change a Rule
+
+Configure the existing behavior when its options already express the rule.
+
+## Add a Key
+
+Handle an application-specific key and pass other keystrokes to the behavior. The rating example adds numeric shortcuts.
+
+<Demo
+  name="core/rating-keys"
+  height={345}
+  caption="Focus a star and press 4. The arrows, Home and End still work."
+/>
+
+## Take a Key Away
+
+Omit a key from the app handler or intercept it at the owning view when it conflicts with the surrounding controls.
+
+## Choose What a Move Does
+
+Use the movement callback to choose a destination from the current part and ordered candidates.
+
+## Extend a Behavior
+
+Compose additional state and callbacks around the retained behavior so the same focus and lifecycle rules apply.
+
+## Other Behaviors
+
+Behaviors can be connected to the same primitive store when they coordinate selection, opening and focus.
+
+## Refuse a Change
+
+Cancel a change through its details when the application rejects a proposal.
+
+## Handle an Event First
+
+Use native capture or prevent-default dispatch when an enclosing control takes precedence for a specific key.
+
+## Replace One Behavior
+
+Keep the part props, roles and binding contract when swapping the movement controller.
+
+## Keep Building
+
+Read [Handle Changes](/core/kernel/handle-changes/) for cancellable requests, commits, notifications and undo.

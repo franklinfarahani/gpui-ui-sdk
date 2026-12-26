@@ -1,0 +1,56 @@
+---
+title: Preferences
+description: Share a stored or temporary choice across components.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/components/preferences.mdx">UI SDK's Preferences guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="preferences/basic"
+  height={340}
+  caption="Choose Grid, then reload the page. The files come back in the view you chose, and the console logs each change."
+/>
+
+## Installation
+
+Add the SDK and GPUI to your application dependencies. The preference types live in `gpui_ui_sdk::preferences`.
+
+## Usage
+
+Create a preference with a default and the values the app accepts. Compose controls from native parts, then write a selected value with `Preference::set`.
+
+## Save the Value
+
+Supply local, session or cookie storage. Reuse the same key and storage kind where the choice should be shared.
+
+## Read the Value
+
+Use `get` when rendering and subscribe when the view needs to redraw on later changes.
+
+## Apply to the Whole Page
+
+Share the preference entity between the relevant native views. The app applies the choice to its own layout and content.
+
+## Multiple Preferences
+
+Keep an independent typed entity for each choice. The Reader Settings example uses both a size and a typeface.
+
+## Server Rendering
+
+A native app reads its storage at startup. There is no native HTML hydration or DOM attribute application.
+
+## API Reference
+
+See the [Create Preference guide](/behaviors/create-preference/) for the underlying behavior.
+
+### Preferences
+
+Use `create_preference` to make the entity. The owner has one shared entity per preference for its chosen scope.
+
+### usePreference
+
+Read a preference through its GPUI entity and keep the returned guard from `Preference::subscribe` for the lifetime of the view.

@@ -1,15 +1,9 @@
-use gpui::{App, Context, Entity, Focusable, Window, div, prelude::*, rgb};
-use gpui_ui_sdk::{
-    basic::{Accordion, AccordionItem},
-    controls::AccordionMode,
-    theme::Palette,
-};
+#[path = "../../../../examples/demos/theme.rs"]
+pub mod theme;
+use crate::theme::Palette;
+use gpui::{App, Entity, Window, prelude::*};
 use wasm_bindgen::prelude::*;
 
-#[path = "../../../../examples/gallery.rs"]
-mod gallery;
-#[path = "../../../../examples/select.rs"]
-mod select;
 #[path = "../../../../examples/demos/shared.rs"]
 mod shared;
 
@@ -51,8 +45,7 @@ pub fn start(
     accent: Option<u32>,
     on_accent: Option<u32>,
 ) -> Result<(), JsError> {
-    let known = ["accordion", "select", "gallery"].contains(&example)
-        || shared::ids().iter().any(|id| id == example);
+    let known = shared::ids().iter().any(|id| id == example);
     if !known {
         return Err(JsError::new(&format!("unknown example {example:?}")));
     }
@@ -68,21 +61,9 @@ pub fn start(
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Symbols.ttf")),
             ])
             .expect("load preview fonts");
-        match example.as_str() {
-            "accordion" => open(cx, |window, cx| cx.new(|cx| Panels::new(window, cx))),
-            "select" => open(cx, |window, cx| {
-                cx.new(|cx| select::Letters::new(window, cx))
-            }),
-            "gallery" => open(cx, |window, cx| {
-                cx.new(|cx| gallery::Gallery::new(window, cx))
-            }),
-            id => {
-                let id = id.to_owned();
-                open(cx, move |window, cx| {
-                    shared::open(&id, window, cx).expect("start checked the id")
-                })
-            }
-        }
+        open(cx, move |window, cx| {
+            shared::open(&example, window, cx).expect("start checked the id")
+        });
     });
     Ok(())
 }
@@ -112,48 +93,4 @@ fn open<T: Render + 'static>(
         cx.update(|cx| cx.activate(true));
     })
     .detach();
-}
-
-struct Panels(Entity<Accordion>);
-
-impl Panels {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let panels = cx.new(|cx| {
-            let mut accordion = Accordion::new(
-                "Meeting details",
-                vec![
-                    AccordionItem::new("Host", "Host", |_, _| div().p_3().child("Grace Hopper")),
-                    AccordionItem::new("Location", "Location", |_, _| div().p_3().child("Remote")),
-                    AccordionItem::new("Recording", "Recording", |_, _| div()).disabled(),
-                ],
-                AccordionMode::Single { collapsible: true },
-                cx,
-            );
-            accordion.set_open_items(["Host".into()], cx);
-            accordion
-        });
-        window.focus(&panels.focus_handle(cx), cx);
-        cx.observe(&panels, |_, _, cx| cx.notify()).detach();
-        Self(panels)
-    }
-}
-
-impl Render for Panels {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = Palette::get(cx);
-        let open = self
-            .0
-            .read(cx)
-            .open_items()
-            .first()
-            .map_or("Closed", |key| key.as_ref());
-        window.set_window_title(&format!("Meeting details · {open}"));
-        div()
-            .font_family("Geist")
-            .size_full()
-            .bg(rgb(palette.surface))
-            .text_color(rgb(palette.text))
-            .p_5()
-            .child(self.0.clone())
-    }
 }

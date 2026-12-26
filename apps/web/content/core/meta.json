@@ -1,0 +1,27 @@
+{
+  "title": "Core",
+  "pages": [
+    "index",
+    "start",
+    "build-a-component",
+    "kernel/define-a-primitive",
+    "kernel/render-a-primitive",
+    "kernel/style-a-component",
+    "compose-behaviors",
+    "kernel/handle-changes",
+    "customize-a-behavior",
+    "reference",
+    "changelog/index",
+    "---Utilities---",
+    "text",
+    "number",
+    "date",
+    "color",
+    "image",
+    "storage",
+    "platform",
+    "mobile",
+    "---Tools---",
+    "observe"
+  ]
+}

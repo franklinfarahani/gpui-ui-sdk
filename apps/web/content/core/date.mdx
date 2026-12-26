@@ -1,0 +1,107 @@
+---
+title: Dates
+description: Validate, move, format and read calendar dates in a GPUI view.
+---
+
+import Upstream from "@/components/Upstream";
+import Demo from "@/components/Demo";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/date.mdx">UI SDK’s Dates guide</Upstream> for GPUI.
+
+Use the same calendar helpers as [Calendar](/components/calendar/) and [Date Picker](/components/date-picker/).
+
+## Dates as Strings
+
+Keep a date without a time as an ISO string. Its year, month and day stay the same when the view changes time zones.
+
+### Real Dates
+
+Build a valid date with `iso_date`. The result is `None` for February 30. Use `is_iso_date` to check existing strings and `date_parts` to extract their fields.
+
+<Demo
+  name="behaviors/date-values"
+  caption="Change February 30 to February 28 to get a valid date. Pick another date below to read its year, month, and day, or press Today."
+/>
+
+## Arithmetic
+
+Apply date arithmetic to validated strings. The helpers return new dates so a controlled view can decide when to accept a change.
+
+### Whole Days
+
+Use `clamp_date` for an inclusive booking window, `add_days` for the end of a stay and `days_between` for its duration. Sunday is weekday zero.
+
+<Demo
+  name="behaviors/date-days"
+  caption="Change the check-in date or number of nights. Try a check-in before November 1 to see it move into the booking season."
+/>
+
+### Weeks and Months
+
+Moving a month or year preserves the day where possible. January 31 plus one month lands on the last day of February. Pass the first weekday to `start_of_week` and `end_of_week`.
+
+<Demo
+  name="behaviors/date-months"
+  caption="Press + Month from January 31, then change which day starts the week. Reset and add two years to try the same move in a leap year."
+/>
+
+## Month Grids
+
+Call `month_grid` with a date in the month and `MonthGridOptions`. Each row has seven dates, including adjacent days needed to finish the week.
+
+### A Month to Pick From
+
+Use Calendar’s day parts to handle arrow keys, roving focus and page changes while rendering each week. Derive the first weekday from the chosen locale.
+
+<Demo
+  name="core/month-grid"
+  caption="Tab into the month and use the arrow keys to move by days and weeks. Move beyond the month to turn the page, or change the locale to see a different first weekday."
+/>
+
+### Weeks That Fit the Month
+
+The default grid has six rows. Set `fixed_weeks` to `Some(false)` for the shortest grid that contains the month.
+
+<Demo
+  name="behaviors/month-sizes"
+  caption="Clear Six weeks each. February, March, and August 2026 need four, five, and six rows when weeks start on Sunday."
+/>
+
+## Names and Labels
+
+Format only the visible label. Keep the ISO value as the key even when a different language changes the field order or the digits.
+
+### Names in Any Language
+
+Pass a locale to `format_date` and `format_date_range`. Supply `first_day_of_week` to `weekday_names` so the column labels line up with the dates.
+
+<Demo
+  name="behaviors/date-locale"
+  caption="Change the locale to compare the date label, range, weekday order, and month names. Choose Persian to see localized labels on the same Gregorian dates."
+/>
+
+### Today
+
+Call `today_date(None)` for the host date, or supply a named time zone to find the local date in another city.
+
+<Demo
+  name="behaviors/date-today"
+  caption="Compare today's date in each city with Here, the browser's local date. Cities can show different dates near midnight."
+/>
+
+## Typing a Date
+
+Use `date_pattern` to give the editor a hint in the current locale. Keep partial input as text until it forms a date.
+
+### Read What People Type
+
+Pass `ParseDateOptions` to `parse_date` to anchor a short or omitted year to a reference date. Invalid dates return `None`.
+
+<Demo
+  name="behaviors/date-parse"
+  caption="Type a date, then change the locale to try another order. Enter 16.10.70 in German and change the reference year from 2026 to 2060 to see which century is used."
+/>
+
+## API Reference
+
+The [Calendar guide](/components/calendar/) shows the parts that consume `gpui_ui_sdk::date`. [Date Input](/components/date-input/) adds an editable field and form handling.

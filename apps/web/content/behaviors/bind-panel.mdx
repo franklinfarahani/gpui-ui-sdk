@@ -1,0 +1,110 @@
+---
+title: bindPanel
+description: Measure an animated panel and keep it around through its exit.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/bind-panel.mdx">UI SDK's bindPanel guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/panel-faq"
+  height={360}
+  caption="Click a question to open its answer. The open one closes as the next one opens. Tab to a question and press Enter or Space. Use your browser's find command to search for customs, and in a supporting browser its answer opens."
+/>
+
+## What It Does
+
+A panel measures its natural content and clips it to the current animated height. Its binding retains a panel while closing and returns focus to an optional trigger.
+
+## Use It
+
+Keep one binding per panel entry and render its content through that binding.
+
+### Keep Open Panels in State
+
+Create the binding with the desired initial open state. Toggle with `set_open` and a `PanelOpening` reason.
+
+### Keep a Closing Panel Present
+
+Keep asking the binding to render the panel through exit. It returns `None` once hidden.
+
+### Bind the Panel
+
+Call `bind_panel` with its initial open state and `PanelOptions`. Use `element` to render measured content with the current progress.
+
+<Demo
+  name="behaviors/panel"
+  height={360}
+  caption="Open a question, then close it. The answer stays mounted while its height transitions to zero."
+/>
+
+### Write the Transition
+
+Set the motion duration and easing on `PanelOptions`. Style the panel content from your own app.
+
+## Let Find in Page Open a Panel
+
+GPUI does not have a browser index for hidden content. These examples search authored text through an explicit Find field and use `PanelBinding::reveal` to open matching panels.
+
+<Demo
+  name="behaviors/panel-findable"
+  height={360}
+  caption="Use your browser's find command to search for offline. In a supporting browser, its closed section opens. Open All reveals the remaining sections immediately."
+/>
+
+## Open Without Animating
+
+Use `PanelOpening::Instant` to reveal a panel without waiting for its animation, or `Mount` when attaching initially open content.
+
+## Know When It Has Finished
+
+`on_settled` reports the completed state. `on_exited` is the point when an exiting element can be discarded.
+
+## Find in Page on Its Own
+
+An app search can reveal any panel whose binding supplies `on_reveal`. The app owns search over hidden text.
+
+<Demo
+  name="behaviors/findable"
+  height={360}
+  caption="Search the page for simmer to reveal the hidden method in a supporting browser. Show Method and Hide Method work without browser search."
+/>
+
+## Examples
+
+The same native binding works with controls inside its content.
+
+### Shop Filters
+
+Change options inside independently expanding filter groups. The product list reflects the selected filters.
+
+<Demo
+  name="behaviors/panel-filters"
+  height={570}
+  caption="Click Color to open it, then tick a few filters to narrow the products. Tab to a group's title and press Enter or Space to close it. Clear All turns every filter off."
+/>
+
+### Order Summary
+
+Expand the order breakdown or enter a discount code. Escape returns focus to the trigger when closing a focused panel.
+
+<Demo
+  name="behaviors/panel-order"
+  height={360}
+  caption="Click 3 Items to see what's in the order. Click Add Promo Code, type WELCOME10 and press Enter: the field closes and focus goes back to the button. Press Escape in the field to close it without applying a code."
+/>
+
+## API Reference
+
+The binding lives in `gpui_ui_sdk::motion`.
+
+### Options
+
+`PanelOptions` sets motion, focus return and settle, exit and reveal callbacks.
+
+### Functions
+
+`bind_panel` creates the binding. Use `set_open` to change presence and `reveal` to ask the owner to show a hidden panel.

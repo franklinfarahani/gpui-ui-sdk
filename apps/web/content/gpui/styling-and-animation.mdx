@@ -1,0 +1,32 @@
+---
+title: Styling and Animation
+description: Style a part from live state and keep exits mounted.
+---
+
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/react/styling-and-animation.mdx">UI SDK’s Styling and Animation guide</Upstream> for GPUI.
+
+## Style a Part
+
+Size and style the actual trigger, indicator and content through GPUI’s Styled methods.
+
+## CSS Modules
+
+Use a Rust helper shared by the parts of your view. Native elements do not read CSS modules.
+
+## Use State in React
+
+The GPUI equivalent is a typed `with_state` closure. It receives the current projection on render.
+
+## Animate Opening and Closing
+
+Give the presence transition a duration that matches the view’s animation. Keep exiting content mounted and release it on completion.
+
+## The ui-sdk Layer
+
+The application controls drawing order. Keep anchored content within the active window’s overlay system.
+
+## Content Security Policy
+
+Native styles execute in Rust. A web host determines its own WebAssembly and asset policies.

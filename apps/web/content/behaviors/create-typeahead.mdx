@@ -1,16 +1,128 @@
 ---
-title: Typeahead
-description: Move through a list by typing the first letters of an option.
+title: createTypeahead
+description: Use typed keys to move through a list of named items.
 ---
 
-import Source from "@/components/Source";
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
 
-## Repeated letters
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-typeahead.mdx">UI SDK's createTypeahead guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
 
-In a list containing Apple, Banana and Apricot, press <kbd>A</kbd> to highlight Apple. Type <kbd>a</kbd> again within 100 milliseconds to reach Apricot. A third press cycles back to Apple.
+<Demo
+  name="behaviors/typeahead-countries"
+  height={405}
+  caption="Click a country, or Tab into the list, then type CH to jump to Chile. Press S again and again to step through the countries that start with it. Type NEW Z for New Zealand. Up and Down move one country at a time."
+/>
 
-The <Source file="src/text/typeahead.rs" item="fn typeahead_cycles_case_insensitively_and_expires">Rust test</Source> checks case-insensitive matching and expiry 500 milliseconds after the last keystroke.
+## What It Does
 
-## Try it on desktop
+The search buffer accumulates keys while typing continues. If repeated keys cannot form a full prefix, they cycle among matching labels.
 
-Focus Host in the [meeting scheduler](/examples/#scheduler) and type a name. See [Select](/components/select/) for typeahead on a select.
+## Use It
+
+Keep a search instance with the list's state so matching continues across renders.
+
+### Create the Search
+
+Call `create_typeahead`. Pass a timeout when the example needs a longer wait.
+
+### Pass It the Keys
+
+Check `is_typeahead_key` and pass the printable key, ordered names, current index and an elapsed timestamp to `search`.
+
+### Move Focus to the Match
+
+A roving list transfers its tab stop and keyboard focus to the matched item.
+
+<Demo
+  name="behaviors/typeahead"
+  height={260}
+  caption="Focus Apple and press P repeatedly to cycle through matches. Pause, then type PL quickly to reach Plum."
+/>
+
+## Step Through Matches
+
+Successive presses of the same letter can reach the next item starting with that letter. Matching wraps from the end of the list to the beginning.
+
+## Keep Focus on the List
+
+A list can retain focus while changing which item is active. Update the option's accessible active-descendant state along with its visual state.
+
+<Demo
+  name="core/fruit-picker"
+  height={260}
+  caption="Click the list and press P again and again to step through Peach, Pear and Plum. Pause, then type PL quickly to reach Plum. Up and Down move the highlight."
+/>
+
+## Names with Spaces
+
+After typing begins, Space can contribute to a label. With no active query, preserve the list's ordinary Space behavior.
+
+<Demo
+  name="core/city-picker"
+  height={260}
+  caption="Click the list and type NEW Y to reach New York. Enter picks the city, and so does Space when no search is active. Escape clears the search, and the checkbox gives you more time between keys."
+/>
+
+## Give People More Time
+
+Pass an explicit `Duration` to extend the interval between keys.
+
+## Clear the Search
+
+Call `reset` to discard the query when the user presses Escape or the owner changes context.
+
+## Read Names from the Page
+
+GPUI does not crawl a DOM. Supply each option's name explicitly and omit decorative shortcuts or icons.
+
+<Demo
+  name="core/command-list"
+  height={220}
+  caption="Click the list, then press C to move from Copy to Cut, and C again to go back to Copy. Press D to reach Delete, which shows only an icon."
+/>
+
+## Case and Accents
+
+The search folds case and combining accents so the same options can be found using ordinary keyboard input.
+
+## Examples
+
+The same search can drive document selection or a multi-select invite list.
+
+### File List
+
+A file list can retain its focus while the current row moves. The longer timeout lets someone pause between letters.
+
+<Demo
+  name="behaviors/typeahead-files"
+  height={315}
+  caption="Click a file, then type NEW L to select New Logo.png. Press P again and again to step through Photos, Plan.pdf and Poster.png. Escape clears what you typed."
+/>
+
+### Invite List
+
+Move between contacts by typing their names. Space or a press toggles the focused contact.
+
+<Demo
+  name="behaviors/typeahead-contacts"
+  height={315}
+  caption="Click a person to invite them. Type JON to reach Jon Reyes, and add an A to move on to Jonas Weber. After a pause, Space or Enter invites the focused person."
+/>
+
+## Keyboard
+
+Printable keys search. Escape clears the pending query. Arrow keys still belong to the list's navigation policy.
+
+## API Reference
+
+The implementation lives in `gpui_ui_sdk::text`.
+
+### Options
+
+`create_typeahead` accepts an optional search timeout.
+
+### Methods
+
+`search` finds the next prefix match. `active` tells the owner whether the query is still active, and `reset` clears it.

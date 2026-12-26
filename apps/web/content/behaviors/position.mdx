@@ -1,0 +1,120 @@
+---
+title: Position
+description: Place an element beside a measured anchor, point, or rectangle.
+---
+
+import Demo from "@/components/Demo";
+import Revision from "@/components/Revision";
+import Upstream from "@/components/Upstream";
+
+Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/position.mdx">UI SDK's Position guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+<Demo
+  name="behaviors/position-selection"
+  caption="Select a few words with the pointer, or with Shift and the arrow keys. The toolbar opens above them and follows the selection. Press Alt+F10 or Tab to reach it, and Escape to go back to the text."
+/>
+
+The native text editor has a plain-text document. This demo applies formatting with text markup; the positioned toolbar follows the native selection.
+
+## What It Does
+
+Use `position` to place a surface next to an anchor. It measures the surface, chooses a side based on available room, and defers drawing above ordinary content.
+
+## Use It
+
+### Keep the Anchor in State
+
+Store a `PartHandle` for an element or a `Point<Pixels>` for a pointer location. Points use window coordinates.
+
+### Place the Element
+
+Pass the anchor, a builder taking `PopupGeometry`, the current `PositionOptions` and an optional anchor-hidden callback. Include the returned element while the surface is open.
+
+### Connect the Part
+
+Let the app draw its own content using the geometry returned to the builder. If the popup can be dismissed, bind the placed surface with `bind_layer`.
+
+<Demo
+  name="behaviors/position"
+  caption="Click the map to place a pin, then close it with Escape or Done. Focus the map and press Enter to open the card from the keyboard."
+/>
+
+## Sides, Gaps and an Arrow
+
+Set `side`, `align`, `side_offset` and `align_offset` to choose the preferred placement. The builder receives the resolved physical side, alignment and arrow offset. Use a measured arrow part in `PositionOptions::arrow` when you want the adapter to calculate its placement.
+
+<Demo
+  name="behaviors/position-options"
+  caption="Change Side, Align, and the offsets. With the hint above its button, scroll the button near the top of the window to see the hint flip below."
+/>
+
+## Room at the Edges
+
+Set `collision_padding` to reserve space at the viewport edge. Placement can switch sides and shift the surface to stay inside.
+
+## Size It to the Room Left
+
+`PopupGeometry::available` gives the remaining width and height. Use it to cap a scrollable surface.
+
+## Animate from the Anchor
+
+`PopupGeometry::transform_origin` gives the point relative to the placed surface. The application chooses whether and how to animate around it.
+
+## Anchor to a Rectangle
+
+Supply `VirtualAnchor::Rect` with a callback returning a `Bounds<Pixels>` in window coordinates. The callback can read current text or chart geometry on each placement.
+
+## Follow Changes While Open
+
+Pass current options and anchor on each render. Native placement uses the latest geometry during layout.
+
+## When the Anchor Hides
+
+Supply `on_anchor_hidden` to respond when the anchor stops rendering. You can close the surface or leave it at its last known placement.
+
+## Examples
+
+### Chart Tooltip
+
+Use a point anchor at the current day. Update the point when the pointer moves or keyboard selection changes. Center the tooltip above the point with `Side::Top` and `Align::Center`.
+
+<Demo
+  name="behaviors/position-chart"
+  caption="Move the pointer across the chart, and the tooltip follows from day to day. Focus the chart and use the arrow keys, Home, and End. On the first and last day, the tooltip shifts to stay on screen while its arrow keeps pointing at the day."
+/>
+
+### Mentions
+
+A popup can stay attached to the rectangle at the trigger character while the query grows. See [Trigger Menu](/components/trigger-menu/) for the native editor, suggestions and keyboard interaction.
+
+<Demo
+  name="behaviors/position-mentions"
+  caption="Type @ in the reply, then a letter or two. Pick a person with the arrow keys and Enter or Tab, or with the pointer. Escape closes the list."
+/>
+
+## API Reference
+
+### Options
+
+`PositionOptions` specifies the preferred side and alignment, offsets, collision and arrow padding, optional arrow, and direction.
+
+### Arguments
+
+| Argument           | Purpose                                                |
+| ------------------ | ------------------------------------------------------ |
+| `anchor`           | A part handle, point or rectangle callback.            |
+| `el`               | Builds content from resolved geometry, window and app. |
+| `options`          | Placement options for the current render.              |
+| `on_anchor_hidden` | Optional handler for an element anchor leaving layout. |
+
+### Methods
+
+Placement runs in layout. To place a surface again, update its anchor or options and render it. Removing the element ends its placement lifetime.
+
+### Attributes and Variables
+
+Read `PopupGeometry` for the resolved side, alignment, anchor size, available space, transform origin and arrow geometry. GPUI renders those values directly.
+
+### Types
+
+`Anchor` accepts a mounted part handle or a `VirtualAnchor`. A virtual anchor is a point or a callback returning a bounds rectangle. `Side` describes the preferred side. `Align` describes alignment along that side.
