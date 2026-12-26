@@ -19,6 +19,7 @@ struct TimelineFixture {
     untitled: bool,
     third: bool,
     nested: Option<gpui::FocusHandle>,
+    during_draw: Option<Rc<RefCell<Option<TimelineStore>>>>,
 }
 
 impl TimelineFixture {
@@ -32,6 +33,7 @@ impl TimelineFixture {
             untitled: false,
             third: false,
             nested: None,
+            during_draw: None,
         }
     }
 }
@@ -92,6 +94,17 @@ impl Render for TimelineFixture {
                     .value("c")
                     .child(TimelineTitle::new().child("Last")),
             );
+        }
+        if let Some(snapshot) = self.during_draw.clone() {
+            let controller = self.controller.clone();
+            timeline = timeline.child(gpui::canvas(
+                move |_, _, _| {
+                    snapshot
+                        .borrow_mut()
+                        .get_or_insert_with(|| controller.0.instance().unwrap().store().get());
+                },
+                |_, (), _, _| {},
+            ));
         }
         timeline
     }
@@ -1104,6 +1117,74 @@ fn bound_span_uses_delayed_pickup_latest_geometry_and_releases_its_lease(cx: &mu
     assert_eq!(editor.borrow().spans()[0].start, 20.);
     drop(item_lease);
     assert!(Spans::bind_pointer(&editor, "a".into(), None, &event).is_none());
+}
+
+#[gpui::test]
+fn timeline_publishes_bound_text_and_item_order_together(cx: &mut TestAppContext) {
+    let controller = create_timeline_controller();
+    let mut view = crate::testing::mount(cx, |_, _| {
+        let mut fixture = TimelineFixture::new(controller.clone());
+        fixture.untitled = true;
+        fixture
+    });
+    view.settle();
+    let instance = controller.0.instance().unwrap();
+    let store = instance.store().clone();
+    let updates = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = store.subscribe({
+        let store = store.clone();
+        let updates = updates.clone();
+        move |update| {
+            updates
+                .borrow_mut()
+                .push((update.changed.clone(), store.get()));
+        }
+    });
+    let root = view.root().clone();
+    let snapshot = Rc::new(RefCell::new(None));
+    for described in [true, false, true] {
+        let before = store.get();
+        root.update(view.context(), |view, cx| {
+            view.during_draw = Some(snapshot.clone());
+            view.untitled = !described;
+            view.described = described;
+            view.second = described;
+            cx.notify();
+        });
+        view.settle();
+        let during = snapshot.take().unwrap();
+        assert_eq!(during.text, before.text);
+        assert_eq!(during.order, before.order);
+        let writes = updates.take();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        let (changed, state) = &writes[0];
+        assert!(changed.contains(&"text") && changed.contains(&"order"));
+        if described {
+            assert_eq!(state.order, ["a", "b"]);
+            assert_eq!(state.text.len(), 4);
+            for (item, slot, expected) in [
+                ("a", "title", "Build finished"),
+                ("a", "time", "12:40"),
+                ("a", "description", "All steps passed"),
+                ("b", "title", "Second"),
+            ] {
+                assert_eq!(state.text[&(item.into(), slot)], expected);
+            }
+        } else {
+            assert_eq!(state.order, ["a"]);
+            assert!(state.text.is_empty());
+        }
+    }
+    root.update(view.context(), |view, cx| {
+        view.described = false;
+        cx.notify();
+    });
+    view.settle();
+    let writes = updates.take();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].0, ["text"]);
+    assert_eq!(writes[0].1.text[&("a".into(), "title")], "First");
+    assert_eq!(writes[0].1.text.len(), 2);
 }
 
 #[gpui::test]

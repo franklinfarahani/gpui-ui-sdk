@@ -3,7 +3,7 @@
 //! title and description. GPUI parts supply native focus and accessibility.
 //! Layout uses typed indices and counts in place of CSS custom properties.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui::{
     App, KeyDownEvent, SharedString, Window,
@@ -127,6 +127,7 @@ pub struct TimelineStore {
 #[derive(Debug)]
 pub struct TimelineApi {
     roving: RovingFocus<TimelineItemProps>,
+    bindings_pending: Cell<bool>,
 }
 
 /// Timeline primitive definition.
@@ -247,6 +248,7 @@ impl Primitive for TimelineApi {
         }));
         Self {
             roving: create_roving_focus(roving),
+            bindings_pending: Cell::new(false),
         }
     }
 }
@@ -273,31 +275,40 @@ impl PartSpec for TimelineApi {
 
 impl RootPart for TimelineApi {
     fn rendered(instance: &Rc<PrimitiveInstance<Self>>, _: &Scope, _: &mut Window, cx: &mut App) {
+        Self::collect_bindings(instance, cx);
+    }
+}
+
+impl TimelineApi {
+    // The root sees departures. Text parts may also render in a separate view.
+    // Publish one snapshot once all of their handles have joined the frame.
+    fn collect_bindings(instance: &Rc<PrimitiveInstance<Self>>, cx: &mut App) {
+        if instance.bindings_pending.replace(true) {
+            return;
+        }
         let instance = Rc::downgrade(instance);
         cx.defer(move |_| {
             let Some(instance) = instance.upgrade() else {
                 return;
             };
+            instance.bindings_pending.set(false);
             instance.roving.check();
-            let order: Vec<_> = instance
-                .context()
-                .parts()
-                .all("item")
-                .into_iter()
-                .filter(|item| item.is_connected())
-                .map(|item| item.key().clone())
-                .collect();
-            instance.store().update(vec!["order"], false, |s| {
-                s.text.retain(|(key, slot), _| {
-                    order.contains(key)
-                        && instance
-                            .context()
-                            .parts()
-                            .get(slot, key)
-                            .is_some_and(|part| part.is_connected())
-                });
-                s.order = order;
-            });
+            let parts = instance.context().parts();
+            let mut order = Vec::new();
+            let mut text = HashMap::new();
+            for item in crate::kernel::elements(instance.context(), "item") {
+                let key = item.key();
+                order.push(key.clone());
+                for slot in ["title", "time", "description"] {
+                    if let Some(part) = parts.get(slot, key).filter(|part| part.is_connected()) {
+                        text.insert((key.clone(), slot), part.accessible_text.borrow().clone());
+                    }
+                }
+            }
+            let mut patch = StatePatch::default();
+            patch.set("order", |s: &mut TimelineStore| &mut s.order, order);
+            patch.set("text", |s| &mut s.text, text);
+            instance.store().set(patch, false);
         });
     }
 }
@@ -549,13 +560,11 @@ macro_rules! event_part {
                 p: &PartContext<TimelineApi, ()>,
                 text: SharedString,
                 _: &mut Window,
-                _: &mut App,
+                cx: &mut App,
             ) {
                 if !$hidden && belongs(&p.instance, &p.around).is_some() {
-                    let key = (p.handle.key().clone(), $slot);
-                    p.instance.store().update(vec!["text"], false, |s| {
-                        s.text.insert(key, text);
-                    });
+                    p.handle.accessible_text.replace(text);
+                    TimelineApi::collect_bindings(&p.instance, cx);
                 }
             }
         }
