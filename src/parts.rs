@@ -340,9 +340,11 @@ impl<S: PartSpec> PartElement<S> {
     }
 
     /// Names the part for assistive technology, instead of the name it finds itself.
+    /// A blank label restores the part's own name.
     #[must_use]
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.attrs.label = Some(label.into());
+        let label = label.into();
+        self.attrs.label = (!label.trim().is_empty()).then_some(label);
         self
     }
 
@@ -793,7 +795,7 @@ impl<S: RootPart> Root<S> {
         self
     }
 
-    /// Its accessible name, instead of a label's.
+    /// Its accessible name. A blank name leaves the part's label in effect.
     #[must_use]
     pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.part = self.part.aria_label(label);

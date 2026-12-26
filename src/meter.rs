@@ -270,6 +270,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn blank_author_labels_keep_the_mounted_meter_name(cx: &mut TestAppContext) {
+        struct View(Option<&'static str>, Option<&'static str>);
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let label = MeterLabel::new()
+                    .child("Usage")
+                    .when_some(self.1, |label, name| label.aria_label(name));
+                Meter::new(40.)
+                    .id("meter")
+                    .child(label)
+                    .when_some(self.0, |meter, name| meter.aria_label(name))
+            }
+        }
+
+        let name = |tree: serde_json::Value| {
+            let meter = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|n| n["aria"]["role"] == "Meter")
+                .unwrap();
+            meter["aria"]["label"].clone()
+        };
+        let mut view = crate::testing::mount(cx, |_, _| View(None, None));
+        let root = view.root().clone();
+        for (outer, inner, expected) in [
+            (None, None, "Usage"),
+            (Some("Disk usage"), None, "Disk usage"),
+            (Some("  "), None, "Usage"),
+            (None, Some("Capacity"), "Capacity"),
+            (Some("Override"), Some("Capacity"), "Override"),
+            (None, Some("Capacity"), "Capacity"),
+            (None, Some(" \t"), "Usage"),
+            (None, None, "Usage"),
+        ] {
+            root.update(view.context(), |view, cx| {
+                *view = View(outer, inner);
+                cx.notify();
+            });
+            view.settle();
+            assert_eq!(name(view.accessibility_tree().unwrap()), expected);
+        }
+        let mut fresh = crate::testing::mount(cx, |_, _| View(Some(" "), Some("")));
+        fresh.settle();
+        assert_eq!(name(fresh.accessibility_tree().unwrap()), "Usage");
+    }
+
+    #[gpui::test]
     fn meter_uses_the_remaining_label_until_the_last_one_unmounts(cx: &mut TestAppContext) {
         struct View(usize);
         impl Render for View {

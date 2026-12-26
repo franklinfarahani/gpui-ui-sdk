@@ -1428,6 +1428,8 @@ filter-rank.test.ts	33	combobox_orders_scored_matches_and_preserves_source_order
 filter-rank.test.ts	40	combobox_orders_scored_matches_and_preserves_source_order_for_contains
 filter-rank.test.ts	44	select_ranks_data_before_rendering_and_navigating
 findable-panel.test.ts	5	findable_panel_shows_again_before_the_next_render
+first-write.test.ts	34	blank_author_labels_keep_the_mounted_meter_name
+first-write.test.ts	140	blank_author_labels_keep_the_mounted_meter_name
 focus-return-disabled-trigger.test.ts	43	disabled_dialog_and_popover_openers_yield_to_the_next_control
 focus-return-disabled-trigger.test.ts	43	menu_close_moves_focus_past_a_trigger_disabled_while_open
 focus-return-disabled-trigger.test.ts	64	select_disabled_while_open_returns_focus_to_the_next_stop
