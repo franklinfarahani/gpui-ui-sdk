@@ -403,7 +403,7 @@ macro_rules! selector {
             CalendarSelectState,
             $name,
             SlotDefinition::<CalendarApi, (), _>::new($name, |s, _| select_state(s, $kind))
-                .role(Role::ComboBox)
+                // The supplied selector owns the combobox role, focus and keys.
                 .attrs(|s, _| Attrs {
                     disabled: s.root.disabled,
                     ..Default::default()
@@ -494,6 +494,8 @@ impl PartSpec for CalendarGridPart {
             grid_state(s, p.props.offset)
         })
         .role(Role::Grid)
+        // Navigation and activation go through key_down on the focused CalendarDay.
+        .keys(&[])
         .key(|p| p.offset.to_string().into())
         .props(PropSchema::default().with("offset", PropKind::Number))
         .attrs(|s, p| Attrs {
@@ -548,7 +550,7 @@ impl PartSpec for CalendarWeekdayPart {
                     .clone(),
             }
         })
-        .key(|p| p.index.to_string().into())
+        // Column indices repeat in each visible month.
         .props(PropSchema::default().with("index", PropKind::Number))
         .role(Role::ColumnHeader)
         .attrs(|s, p| Attrs {

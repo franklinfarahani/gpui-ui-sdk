@@ -516,13 +516,33 @@ fn checkbox_click_does_not_press_the_row(cx: &mut TestAppContext) {
             ..Default::default()
         })
     });
-    settle(cx);
+    cx.simulate_accessibility_activation();
+    let check_row = |cx: &mut gpui::VisualTestContext, expected: &str| {
+        settle(cx);
+        cx.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            let row = nodes
+                .values()
+                .find(|node| node["aria"]["role"] == "TreeItem")
+                .unwrap();
+            assert_eq!(row["aria"]["toggled"], expected);
+            assert!(
+                !nodes
+                    .values()
+                    .any(|node| node["aria"]["role"] == "CheckBox")
+            );
+        });
+    };
+    check_row(cx, "False");
     let checkbox = cx
         .debug_bounds("branch-check")
         .or_else(|| cx.debug_bounds("tree-checkbox"))
         .unwrap()
         .center();
     cx.simulate_click(checkbox, Modifiers::default());
+    check_row(cx, "True");
     assert_eq!(
         controller.get_checked(),
         keys(&["src/a", "src/lib/util.ts"])

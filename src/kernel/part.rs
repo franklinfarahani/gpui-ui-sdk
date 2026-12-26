@@ -633,7 +633,8 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
 #[cfg(debug_assertions)]
 #[derive(Default)]
 struct RoleChecks {
-    duplicate_role: Cell<bool>,
+    warned_role: Cell<bool>,
+    first_role: OnceCell<Role>,
     roles: Option<&'static [Role]>,
     keys: Option<&'static [&'static str]>,
     focus: bool,
@@ -897,7 +898,86 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
 
     #[cfg(debug_assertions)]
     pub(super) fn check_declaration(&self) {
-        let role = self.role.unwrap_or(Role::GenericContainer);
+        if let Some(role) = self.role {
+            self.check_needs(role);
+        } else if let Some(roles) = self.checks.roles {
+            if roles.is_empty() {
+                self.report_missing_roles();
+            }
+            for &role in roles {
+                self.check_needs(role);
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn report_missing_roles(&self) {
+        if !self.checks.warned_role.replace(true) {
+            super::warn(
+                format_args!(
+                    "the \"{}\" part picks its role from state, so its slot lists every role it can pick in `roles`.",
+                    self.name
+                ),
+                Some((P::LABEL, None)),
+            );
+        }
+    }
+
+    // foundation/kernel/roles.ts. GPUI represents text boxes and editable
+    // comboboxes with separate AccessKit roles.
+    #[cfg(debug_assertions)]
+    fn check_needs(&self, role: Role) {
+        let press = matches!(
+            role,
+            Role::Button
+                | Role::CheckBox
+                | Role::Link
+                | Role::MenuItem
+                | Role::MenuItemCheckBox
+                | Role::MenuItemRadio
+                | Role::ListBoxOption
+                | Role::RadioButton
+                | Role::Switch
+                | Role::Tab
+                | Role::TreeItem
+        );
+        let focus = press
+            || matches!(
+                role,
+                Role::ComboBox
+                    | Role::EditableComboBox
+                    | Role::GridCell
+                    | Role::SearchInput
+                    | Role::Slider
+                    | Role::SpinButton
+                    | Role::TextInput
+                    | Role::MultilineTextInput
+            );
+        let keys = matches!(
+            role,
+            Role::ComboBox
+                | Role::EditableComboBox
+                | Role::Grid
+                | Role::ListBox
+                | Role::Menu
+                | Role::MenuBar
+                | Role::RadioGroup
+                | Role::Slider
+                | Role::SpinButton
+                | Role::TabList
+                | Role::Toolbar
+                | Role::Tree
+                | Role::TreeGrid
+        );
+        if focus && !self.checks.focus {
+            self.report(role, "needs a focus policy");
+        }
+        if press && self.press.is_none() {
+            self.report(role, "needs a press handler");
+        }
+        if keys && self.checks.keys.is_none() {
+            self.report(role, "needs its keyboard handling declared with keys");
+        }
         if self.checks.keys.is_some_and(|keys| !keys.is_empty())
             && !self
                 .on
@@ -906,26 +986,23 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         {
             self.report(role, "lists keys but has no keydown handler");
         }
-        if role == Role::ListBox && self.checks.keys.is_none() {
-            self.report(role, "needs its keyboard handling declared with keys");
-        }
-        if matches!(role, Role::ListBoxOption | Role::CheckBox) {
-            if !self.checks.focus {
-                self.report(role, "needs a focus policy");
-            }
-            if self.press.is_none() {
-                self.report(role, "needs a press handler");
-            }
-        }
     }
 
     #[cfg(debug_assertions)]
     fn check_attrs(&self, attrs: &Attrs) {
         let Some(role) = attrs.role else { return };
+        // An attrs reader can also return a constant role. GPUI exposes no
+        // distinction until the same registered slot yields a second role.
+        if self.role.is_none()
+            && self.checks.roles.is_none()
+            && *self.checks.first_role.get_or_init(|| role) != role
+        {
+            self.report_missing_roles();
+        }
         if self
             .checks
             .roles
-            .is_some_and(|roles| !roles.contains(&role))
+            .is_some_and(|roles| !roles.is_empty() && !roles.contains(&role))
         {
             self.report(role, "is absent from the declared roles");
         }
@@ -956,7 +1033,7 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         #[cfg(debug_assertions)]
         {
             self.check_attrs(&attrs);
-            if duplicate_role && !self.checks.duplicate_role.replace(true) {
+            if duplicate_role && !self.checks.warned_role.replace(true) {
                 super::warn(
                     format_args!(
                         "the \"{}\" part declares its role, and its `attrs` writes one too. Leave `role` out of `attrs`.",

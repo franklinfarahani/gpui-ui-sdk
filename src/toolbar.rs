@@ -412,6 +412,8 @@ impl PartSpec for ToolbarApi {
     fn slot() -> SlotDefinition<Self, (), ToolbarState> {
         SlotDefinition::<Self, (), _>::new("root", |s: &ToolbarStore, _| s.root)
             .role(Role::Toolbar)
+            // The member slots call move_focus from their keydown handlers.
+            .keys(&[])
             .attrs(|s, _| Attrs {
                 orientation: Some(s.root.orientation.native()),
                 disabled: s.root.disabled,

@@ -322,6 +322,8 @@ impl<const KIND: u8> PartSpec for Root<KIND> {
             }
         })
         .role(Role::ListBox)
+        // Each row handles navigation while it has focus.
+        .keys(&[])
     }
 }
 

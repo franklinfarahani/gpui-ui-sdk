@@ -1949,3 +1949,16 @@ fn autocomplete_and_combobox_keep_the_editor_and_query_on_stage_refresh(cx: &mut
         );
     }
 }
+
+#[gpui::test]
+fn calendar_selectors_expose_one_named_combobox_each(cx: &mut TestAppContext) {
+    let cx = mount("calendar/month-year-select", cx);
+    let boxes = nodes("ComboBox", cx);
+    assert_eq!(boxes.len(), 2, "{boxes:?}");
+    for label in ["Month", "Year"] {
+        assert_eq!(
+            boxes.iter().filter(|node| node["label"] == label).count(),
+            1
+        );
+    }
+}

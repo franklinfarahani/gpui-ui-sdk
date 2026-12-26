@@ -1502,3 +1502,176 @@ fn slot_roles_check_the_declaration_then_validate_each_live_result_once(cx: &mut
         assert!(message.contains(expected), "{message}");
     }
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn role_checks_cover_every_declared_choice_and_explicit_delegation(cx: &mut TestAppContext) {
+    if !dev::enabled() {
+        return;
+    }
+    dev::WARNINGS.take();
+    let slot = |name| SlotDefinition::new(name, |_, _: &PartContext<List, ()>| ());
+    let slots = SlotFactory::default()
+        .slot(
+            slot("press-only")
+                .role(Role::ListBoxOption)
+                .press(|_, _, _, _| {}),
+        )
+        .slot(
+            slot("unkeyed")
+                .role(Role::ListBox)
+                .on_key_down(|_, _, _, _| {}),
+        )
+        .slot(slot("choices").roles(&[Role::Group, Role::Button, Role::Tree]))
+        .slot(slot("delegated").role(Role::ListBox).keys(&[]))
+        .slot(
+            slot("handled")
+                .role(Role::ListBox)
+                .keys(&["ArrowDown"])
+                .on_key_down(|_, _, _, _| {}),
+        )
+        .slot(
+            slot("input-focus")
+                .role(Role::ListBoxOption)
+                .focusable(|_, _| Focusable::No)
+                .press(|_, _, _, _| {})
+                .attrs(|_, _| Attrs {
+                    selected: Some(false),
+                    ..Default::default()
+                }),
+        )
+        .slot(slot("unlisted").attrs(|state, _| Attrs {
+            role: Some(if state.0 == 2 {
+                Role::Group
+            } else {
+                Role::Splitter
+            }),
+            ..Default::default()
+        }))
+        .slot(
+            slot("line")
+                .roles(&[Role::GenericContainer, Role::Splitter])
+                .attrs(|state, _| Attrs {
+                    role: Some(if state.0 == 2 {
+                        Role::Splitter
+                    } else {
+                        Role::GenericContainer
+                    }),
+                    orientation: Some(gpui::Orientation::Vertical),
+                    ..Default::default()
+                }),
+        );
+    let messages = dev::WARNINGS.take();
+    assert_eq!(messages.len(), 5, "{messages:?}");
+    for (warning, (slot, need)) in messages.iter().zip([
+        ("press-only", "focus policy"),
+        ("unkeyed", "keyboard handling"),
+        ("choices", "focus policy"),
+        ("choices", "press handler"),
+        ("choices", "keyboard handling"),
+    ]) {
+        assert!(
+            warning.contains(slot) && warning.contains(need),
+            "{warning}"
+        );
+    }
+    let instance = define_primitive::<List>().create("live", Options::default());
+    instance.r#use(Rc::new(Feature {
+        slots,
+        extend: None,
+    }));
+    cx.update(|cx| {
+        let part = |name, cx: &mut App| {
+            instance
+                .part::<(), ()>(name, Default::default(), Rc::new(()), cx)
+                .unwrap()
+        };
+        let unlisted = part("unlisted", cx);
+        let line = part("line", cx);
+        assert_eq!(part_attrs(&unlisted).role, Some(Role::Group));
+        assert_eq!(part_attrs(&line).role, Some(Role::Splitter));
+        assert_eq!(part_attrs(&part("input-focus", cx)).selected, Some(false));
+        assert!(dev::WARNINGS.take().is_empty());
+        for count in [3, 2, 3] {
+            instance.set_options(Options {
+                count: Some(count),
+                ..Default::default()
+            });
+            assert_eq!(
+                part_attrs(&line).role,
+                Some(if count == 2 {
+                    Role::Splitter
+                } else {
+                    Role::GenericContainer
+                })
+            );
+            assert_eq!(
+                part_attrs(&unlisted).role,
+                Some(if count == 2 {
+                    Role::Group
+                } else {
+                    Role::Splitter
+                })
+            );
+        }
+    });
+    let messages = dev::WARNINGS.take();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert!(messages[0].contains("line") && messages[0].contains("aria-orientation"));
+    assert!(messages[1].contains("unlisted") && messages[1].contains("roles"));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn built_in_slot_declarations_meet_their_role_requirements() {
+    // Register each Primitive just as the renderer does, including both
+    // specializations of the shared segmented date and time editor.
+    fn register<P: Primitive>() {
+        drop(define_primitive::<P>());
+    }
+    dev::WARNINGS.take();
+    register::<crate::accordion::AccordionApi>();
+    register::<crate::avatar::AvatarPrimitive>();
+    register::<crate::button::ButtonApi>();
+    register::<crate::calendar::CalendarApi>();
+    register::<crate::carousel::CarouselApi>();
+    register::<crate::checkbox::CheckboxApi>();
+    register::<crate::checkbox::CheckboxGroupApi>();
+    register::<crate::collapsible::CollapsibleApi>();
+    register::<crate::date_input::DateInputApi>();
+    register::<crate::date_input::TimeInputApi>();
+    register::<crate::field::FieldApi>();
+    register::<crate::field::FieldGroupPrimitive>();
+    register::<crate::file_input::FileInputApi>();
+    register::<crate::form::FormApi>();
+    register::<crate::input::InputApi>();
+    register::<crate::input::InputGroupApi>();
+    register::<crate::input::TextareaApi>();
+    register::<crate::label::LabelApi>();
+    register::<crate::listbox::ListboxApi>();
+    register::<crate::menubar::MenubarApi>();
+    register::<crate::meter::MeterPrimitive>();
+    register::<crate::navigation_menu::NavigationMenuApi>();
+    register::<crate::number_input::NumberInputApi>();
+    register::<crate::otp_input::OTPInputApi>();
+    register::<crate::pagination::PaginationApi>();
+    register::<crate::password_input::PasswordInputApi>();
+    register::<crate::progress::ProgressPrimitive>();
+    register::<crate::radio::RadioGroupApi>();
+    register::<crate::rating::RatingApi>();
+    register::<crate::resizable::ResizableApi>();
+    register::<crate::scroll_area::ScrollAreaApi>();
+    register::<crate::segmented_control::SegmentedControlApi>();
+    register::<crate::select::SelectApi>();
+    register::<crate::separator::SeparatorPrimitive>();
+    register::<crate::slider::SliderApi>();
+    register::<crate::switch::SwitchApi>();
+    register::<crate::tabs::TabsApi>();
+    register::<crate::timeline::TimelineApi>();
+    register::<crate::toggle::ToggleApi>();
+    register::<crate::toggle::ToggleGroupApi>();
+    register::<crate::toolbar::ToolbarApi>();
+    register::<crate::tree::TreeApi>();
+    register::<crate::waterfall::WaterfallApi>();
+    assert_eq!(dev::WARNINGS.take(), Vec::<String>::new());
+}

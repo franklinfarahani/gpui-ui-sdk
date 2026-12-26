@@ -188,6 +188,21 @@ impl PartSpec for TreeRow {
     fn slot() -> SlotDefinition<RowPrimitive, RowProps, ()> {
         SlotDefinition::new("row", |_, _: &PartContext<RowPrimitive, RowProps>| ())
             .role(gpui::Role::TreeItem)
+            .press(|part, press, window, cx| {
+                // A mouse press already selected the row before starting the drag.
+                if press
+                    .event
+                    .is_some_and(|event| matches!(event, gpui::ClickEvent::Mouse(_)))
+                {
+                    return;
+                }
+                let row = &part.props;
+                let _ = row.view.update(cx, |this, cx| {
+                    this.selected = Some(row.key.clone());
+                    part.handle.focus().focus(window, cx);
+                    cx.notify();
+                });
+            })
             .focusable(|_, _| Focusable::Tab)
             .attrs(|_, part| Attrs {
                 expanded: part.props.expanded,

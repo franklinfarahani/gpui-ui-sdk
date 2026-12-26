@@ -564,6 +564,9 @@ impl PartSpec for RatingRootPart {
                 highlighted: part.instance.highlighted.get(),
             }
         })
+        .roles(&[Role::Image, Role::RadioGroup])
+        // RatingRadioPart handles keyboard navigation between the radios.
+        .keys(&[])
         .attrs(|_, part| Attrs {
             disabled: part.instance.is_disabled(),
             role: Some(if part.instance.context.options().read_only {

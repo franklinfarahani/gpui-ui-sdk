@@ -1012,6 +1012,7 @@ impl PartSpec for ClearPart {
             part.instance.group_state()
         })
         .role(gpui::accesskit::Role::Button)
+        .focusable(|_, _| crate::kernel::Focusable::Tab)
         .present(|_, part| {
             let state = part.instance.group_state();
             state.filled && !state.disabled && !state.read_only

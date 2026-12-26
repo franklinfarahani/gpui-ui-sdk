@@ -1686,6 +1686,8 @@ impl PartSpec for TreePart {
             }
         })
         .role(Role::Tree)
+        // TreeItemPart handles keydown on the focused item.
+        .keys(&[])
     }
 }
 impl RootPart for TreePart {
@@ -1830,6 +1832,16 @@ impl PartSpec for TreeItemPart {
                         .cloned()
                 }),
                 disabled: row.disabled,
+                toggled: part
+                    .instance
+                    .context
+                    .options()
+                    .checkable
+                    .then_some(match row.checked {
+                        TreeCheckedState::Checked => Toggled::True,
+                        TreeCheckedState::Unchecked => Toggled::False,
+                        TreeCheckedState::Indeterminate => Toggled::Mixed,
+                    }),
                 selected: (part.instance.context.options().mode != TreeMode::None)
                     .then_some(row.selected),
                 current: row.current.then_some(gpui::accesskit::AriaCurrent::Page),
@@ -2009,7 +2021,10 @@ impl PartSpec for TreeIndicatorPart {
         SlotDefinition::new("indicator", |_, part: &Part<()>| {
             part.instance.row_state(&parent(part))
         })
-        .role(Role::Button)
+        .attrs(|_, _| Attrs {
+            hidden: true,
+            ..Default::default()
+        })
         .present(|_, part| part.instance.row_state(&parent(part)).branch)
         .press(|part, press, window, cx| {
             window.prevent_default();
@@ -2050,16 +2065,10 @@ impl PartSpec for TreeCheckboxPart {
         SlotDefinition::new("checkbox", |_, part: &Part<()>| {
             part.instance.row_state(&parent(part))
         })
-        .role(Role::CheckBox)
-        // The enclosing tree item owns roving focus.
-        .focusable(|_, _| crate::kernel::Focusable::No)
         .present(|_, part| part.instance.context.options().checkable)
-        .attrs(|_, part| Attrs {
-            toggled: Some(match part.instance.checked_state(&parent(part).value) {
-                TreeCheckedState::Checked => Toggled::True,
-                TreeCheckedState::Unchecked => Toggled::False,
-                TreeCheckedState::Indeterminate => Toggled::Mixed,
-            }),
+        // The tree item exposes the checked state and owns roving focus.
+        .attrs(|_, _| Attrs {
+            hidden: true,
             ..Attrs::default()
         })
         .press(|part, press, window, cx| {
@@ -2421,7 +2430,19 @@ mod tests {
                 ..Default::default()
             })
         });
-        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        crate::testing::settle(cx);
+        cx.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| node["aria"]["role"] == "TreeItem")
+            );
+            assert!(!nodes.values().any(|node| node["aria"]["role"] == "Button"));
+        });
         cx.update(|window, cx| controller.focus(Some("root"), window, cx));
         cx.simulate_keystrokes("right");
         assert_eq!(controller.get_expanded(), vec![SharedString::from("root")]);

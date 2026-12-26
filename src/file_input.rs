@@ -1746,6 +1746,13 @@ impl PartSpec for RemovePart {
             }
         })
         .role(Role::Button)
+        .focusable(|_, p| {
+            if p.instance.disabled() {
+                Focusable::No
+            } else {
+                Focusable::Programmatic
+            }
+        })
         .attrs(|_, p| Attrs {
             disabled: p.instance.disabled(),
             label: remove_file_for(p).map(|f| format!("Remove {}", f.name()).into()),

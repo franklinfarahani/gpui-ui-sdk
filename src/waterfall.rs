@@ -1111,6 +1111,8 @@ impl PartSpec for WaterfallPart {
             range: part.instance.range(),
         })
         .role(Role::TreeGrid)
+        // Rows handle keydown directly, and cells use navigate_cell.
+        .keys(&[])
     }
 }
 impl RootPart for WaterfallPart {
@@ -1397,7 +1399,10 @@ impl PartSpec for WaterfallIndicatorPart {
     type State = WaterfallIndicatorState;
     fn slot() -> SlotDefinition<WaterfallApi, (), WaterfallIndicatorState> {
         SlotDefinition::new("indicator", |_, part: &Part<()>| row_state(part))
-            .role(Role::Button)
+            .attrs(|_, _| Attrs {
+                hidden: true,
+                ..Default::default()
+            })
             .present(|_, part| row_state(part).branch)
             .press(|part, press, window, cx| {
                 if let Some(props) = parent(part) {
@@ -2010,6 +2015,7 @@ mod tests {
                     value: "root".into(),
                 })
                 .child(WaterfallRowHeader::with_props(()).child("Root"))
+                .child(WaterfallIndicator::with_props(()).child(">"))
                 .child(WaterfallBar::with_props(())),
             )
         }
@@ -2025,7 +2031,15 @@ mod tests {
                 ..Default::default()
             })
         });
-        cx.run_until_parked();
+        cx.simulate_accessibility_activation();
+        crate::testing::settle(cx);
+        cx.update(|window, _| {
+            let tree: serde_json::Value =
+                serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+            let nodes = tree["nodes"].as_object().unwrap();
+            assert!(nodes.values().any(|node| node["aria"]["role"] == "Row"));
+            assert!(!nodes.values().any(|node| node["aria"]["role"] == "Button"));
+        });
         cx.update(|window, cx| {
             assert!(controller.expand_all(WaterfallChangeOptions::default(), window, cx));
             assert_eq!(controller.get_expanded(), vec![SharedString::from("root")]);

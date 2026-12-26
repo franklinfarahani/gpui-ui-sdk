@@ -257,8 +257,9 @@ impl PartSpec for TimelineApi {
     type State = TimelineState;
 
     fn slot() -> SlotDefinition<Self, (), TimelineState> {
-        SlotDefinition::<Self, (), _>::new("root", |s: &TimelineStore, _| s.root).attrs(|s, _| {
-            Attrs {
+        SlotDefinition::<Self, (), _>::new("root", |s: &TimelineStore, _| s.root)
+            .roles(&[Role::Feed, Role::List])
+            .attrs(|s, _| Attrs {
                 role: Some(if s.root.feed { Role::Feed } else { Role::List }),
                 busy: s.root.feed && s.root.busy,
                 orientation: Some(match s.root.orientation {
@@ -266,8 +267,7 @@ impl PartSpec for TimelineApi {
                     TimelineOrientation::Horizontal => gpui::Orientation::Horizontal,
                 }),
                 ..Attrs::default()
-            }
-        })
+            })
     }
 }
 
@@ -432,6 +432,7 @@ impl PartSpec for TimelineItemPart {
         SlotDefinition::<TimelineApi, Self::Props, _>::new("item", |s, p| {
             event_state(s, p.handle.key(), p.props.status)
         })
+        .roles(&[Role::Article, Role::ListItem])
         .key(|p| p.value.clone())
         .props(
             PropSchema::default()

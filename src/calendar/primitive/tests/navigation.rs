@@ -183,8 +183,10 @@ fn calendar_renders_its_month_weekday_and_day_labels(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn calendar_shows_edge_dates_by_default_and_can_hide_them_live(cx: &mut TestAppContext) {
+    let controller = create_calendar_controller();
     let (view, cx) = cx.add_window_view(|_, _| {
         calendar(CalendarOptions {
+            controller: Some(controller.clone()),
             months: Some(2),
             fixed_weeks: true,
             week_starts_on: Some(0),
@@ -192,6 +194,8 @@ fn calendar_shows_edge_dates_by_default_and_can_hide_them_live(cx: &mut TestAppC
         })
     });
     repaint(cx);
+    let instance = controller.0.instance().unwrap();
+    assert_eq!(instance.context.parts().all("weekday").len(), 14);
     view.read_with(cx, |view, _| {
         let parts = view.parts.borrow();
         let grid = parts.grid.as_ref().unwrap();

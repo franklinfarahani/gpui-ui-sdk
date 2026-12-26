@@ -255,16 +255,16 @@ impl Primitive for Toggle {
                     }),
             )
             .slot(
-                SlotDefinition::new("status", |_, _: &PartContext<Self, ()>| ()).attrs(
-                    |state, _| Attrs {
+                SlotDefinition::new("status", |_, _: &PartContext<Self, ()>| ())
+                    .roles(&[Role::Group, Role::Splitter])
+                    .attrs(|state, _| Attrs {
                         role: Some(if state.disabled {
                             Role::Splitter
                         } else {
                             Role::Group
                         }),
                         ..Attrs::default()
-                    },
-                ),
+                    }),
             )
     }
 }

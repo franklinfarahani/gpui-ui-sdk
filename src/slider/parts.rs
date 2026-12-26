@@ -505,6 +505,25 @@ impl PartSpec for SliderThumbPart {
             .key(|p| p.index.to_string().into())
             .props(PropSchema::default().with("index", PropKind::Number))
             .role(Role::Slider)
+            .keys(&[
+                "ArrowUp",
+                "ArrowDown",
+                "ArrowLeft",
+                "ArrowRight",
+                "shift+ArrowUp",
+                "shift+ArrowDown",
+                "shift+ArrowLeft",
+                "shift+ArrowRight",
+                "alt+ArrowUp",
+                "alt+ArrowDown",
+                "alt+ArrowLeft",
+                "alt+ArrowRight",
+                "PageUp",
+                "PageDown",
+                "Home",
+                "End",
+                "Escape",
+            ])
             .focusable(|_, p| {
                 if p.instance.context.options().disabled {
                     Focusable::No

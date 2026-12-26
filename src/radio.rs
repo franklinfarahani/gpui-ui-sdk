@@ -552,6 +552,8 @@ impl PartSpec for GroupPart {
             }
         })
         .role(Role::RadioGroup)
+        // RadioPart handles keydown on the focused radio.
+        .keys(&[])
         .attrs(|_, part| Attrs {
             disabled: part.instance.is_disabled(),
             ..Default::default()

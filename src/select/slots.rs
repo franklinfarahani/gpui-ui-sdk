@@ -100,6 +100,25 @@ pub(super) fn trigger() -> SlotDefinition<SelectApi, SelectTriggerProps, SelectT
         },
     )
     .role(Role::ComboBox)
+    .keys(&[
+        "ArrowDown",
+        "ArrowUp",
+        "alt+ArrowDown",
+        "alt+ArrowUp",
+        "mod+ArrowDown",
+        "mod+ArrowUp",
+        "ctrl+n",
+        "ctrl+p",
+        "Home",
+        "End",
+        "PageUp",
+        "PageDown",
+        "Enter",
+        " ",
+        "Escape",
+        "Tab",
+        "typeahead",
+    ])
     .focusable(|state, part| {
         if !part.instance.is_disabled() && !part.props.disabled {
             Focusable::Tab

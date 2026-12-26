@@ -222,3 +222,47 @@ fn mounted_input_write_results_and_slot_states_follow_live_fieldset(cx: &mut Tes
         });
     }
 }
+
+#[gpui::test]
+fn group_clear_takes_a_tab_stop_and_returns_focus_to_the_input(cx: &mut TestAppContext) {
+    struct Host(InputController);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            InputGroup::new()
+                .child(Input::new().controller(&self.0).default_value("Website"))
+                .child(
+                    InputGroupClear::new()
+                        .aria_label("Clear website")
+                        .child("Clear"),
+                )
+        }
+    }
+    let controller = InputController::new();
+    let (_, cx) = cx.add_window_view(|_, _| Host(controller.clone()));
+    crate::testing::settle(cx);
+    cx.simulate_accessibility_activation();
+    let input = cx.update(|window, cx| {
+        window.activate_window();
+        controller.focus(window, cx);
+        window.focused(cx).unwrap()
+    });
+    cx.update(|window, cx| {
+        window.focus_next(cx);
+        assert!(!input.is_focused(window));
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, _| {
+        let tree: serde_json::Value =
+            serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let focus = tree["gpui_focus"].as_str().unwrap();
+        assert_eq!(tree["nodes"][focus]["aria"]["label"], "Clear website");
+    });
+    cx.simulate_keystrokes("space");
+    assert_eq!(controller.get_value().as_ref(), "Website");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    crate::testing::settle(cx);
+    assert!(controller.get_value().is_empty());
+    cx.update(|window, _| assert!(input.is_focused(window)));
+}

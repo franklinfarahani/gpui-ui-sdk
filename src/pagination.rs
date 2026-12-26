@@ -552,6 +552,7 @@ impl PartSpec for PaginationLinkPart {
                 current: p.props.page == s.current(),
             }
         })
+        .roles(&[Role::Link, Role::Button])
         .key(|props| props.page.to_string().into())
         .props(PropSchema::default().with("page", PropKind::Number))
         .attrs(|s, p| attrs(&p.instance, s.disabled, Some(p.props.page == s.current())))
@@ -595,6 +596,7 @@ macro_rules! step {
                 SlotDefinition::<PaginationApi, (), _>::new(stringify!($method), |s, _| {
                     s.step(PaginationPageChangeReason::$reason)
                 })
+                .roles(&[Role::Link, Role::Button])
                 .attrs(|s, p| {
                     attrs(
                         &p.instance,

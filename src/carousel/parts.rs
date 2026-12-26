@@ -924,6 +924,8 @@ impl PartSpec for IndicatorGroupPart {
         })
         .present(enabled)
         .role(Role::TabList)
+        // IndicatorPart handles keydown through indicator_key.
+        .keys(&[])
     }
 }
 /// The unstyled group of page indicators.

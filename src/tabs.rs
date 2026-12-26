@@ -847,6 +847,8 @@ impl PartSpec for TabsListPart {
             orientation: part.instance.context.options().orientation,
         })
         .role(Role::TabList)
+        // TabsTabPart calls TabsApi::navigate on the focused tab.
+        .keys(&[])
         .scrolls()
         .attrs(|_, part| Attrs {
             orientation: Some(match part.instance.context.options().orientation {
