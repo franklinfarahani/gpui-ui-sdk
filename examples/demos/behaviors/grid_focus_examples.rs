@@ -1,3 +1,4 @@
+// Adapted from UI SDK's grid-focus examples (Apache-2.0).
 use crate::shared::styles;
 use gpui::{
     App, Context, Entity, FocusHandle, Render, SharedString, Subscription, Window, div, prelude::*,
@@ -229,13 +230,36 @@ impl Render for Grid {
         let month = (kind == Example::Month).then(|| month_grid(&self.month, Default::default()));
         let active = self.focus.active();
         let anchor = self.anchors.get().or(active);
+        let seats = matches!(kind, Example::Seat | Example::Disabled);
+        let sheet = kind == Example::Range;
+        let timetable = kind == Example::Reveal;
+        let simple = seats || sheet || timetable;
         let mut grid = div()
             .id("grid-focus-fixture")
             .role(gpui::Role::Grid)
             .aria_label(kind.label())
             .flex()
             .flex_col()
-            .gap_1()
+            .when(!sheet && !timetable, |grid| grid.gap_1())
+            .when(sheet, |grid| {
+                grid.a11y_synthetic_children(|tree| tree.parent_node().set_multiselectable())
+            })
+            .when(timetable, |grid| {
+                let cancel = || {
+                    cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
+                        let before = this.focus.active();
+                        this.focus.pointer_down(window, cx);
+                        if this.focus.active() != before {
+                            cx.notify();
+                        }
+                    })
+                };
+                grid.border_y_1()
+                    .border_color(colors.line)
+                    .a11y_synthetic_children(move |tree| tree.parent_node().set_row_count(rows))
+                    .capture_any_mouse_down(cancel())
+                    .on_mouse_down_out(cancel())
+            })
             .when(kind == Example::Budget, |grid| {
                 grid.capture_key_down(cx.listener(|this, key, window, cx| {
                     if this.budget_key(key, window, cx) {
@@ -275,7 +299,13 @@ impl Render for Grid {
                 .id(("grid-row", row))
                 .role(gpui::Role::Row)
                 .flex()
-                .gap_1();
+                .when(!sheet && !timetable, |line| line.gap_1())
+                .when(timetable, |line| {
+                    line.when(row != first, |line| {
+                        line.border_t_1().border_color(colors.line)
+                    })
+                    .a11y_synthetic_children(move |tree| tree.parent_node().set_row_index(row))
+                });
             if kind == Example::Budget {
                 let label = LINES.get(row).copied().unwrap_or("Total");
                 line = line.child(div().w(px(42.)).text_xs().child(label));
@@ -298,26 +328,84 @@ impl Render for Grid {
                             && (active.col.min(anchor.col)..=active.col.max(anchor.col))
                                 .contains(&col)
                     });
+                let element = div()
+                    .id(format!("grid-{row}-{col}"))
+                    .debug_selector(move || format!("grid-{row}-{col}"))
+                    .role(gpui::Role::Cell)
+                    .aria_label(label)
+                    .when(!disabled, |element| {
+                        element
+                            .track_focus(&focus.clone().tab_stop(tab))
+                            .tab_stop(tab)
+                    })
+                    .when(disabled, |element| {
+                        element
+                            .opacity(0.4)
+                            .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
+                    });
+                if simple {
+                    let element = element
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .bg(colors.surface_1)
+                        .border_1()
+                        .border_color(if seats && !disabled {
+                            colors.ink
+                        } else {
+                            colors.line
+                        })
+                        .when(!timetable, |el| el.justify_center().text_xs())
+                        .when(!sheet, |el| el.rounded_md())
+                        .when(seats, |el| el.h(px(36.)))
+                        .when(kind == Example::Disabled && focused, |el| {
+                            el.bg(colors.tint)
+                        })
+                        .when(sheet, |el| {
+                            el.h(px(32.))
+                                .aria_selected(in_range)
+                                .when(in_range, |el| el.bg(colors.surface_2))
+                        })
+                        .when(timetable, |el| {
+                            el.h(px(32.)).px_2().border_color(gpui::transparent_black())
+                        })
+                        .focus_visible(move |el| {
+                            let el = el.border_2().border_color(colors.ink);
+                            if sheet { el } else { el.bg(colors.tint) }
+                        })
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                window.prevent_default();
+                                if this.focus.focus(
+                                    cell,
+                                    GridFocusMove {
+                                        reason: GridFocusReason::ItemPress,
+                                        event: Some(gpui_ui_sdk::kernel::InputEvent::MouseDown(
+                                            event.clone(),
+                                        )),
+                                        shift: sheet && event.modifiers.shift,
+                                        ..Default::default()
+                                    },
+                                    window,
+                                    cx,
+                                ) {
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .child(text);
+                    line = line.child(element);
+                    continue;
+                }
                 let hit = cx.weak_entity();
                 let write = cx.weak_entity();
                 let draft = self.edit.as_ref().filter(|(target, _)| *target == cell);
                 line = line.child(
-                    div()
-                        .id(format!("grid-{row}-{col}"))
-                        .role(gpui::Role::Cell)
-                        .aria_label(label)
-                        .aria_selected(focused || in_range)
-                        .when(!disabled, |element| {
-                            element
-                                .track_focus(&focus.clone().tab_stop(tab))
-                                .tab_stop(tab)
-                        })
-                        .when(disabled, |element| {
-                            element.opacity(0.4).a11y_synthetic_children(|builder| {
-                                builder.parent_node().set_disabled()
-                            })
-                        })
-                        .when(focused || in_range, |element| element.bg(colors.surface_2))
+                    element
+                        .aria_selected(focused)
+                        .when(focused, |element| element.bg(colors.surface_2))
                         .flex_1()
                         .p_1()
                         .text_xs()
@@ -388,6 +476,9 @@ impl Render for Grid {
             grid = grid.child(line);
         }
 
+        if simple {
+            return styles::stack().child(grid);
+        }
         let mut shell = styles::stack().child(kind.label());
         if kind == Example::Month {
             shell = shell

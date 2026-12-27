@@ -84,6 +84,9 @@ impl Render for Stage {
         window.set_window_title(&self.id);
         let content_width = match self.id.as_str() {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
+            "behaviors/grid-focus" | "behaviors/grid-focus-disabled" => 236.,
+            "behaviors/grid-focus-range" => 224.,
+            "behaviors/grid-focus-reveal" => 288.,
             "behaviors/grid-focus-access"
             | "behaviors/spatial-shelves"
             | "behaviors/spatial-tiles" => 584.,

@@ -42,7 +42,7 @@ Call `create_grid_focus` once for the lifetime of the view. Supply dimension rea
 
 ### Connect the Cell
 
-Use native `Grid`, `Row`, and `Cell` accessibility roles. Bind each mounted cell's `FocusHandle` to its coordinate and keep the resulting subscription for as long as the cell is mounted. Read `tab_stop()` once per render to avoid repeating the initial search for an enabled cell. Apply the result to the cell's focus handle and element tab stop. On a pointer activation, call `focus` with `GridFocusReason::ItemPress`.
+Use native `Grid`, `Row`, and `Cell` accessibility roles. Bind each mounted cell's `FocusHandle` to its coordinate and keep the resulting subscription for as long as the cell is mounted. Read `tab_stop()` once per render to avoid repeating the initial search for an enabled cell. Apply the result to the cell's focus handle and element tab stop. On pointer down, call `focus` with `GridFocusReason::ItemPress`.
 
 <Snippet
   file="examples/demos/behaviors/grid_focus_examples.rs"
@@ -94,7 +94,7 @@ Use `on_move` to synchronize state when the active coordinate changes. The callb
 
 ## Select a Range
 
-Build a rectangle from the active cell and a separate selection anchor. Reset the anchor after an unmodified move and preserve it with Shift. If the first extending move has no anchor, use the previous coordinate. The range demo forwards Shift from pointer clicks as well as navigation keys.
+Build a rectangle from the active cell and a separate selection anchor. Reset the anchor after an unmodified move and preserve it with Shift. If the first extending move has no anchor, use the previous coordinate. The range demo forwards Shift from pointer presses as well as navigation keys.
 
 <Demo
   name="behaviors/grid-focus-range"
@@ -106,7 +106,7 @@ Build a rectangle from the active cell and a separate selection anchor. Reset th
 
 ## Move to Rows That Aren't Rendered
 
-Set `rows` to the full logical row count and render only the current window of rows. The reveal callback moves that window when the destination falls outside it. Keep the active coordinate separate from the visible range. Bind the newly mounted cell so GPUI can complete the deferred focus move. The example shows six rows and uses the same six-row increment for Page Up and Page Down.
+Set `rows` to the full logical row count and render only the current window of rows. The reveal callback moves that window when the destination falls outside it. Keep the active coordinate separate from the visible range. Bind the newly mounted cell so GPUI can complete the deferred focus move. The example shows six rows and uses the same six-row increment for Page Up and Page Down. Wire pointer presses inside and outside the grid to `pointer_down` so a late row cannot steal focus after the user clicks elsewhere.
 
 <Demo
   name="behaviors/grid-focus-reveal"

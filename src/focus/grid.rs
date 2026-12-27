@@ -365,10 +365,13 @@ impl GridFocus {
         true
     }
 
-    fn destination(&self, key: NavigationKey, control: bool, rtl: bool) -> Option<GridCell> {
-        let from = self
-            .active()
-            .or_else(|| self.cells().find(|&cell| self.allowed(cell)))?;
+    fn destination(
+        &self,
+        from: GridCell,
+        key: NavigationKey,
+        control: bool,
+        rtl: bool,
+    ) -> Option<GridCell> {
         GridNavigation {
             columns: (self.options.cols)(),
             page_size: self.options.page_size.as_ref().map_or(10, |page| page()),
@@ -396,9 +399,19 @@ impl GridFocus {
         if window.default_prevented() || modifiers.alt {
             return false;
         }
-        let Some(cell) = navigation_key(&event.keystroke.key)
-            .and_then(|key| self.destination(key, modifiers.control || modifiers.platform, rtl))
-        else {
+        let Some(key) = navigation_key(&event.keystroke.key) else {
+            return false;
+        };
+        let Some(from) = self.tab_stop() else {
+            return false;
+        };
+        let control = modifiers.control || modifiers.platform;
+        let Some(cell) = self.destination(from, key, control, rtl) else {
+            // A step consumes the key even when its starting point is no
+            // longer enabled. A failed whole-grid search has no destination.
+            if !control || matches!(key, NavigationKey::PageUp | NavigationKey::PageDown) {
+                window.prevent_default();
+            }
             return false;
         };
         window.prevent_default();
@@ -455,12 +468,23 @@ impl GridNavigation {
                     (0..col).map(horizontal).rfind(valid).or_else(stay)
                 }
             }
-            PageUp => (0..=row.saturating_sub(self.page_size))
-                .map(vertical)
-                .rfind(valid),
-            PageDown => (row.saturating_add(self.page_size).min(rows.checked_sub(1)?)..rows)
-                .map(vertical)
-                .find(valid),
+            // Page navigation starts one step before the requested row.
+            // Like arrows, it stays at that starting point if the rest of
+            // the column is blocked, provided the starting cell is enabled.
+            PageUp => {
+                let target = row.saturating_sub(self.page_size);
+                (0..=target)
+                    .map(vertical)
+                    .rfind(valid)
+                    .or_else(|| target.checked_add(1).map(vertical).filter(valid))
+            }
+            PageDown => {
+                let target = row.saturating_add(self.page_size).min(rows.checked_sub(1)?);
+                (target..rows)
+                    .map(vertical)
+                    .find(valid)
+                    .or_else(|| target.checked_sub(1).map(vertical).filter(valid))
+            }
             _ => None,
         }
     }
@@ -505,7 +529,7 @@ mod tests {
     fn control_end_reaches_the_last_enabled_cell_in_a_partial_row() {
         let grid = setup(Some(Rc::new(|cell| cell.row == 2 && cell.col > 0)));
         assert_eq!(
-            grid.destination(NavigationKey::End, true, false),
+            grid.destination(GridCell::new(1, 1), NavigationKey::End, true, false),
             Some(GridCell::new(2, 0))
         );
     }
@@ -514,7 +538,7 @@ mod tests {
     fn control_home_skips_disabled_cells_at_the_start() {
         let grid = setup(Some(Rc::new(|cell| cell.row == 0 && cell.col < 2)));
         assert_eq!(
-            grid.destination(NavigationKey::Home, true, false),
+            grid.destination(GridCell::new(1, 1), NavigationKey::Home, true, false),
             Some(GridCell::new(0, 2))
         );
     }
@@ -523,13 +547,59 @@ mod tests {
     fn control_home_and_end_reach_the_corners_of_a_full_grid() {
         let grid = setup(None);
         assert_eq!(
-            grid.destination(NavigationKey::Home, true, false),
+            grid.destination(GridCell::new(1, 1), NavigationKey::Home, true, false),
             Some(GridCell::new(0, 0))
         );
         assert_eq!(
-            grid.destination(NavigationKey::End, true, false),
+            grid.destination(GridCell::new(1, 1), NavigationKey::End, true, false),
             Some(GridCell::new(2, 2))
         );
+    }
+
+    #[gpui::test]
+    fn page_keys_fall_back_one_row_inside_a_blocked_edge(cx: &mut TestAppContext) {
+        struct Pages {
+            grid: GridFocus,
+            handle: FocusHandle,
+            result: Option<(bool, bool)>,
+        }
+        impl Render for Pages {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().track_focus(&self.handle).on_key_down(cx.listener(
+                    |this, event, window, cx| {
+                        assert!(!window.default_prevented());
+                        let moved = this.grid.keydown(event, false, window, cx);
+                        this.result = Some((moved, window.default_prevented()));
+                    },
+                ))
+            }
+        }
+
+        for (key, origin, blocked, expected) in [
+            ("pagedown", 0, 4..5, Some(3)),
+            ("pageup", 4, 0..1, Some(1)),
+            ("pagedown", 0, 3..5, None),
+            ("pageup", 4, 0..2, None),
+        ] {
+            let grid = sized(5, 1, Some(Rc::new(move |cell| blocked.contains(&cell.row))));
+            grid.set_active(Some(GridCell::new(origin, 0)));
+            let (view, cx) = cx.add_window_view(|_, cx| Pages {
+                grid,
+                handle: cx.focus_handle(),
+                result: None,
+            });
+            crate::testing::settle(cx);
+            cx.update(|window, cx| view.read(cx).handle.clone().focus(window, cx));
+            cx.simulate_keystrokes(key);
+            cx.update(|_, cx| {
+                let view = view.read(cx);
+                assert_eq!(view.result, Some((expected.is_some(), true)), "{key}");
+                assert_eq!(
+                    view.grid.active(),
+                    Some(GridCell::new(expected.unwrap_or(origin), 0))
+                );
+            });
+        }
     }
 
     #[test]

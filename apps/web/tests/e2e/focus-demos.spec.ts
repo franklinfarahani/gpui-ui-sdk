@@ -164,3 +164,28 @@ test("the applicant moves twice then stops at Offer", async ({ page }) => {
   await page.keyboard.press("Enter");
   expect((await canvas.screenshot()).equals(offer)).toBe(true);
 });
+
+test("the departures grid restores keyboard focus across both virtual page boundaries", async ({
+  page,
+}) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-grid-focus/",
+    "behaviors/grid-focus-reveal",
+  );
+  const unfocused = await canvas.screenshot();
+  await page.keyboard.press("Tab");
+  await expect.poll(async () => (await canvas.screenshot()).equals(unfocused)).toBe(false);
+  const first = await canvas.screenshot();
+  for (const [forward, back] of [
+    ["PageDown", "PageUp"],
+    ["Control+End", "Control+Home"],
+  ]) {
+    await page.keyboard.press(forward);
+    await expect.poll(async () => (await canvas.screenshot()).equals(first)).toBe(false);
+    await page.keyboard.press(back);
+    await expect.poll(async () => (await canvas.screenshot()).equals(first)).toBe(true);
+  }
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

@@ -2515,6 +2515,169 @@ fn focus_demos_mount_all_grids(cx: &mut TestAppContext) {
     }
 }
 
+fn grid_pointer_press(
+    view: &mut VisualTestContext,
+    cell: &'static str,
+    modifiers: Modifiers,
+    expected_focus: &str,
+) {
+    let at = view
+        .debug_bounds(cell)
+        .unwrap_or_else(|| panic!("no {cell}"))
+        .center();
+    view.simulate_mouse_down(at, gpui::MouseButton::Left, modifiers);
+    view.run_until_parked();
+    let current = focused(view);
+    assert_eq!(current["label"], expected_focus, "on pointer down");
+    if !current["selected"].is_null() {
+        assert_eq!(
+            current["selected"], true,
+            "selection must update before release"
+        );
+    }
+    view.simulate_mouse_up(at, gpui::MouseButton::Left, modifiers);
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn grid_seats_navigates_rows_and_follows_pointer_down(cx: &mut TestAppContext) {
+    let view = mount("behaviors/grid-focus", cx);
+    assert_eq!(nodes("Grid", view)[0]["label"], "Seats");
+    assert_eq!(nodes("Row", view).len(), 3);
+    assert_eq!(nodes("Cell", view).len(), 18);
+    for (key, seat) in [
+        ("tab", "Seat A1"),
+        ("down", "Seat B1"),
+        ("end", "Seat B6"),
+        ("home", "Seat B1"),
+        ("ctrl-end", "Seat C6"),
+        ("ctrl-home", "Seat A1"),
+    ] {
+        press(key, view);
+        assert_eq!(focused(view)["label"], seat, "{key}");
+    }
+    grid_pointer_press(view, "grid-1-2", Modifiers::none(), "Seat B3");
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Seat B4");
+    assert!(
+        nodes("Cell", view)
+            .iter()
+            .all(|cell| cell["selected"].is_null())
+    );
+}
+
+#[gpui::test]
+fn grid_theater_skips_taken_seats_on_key_and_pointer_down(cx: &mut TestAppContext) {
+    let view = mount("behaviors/grid-focus-disabled", cx);
+    assert_eq!(nodes("Grid", view)[0]["label"], "Theater");
+    assert_eq!(nodes("Cell", view).len(), 18);
+    let mut taken: Vec<_> = nodes("Cell", view)
+        .into_iter()
+        // GPUI's debug tree omits is_disabled. Check the labels here and actual
+        // exclusion from pointer and keyboard navigation below.
+        .filter(|cell| {
+            cell["label"]
+                .as_str()
+                .is_some_and(|name| name.ends_with(", taken"))
+        })
+        .map(|cell| cell["label"].as_str().unwrap().to_owned())
+        .collect();
+    taken.sort();
+    assert_eq!(
+        taken,
+        [
+            "Seat A2, taken",
+            "Seat A3, taken",
+            "Seat B4, taken",
+            "Seat C1, taken",
+            "Seat C5, taken"
+        ]
+    );
+    press("tab right", view);
+    assert_eq!(focused(view)["label"], "Seat A4");
+    grid_pointer_press(view, "grid-0-2", Modifiers::none(), "Seat A4");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Seat C4");
+    press("home", view);
+    assert_eq!(focused(view)["label"], "Seat C2");
+    grid_pointer_press(view, "grid-1-4", Modifiers::none(), "Seat B5");
+    assert!(
+        nodes("Cell", view)
+            .iter()
+            .all(|cell| cell["selected"].is_null())
+    );
+}
+
+#[gpui::test]
+fn grid_sheet_extends_one_anchor_with_shift_pointer_and_keys(cx: &mut TestAppContext) {
+    fn selected(view: &mut VisualTestContext) -> Vec<String> {
+        let mut cells: Vec<_> = nodes("Cell", view)
+            .into_iter()
+            .filter(|cell| cell["selected"] == true)
+            .map(|cell| cell["label"].as_str().unwrap().to_owned())
+            .collect();
+        cells.sort();
+        cells
+    }
+
+    let view = mount("behaviors/grid-focus-range", cx);
+    assert_eq!(nodes("Grid", view)[0]["label"], "Sheet");
+    assert!(selected(view).is_empty());
+    grid_pointer_press(view, "grid-1-1", Modifiers::none(), "B2");
+    assert_eq!(selected(view), ["B2"]);
+    grid_pointer_press(
+        view,
+        "grid-2-2",
+        Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        },
+        "C3",
+    );
+    assert_eq!(selected(view), ["B2", "B3", "C2", "C3"]);
+    press("shift-right", view);
+    assert_eq!(focused(view)["label"], "D3");
+    assert_eq!(selected(view), ["B2", "B3", "C2", "C3", "D2", "D3"]);
+    press("up", view);
+    assert_eq!(focused(view)["label"], "D2");
+    assert_eq!(selected(view), ["D2"]);
+}
+
+#[gpui::test]
+fn grid_departures_mounts_six_rows_and_reveals_the_focused_page(cx: &mut TestAppContext) {
+    let view = mount("behaviors/grid-focus-reveal", cx);
+    assert_eq!(nodes("Grid", view)[0]["label"], "Departures");
+    assert_eq!(nodes("Row", view).len(), 6);
+    assert_eq!(nodes("Cell", view).len(), 18);
+    assert!(view.debug_bounds("grid-6-0").is_none());
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "06:00");
+    press("pagedown", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "06:42");
+    assert_eq!(nodes("Row", view).len(), 6);
+    assert!(view.debug_bounds("grid-0-0").is_none());
+    press("pageup", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "06:00");
+    assert!(view.debug_bounds("grid-6-0").is_none());
+
+    press("ctrl-end", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Platform 4");
+    assert!(view.debug_bounds("grid-99-2").is_some());
+    press("ctrl-home", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "06:00");
+    assert!(view.debug_bounds("grid-99-2").is_none());
+    grid_pointer_press(view, "grid-2-1", Modifiers::none(), "Bath");
+    assert!(
+        nodes("Cell", view)
+            .iter()
+            .all(|cell| cell["selected"].is_null())
+    );
+}
+
 #[gpui::test]
 fn focus_demo_grid_access_toggles_the_initial_grant_on_space_release(cx: &mut TestAppContext) {
     let view = mount("behaviors/grid-focus-access", cx);
