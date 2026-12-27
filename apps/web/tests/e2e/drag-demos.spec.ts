@@ -438,3 +438,97 @@ test("locked opacity scrubber still accepts the arrow keys", async ({ page }) =>
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("opacity scrubber releases browser pointer lock and handles external loss", async ({
+  page,
+}) => {
+  const { canvas } = await launch(page, "/behaviors/bind-drag/", "behaviors/bind-drag-scrub");
+  const box = (await canvas.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + 76;
+  const locked = () => canvas.evaluate((el) => el.ownerDocument.pointerLockElement === el);
+  const grab = async () => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 2, y);
+    expect(await locked()).toBe(false);
+    await page.mouse.move(x + 8, y);
+    await expect.poll(locked).toBe(true);
+  };
+  await grab();
+  const before = await canvas.screenshot();
+  await page.mouse.move(x + 48, y);
+  await expect.poll(async () => (await canvas.screenshot()).equals(before)).toBe(false);
+  await page.mouse.up();
+  await expect.poll(locked).toBe(false);
+  await grab();
+  await canvas.evaluate(async (el) => {
+    const doc = el.ownerDocument;
+    const lost = new Promise<void>((resolve) =>
+      doc.addEventListener("pointerlockchange", () => resolve(), { once: true }),
+    );
+    doc.exitPointerLock();
+    await lost;
+  });
+  await expect.poll(locked).toBe(false);
+  const stopped = await canvas.screenshot();
+  await page.mouse.move(x + 32, y);
+  await page.mouse.up();
+  expect((await canvas.screenshot()).equals(stopped)).toBe(true);
+});
+
+test("opacity scrubber falls back on refusal and drops a late grant", async ({ page }) => {
+  const { canvas } = await launch(page, "/behaviors/bind-drag/", "behaviors/bind-drag-scrub");
+  const box = (await canvas.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + 76;
+  await canvas.evaluate((el) => {
+    const doc = el.ownerDocument;
+    let count = 0;
+    el.requestPointerLock = () => {
+      el.dataset.requests = String(++count);
+      if (count === 1) return Promise.reject(new Error("Lock refused"));
+      return new Promise<void>(() => {});
+    };
+    doc.exitPointerLock = () => {
+      el.dataset.released = "true";
+      Object.defineProperty(doc, "pointerLockElement", { value: null, configurable: true });
+    };
+  });
+  await page.mouse.click(x, y);
+  const initial = await canvas.screenshot();
+  await page.mouse.down();
+  await page.mouse.move(x + 16, y);
+  await expect(canvas).toHaveAttribute("data-requests", "1");
+  await page.mouse.move(x + 40, y);
+  await page.mouse.up();
+  await page.mouse.move(x, y);
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  await page.mouse.down();
+  await page.mouse.move(x + 10, y);
+  await expect(canvas).toHaveAttribute("data-requests", "2");
+  await page.mouse.up();
+  await canvas.evaluate((el) => {
+    const doc = el.ownerDocument;
+    Object.defineProperty(doc, "pointerLockElement", { value: el, configurable: true });
+    doc.dispatchEvent(new Event("pointerlockchange"));
+  });
+  await expect(canvas).toHaveAttribute("data-released", "true");
+});
+
+test("opacity scrubber ends a locked gesture if mouse-up was missed", async ({ page }) => {
+  const { canvas } = await launch(page, "/behaviors/bind-drag/", "behaviors/bind-drag-scrub");
+  const box = (await canvas.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + 76;
+  const locked = () => canvas.evaluate((el) => el.ownerDocument.pointerLockElement === el);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 8, y);
+  await expect.poll(locked).toBe(true);
+  await canvas.evaluate((el) =>
+    el.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, buttons: 0 })),
+  );
+  await expect.poll(locked).toBe(false);
+  await page.mouse.up();
+});

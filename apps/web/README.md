@@ -63,6 +63,12 @@ focus to the next or previous tab stop outside the demo. **F6** always exits. A 
 demo scrolls the page when the demo doesn’t scroll itself, which
 [`forwardWheel`](src/lib/wheel.ts) detects by comparing samples of the canvas.
 
+The Opacity demo requests pointer lock on the canvas after a mouse drag crosses
+the movement threshold. The frame sends relative movement to the active
+`PointerLockInput`. Releasing the mouse exits the lock. If the browser ends the
+lock first, scrubbing stops at the current value. Browsers that refuse the request
+continue with ordinary mouse movement.
+
 GPUI tries WebGPU and can use WebGL 2. The preview needs a working graphics
 backend. The page keeps its instructions in HTML because the canvas alone
 doesn’t expose the native accessibility tree. The SDK’s WebAssembly build

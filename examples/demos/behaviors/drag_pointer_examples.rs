@@ -153,7 +153,15 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
             },
             window,
             cx,
-            |this: &mut Meter, _, _, _| !this.locked,
+            |this: &mut Meter, _, _window, _cx| {
+                #[cfg(target_family = "wasm")]
+                if !this.locked
+                    && let Some(input) = this.binding.pointer_lock_input()
+                {
+                    crate::request_pointer_lock(input, _window, _cx);
+                }
+                !this.locked
+            },
             |this, sample, _, cx| {
                 this.moved(sample);
                 cx.notify();

@@ -17,6 +17,10 @@ extern "C" {
     fn preview_fragment(fragment: &str);
     #[wasm_bindgen(js_name = previewLeave)]
     fn preview_leave_js(backwards: bool);
+    #[wasm_bindgen(js_name = previewPointerLock)]
+    fn preview_pointer_lock(send: JsValue);
+    #[wasm_bindgen(js_name = previewUnlock)]
+    fn preview_unlock();
 }
 
 /// Reaches the page's console panel. Demo files call it through `shared::log`.
@@ -27,6 +31,41 @@ pub(crate) fn preview_log(message: &str) {
 /// Tells the page that Tab left the demo, so focus moves on in the page.
 pub(crate) fn preview_leave(backwards: bool) {
     preview_leave_js(backwards);
+}
+
+/// Forward relative mouse movement to the drag that crossed the threshold.
+/// A late grant is released by the SDK even if another drag has since begun.
+pub(crate) fn request_pointer_lock(
+    input: gpui_ui_sdk::drag_and_drop::PointerLockInput,
+    window: &Window,
+    cx: &App,
+) {
+    let mut app = window.to_async(cx);
+    let send = Closure::wrap(
+        Box::new(move |event: String, x: f32, y: f32| match event.as_str() {
+            "granted" => {
+                input.granted(preview_unlock);
+            }
+            "move" => {
+                let _ = app.update(|window, cx| {
+                    input.relative_move(
+                        gpui::point(gpui::px(x), gpui::px(y)),
+                        window.modifiers(),
+                        window,
+                        cx,
+                    );
+                });
+            }
+            "released" => {
+                let _ = app.update(|window, cx| input.released(window, cx));
+            }
+            "lost" => {
+                let _ = app.update(|window, cx| input.lost(window, cx));
+            }
+            _ => {}
+        }) as Box<dyn FnMut(String, f32, f32)>,
+    );
+    preview_pointer_lock(send.into_js_value());
 }
 
 fn palette(dark: bool, accent: Option<u32>, on_accent: Option<u32>) -> Palette {

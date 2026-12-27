@@ -65,6 +65,58 @@
       // Tab from the last control, or Shift+Tab from the first, asks the page to take focus.
       window.previewLeave = (backwards) =>
         parent.postMessage({ type: "gpui-leave", backwards: !!backwards }, location.origin);
+      // Only the gesture that requested a lock may deliver relative samples.
+      // A refused request leaves the regular GPUI mouse path in charge.
+      let lockRequest;
+      window.previewUnlock = () => {
+        if (!lockRequest) return;
+        lockRequest.abort();
+        lockRequest = undefined;
+        if (document.pointerLockElement === document.querySelector("canvas"))
+          document.exitPointerLock();
+      };
+      window.previewPointerLock = (send) => {
+        const canvas = document.querySelector("canvas");
+        if (!canvas?.requestPointerLock || lockRequest || document.pointerLockElement) return;
+        const request = new AbortController();
+        lockRequest = request;
+        const { signal } = request;
+        let granted = false;
+        const refused = () => {
+          if (lockRequest === request && !granted) window.previewUnlock();
+        };
+        document.addEventListener("pointerlockerror", refused, { signal });
+        document.addEventListener(
+          "pointerlockchange",
+          () => {
+            if (document.pointerLockElement === canvas) {
+              if (granted) return;
+              granted = true;
+              send("granted", 0, 0);
+            } else if (granted) {
+              window.previewUnlock();
+              send("lost", 0, 0);
+            }
+          },
+          { signal },
+        );
+        document.addEventListener(
+          "mousemove",
+          (event) => {
+            if (!granted || document.pointerLockElement !== canvas) return;
+            // A mouse-up outside the frame can be missing from GPUI's event stream.
+            if (event.buttons === 0) send("released", 0, 0);
+            else send("move", event.movementX, event.movementY);
+          },
+          { capture: true, signal },
+        );
+        window.addEventListener("pagehide", window.previewUnlock, { signal });
+        try {
+          canvas.requestPointerLock()?.catch(refused);
+        } catch {
+          refused();
+        }
+      };
       window.previewReady = (update) => {
         if (root) {
           const observer = new MutationObserver(() => update(...theme()));
