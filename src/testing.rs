@@ -154,6 +154,7 @@ fn redraw(cx: &mut VisualTestContext) {
     test,
     any(
         not(sdk_focus),
+        sdk_focus = "input",
         sdk_focus = "listbox",
         sdk_focus = "overlays",
         sdk_focus = "select"
@@ -327,6 +328,10 @@ impl<V: Render + 'static> Mounted<V> {
             } else {
                 window.dispatch_keystroke(stroke.clone(), app);
             }
+        });
+        // GPUI may redraw before key-up, especially on a switch from touch
+        // to keyboard. Let observers commit the edit from key-down first.
+        self.cx.update(|window, app| {
             window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: stroke }), app);
         });
         self.cx.run_until_parked();

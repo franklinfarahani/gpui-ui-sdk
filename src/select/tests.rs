@@ -1514,6 +1514,63 @@ fn the_search_field_narrows_the_list_and_keeps_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_press_inside_the_select_list_positions_its_search_field_caret(cx: &mut TestAppContext) {
+    use crate::text::NativeEditor;
+
+    let mut page = mount(cx, |select| {
+        select.child(trigger()).child(
+            SelectContent::new().w(px(160.)).child(
+                SelectList::new()
+                    .child(SelectInput::new("Search cities").w(px(160.)).h(px(24.)))
+                    .child(item("paris", "Paris"))
+                    .child(item("parma", "Parma")),
+            ),
+        )
+    });
+    page.focus_trigger();
+    page.press("down");
+    page.cx.update(|window, cx| {
+        assert!(page.select.set_query("par", Default::default(), window, cx));
+    });
+    page.cx.run_until_parked();
+    page.press("home");
+    let editor = page
+        .select
+        .0
+        .instance()
+        .unwrap()
+        .field
+        .borrow()
+        .as_ref()
+        .expect("the popup has a search field")
+        .input
+        .clone();
+    assert_eq!(page.select.get_query().as_ref(), "par");
+    assert_eq!(
+        editor.read_with(page.cx, |field, _| field.editor_selection()),
+        0..0
+    );
+
+    let bounds = page.cx.debug_bounds("select-input").unwrap();
+    let point = point(bounds.right() - px(4.), bounds.center().y);
+    page.cx
+        .simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+    page.cx.run_until_parked();
+    assert_eq!(page.focused()["aria"]["label"], "Search cities");
+    assert_eq!(
+        editor.read_with(page.cx, |field, _| field.editor_selection()),
+        3..3
+    );
+    page.cx
+        .simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+    page.cx.simulate_input("x");
+    page.cx.run_until_parked();
+    assert_eq!(page.select.get_query().as_ref(), "parx");
+    assert!(page.select.is_open());
+    assert_eq!(page.value(), None);
+}
+
+#[gpui::test]
 fn tab_leaves_the_search_field_for_the_page(cx: &mut TestAppContext) {
     let mut page = mount(cx, searchable);
     page.focus_trigger();

@@ -500,3 +500,185 @@ fn group_clear_takes_a_tab_stop_and_returns_focus_to_the_input(cx: &mut TestAppC
     assert!(controller.get_value().is_empty());
     cx.update(|window, _| assert!(input.is_focused(window)));
 }
+
+#[gpui::test]
+fn field_surroundings_focus_on_text_but_not_a_button_removed_by_its_press(cx: &mut TestAppContext) {
+    use crate::password_input::{PasswordInput, PasswordInputControl, PasswordInputController};
+    use gpui::px;
+
+    #[derive(Default)]
+    struct Host {
+        password: bool,
+        removed: bool,
+        input: InputController,
+        secret: PasswordInputController,
+        notes: TextareaController,
+    }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let root = cx.entity();
+            let remove = (!self.removed).then(|| {
+                div().child(
+                    crate::button::Button::new()
+                        .w(px(96.))
+                        .h(px(28.))
+                        .child(
+                            div()
+                                .id("remove-text")
+                                .debug_selector(|| "remove-text".into())
+                                .size_full()
+                                .child("Remove"),
+                        )
+                        .on_click(move |_, _, cx| {
+                            root.update(cx, |host, cx| {
+                                host.removed = true;
+                                cx.notify();
+                            })
+                        }),
+                )
+            });
+            let caption = div()
+                .id("caption")
+                .debug_selector(|| "caption".into())
+                .w(px(96.))
+                .h(px(28.))
+                .child("Account");
+            let notes = Textarea::new()
+                .controller(&self.notes)
+                .aria_label("Notes")
+                .w(px(160.))
+                .h(px(52.));
+            if self.password {
+                PasswordInput::new()
+                    .controller(&self.secret)
+                    .flex()
+                    .flex_col()
+                    .children(remove)
+                    .child(caption)
+                    .child(PasswordInputControl::new().aria_label("Password"))
+                    .child(notes)
+                    .into_any_element()
+            } else {
+                InputGroup::new()
+                    .flex()
+                    .flex_col()
+                    .children(remove)
+                    .child(caption)
+                    .child(Input::new().controller(&self.input).aria_label("Email"))
+                    .child(notes)
+                    .into_any_element()
+            }
+        }
+    }
+
+    for (password, touch) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut view = crate::testing::mount(cx, |_, _| Host {
+            password,
+            ..Default::default()
+        });
+        let value = |host: &Host| {
+            if password {
+                host.secret.get_value()
+            } else {
+                host.input.get_value()
+            }
+        };
+        let press = |view: &mut crate::testing::Mounted<Host>, target| {
+            let at = view.part(target).unwrap();
+            if touch {
+                crate::testing::tap(view.context(), at);
+                view.settle();
+            } else {
+                view.click(at, Default::default());
+            }
+        };
+        press(&mut view, "remove-text");
+        assert!(view.part("remove-text").is_none());
+        view.context().simulate_input("outside");
+        view.settle();
+        assert_eq!(
+            view.read(|host, _, _| value(host)).as_str(),
+            "",
+            "password={password}"
+        );
+        press(&mut view, "caption");
+        view.context().simulate_input("inside");
+        view.settle();
+        assert_eq!(
+            view.read(|host, _, _| value(host)).as_str(),
+            "inside",
+            "password={password}"
+        );
+        let notes = view.part("textarea").unwrap();
+        view.click(notes, Default::default());
+        view.type_text("memo");
+        assert_eq!(
+            view.read(|host, _, _| host.notes.get_value()).as_str(),
+            "memo"
+        );
+        assert_eq!(view.read(|host, _, _| value(host)).as_str(), "inside");
+    }
+}
+
+#[gpui::test]
+fn a_tap_on_clear_empties_the_group_and_returns_focus(cx: &mut TestAppContext) {
+    #[derive(Default)]
+    struct Host(InputController);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            InputGroup::new()
+                .flex()
+                .flex_col()
+                .child(Input::new().controller(&self.0).default_value("fruit"))
+                .child(InputGroupClear::new().aria_label("Clear").child("Clear"))
+        }
+    }
+
+    let mut view = crate::testing::mount(cx, |_, _| Host::default());
+    let at = view.part("input-clear").unwrap();
+    crate::testing::tap(view.context(), at);
+    view.settle();
+    assert!(view.read(|host, _, _| host.0.get_value()).is_empty());
+    view.type_text("herbs");
+    assert_eq!(view.read(|host, _, _| host.0.get_value()).as_str(), "herbs");
+}
+
+#[gpui::test]
+fn tapping_the_password_toggle_reveals_and_keeps_the_field_editable(cx: &mut TestAppContext) {
+    use crate::password_input::{
+        PasswordInput, PasswordInputControl, PasswordInputController, PasswordInputToggle,
+    };
+    #[derive(Default)]
+    struct Host(PasswordInputController);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            PasswordInput::new()
+                .controller(&self.0)
+                .flex()
+                .flex_col()
+                .child(PasswordInputControl::new().aria_label("Password"))
+                .child(
+                    PasswordInputToggle::new()
+                        .aria_label("Reveal password")
+                        .child("Reveal"),
+                )
+        }
+    }
+
+    let mut view = crate::testing::mount(cx, |_, _| Host::default());
+    for visible in [true, false] {
+        let at = view.part("password-input-toggle").unwrap();
+        crate::testing::tap(view.context(), at);
+        view.settle();
+        assert_eq!(view.read(|host, _, _| host.0.is_visible()), visible);
+        let tree = view.accessibility_tree().unwrap();
+        let focus = tree["gpui_focus"].as_str().unwrap();
+        assert_eq!(tree["nodes"][focus]["aria"]["label"], "Password", "{tree}");
+        view.type_text("x");
+        view.settle();
+        assert_eq!(
+            view.read(|host, _, _| host.0.get_value()).as_str(),
+            if visible { "x" } else { "xx" }
+        );
+    }
+}

@@ -3126,6 +3126,49 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn pressing_inside_a_token_remove_accessory_preserves_the_editor_caret(
+        cx: &mut TestAppContext,
+    ) {
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            TokenInput::new(
+                "Prompt",
+                vec![
+                    TokenSegment::Text("Before ".into()),
+                    TokenSegment::Token(ada()),
+                    TokenSegment::Text(" after".into()),
+                ],
+                window,
+                cx,
+            )
+            .with_remove_slot(|_| {
+                div().child(
+                    div()
+                        .debug_selector(|| "token-remove-inner".into())
+                        .child("×"),
+                )
+            })
+        });
+        cx.update(|window, cx| editor.read(cx).focus_handle(cx).focus(window, cx));
+        editor.update(cx, |editor, cx| editor.select(2..2, cx));
+
+        let point = cx.debug_bounds("token-remove-inner").unwrap().center();
+        cx.simulate_mouse_down(point, MouseButton::Left, gpui::Modifiers::default());
+        assert!(cx.update(|window, cx| editor.read(cx).focus_handle(cx).is_focused(window)));
+        assert_eq!(editor.read_with(cx, |editor, _| editor.selection()), 2..2);
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.label_text()),
+            "Before Ada after"
+        );
+
+        cx.simulate_mouse_up(point, MouseButton::Left, gpui::Modifiers::default());
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.label_text()),
+            "Before  after"
+        );
+    }
+
+    #[gpui::test]
     fn completion_clipboard_and_accessible_remove_controls(cx: &mut TestAppContext) {
         let (editor, cx) = cx.add_window_view(|window, cx| {
             TokenInput::new("Prompt", Vec::new(), window, cx).with_remove_slot(|_| "×")

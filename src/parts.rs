@@ -29,6 +29,31 @@ pub trait Provide: Sized {
     fn wrap(self, child: impl IntoElement) -> AnyElement;
 }
 
+// GPUI clicks bubble without a target or ancestor path. Like Label, keep
+// weak references to the parts inside the field so a nested action owns its
+// press even when the action removes itself before the parent handles it.
+#[derive(Debug, Default)]
+pub(crate) struct FieldSurroundings(crate::foundation::forms::Members<PartHandle>);
+
+impl FieldSurroundings {
+    pub(crate) fn register(scope: &Scope, handle: &Rc<PartHandle>) {
+        if let Some(inside) = scope.find::<Self>() {
+            inside.0.join(handle);
+        }
+    }
+
+    pub(crate) fn pressed(&self, press: &crate::kernel::Press<'_>) -> bool {
+        let at = match press.event {
+            // A direct accessibility activation has no pointer target.
+            None | Some(gpui::ClickEvent::Keyboard(_)) => return true,
+            Some(event) => event.position(),
+        };
+        !self.0.live().iter().any(|part| {
+            part.is_connected() && part.bounds().is_some_and(|bounds| bounds.contains(&at))
+        })
+    }
+}
+
 impl Provide for Scope {
     fn wrap(self, child: impl IntoElement) -> AnyElement {
         wrap(self, child, None, Vec::new())
@@ -552,6 +577,9 @@ impl<S: PartSpec> Mount<S> {
             return Empty.into_any_element();
         };
         let lease = context.handle.lease();
+        if part.is_interactive() {
+            FieldSurroundings::register(&context.around, &context.handle);
+        }
         #[cfg(debug_assertions)]
         if !context.handle.key().is_empty() {
             lease.key_check.get_or_init(|| {

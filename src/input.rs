@@ -25,7 +25,7 @@ use crate::{
         InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance, Scope,
         SlotDefinition, create_change, create_controller,
     },
-    parts::{PartElement, PartSpec, Root, RootPart},
+    parts::{FieldSurroundings, PartElement, PartSpec, Root, RootPart},
     text::TextInput,
 };
 use gpui::{
@@ -600,6 +600,11 @@ impl PartSpec for InputPart {
     type Props = ();
     type State = InputState;
 
+    fn provide(part: &Part) -> Scope {
+        FieldSurroundings::register(&part.around, &part.handle);
+        part.around.clone()
+    }
+
     fn slot() -> SlotDefinition<InputApi, (), InputState> {
         SlotDefinition::new("root", |_, part: &Part| part.instance.input_state()).on_key_down(
             |part, event, window, cx| {
@@ -857,6 +862,7 @@ pub struct InputGroupState {
 #[derive(Debug)]
 pub struct InputGroupApi {
     context: PrimitiveContext<Self>,
+    surroundings: Rc<FieldSurroundings>,
     input: RefCell<Weak<PrimitiveInstance<InputApi>>>,
 }
 
@@ -894,6 +900,7 @@ impl Primitive for InputGroupApi {
     fn setup(context: &PrimitiveContext<Self>) -> Self {
         Self {
             context: context.clone(),
+            surroundings: Rc::default(),
             input: RefCell::default(),
         }
     }
@@ -950,6 +957,10 @@ impl PartSpec for GroupPart {
     type Props = ();
     type State = InputGroupState;
 
+    fn provide(part: &GroupContext<()>) -> Scope {
+        part.around.clone().with(part.instance.surroundings.clone())
+    }
+
     fn slot() -> SlotDefinition<InputGroupApi, (), InputGroupState> {
         SlotDefinition::new("group", |_, part: &GroupContext<()>| {
             part.instance.group_state()
@@ -959,17 +970,7 @@ impl PartSpec for GroupPart {
             let Some(input) = part.instance.control() else {
                 return;
             };
-            let at = press.event.and_then(|event| event.mouse_position());
-            let inside = input
-                .bounds()
-                .zip(at)
-                .is_some_and(|(bounds, at)| bounds.contains(&at));
-            let clear = part.instance.context.parts().get("clear", "");
-            let on_clear = clear
-                .and_then(|clear| clear.bounds())
-                .zip(at)
-                .is_some_and(|(bounds, at)| bounds.contains(&at));
-            if !inside && !on_clear && !input.is_disabled() {
+            if part.instance.surroundings.pressed(&press) && !input.is_disabled() {
                 input.focus(window, cx);
             }
         })
@@ -1027,6 +1028,7 @@ impl PartSpec for ClearPart {
             part.instance.group_state()
         })
         .role(gpui::accesskit::Role::Button)
+        .press_after_touch_focus()
         .focusable(|_, _| crate::kernel::Focusable::Tab)
         .present(|_, part| {
             let state = part.instance.group_state();

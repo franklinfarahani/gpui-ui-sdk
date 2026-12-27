@@ -1492,6 +1492,15 @@ impl<V> std::fmt::Debug for RenderedPart<V> {
 }
 
 impl<V> RenderedPart<V> {
+    pub(crate) fn is_interactive(&self) -> bool {
+        self.focus.is_some()
+            || self.handlers.click.is_some()
+            || matches!(
+                self.attrs.role,
+                Some(Role::Button | Role::Link | Role::Label)
+            )
+    }
+
     /// The state that styles and children see.
     pub fn state(&self) -> &V {
         &self.state

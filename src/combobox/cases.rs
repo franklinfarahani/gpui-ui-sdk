@@ -38,6 +38,86 @@ fn a_canceled_choice_keeps_the_previous_label_in_the_native_editor(cx: &mut Test
 }
 
 #[gpui::test]
+fn pressing_combobox_result_text_keeps_editor_focus_and_selection(cx: &mut TestAppContext) {
+    use crate::text::{TextEditorAdapter, TextRange, text_field_adapter};
+    use gpui::EntityInputHandler as _;
+
+    let pointer_down = Rc::new(std::cell::Cell::new(false));
+    let pressed_result_text = pointer_down.clone();
+    let mut view = crate::testing::mount(cx, |_, cx| {
+        let mut options = ComboboxOptions::default().items(frameworks());
+        options.label = Some("Framework".into());
+        let mut combobox = Combobox::new(options, cx);
+        combobox.set_parts(
+            ComboboxParts {
+                item: Rc::new(move |item| {
+                    let pressed_result_text = pressed_result_text.clone();
+                    div().px_2().py_1().child(
+                        div()
+                            .debug_selector(|| "combobox-result-text".into())
+                            .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                pressed_result_text.set(true);
+                            })
+                            .child(item.label),
+                    )
+                }),
+                ..Default::default()
+            },
+            cx,
+        );
+        combobox
+    });
+    let root = view.root().clone();
+    view.context().update(|window, _| window.activate_window());
+    root.update_in(view.context(), |combobox, window, cx| {
+        combobox.focus(window, cx);
+        assert!(combobox.set_query("Astro", Default::default(), window, cx));
+        combobox.set_open(true, Default::default(), window, cx);
+    });
+    view.settle();
+    let editor = view.read(|combobox, _, _| {
+        assert!(combobox.is_open());
+        assert_eq!(combobox.get_query(), "Astro");
+        combobox.input_controller().editor().unwrap()
+    });
+    let adapter = text_field_adapter(&editor);
+    let selection: TextRange = (2..4).into();
+    view.context().update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_selected_text_range(2..4, window, cx);
+        });
+    });
+    let check_selection = |window: &Window, cx: &App| {
+        assert!(adapter.element(cx).unwrap().is_focused(window));
+        assert_eq!(adapter.selection(window, cx), Some(selection));
+        assert_eq!(editor.read(cx).value(), "Astro");
+    };
+    view.read(|_, window, cx| check_selection(window, cx));
+
+    let at = view.part("combobox-result-text").unwrap();
+    view.context()
+        .simulate_mouse_down(at, MouseButton::Left, gpui::Modifiers::none());
+    view.settle();
+    assert!(pointer_down.get(), "the mouse down reached the result text");
+    view.read(|combobox, window, cx| {
+        assert!(combobox.is_open());
+        assert_eq!(combobox.get_value(), &ComboboxSelection::Single(None));
+        check_selection(window, cx);
+    });
+
+    // Press alone must leave the editor able to replace the same selection.
+    view.type_text("x");
+    view.read(|combobox, window, cx| {
+        assert!(adapter.element(cx).unwrap().is_focused(window));
+        assert_eq!(adapter.selection(window, cx), Some((3..3).into()));
+        assert_eq!(editor.read(cx).value(), "Asxo");
+        assert_eq!(combobox.get_query(), "Asxo");
+    });
+    view.context()
+        .simulate_mouse_up(at, MouseButton::Left, gpui::Modifiers::none());
+}
+
+#[gpui::test]
 fn new_data_updates_the_selected_label_until_the_editor_is_dirty(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         let options = ComboboxOptions {

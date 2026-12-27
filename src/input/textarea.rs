@@ -253,6 +253,10 @@ impl PartSpec for TextareaPart {
     type Primitive = TextareaApi;
     type Props = ();
     type State = TextareaState;
+    fn provide(part: &PartContext<TextareaApi, ()>) -> Scope {
+        crate::parts::FieldSurroundings::register(&part.around, &part.handle);
+        part.around.clone()
+    }
     fn slot() -> SlotDefinition<TextareaApi, (), TextareaState> {
         SlotDefinition::new("root", |_, p: &PartContext<TextareaApi, ()>| {
             p.instance.state_for_part()

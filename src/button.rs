@@ -349,6 +349,7 @@ impl PartSpec for ButtonPart {
     fn slot() -> SlotDefinition<ButtonApi, (), ButtonState> {
         SlotDefinition::new("root", |_, part: &Part| part.instance.button_state())
             .role(Role::Button)
+            .press_after_touch_focus()
             .focusable(|_, part| {
                 let options = part.instance.context.options();
                 if part.instance.is_disabled() && !options.options.focusable_when_disabled {

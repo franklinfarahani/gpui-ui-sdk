@@ -13,7 +13,7 @@ use crate::{
         Focusable, InputEvent, PartContext, Primitive, PrimitiveContext, PrimitiveInstance,
         PropKind, PropSchema, Scope, SlotDefinition, SlotFactory, create_change, create_controller,
     },
-    parts::{PartElement, PartSpec, Root, RootPart},
+    parts::{FieldSurroundings, PartElement, PartSpec, Root, RootPart},
     text::PasswordEditor,
 };
 use gpui::{
@@ -133,6 +133,7 @@ pub struct PasswordInputStore {
 /// The primitive's value and visibility operations.
 pub struct PasswordInputApi {
     context: PrimitiveContext<Self>,
+    surroundings: Rc<FieldSurroundings>,
     value: Change<PasswordInputStore, &'static str, SharedString>,
     visible: Change<PasswordInputStore, &'static str, bool>,
     field: RefCell<FieldProps>,
@@ -189,6 +190,7 @@ impl Primitive for PasswordInputApi {
         visible.sync(c.options().visible);
         Self {
             context: c.clone(),
+            surroundings: Rc::default(),
             value,
             visible,
             field: Default::default(),
@@ -432,22 +434,12 @@ impl PartSpec for PasswordInputApi {
     type Primitive = Self;
     type Props = ();
     type State = PasswordInputState;
+    fn provide(part: &Part) -> Scope {
+        part.around.clone().with(part.instance.surroundings.clone())
+    }
     fn slot() -> Slot {
         Slot::new("root", Self::public).press(|p, press, w, cx| {
-            let inside = press
-                .event
-                .and_then(|e| e.mouse_position())
-                .is_some_and(|at| {
-                    ["control", "toggle"].iter().any(|slot| {
-                        p.instance
-                            .context()
-                            .parts()
-                            .get(slot, "")
-                            .and_then(|h| h.bounds())
-                            .is_some_and(|b| b.contains(&at))
-                    })
-                });
-            if !inside && !p.instance.disabled() {
+            if p.instance.surroundings.pressed(&press) && !p.instance.disabled() {
                 p.instance.focus(w, cx);
             }
         })
@@ -545,6 +537,10 @@ impl PartSpec for ControlPart {
     type Primitive = PasswordInputApi;
     type Props = ();
     type State = PasswordInputState;
+    fn provide(part: &Part) -> Scope {
+        FieldSurroundings::register(&part.around, &part.handle);
+        part.around.clone()
+    }
     fn place(mount: crate::parts::Mount<Self>, w: &mut Window, cx: &mut App) -> AnyElement {
         use gpui::InteractiveElement as _;
         let part = mount.context();
@@ -619,12 +615,23 @@ impl PartSpec for TogglePart {
                 }),
                 ..Default::default()
             })
-            .on_mouse_down(|_, _, w, _| w.prevent_default())
+            .on_mouse_down(|part, _, w, cx| {
+                // GPUI sends both halves of a tap together. Keep focus on
+                // the editor and recognize the release despite this veto.
+                if w.last_input_was_touch() && !part.instance.disabled() {
+                    part.instance.focus(w, cx);
+                }
+                w.prevent_default();
+            })
+            .press_after_touch_down(|part, w, cx| part.instance.is_focused(w, cx))
             .press(|p, press, w, cx| {
                 if p.instance.disabled() {
                     return;
                 }
-                let pointer = press.event.and_then(|e| e.mouse_position()).is_some();
+                let pointer = matches!(
+                    press.event,
+                    Some(gpui::ClickEvent::Mouse(_) | gpui::ClickEvent::Touch(_))
+                );
                 p.instance.toggle_visible(
                     ChangeOptions {
                         reason: Some(VisibleReason::TogglePress),
@@ -633,7 +640,7 @@ impl PartSpec for TogglePart {
                     w,
                     cx,
                 );
-                if pointer {
+                if pointer && !p.instance.is_focused(w, cx) {
                     p.instance.focus(w, cx);
                 }
             })
