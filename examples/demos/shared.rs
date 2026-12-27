@@ -102,7 +102,9 @@ impl Render for Stage {
             "behaviors/spatial-focus" | "behaviors/keep-focus" => 384.,
             "behaviors/keep-focus-todo" | "behaviors/keep-focus-priorities" => 448.,
             "behaviors/keep-focus-stages" => 640.,
-            "behaviors/drag-preview" => 288.,
+            "behaviors/tree-reorder"
+            | "behaviors/tree-reorder-limits"
+            | "behaviors/drag-preview" => 288.,
             "behaviors/drag-preview-album"
             | "behaviors/drag-preview-cart"
             | "behaviors/drag-preview-files" => 600.,
@@ -222,6 +224,11 @@ impl Render for Stage {
                         | "behaviors/reorder-group"
                         | "behaviors/reorder-grid"
                         | "behaviors/reorder-apps"
+                        | "behaviors/tree-reorder"
+                        | "behaviors/tree-reorder-limits"
+                        | "behaviors/tree-reorder-outline"
+                        | "behaviors/tree-reorder-folders"
+                        | "behaviors/tree-reorder-layers"
                         | "behaviors/drag-preview-cart"
                         | "behaviors/drag-preview-files"
                         | "behaviors/drag-preview-album"

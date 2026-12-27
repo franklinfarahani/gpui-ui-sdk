@@ -1,3 +1,4 @@
+use super::spatial_examples;
 use crate::shared::styles;
 use gpui::{App, Context, Entity, Render, SharedString, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
@@ -5,14 +6,16 @@ use gpui_ui_sdk::{
         DragBinding, MoveKeyResult, TreeReorder, TreeReorderOptions, TreeReorderRow,
         create_tree_reorder,
     },
+    focus::{RovingFocus, create_roving_focus},
     kernel::{
         Attrs, Focusable, PartContext, Primitive, PrimitiveContext, Scope, SlotDefinition,
         SlotFactory, Subscription,
     },
-    parts::{PartElement, PartSpec},
+    parts::{PartElement, PartSpec, Provide, use_instance},
+    platform::{AnnounceOptions, announce},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     rc::Rc,
 };
@@ -89,6 +92,14 @@ impl Example {
         }
     }
 
+    fn indent(self) -> f32 {
+        match self {
+            Self::Pages => 20.,
+            Self::Outline => 24.,
+            _ => 16.,
+        }
+    }
+
     fn locked(self, key: &str) -> bool {
         (self == Self::Limits && key == "Inbox") || (self == Self::Layers && key == "Header")
     }
@@ -99,7 +110,9 @@ struct DragTree {
     tree: Rc<RefCell<TreeReorder<String>>>,
     binding: Option<DragBinding>,
     closed: HashSet<String>,
-    leases: Rc<RefCell<HashMap<String, Subscription>>>,
+    leases: HashMap<String, Subscription>,
+    roving: RovingFocus<RowProps>,
+    pending: Rc<Cell<bool>>,
     selected: Option<String>,
 }
 
@@ -148,24 +161,17 @@ impl Primitive for RowPrimitive {
 
 struct RowProps {
     key: String,
-    selected: bool,
+    tab: bool,
+    selected: Option<bool>,
     expanded: Option<bool>,
     view: gpui::WeakEntity<DragTree>,
-    tree: Rc<RefCell<TreeReorder<String>>>,
-    leases: Rc<RefCell<HashMap<String, Subscription>>>,
 }
 
 struct TreeRow;
-
 impl PartSpec for TreeRow {
     type Primitive = RowPrimitive;
     type Props = RowProps;
     type State = ();
-
-    fn standalone() -> Option<()> {
-        Some(())
-    }
-
     fn key(props: &RowProps, _: &Scope) -> SharedString {
         props.key.clone().into()
     }
@@ -176,47 +182,44 @@ impl PartSpec for TreeRow {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let row = &part.props;
-        row.leases
-            .borrow_mut()
-            .entry(row.key.clone())
-            .or_insert_with(|| {
-                TreeReorder::bind(&row.tree, row.key.clone(), part.handle.clone(), window, cx)
+        let key = part.props.key.clone();
+        let _ = part.props.view.update(cx, |this, cx| {
+            this.leases.entry(key.clone()).or_insert_with(|| {
+                let focus = this.roving.bind(part.handle.clone(), window, cx);
+                let movement = TreeReorder::bind(&this.tree, key, part.handle.clone(), window, cx);
+                Subscription::new(move || drop((focus, movement)))
             });
+        });
     }
-
     fn slot() -> SlotDefinition<RowPrimitive, RowProps, ()> {
         SlotDefinition::new("row", |_, _: &PartContext<RowPrimitive, RowProps>| ())
             .role(gpui::Role::TreeItem)
-            .press(|part, press, window, cx| {
-                // A mouse press already selected the row before starting the drag.
-                if press
-                    .event
-                    .is_some_and(|event| matches!(event, gpui::ClickEvent::Mouse(_)))
-                {
+            .focusable(|_, part| {
+                if part.props.tab {
+                    Focusable::Tab
+                } else {
+                    Focusable::Programmatic
+                }
+            })
+            .attrs(|_, part| Attrs {
+                expanded: part.props.expanded,
+                selected: part.props.selected,
+                ..Default::default()
+            })
+            .on_mouse_down(|part, event, window, cx| {
+                if event.button != gpui::MouseButton::Left || window.default_prevented() {
                     return;
                 }
                 let row = &part.props;
                 let _ = row.view.update(cx, |this, cx| {
-                    this.selected = Some(row.key.clone());
-                    part.handle.focus().focus(window, cx);
-                    cx.notify();
-                });
-            })
-            .focusable(|_, _| Focusable::Tab)
-            .attrs(|_, part| Attrs {
-                expanded: part.props.expanded,
-                selected: Some(part.props.selected),
-                ..Default::default()
-            })
-            .on_mouse_down(|part, event, window, cx| {
-                let row = &part.props;
-                let _ = row.view.update(cx, |this, cx| {
-                    this.selected = Some(row.key.clone());
+                    this.roving.pointer_down();
+                    if row.selected.is_some() {
+                        this.selected = Some(row.key.clone());
+                    }
                     part.handle.focus().focus(window, cx);
                     if !this.kind.locked(&row.key)
                         && let Some(binding) =
-                            TreeReorder::pointerdown(&row.tree, event, &row.key, false)
+                            TreeReorder::pointerdown(&this.tree, event, &row.key, false)
                     {
                         this.binding = Some(binding);
                     }
@@ -225,109 +228,148 @@ impl PartSpec for TreeRow {
             })
             .on_key_down(|part, event, window, cx| {
                 let row = &part.props;
-                let result = row.tree.borrow_mut().keydown(event, &row.key, false);
-                result.apply(window, cx);
-                if result != MoveKeyResult::Unhandled {
-                    let _ = row.view.update(cx, |_, cx| cx.notify());
-                }
+                let _ = row.view.update(cx, |this, cx| {
+                    let result = this.tree.borrow_mut().keydown(event, &row.key, false);
+                    result.apply(window, cx);
+                    if result == MoveKeyResult::Unhandled {
+                        if this
+                            .roving
+                            .keydown(event, part.handle.focus(), false, window, cx)
+                            .is_none()
+                        {
+                            return;
+                        }
+                        cx.stop_propagation();
+                    }
+                    cx.notify();
+                });
             })
     }
 }
 
 impl Render for DragTree {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (instance, id) = use_instance::<RowPrimitive>("drag-tree".into(), (), window, cx);
         let colors = styles::colors();
         let kind = self.kind;
         let shown = self.visible();
         self.leases
-            .borrow_mut()
             .retain(|key, _| shown.iter().any(|row| row.0 == *key));
-        let mut view = styles::stack()
-            .id("drag-tree")
+        let stop = self.roving.stop_for(|_| true);
+        if self.pending.take()
+            && let Some(message) = self.tree.borrow().announcement()
+        {
+            announce(
+                message.to_owned(),
+                AnnounceOptions {
+                    window: Some(window.window_handle()),
+                    ..Default::default()
+                },
+                cx,
+            );
+        }
+        let mut list = styles::stack()
+            .id(id)
             .debug_selector(|| "drag-tree".to_owned())
             .role(gpui::Role::Tree)
             .aria_label(kind.label())
-            .child(kind.label());
-        for (key, depth, branch) in shown {
-            let selected = self.selected.as_ref() == Some(&key);
+            .gap(px(2.))
+            .p(px(5.))
+            .rounded_lg()
+            .bg(colors.surface_1)
+            .shadow(vec![
+                gpui::BoxShadow::new(px(0.), px(0.), colors.line.into()).spread_radius(px(1.)),
+            ]);
+        let mut carried = None;
+        for (index, (key, depth, branch)) in shown.into_iter().enumerate() {
+            let selected = matches!(kind, Example::Folders | Example::Layers)
+                .then(|| self.selected.as_ref() == Some(&key));
             let locked = kind.locked(&key);
-            let expanded = !self.closed.contains(&key);
+            let expanded =
+                (branch && kind == Example::Folders).then(|| !self.closed.contains(&key));
             let moving = self.tree.borrow().moving(&key);
-            let toggle = key.clone();
+            if carried.is_none() && self.tree.borrow().dragging(&key) {
+                carried = Some(key.clone());
+            }
             let owner = cx.weak_entity();
             let name = key.clone();
-            view = view.child(
+            let selector = key.clone();
+            let tab = stop.as_ref().map_or(index == 0, |s| s.as_ref() == key);
+            list = list.child(
                 PartElement::<TreeRow>::with_props(RowProps {
                     key: key.clone(),
                     selected,
-                    expanded: branch.then_some(expanded),
+                    expanded,
+                    tab,
                     view: owner.clone(),
-                    tree: self.tree.clone(),
-                    leases: self.leases.clone(),
                 })
                 .id(SharedString::from(key.clone()))
-                .aria_label(key)
+                .aria_label(key.clone())
                 .render(move |props, _, _, _| {
-                    props.apply(
-                        div()
-                            .ml(px((depth * 20) as f32))
-                            .p_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(colors.line)
-                            .when(moving || selected, |row| row.bg(colors.surface_2))
-                            .child(
-                                styles::row()
-                                    .when(branch, |row| {
-                                        row.child(
-                                            div()
-                                                .id("disclosure")
-                                                .role(gpui::Role::Button)
-                                                .aria_label(if expanded {
-                                                    "Collapse"
-                                                } else {
-                                                    "Expand"
-                                                })
-                                                .child(if expanded { "▾" } else { "▸" })
-                                                .on_click(move |_, _, cx| {
-                                                    let _ = owner.update(cx, |this, cx| {
-                                                        if !this.closed.remove(&toggle) {
-                                                            this.closed.insert(toggle.clone());
-                                                        }
-                                                        cx.stop_propagation();
-                                                        cx.notify();
-                                                    });
-                                                }),
-                                        )
-                                    })
-                                    .child(if locked {
-                                        format!("{name} · Locked")
-                                    } else {
-                                        name
-                                    }),
-                            ),
-                    )
+                    let mut row = div()
+                        .ml(px(depth as f32 * kind.indent()))
+                        .h(px(32.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .rounded_md()
+                        .when(!locked, |s| s.cursor_grab())
+                        .when(moving, |s| {
+                            s.bg(colors.tint)
+                                .border_1()
+                                .border_color(colors.ink)
+                                .text_color(colors.muted)
+                        })
+                        .when(selected == Some(true), |s| s.bg(colors.surface_2));
+                    if let Some(expanded) = expanded {
+                        row = row.child(
+                            div()
+                                .id("disclosure")
+                                .role(gpui::Role::Button)
+                                .aria_label(if expanded { "Collapse" } else { "Expand" })
+                                .child(if expanded { "▾" } else { "▸" })
+                                .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
+                                    window.prevent_default();
+                                    cx.stop_propagation();
+                                })
+                                .on_click(move |_, _, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        if !this.closed.remove(&key) {
+                                            this.closed.insert(key.clone());
+                                        }
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    });
+                                }),
+                        );
+                    }
+                    props
+                        .apply(row.child(if locked {
+                            format!("{name} · Locked")
+                        } else {
+                            name
+                        }))
+                        .aria_level(depth + 1)
+                        .debug_selector(move || selector.clone())
+                        .hover(move |s| s.bg(colors.tint))
+                        .focus_visible(styles::search_focus)
                 }),
             );
         }
-        if let Some(message) = self.tree.borrow().announcement() {
-            view = view.child(
-                div()
-                    .id("outline-status")
-                    .role(gpui::Role::Status)
-                    .aria_label(message.to_owned())
-                    .child(message.to_owned()),
-            );
-        }
+        let mut host = div()
+            .w_full()
+            .child(Scope::current().with(instance).wrap(list));
         if let Some(binding) = &self.binding {
-            view = view.child(binding.listener());
-            if let Some(preview) = binding.preview() {
-                view = view.child(preview.layer(move |bounds, window, _| {
-                    window.paint_quad(gpui::fill(bounds, colors.line));
+            host = binding.keyboard(host.child(binding.listener()));
+            if let (Some(preview), Some(name)) = (binding.preview(), carried) {
+                host = host.child(preview.layer(move |bounds, window, cx| {
+                    super::drag_preview_examples::preview_label(name, bounds, window, cx);
                 }));
             }
         }
-        view
+        host
     }
 }
 
@@ -341,12 +383,16 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                 depth,
             })
             .collect();
+        let pending = Rc::new(Cell::new(false));
+        let changed = pending.clone();
         let tree = create_tree_reorder(
             rows,
             TreeReorderOptions {
                 max_depth: (kind == Example::Limits).then_some(2),
                 disabled: Some(Box::new(move |key: &String| kind.locked(key))),
-                preview: kind == Example::Layers,
+                indent: Some(Box::new(move || kind.indent())),
+                draft: Some(Box::new(move |_| changed.set(true))),
+                preview: matches!(kind, Example::Pages | Example::Outline),
                 ..Default::default()
             },
         )
@@ -356,7 +402,9 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             tree: Rc::new(RefCell::new(tree)),
             binding: None,
             closed: HashSet::new(),
-            leases: Rc::new(RefCell::new(HashMap::new())),
+            leases: HashMap::new(),
+            roving: create_roving_focus(spatial_examples::options("row")),
+            pending,
             selected: None,
         }
     })

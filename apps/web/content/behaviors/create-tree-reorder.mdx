@@ -37,7 +37,7 @@ Read `tree.rows()` at render time and indent each row from its current depth. Th
 
 ### Connect the Row
 
-Keep each native focus handle stable and forward its movement keys to the tree controller.
+Bind each visible row to `TreeReorder` and `RovingFocus` using the same stable handle. Give the tree controller the first chance to handle a key. Forward unhandled keys to roving focus so the tree has one Tab stop. Set the row’s accessible level to its projected depth plus one.
 
 <Demo
   name="behaviors/tree-reorder"
@@ -47,7 +47,7 @@ Keep each native focus handle stable and forward its movement keys to the tree c
 
 ## Nest by Dragging Sideways
 
-Use the pointer’s vertical position to choose a slot and horizontal displacement to choose the nesting level.
+Use the pointer’s vertical position to choose a slot and horizontal displacement to choose the nesting level. Set `indent` to the number of pixels each level adds to the row’s margin.
 
 ## Limit the Depth
 

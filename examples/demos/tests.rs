@@ -5846,6 +5846,101 @@ fn drag_demo_album_moves_two_selected_photos_to_favorites(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn drag_demo_pages_has_one_roving_stop_and_no_selection_or_disclosure(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder", cx);
+    assert_eq!(nodes("Tree", view)[0]["label"], "Pages");
+    let rows = nodes("TreeItem", view);
+    assert_eq!(rows.len(), 6);
+    assert!(
+        rows.iter()
+            .all(|row| row["selected"].is_null() && row["expanded"].is_null())
+    );
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Guides");
+    for (keys, label) in [
+        ("down", "Install"),
+        ("down", "Forms"),
+        ("tab shift-tab", "Forms"),
+        ("up", "Install"),
+        ("end", "Changelog"),
+        ("home", "Guides"),
+    ] {
+        press(keys, view);
+        assert_eq!(focused(view)["label"], label);
+    }
+}
+
+#[gpui::test]
+fn drag_demo_pages_projects_depth_cancels_then_navigates_the_dropped_order(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/tree-reorder", cx);
+    press("tab down down", view);
+    assert_eq!(focused(view)["label"], "Forms");
+    assert_eq!(focused(view)["level"], 2);
+    let original = view.debug_bounds("Forms").unwrap();
+
+    press("space left", view);
+    assert_eq!(focused(view)["level"], 1);
+    press("end", view);
+    assert_eq!(focused(view)["label"], "Forms");
+    assert!(
+        view.debug_bounds("Forms").unwrap().top() > view.debug_bounds("Changelog").unwrap().top()
+    );
+    press("escape", view);
+    assert_eq!(focused(view)["label"], "Forms");
+    assert_eq!(focused(view)["level"], 2);
+    assert_eq!(view.debug_bounds("Forms").unwrap(), original);
+
+    press("enter left end enter", view);
+    assert_eq!(focused(view)["label"], "Forms");
+    assert_eq!(focused(view)["level"], 1);
+    assert!(
+        view.debug_bounds("Forms").unwrap().top() > view.debug_bounds("Changelog").unwrap().top()
+    );
+    press("up", view);
+    assert_eq!(focused(view)["label"], "Changelog");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Forms");
+    press("home down down", view);
+    assert_eq!(focused(view)["label"], "Reference");
+    press("end", view);
+    assert_eq!(focused(view)["label"], "Forms");
+}
+
+#[gpui::test]
+fn drag_demo_pages_pointer_uses_twenty_pixel_indent_and_cancels(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder", cx);
+    let bounds = view.debug_bounds("Forms").unwrap();
+    let guide = view.debug_bounds("Guides").unwrap();
+    assert_eq!(bounds.left() - guide.left(), gpui::px(20.));
+    let start = bounds.center();
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    let shift = |dx| start - gpui::point(gpui::px(dx), gpui::px(0.));
+    for (dx, level) in [(9., 2), (11., 1)] {
+        view.simulate_mouse_move(shift(dx), gpui::MouseButton::Left, mods);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        gpui_ui_sdk::testing::settle(view);
+        assert_eq!(focused(view)["label"], "Forms");
+        assert_eq!(focused(view)["level"], level);
+    }
+    assert_eq!(view.debug_bounds("Forms").unwrap().left(), guide.left());
+    press("escape", view);
+    view.simulate_mouse_up(shift(11.), gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds("Forms").unwrap(), bounds);
+    assert_eq!(focused(view)["level"], 2);
+    wait(100, view);
+    assert_eq!(
+        nodes("Status", view)[0]["label"],
+        "Moved Forms back to level 2 in Guides, position 2 of 2."
+    );
+}
+
+#[gpui::test]
 fn drag_demo_tree_moves_an_entire_section(cx: &mut TestAppContext) {
     let view = mount("behaviors/tree-reorder", cx);
     let row_order = |view: &mut VisualTestContext| {
