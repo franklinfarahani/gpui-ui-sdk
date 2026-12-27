@@ -248,3 +248,25 @@ test("the week plan moves tasks across days, restores Monday and releases Tab", 
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+for (const name of ["reorder", "reorder-messages", "reorder-queue"]) {
+  test(`vertical reorder ${name} restores a draft and releases Tab`, async ({ page }) => {
+    const { canvas, frame } = await launch(page, "/behaviors/create-reorder/", `behaviors/${name}`);
+    await page.keyboard.press("Tab");
+    if (name === "reorder-messages") {
+      const pinned = await canvas.screenshot();
+      await page.keyboard.press("Space");
+      expect((await canvas.screenshot()).equals(pinned)).toBe(true);
+      await page.keyboard.press("ArrowDown");
+    }
+    const initial = await canvas.screenshot();
+    for (const key of ["Space", "ArrowDown"]) await page.keyboard.press(key);
+    await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+    for (const key of ["Enter", "ArrowDown", "Enter"]) await page.keyboard.press(key);
+    await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+    await page.keyboard.press("Tab");
+    await expect(frame.locator("textarea")).not.toBeFocused();
+  });
+}

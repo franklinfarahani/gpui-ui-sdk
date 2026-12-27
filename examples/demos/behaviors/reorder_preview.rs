@@ -1,6 +1,7 @@
 // Adapted from UI SDK's reorder-preview example (Apache-2.0).
 use super::{
-    auto_scroll_queue as episodes, drag_preview_examples::preview_label, spatial_examples,
+    auto_scroll_queue as episodes, drag_preview_examples::preview_label, reorder,
+    reorder_messages as tracks, reorder_queue as songs, spatial_examples,
 };
 use crate::shared::styles;
 use gpui::{
@@ -8,8 +9,8 @@ use gpui::{
 };
 use gpui_ui_sdk::{
     drag_and_drop::{
-        AutoScrollOptions, DragBinding, DragScroll, MoveKeyResult, Reorder, ReorderOptions,
-        ScrollTarget, create_reorder, reorder_message,
+        AutoScrollOptions, DragBinding, DragScroll, MoveKeyResult, MovePhase, Reorder,
+        ReorderOptions, ScrollTarget, create_reorder, reorder_message,
     },
     focus::{RovingFocus, create_roving_focus},
     kernel::{
@@ -19,12 +20,72 @@ use gpui_ui_sdk::{
     parts::{PartElement, PartSpec, Provide, use_instance},
     platform::{AnnounceOptions, announce},
 };
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum QueueKind {
-    Tracks,
+    Preview,
     Episodes,
+    Ranking,
+    Tracks,
+    PlayQueue,
+}
+
+impl QueueKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Preview => "Queue",
+            Self::Episodes => "Up next",
+            Self::Ranking => "Favorite seasons",
+            Self::Tracks => "Tracks",
+            Self::PlayQueue => "Next up",
+        }
+    }
+
+    fn title(self, key: &str) -> &str {
+        match self {
+            Self::Preview | Self::Ranking => key,
+            Self::Episodes => episodes::episode(key).expect("known episode").0,
+            Self::Tracks => tracks::track(key).0,
+            Self::PlayQueue => songs::song(key).0,
+        }
+    }
+
+    fn preview(self) -> bool {
+        matches!(self, Self::Preview | Self::Episodes)
+    }
+
+    fn row(self, row: gpui::Div, name: SharedString, index: usize) -> gpui::Div {
+        let colors = styles::colors();
+        match self {
+            Self::Preview => row.px_3().child(name),
+            Self::Episodes => {
+                let (title, length) = episodes::episode(&name).expect("known episode");
+                episodes::row(row, title, length)
+            }
+            Self::Ranking => row
+                .px_3()
+                .gap_3()
+                .child(
+                    div()
+                        .text_color(colors.muted)
+                        .child((index + 1).to_string()),
+                )
+                .child(name),
+            Self::Tracks => {
+                let (title, hint) = tracks::track(&name);
+                row.px_3()
+                    .justify_between()
+                    .child(title)
+                    .child(div().text_xs().text_color(colors.muted).child(hint))
+            }
+            Self::PlayQueue => songs::row(row, &name),
+        }
+    }
 }
 
 struct Queue {
@@ -34,7 +95,8 @@ struct Queue {
     rows: HashMap<SharedString, Subscription>,
     scroll: ScrollHandle,
     drag: Option<DragBinding>,
-    message: Rc<RefCell<Option<String>>>,
+    pending: Rc<Cell<bool>>,
+    press: Option<(gpui::Pixels, usize)>,
 }
 
 struct QueuePrimitive;
@@ -58,6 +120,7 @@ struct SongProps {
     queue: WeakEntity<Queue>,
     tab: bool,
     moving: bool,
+    describe: bool,
 }
 
 struct Song;
@@ -107,6 +170,7 @@ impl PartSpec for Song {
             })
             .attrs(|_, part| Attrs {
                 selected: Some(part.props.moving),
+                description: part.props.describe.then(|| "Press Space to pick up a song, the arrow keys to move it, and Space to drop it.".into()),
                 ..Default::default()
             })
             .on_mouse_down(|part, event, window, cx| {
@@ -121,6 +185,9 @@ impl PartSpec for Song {
                     if let Some(binding) =
                         Reorder::pointerdown(&queue.reorder, event, &part.props.name, false)
                     {
+                        queue.press = queue.reorder.borrow_mut().order().iter()
+                            .position(|key| key == part.props.name.as_ref())
+                            .map(|index| (event.position.y, index));
                         queue.roving.pointer_down();
                         part.handle.focus().focus(window, cx);
                         queue.drag = Some(binding);
@@ -159,8 +226,9 @@ impl PartSpec for Song {
                         .position(|item| item == focus.as_ref())
                     {
                         match queue.kind {
-                            QueueKind::Tracks => queue.scroll.scroll_to_item(index),
+                            QueueKind::Preview => queue.scroll.scroll_to_item(index),
                             QueueKind::Episodes => episodes::reveal(&queue.scroll, index),
+                            _ => {}
                         }
                     }
                     cx.notify();
@@ -172,9 +240,14 @@ impl PartSpec for Song {
 impl Render for Queue {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (queue, id) = use_instance::<QueuePrimitive>("queue".into(), (), window, cx);
-        if let Some(message) = self.message.take() {
+        let colors = styles::colors();
+        let mut reorder = self.reorder.borrow_mut();
+        let order = reorder.order().to_vec();
+        if self.pending.take()
+            && let Some(message) = reorder.announcement()
+        {
             announce(
-                message,
+                message.to_owned(),
                 AnnounceOptions {
                     window: Some(window.window_handle()),
                     ..Default::default()
@@ -182,45 +255,63 @@ impl Render for Queue {
                 cx,
             );
         }
-        let colors = styles::colors();
-        let mut reorder = self.reorder.borrow_mut();
-        let order = reorder.order().to_vec();
-        let up_next = self.kind == QueueKind::Episodes;
+        let kind = self.kind;
+        let up_next = kind == QueueKind::Episodes;
+        let play_queue = kind == QueueKind::PlayQueue;
+        let height = if play_queue { px(48.) } else { px(36.) };
         let count = order.len();
         let stop = self.roving.stop_for(|_| true);
         let mut list = styles::stack()
             .id(id)
             .debug_selector(|| "queue".to_owned())
             .role(gpui::Role::ListBox)
-            .aria_label(if up_next { "Up next" } else { "Queue" })
+            .aria_label(kind.label())
             .a11y_synthetic_children(|tree| {
                 tree.parent_node().set_role_description("sortable list")
             })
             .w_full()
             .when(up_next, |list| list.flex_1().min_h_0().p_2())
-            .when(!up_next, |list| list.h(px(192.)).p_1())
+            .when(kind == QueueKind::Preview, |list| list.h(px(192.)).p_1())
             .gap_1()
             .bg(colors.surface_1)
             .rounded_lg()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll);
+            .when(kind.preview(), |list| {
+                list.overflow_y_scroll().track_scroll(&self.scroll)
+            });
         for (index, name) in order.into_iter().enumerate() {
             let moving = reorder.moving(&name);
             let dragging = reorder.dragging(&name);
             let name: SharedString = name.into();
             let tab = stop.as_ref().map_or(index == 0, |key| key == &name);
-            let episode = episodes::episode(&name);
-            let label = episode.map_or_else(|| name.clone(), |(title, _)| title.into());
-            let accessible = episode.map_or_else(
-                || name.to_string(),
-                |(title, length)| format!("{title}, {length}"),
-            );
+            let label = kind.title(&name).to_owned();
+            let accessible = if up_next {
+                format!(
+                    "{label}, {}",
+                    episodes::episode(&name).expect("known episode").1
+                )
+            } else {
+                label.clone()
+            };
+            let offset = self
+                .press
+                .filter(|_| dragging && !kind.preview())
+                .map(|(start, from)| {
+                    let stride = height + px(4.);
+                    let shift =
+                        window.mouse_position().y - start - stride * (index as f32 - from as f32);
+                    if play_queue {
+                        shift.clamp(-stride * index as f32, stride * (count - index - 1) as f32)
+                    } else {
+                        shift
+                    }
+                });
             list = list.child(
                 PartElement::<Song>::with_props(SongProps {
                     name: name.clone(),
                     queue: cx.weak_entity(),
                     tab,
                     moving,
+                    describe: play_queue,
                 })
                 .id(name.clone())
                 .aria_label(accessible)
@@ -229,7 +320,9 @@ impl Render for Queue {
                         .apply(
                             div()
                                 .flex_none()
-                                .h(px(36.))
+                                .h(height)
+                                .when_some(offset, |row, dy| row.relative().top(dy).shadow_md())
+                                .when(!up_next, |row| row.cursor_grab())
                                 .flex()
                                 .items_center()
                                 .text_sm()
@@ -240,13 +333,10 @@ impl Render for Queue {
                                 .when(moving, |row| {
                                     row.bg(colors.surface_2).border_color(colors.ink)
                                 })
-                                .when(dragging, |row| {
+                                .when(dragging && kind.preview(), |row| {
                                     row.text_color(colors.muted).bg(colors.surface_1)
                                 })
-                                .map(|row| match episode {
-                                    Some((title, length)) => episodes::row(row, title, length),
-                                    None => row.px_3().child(name),
-                                }),
+                                .map(|row| kind.row(row, name, index)),
                         )
                         .debug_selector(move || label.to_string())
                         .focus_visible(styles::search_focus)
@@ -256,6 +346,7 @@ impl Render for Queue {
                 }),
             );
         }
+        let list = Scope::current().with(queue).wrap(list);
         let mut view = div()
             .w_full()
             .debug_selector(|| "drag-movement".to_owned())
@@ -267,15 +358,17 @@ impl Render for Queue {
                     .bg(colors.surface_1)
                     .child(episodes::header(count))
             })
-            .child(Scope::current().with(queue).wrap(list));
+            .child(if play_queue {
+                songs::layout(list, window.viewport_size().width >= px(480.)).into_any_element()
+            } else {
+                list.into_any_element()
+            });
         if let Some(drag) = &self.drag {
             view = drag.keyboard(view.child(drag.listener()));
             if let Some(preview) = drag.preview()
                 && let Some(draft) = reorder.draft()
             {
-                let text = episodes::episode(draft.key)
-                    .map_or(draft.key, |(title, _)| title)
-                    .to_owned();
+                let text = kind.title(draft.key).to_owned();
                 view = view.child(preview.layer(move |bounds, window, cx| {
                     preview_label(text, bounds, window, cx);
                 }));
@@ -286,37 +379,45 @@ impl Render for Queue {
 }
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    open(QueueKind::Tracks, window, cx)
+    open(QueueKind::Preview, window, cx)
 }
 
 pub(super) fn open(kind: QueueKind, window: &mut Window, cx: &mut App) -> impl IntoElement {
     window.use_state(cx, move |_, _| {
         let scroll = ScrollHandle::new();
         let viewport = scroll.clone();
-        let message = Rc::new(RefCell::new(None));
-        let pending = message.clone();
-        let (items, speed) = match kind {
-            QueueKind::Tracks => ((1..=16).map(|n| format!("Track {n:02}")).collect(), 12.),
-            QueueKind::Episodes => (
-                episodes::EPISODES.iter().map(|e| e.0.to_owned()).collect(),
-                8.,
-            ),
+        let pending = Rc::new(Cell::new(false));
+        let changed = pending.clone();
+        let items = match kind {
+            QueueKind::Preview => (1..=16).map(|n| format!("Track {n:02}")).collect(),
+            QueueKind::Episodes => episodes::EPISODES.iter().map(|e| e.0.to_owned()).collect(),
+            QueueKind::Ranking => reorder::SEASONS.map(str::to_owned).to_vec(),
+            QueueKind::Tracks => tracks::TRACKS.iter().map(|e| e.0.to_owned()).collect(),
+            QueueKind::PlayQueue => songs::SONGS.iter().map(|e| e.0.to_owned()).collect(),
         };
         let reorder = create_reorder(
             items,
             ReorderOptions {
                 slot: "song",
-                preview: true,
-                label: Some(Box::new(|key| {
-                    episodes::episode(key).map(|(title, _)| title.to_owned())
+                preview: kind.preview(),
+                label: Some(Box::new(move |key| Some(kind.title(key).to_owned()))),
+                disabled: Some(Box::new(move |key| {
+                    kind == QueueKind::Tracks && key == "intro"
                 })),
-                announce: Some(Box::new(move |event| {
-                    pending.replace(Some(reorder_message(&event)));
+                message: Some(Box::new(move |message| match (kind, message.r#type) {
+                    (QueueKind::Tracks, MovePhase::Move) => {
+                        format!("{}, track {}.", message.label, message.position)
+                    }
+                    (QueueKind::PlayQueue, MovePhase::Drop) if message.position == 1 => {
+                        format!("{} plays next.", message.label)
+                    }
+                    _ => reorder_message(message),
                 })),
+                announce: Some(Box::new(move |_| changed.set(true))),
                 create_auto_scroll: DragScroll::Custom(
                     AutoScrollOptions {
                         edge: px(40.),
-                        speed: px(speed),
+                        speed: px(if kind == QueueKind::Episodes { 8. } else { 12. }),
                         ..Default::default()
                     },
                     Rc::new(move |point, _, _| {
@@ -339,7 +440,8 @@ pub(super) fn open(kind: QueueKind, window: &mut Window, cx: &mut App) -> impl I
             rows: HashMap::new(),
             scroll,
             drag: None,
-            message,
+            pending,
+            press: None,
         }
     })
 }

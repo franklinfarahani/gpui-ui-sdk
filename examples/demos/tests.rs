@@ -3435,16 +3435,172 @@ fn shortcut_demos_mount_six_native_registries(cx: &mut TestAppContext) {
     }
 }
 
+fn assert_vertical_reorder_options(
+    label: &str,
+    titles: &[&'static str],
+    view: &mut VisualTestContext,
+) {
+    let lists = nodes("ListBox", view);
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0]["label"], label);
+    let options = nodes("ListBoxOption", view);
+    assert_eq!(options.len(), titles.len());
+    for title in titles {
+        assert!(options.iter().any(|option| option["label"] == *title));
+        assert!(view.debug_bounds(title).is_some(), "{title}");
+    }
+}
+
+fn assert_vertical_reorder_order(titles: &[&'static str], view: &mut VisualTestContext) {
+    let positions: Vec<_> = titles
+        .iter()
+        .map(|title| view.debug_bounds(title).unwrap().top())
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{titles:?}"
+    );
+}
+
 #[gpui::test]
-fn drag_demo_reorders_from_the_keyboard(cx: &mut TestAppContext) {
+fn vertical_reorder_ranking_projects_cancels_and_drops(cx: &mut TestAppContext) {
     let view = mount("behaviors/reorder", cx);
-    press("tab space down space", view);
+    let initial = ["Spring", "Summer", "Autumn", "Winter"];
+    let moved = ["Summer", "Spring", "Autumn", "Winter"];
+    assert_vertical_reorder_options("Favorite seasons", &initial, view);
+    assert_vertical_reorder_order(&initial, view);
+    press("tab down", view);
+    assert_eq!(focused(view)["label"], "Summer");
+    assert_vertical_reorder_order(&initial, view);
+    press("up space down", view);
+    assert_vertical_reorder_order(&moved, view);
     assert_eq!(focused(view)["label"], "Spring");
+    assert_eq!(focused(view)["selected"], true);
+    press("escape", view);
+    assert_vertical_reorder_order(&initial, view);
+    assert_eq!(focused(view)["label"], "Spring");
+    assert_eq!(focused(view)["selected"], false);
+    press("space down space", view);
+    assert_vertical_reorder_order(&moved, view);
+    assert_eq!(focused(view)["label"], "Spring");
+    assert_eq!(focused(view)["selected"], false);
+    wait(100, view);
     assert!(nodes("Status", view).iter().any(|node| {
         node["label"]
             .as_str()
             .is_some_and(|label| label.contains("Spring") && label.contains('2'))
     }));
+}
+
+#[gpui::test]
+fn vertical_reorder_ranking_pointer_drops_after_the_next_season(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder", cx);
+    let start = view.debug_bounds("Spring").unwrap().center();
+    let end =
+        view.debug_bounds("Summer").unwrap().center() + gpui::point(gpui::px(0.), gpui::px(4.));
+    let moved = ["Summer", "Spring", "Autumn", "Winter"];
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(focused(view)["label"], "Spring");
+    assert_eq!(view.debug_bounds("Spring").unwrap().center().y, end.y);
+    assert_eq!(focused(view)["selected"], true);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_vertical_reorder_order(&moved, view);
+    assert_eq!(focused(view)["selected"], false);
+}
+
+#[gpui::test]
+fn vertical_reorder_tracks_can_move_across_the_pinned_track(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-messages", cx);
+    let initial = ["Intro", "Tides", "Ember", "Static"];
+    let moved = ["Tides", "Intro", "Ember", "Static"];
+    assert_vertical_reorder_options("Tracks", &initial, view);
+    assert_vertical_reorder_order(&initial, view);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Intro");
+    press("space down", view);
+    assert_eq!(focused(view)["label"], "Tides");
+    assert_eq!(focused(view)["selected"], false);
+    assert_vertical_reorder_order(&initial, view);
+    press("space up", view);
+    assert_vertical_reorder_order(&moved, view);
+    assert_eq!(focused(view)["label"], "Tides");
+    assert_eq!(focused(view)["selected"], true);
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Tides, track 1.")
+    );
+    press("escape", view);
+    assert_vertical_reorder_order(&initial, view);
+    assert_eq!(focused(view)["label"], "Tides");
+    press("enter up enter", view);
+    assert_vertical_reorder_order(&moved, view);
+    assert_eq!(focused(view)["selected"], false);
+}
+
+#[gpui::test]
+fn vertical_reorder_play_queue_announces_the_new_next_song(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-queue", cx);
+    let initial = [
+        "Paper Boats",
+        "Night Bus Home",
+        "Salt and Honey",
+        "Open Windows",
+        "Kite Weather",
+    ];
+    let moved = [
+        "Night Bus Home",
+        "Paper Boats",
+        "Salt and Honey",
+        "Open Windows",
+        "Kite Weather",
+    ];
+    assert_vertical_reorder_options("Next up", &initial, view);
+    assert_vertical_reorder_order(&initial, view);
+    for width in [480., 479., 320., 584.] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(460.)));
+        gpui_ui_sdk::testing::settle(view);
+        let now = view.debug_bounds("Now Playing").unwrap();
+        let first = view.debug_bounds("Paper Boats").unwrap();
+        let last = view.debug_bounds("Kite Weather").unwrap();
+        if width >= 480. {
+            assert!(first.left() >= now.right(), "{width} {first:?} {now:?}");
+        } else {
+            assert!(first.top() >= now.bottom(), "{width} {first:?} {now:?}");
+        }
+        assert!(
+            last.bottom() <= gpui::px(460.) && last.right() <= gpui::px(width),
+            "{width} {last:?}"
+        );
+    }
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Paper Boats");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Night Bus Home");
+    assert_vertical_reorder_order(&initial, view);
+    press("space up", view);
+    assert_vertical_reorder_order(&moved, view);
+    assert_eq!(focused(view)["label"], "Night Bus Home");
+    assert_eq!(focused(view)["selected"], true);
+    press("escape", view);
+    assert_vertical_reorder_order(&initial, view);
+    assert_eq!(focused(view)["label"], "Night Bus Home");
+    press("space up space", view);
+    assert_vertical_reorder_order(&moved, view);
+    assert_eq!(focused(view)["selected"], false);
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Night Bus Home plays next.")
+    );
 }
 
 #[gpui::test]

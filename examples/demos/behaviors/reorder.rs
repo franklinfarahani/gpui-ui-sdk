@@ -1,7 +1,9 @@
-// Adapted from UI SDK's drag movement example (Apache-2.0).
-use super::drag_movement_examples::{self, Example};
+// Adapted from UI SDK's reorder example (Apache-2.0).
+use super::reorder_preview::{self, QueueKind};
 use gpui::{App, IntoElement, Window};
 
+pub(super) const SEASONS: [&str; 4] = ["Spring", "Summer", "Autumn", "Winter"];
+
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    drag_movement_examples::open(Example::Ranking, window, cx)
+    reorder_preview::open(QueueKind::Ranking, window, cx)
 }

@@ -14,12 +14,9 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
-    Ranking,
     Album,
     Backlog,
     Steps,
-    Tracks,
-    Queue,
     Apps,
     Form,
 }
@@ -27,10 +24,6 @@ pub(crate) enum Example {
 impl Example {
     fn entry(self) -> (&'static str, &'static [&'static str]) {
         match self {
-            Self::Ranking => (
-                "Favorite seasons",
-                &["Spring", "Summer", "Autumn", "Winter"],
-            ),
             Self::Album => (
                 "Album",
                 &[
@@ -56,18 +49,6 @@ impl Example {
                     "Make the sauce",
                     "Drain",
                     "Serve",
-                ],
-            ),
-            Self::Tracks => ("Tracks", &["Intro", "Tides", "Ember", "Static"]),
-            Self::Queue => (
-                "Play queue",
-                &[
-                    "Slow Morning",
-                    "Paper Boats",
-                    "Night Bus Home",
-                    "Salt and Honey",
-                    "Open Windows",
-                    "Kite Weather",
                 ],
             ),
             Self::Apps => (
@@ -316,9 +297,6 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                 } else {
                     ReorderOrientation::Vertical
                 },
-                disabled: (kind == Example::Queue).then(|| {
-                    Box::new(|item: &str| item == "Slow Morning") as Box<dyn Fn(&str) -> bool>
-                }),
                 ..Default::default()
             },
         );
