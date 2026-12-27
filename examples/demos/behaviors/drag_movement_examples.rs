@@ -23,8 +23,6 @@ pub(crate) enum Example {
     Queue,
     Apps,
     Form,
-    Columns,
-    Meals,
     Week,
     UpNext,
 }
@@ -86,17 +84,6 @@ impl Example {
                 "Form builder",
                 &["Full name", "Email", "Phone", "Preferred date", "Notes"],
             )],
-            Self::Columns => &[
-                ("Shown", &["Name", "Role", "Team", "Status"]),
-                ("Hidden", &["City", "Joined"]),
-            ],
-            Self::Meals => &[
-                ("Mon", &["Tomato soup", "Greek salad"]),
-                ("Tue", &["Bean tacos"]),
-                ("Wed", &[]),
-                ("Thu", &["Veggie curry", "Lemon pasta"]),
-                ("Fri", &["Pizza night"]),
-            ],
             Self::Week => &[
                 (
                     "Mon",
@@ -523,22 +510,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                 },
             ))
         } else {
-            Movement::Transfer(
-                create_transfer(lists, TransferOptions::default()).with_accepts_in(
-                    move |lists, item, target| {
-                        if kind == Example::Columns {
-                            return item != "Name" || target == "Shown";
-                        }
-                        if kind == Example::Meals {
-                            return lists.iter().any(|(name, items)| {
-                                name == target
-                                    && items.iter().filter(|key| key.as_str() != item).count() < 2
-                            });
-                        }
-                        true
-                    },
-                ),
-            )
+            Movement::Transfer(create_transfer(lists, TransferOptions::default()))
         };
         let scroll = ScrollHandle::new();
         let columns = if kind == Example::Week {

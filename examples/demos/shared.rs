@@ -107,6 +107,8 @@ impl Render for Stage {
             "behaviors/auto-scroll-day" => 352.,
             "behaviors/transfer-board" | "behaviors/transfer-teams" => 416.,
             "behaviors/transfer" => 304.,
+            "behaviors/transfer-columns" => 448.,
+            "behaviors/transfer-meals" => 352.,
             "behaviors/bind-drag-compare" => 400.,
             "behaviors/focus-recovery" => 256.,
             "behaviors/focus-recovery-recipients" | "behaviors/focus-recovery-notifications" => {
@@ -190,6 +192,8 @@ impl Render for Stage {
                         | "behaviors/transfer-board"
                         | "behaviors/transfer"
                         | "behaviors/transfer-teams"
+                        | "behaviors/transfer-meals"
+                        | "behaviors/transfer-columns"
                         | "behaviors/reorder-preview"
                         | "behaviors/drag-preview-album"
                 ),

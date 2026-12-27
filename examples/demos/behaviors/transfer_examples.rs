@@ -22,6 +22,9 @@ use std::{
 
 pub(super) struct Transfers {
     first: String,
+    carry: Option<fn(&mut Transfer, &str, &gpui::KeyDownEvent) -> bool>,
+    pick_on_focus: bool,
+    pub(super) picked: Option<SharedString>,
     disabled: Rc<dyn Fn(&str) -> bool>,
     view: View,
     pub(super) transfer: Rc<RefCell<Transfer>>,
@@ -89,7 +92,7 @@ struct ItemProps {
     title: String,
     host: WeakEntity<Transfers>,
     tab: bool,
-    moving: bool,
+    selected: bool,
 }
 struct Item;
 impl PartSpec for Item {
@@ -115,6 +118,16 @@ impl PartSpec for Item {
                         .borrow()
                         .bind_item(name.to_string(), part.handle.clone());
                     let focus = host.roving.bind(part.handle.clone(), window, cx);
+                    let pick = host.pick_on_focus.then(|| {
+                        let target = part.props.host.clone();
+                        let key = name.clone();
+                        window.on_focus_in(part.handle.focus(), cx, move |_, cx| {
+                            let _ = target.update(cx, |host, cx| {
+                                host.picked = Some(key.clone());
+                                cx.notify();
+                            });
+                        })
+                    });
                     let owner = Rc::downgrade(&host.transfer);
                     let blur = window.on_focus_out(part.handle.focus(), cx, move |_, window, _| {
                         if let Some(owner) = owner.upgrade()
@@ -123,7 +136,7 @@ impl PartSpec for Item {
                             window.refresh();
                         }
                     });
-                    Subscription::new(move || drop((item, focus, blur)))
+                    Subscription::new(move || drop((item, focus, blur, pick)))
                 });
         });
     }
@@ -141,7 +154,7 @@ impl PartSpec for Item {
             }
         })
         .attrs(|_, part| Attrs {
-            selected: Some(part.props.moving),
+            selected: Some(part.props.selected),
             ..Default::default()
         })
         .on_mouse_down(|part, event, window, cx| {
@@ -159,10 +172,17 @@ impl PartSpec for Item {
         })
         .on_key_down(|part, event, window, cx| {
             let _ = part.props.host.update(cx, |host, cx| {
-                let result = host
-                    .transfer
-                    .borrow_mut()
-                    .keydown(event, &part.props.name, false);
+                let result = {
+                    let mut transfer = host.transfer.borrow_mut();
+                    if host
+                        .carry
+                        .is_some_and(|carry| carry(&mut transfer, &part.props.name, event))
+                    {
+                        MoveKeyResult::Handled
+                    } else {
+                        transfer.keydown(event, &part.props.name, false)
+                    }
+                };
                 result.apply(window, cx);
                 if result == MoveKeyResult::Unhandled
                     && host
@@ -230,9 +250,25 @@ impl Transfers {
             drag: None,
             pending,
             first,
+            carry: None,
+            pick_on_focus: false,
+            picked: None,
             disabled,
             view,
         }
+    }
+
+    pub(super) fn with_carry(
+        mut self,
+        carry: fn(&mut Transfer, &str, &gpui::KeyDownEvent) -> bool,
+    ) -> Self {
+        self.carry = Some(carry);
+        self
+    }
+
+    pub(super) fn pick_on_focus(mut self) -> Self {
+        self.pick_on_focus = true;
+        self
     }
 
     pub(super) fn moving(&self, key: &str) -> bool {
@@ -281,7 +317,13 @@ impl Transfers {
             title: selector.clone(),
             host: cx.weak_entity(),
             tab,
-            moving: self.moving(key),
+            selected: if self.pick_on_focus {
+                self.picked
+                    .as_ref()
+                    .is_some_and(|item| item.as_ref() == key)
+            } else {
+                self.moving(key)
+            },
         })
         .id(name)
         .aria_label(label.to_owned())

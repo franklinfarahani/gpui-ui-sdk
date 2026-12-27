@@ -145,3 +145,46 @@ for (const id of ["transfer", "transfer-board", "transfer-teams"]) {
     await expect(frame.locator("textarea")).not.toBeFocused();
   });
 }
+
+test("meal transfers cancel back to Monday after crossing days", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-transfer/",
+    "behaviors/transfer-meals",
+  );
+  await page.keyboard.press("Tab");
+  const initial = await canvas.screenshot();
+  await page.keyboard.press("Space");
+  for (let i = 0; i < 5; ++i) await page.keyboard.press("ArrowDown");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});
+
+test("column transfers update the preview and let Tab leave the table", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-transfer/",
+    "behaviors/transfer-columns",
+  );
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  const before = await canvas.screenshot();
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await canvas.screenshot()).equals(before)).toBe(false);
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  // The focused column moved into Shown, after the buttons and before Preview.
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).toBeFocused();
+  const left = await canvas.screenshot();
+  await page.keyboard.press("End");
+  await expect.poll(async () => (await canvas.screenshot()).equals(left)).toBe(false);
+  await page.keyboard.press("Home");
+  await expect.poll(async () => (await canvas.screenshot()).equals(left)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

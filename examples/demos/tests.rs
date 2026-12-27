@@ -3937,6 +3937,140 @@ fn drag_demo_teams_shift_clicks_do_not_form_a_multi_person_drag(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn drag_demo_meals_carries_past_a_full_day_and_cancels(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-meals", cx);
+    let days = nodes("ListBox", view);
+    for day in ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"] {
+        assert!(days.iter().any(|list| list["label"] == day));
+    }
+    let soup = |view: &mut VisualTestContext| view.debug_bounds("Tomato soup").unwrap();
+    let salad = |view: &mut VisualTestContext| view.debug_bounds("Greek salad").unwrap();
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Tomato soup 25 min");
+    assert!(soup(view).top() < salad(view).top());
+
+    press("space down", view);
+    assert!(transfer_item_is_in(view, "Tomato soup", "Monday"));
+    assert!(soup(view).top() > salad(view).top());
+    press("down", view);
+    assert!(transfer_item_is_in(view, "Tomato soup", "Tuesday"));
+    assert!(soup(view).top() < view.debug_bounds("Bean tacos").unwrap().top());
+    press("down down", view);
+    assert!(transfer_item_is_in(view, "Tomato soup", "Wednesday"));
+    press("down", view);
+    assert!(transfer_item_is_in(view, "Tomato soup", "Friday"));
+    assert_eq!(focused(view)["selected"], true);
+
+    press("escape", view);
+    assert!(transfer_item_is_in(view, "Tomato soup", "Monday"));
+    assert!(soup(view).top() < salad(view).top());
+    assert_eq!(focused(view)["selected"], false);
+    press("space down down down down down space", view);
+    assert!(transfer_item_is_in(view, "Tomato soup", "Friday"));
+    assert!(transfer_item_is_in(view, "Veggie curry", "Thursday"));
+    assert!(transfer_item_is_in(view, "Lemon pasta", "Thursday"));
+    assert_eq!(focused(view)["selected"], false);
+}
+
+#[gpui::test]
+fn drag_demo_columns_updates_the_preview_using_the_picked_column(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-columns", cx);
+    let has_label = |role: &str, label: &str, view: &mut VisualTestContext| {
+        nodes(role, view).iter().any(|node| node["label"] == label)
+    };
+    assert!(has_label("Region", "Preview", view));
+    assert!(has_label("Table", "Members", view));
+    assert!(has_label("ColumnHeader", "Role", view));
+    assert!(has_label("Cell", "Designer", view));
+    assert!(!has_label("Cell", "Lisbon", view));
+
+    press("tab", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(focused(view)["label"], "City");
+    assert_eq!(focused(view)["selected"], true);
+    click("Show Column", view);
+    assert!(transfer_item_is_in(view, "City", "Shown columns"));
+    assert!(has_label("ColumnHeader", "City", view));
+    for city in ["Lisbon", "Oslo", "Lima"] {
+        assert!(has_label("Cell", city, view));
+    }
+    let picked = nodes("ListBoxOption", view)
+        .into_iter()
+        .find(|option| option["selected"] == true)
+        .unwrap();
+    assert_eq!(picked["label"], "Joined");
+
+    click("Role", view);
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(focused(view)["label"], "Role");
+    assert_eq!(focused(view)["selected"], true);
+    click("Hide Column", view);
+    assert!(transfer_item_is_in(view, "Role", "Hidden columns"));
+    assert!(!has_label("ColumnHeader", "Role", view));
+    assert!(!has_label("Cell", "Designer", view));
+    assert!(has_label("Cell", "Lisbon", view));
+}
+
+#[gpui::test]
+fn drag_demo_columns_name_can_reorder_but_cannot_be_hidden(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-columns", cx);
+    click("Name", view);
+    assert_eq!(focused(view)["label"], "Name");
+    assert_eq!(focused(view)["selected"], true);
+    click("Hide Column", view);
+    assert!(transfer_item_is_in(view, "Name", "Shown columns"));
+
+    click("Name", view);
+    press("space left", view);
+    assert!(transfer_item_is_in(view, "Name", "Shown columns"));
+    press("down", view);
+    let heading = |view: &mut VisualTestContext, name| view.debug_bounds(name).unwrap().left();
+    assert!(heading(view, "Heading Name") > heading(view, "Heading Role"));
+    press("escape", view);
+    assert!(heading(view, "Heading Name") < heading(view, "Heading Role"));
+    press("space down space", view);
+    let name = view.debug_bounds("Name").unwrap();
+    let role = view.debug_bounds("Role").unwrap();
+    assert!(name.top() > role.top());
+    assert!(transfer_item_is_in(view, "Name", "Shown columns"));
+    assert!(
+        nodes("ColumnHeader", view)
+            .iter()
+            .any(|header| header["label"] == "Name")
+    );
+}
+
+#[gpui::test]
+fn drag_demo_columns_keeps_keyboard_actions_and_preview_reachable(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-columns", cx);
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Show Column");
+    for label in ["City", "Joined"] {
+        press("enter", view);
+        view.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        view.run_until_parked();
+        assert!(transfer_item_is_in(view, label, "Shown columns"));
+        assert_eq!(focused(view)["label"], "Show Column");
+    }
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Hide Column");
+    // City is now in Shown, which follows the action buttons in Tab order.
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "City");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Preview");
+    let last = |view: &mut VisualTestContext| view.debug_bounds("Heading Joined").unwrap().right();
+    let start = last(view);
+    press("end", view);
+    assert!(last(view) < start);
+    assert!(last(view) <= view.debug_bounds("Preview").unwrap().right());
+    press("home", view);
+    assert_eq!(last(view), start);
+}
+
+#[gpui::test]
 fn drag_demo_queue_shows_a_keyboard_draft_then_cancels_or_drops(cx: &mut TestAppContext) {
     let view = mount("behaviors/reorder-preview", cx);
     let first = |view: &mut VisualTestContext| view.debug_bounds("Track 01").unwrap().top();
