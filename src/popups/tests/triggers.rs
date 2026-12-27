@@ -5,7 +5,8 @@ use std::cell::Cell;
 
 struct Page {
     popup: PopupController,
-    authored_link: bool,
+    authored_role: Option<Role>,
+    nested_field: Option<FocusHandle>,
     props: PopupContentProps,
     close_value: Option<String>,
     before: FocusHandle,
@@ -20,10 +21,11 @@ struct Page {
 
 impl Page {
     fn new(popup: PopupController, cx: &mut Context<Self>) -> Self {
-        let authored_link = !popup.0.borrow().preset.press;
+        let authored_role = (!popup.0.borrow().preset.press).then_some(Role::Link);
         Self {
             popup,
-            authored_link,
+            authored_role,
+            nested_field: None,
             props: Default::default(),
             close_value: None,
             before: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -54,14 +56,18 @@ impl Render for Page {
             window,
             cx,
             |_| {
-                let trigger = div()
-                    .id("project-trigger")
-                    .debug_selector(|| "preview-project-trigger".into())
-                    .w(px(80.))
-                    .h(px(32.))
-                    .child("Projects");
-                if self.authored_link {
-                    trigger.role(Role::Link)
+                let trigger =
+                    div()
+                        .id("project-trigger")
+                        .debug_selector(|| "preview-project-trigger".into())
+                        .w(px(80.))
+                        .h(px(32.))
+                        .child("Projects")
+                        .children(self.nested_field.as_ref().map(|child| {
+                            div().id("field").role(Role::TextInput).track_focus(child)
+                        }));
+                if let Some(role) = self.authored_role {
+                    trigger.role(role)
                 } else {
                     trigger
                 }
@@ -822,7 +828,7 @@ fn popup_link_preserves_its_role_and_leaves_enter_to_the_author(cx: &mut TestApp
     let popup = create_popup(POPOVER_PRESET, None, None);
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut page = Page::new(popup.clone(), cx);
-        page.authored_link = true;
+        page.authored_role = Some(Role::Link);
         page
     });
     cx.simulate_accessibility_activation();
@@ -847,7 +853,7 @@ fn popup_link_preserves_its_role_and_leaves_enter_to_the_author(cx: &mut TestApp
     );
 
     view.update(cx, |page, cx| {
-        page.authored_link = false;
+        page.authored_role = None;
         cx.notify();
     });
     redraw(cx);
@@ -862,6 +868,95 @@ fn popup_link_preserves_its_role_and_leaves_enter_to_the_author(cx: &mut TestApp
             && node["aria"]["label"] == "Projects"
             && node["aria"]["expanded"] == true
     }));
+}
+
+#[gpui::test]
+fn popup_trigger_preserves_field_roles_tab_stops_and_activation_keys(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut page = Page::new(popup.clone(), cx);
+        page.authored_role = Some(Role::TextInput);
+        page.trigger = page.trigger.tab_stop(false);
+        page
+    });
+    cx.simulate_accessibility_activation();
+    redraw(cx);
+    for role in [
+        Role::TextInput,
+        Role::MultilineTextInput,
+        Role::ComboBox,
+        Role::EditableComboBox,
+    ] {
+        view.update(cx, |page, cx| {
+            page.authored_role = Some(role);
+            cx.notify();
+        });
+        redraw(cx);
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let field = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["label"] == "Projects")
+            .unwrap();
+        assert_eq!(field["aria"]["role"], format!("{role:?}"));
+        cx.update(|w, cx| view.read(cx).before.clone().focus(w, cx));
+        cx.simulate_keystrokes("tab");
+        assert!(
+            cx.update(|w, cx| view.read(cx).after.is_focused(w)),
+            "{role:?}"
+        );
+        cx.update(|w, cx| view.read(cx).trigger.clone().focus(w, cx));
+        redraw(cx);
+        for key in ["enter", "space"] {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            let down = gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            let prevented = cx.update(|w, cx| {
+                w.dispatch_event(gpui::PlatformInput::KeyDown(down), cx)
+                    .default_prevented
+            });
+            assert!(!prevented, "{role:?} prevented {key}");
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+            redraw(cx);
+            assert!(!popup.is_open(), "{role:?} consumed {key}");
+            assert!(cx.update(|w, cx| view.read(cx).trigger.is_focused(w)));
+        }
+        assert!(
+            popup.0.borrow().triggers[0]
+                .upgrade()
+                .unwrap()
+                .accessible_press
+                .borrow()
+                .is_none()
+        );
+    }
+    let field = popup.0.borrow().anchor.as_ref().unwrap().rect().unwrap();
+    cx.simulate_click(field.center(), Default::default());
+    redraw(cx);
+    assert!(popup.is_open(), "a real click still opens the popup");
+}
+
+#[gpui::test]
+fn popup_button_leaves_enter_to_a_focused_descendant(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut page = Page::new(popup.clone(), cx);
+        page.nested_field = Some(cx.focus_handle());
+        page
+    });
+    redraw(cx);
+    let field = view.read_with(cx, |page, _| page.nested_field.clone().unwrap());
+    cx.update(|w, cx| field.focus(w, cx));
+    redraw(cx);
+    cx.simulate_keystrokes("enter");
+    redraw(cx);
+    assert!(cx.update(|w, _| field.is_focused(w)));
+    assert!(!popup.is_open());
 }
 
 #[gpui::test]

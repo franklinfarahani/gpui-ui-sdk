@@ -473,7 +473,7 @@ where
     drop(popup);
     let mut el = render(PopupTriggerState { open, disabled }).id(id.clone());
     let authored_role = el.a11y_role();
-    let link = authored_role == Some(Role::Link);
+    let button_keys = matches!(authored_role, None | Some(Role::Button));
     if preset.press {
         if authored_role.is_none() {
             el = el.role(Role::Button);
@@ -762,8 +762,8 @@ where
     }
     let tooltip_press = preset.behavior == PopupBehavior::Tooltip
         && (interaction.toggleable || interaction.close_on_press);
-    // Links and preview-only triggers keep their own primary action.
-    if preset.press && !link {
+    // Fields, links and preview-only triggers keep their own primary action.
+    if preset.press && button_keys {
         // GPUI otherwise synthesizes a mouse press at the node center for
         // AccessKit Click. No pointer or physical key initiated this action.
         let activate_assistive = activate.clone();
@@ -781,13 +781,15 @@ where
         });
     }
     if preset.press || tooltip_press {
+        let enter_focus = trigger_focus.clone();
         let activate_enter = activate.clone();
         let activate_click = activate.clone();
         let click_focus = trigger_focus.clone();
         el = el
             .on_key_down(move |event, window, cx| {
                 let stroke = &event.keystroke;
-                if !link
+                if button_keys
+                    && enter_focus.is_focused(window)
                     && !window.default_prevented()
                     && stroke.key == "enter"
                     && !stroke.modifiers.modified()
@@ -807,7 +809,7 @@ where
                 }
             })
             .on_click(move |event, window, cx| {
-                if link && matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                if !button_keys && matches!(event, gpui::ClickEvent::Keyboard(_)) {
                     return;
                 }
                 if let Some(input) = popup_click(event, &click_focus, window) {
