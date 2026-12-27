@@ -96,6 +96,73 @@ fn mount<E: IntoElement>(
     }
 }
 
+#[gpui::test]
+fn select_dismissible_false_refuses_dismissals_but_allows_imperative_close(
+    cx: &mut TestAppContext,
+) {
+    let attempts = Rc::new(RefCell::new(Vec::new()));
+    let heard = attempts.clone();
+    let page = mount(cx, move |select| {
+        let heard = heard.clone();
+        roles(
+            select
+                .default_open(true)
+                .dismissible(false)
+                .on_dismiss_attempt(move |details, _, _| heard.borrow_mut().push(details.reason)),
+        )
+    });
+    assert!(page.select.is_open());
+    page.cx.update(|window, cx| {
+        for reason in [
+            SelectOpenChangeReason::EscapeKey,
+            SelectOpenChangeReason::OutsidePress,
+            SelectOpenChangeReason::FocusOut,
+        ] {
+            assert!(!page.select.set_open(
+                false,
+                SelectChangeOptions {
+                    reason: Some(reason),
+                    event: None
+                },
+                window,
+                cx,
+            ));
+            assert!(page.select.is_open());
+        }
+        assert_eq!(
+            *attempts.borrow(),
+            [ChangeReason::EscapeKey, ChangeReason::OutsidePress]
+        );
+        assert!(page.log.borrow().is_empty());
+        assert!(page.select.set_open(false, Default::default(), window, cx));
+        assert!(!page.select.is_open());
+    });
+    page.cx.run_until_parked();
+    assert_eq!(*page.log.borrow(), ["open false imperative"]);
+    assert_eq!(
+        *attempts.borrow(),
+        [ChangeReason::EscapeKey, ChangeReason::OutsidePress]
+    );
+}
+
+#[gpui::test]
+fn select_dismissible_defaults_to_allowing_escape(cx: &mut TestAppContext) {
+    let page = mount(cx, |select| roles(select.default_open(true)));
+    assert!(page.select.is_open());
+    page.cx.update(|window, cx| {
+        assert!(page.select.set_open(
+            false,
+            SelectChangeOptions {
+                reason: Some(SelectOpenChangeReason::EscapeKey),
+                event: None
+            },
+            window,
+            cx,
+        ));
+        assert!(!page.select.is_open());
+    });
+}
+
 fn trigger() -> SelectTrigger {
     SelectTrigger::new()
         .w(px(120.))

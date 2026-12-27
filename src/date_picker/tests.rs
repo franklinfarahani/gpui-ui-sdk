@@ -1247,6 +1247,84 @@ fn picker_reports_popup_reasons_and_releases_old_calendar_subscriptions(cx: &mut
 }
 
 #[gpui::test]
+fn date_picker_nondismissible_reports_attempts_without_changing_open(cx: &mut TestAppContext) {
+    use DatePickerOpenChangeReason::{EscapeKey, FocusOut, Imperative, OutsidePress};
+
+    let attempts = Rc::new(RefCell::new(Vec::new()));
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let observed_attempts = attempts.clone();
+    let observed_changes = changes.clone();
+    let (api, _, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            default_open: true,
+            dismissible: Some(false),
+            on_dismiss_attempt: Some(Rc::new(move |details| {
+                observed_attempts.borrow_mut().push(details.reason);
+            })),
+            on_open_change: Some(Rc::new(move |open, details| {
+                observed_changes.borrow_mut().push((open, details.reason));
+            })),
+            ..Default::default()
+        },
+    );
+
+    assert!(api.is_open());
+    cx.update(|window, cx| {
+        for reason in [EscapeKey, OutsidePress, FocusOut] {
+            assert!(!api.set_open(
+                false,
+                DatePickerChangeOptions {
+                    reason: Some(reason),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            ));
+            assert!(api.is_open(), "{reason:?} closed the picker");
+        }
+    });
+    assert_eq!(
+        *attempts.borrow(),
+        [
+            DatePickerDismissReason::EscapeKey,
+            DatePickerDismissReason::OutsidePress,
+        ]
+    );
+    assert!(changes.borrow().is_empty());
+
+    cx.update(|window, cx| assert!(api.set_open(false, Default::default(), window, cx)));
+    assert!(!api.is_open());
+    assert_eq!(*changes.borrow(), [(false, Imperative)]);
+    assert_eq!(attempts.borrow().len(), 2);
+}
+
+#[gpui::test]
+fn date_picker_default_dismissible_accepts_escape(cx: &mut TestAppContext) {
+    let (api, _, cx) = mount_picker(
+        cx,
+        DatePickerOptions {
+            default_open: true,
+            ..Default::default()
+        },
+    );
+
+    assert!(api.is_open());
+    cx.update(|window, cx| {
+        assert!(api.set_open(
+            false,
+            DatePickerChangeOptions {
+                reason: Some(DatePickerOpenChangeReason::EscapeKey),
+                ..Default::default()
+            },
+            window,
+            cx,
+        ));
+    });
+    assert!(!api.is_open());
+}
+
+#[gpui::test]
 #[cfg(debug_assertions)]
 fn reselecting_the_held_range_closes_the_picker_without_a_value_event(cx: &mut TestAppContext) {
     let value = range("2026-10-14", "2026-10-16");
