@@ -1,6 +1,6 @@
 // Adapted from UI SDK's input testing example (Apache-2.0).
 use super::test_confirm_button::{
-    Check, Target, after_frame, click, has_label, hover, key, results, target, type_text,
+    Check, Target, after_frame, click, hover, key, results, snapshot, target, type_text,
 };
 use crate::shared::styles;
 use gpui::{App, Context, KeyDownEvent, Render, Window, div, prelude::*};
@@ -13,6 +13,21 @@ use gpui_ui_sdk::{
 use std::{cell::Cell, rc::Rc};
 
 const EMAIL_ERROR: &str = "Enter an email address";
+
+fn email_error_is_described(window: &Window) -> Option<bool> {
+    let tree = snapshot(window)?;
+    let Some(focus) = tree["gpui_focus"].as_str() else {
+        return Some(false);
+    };
+    let aria = &tree["nodes"][focus]["aria"];
+    Some(
+        aria["role"] == "TextInput"
+            && aria["label"] == "Email"
+            && aria["description"]
+                .as_str()
+                .is_some_and(|description| description.contains(EMAIL_ERROR)),
+    )
+}
 
 #[derive(Default)]
 struct InputTest {
@@ -75,8 +90,7 @@ impl Render for InputTest {
                                                 click(window, cx, at);
                                             }
                                             after_frame(window, move |window, cx| {
-                                                let announced =
-                                                    has_label(window, "Status", EMAIL_ERROR);
+                                                let announced = email_error_is_described(window);
                                                 let _ = runner.update(cx, |fixture, cx| {
                                                     fixture.checks = vec![
                                                         ("Typing sets the query", Some(typed)),
@@ -161,13 +175,11 @@ impl Render for InputTest {
                                     .border_1()
                                     .border_color(colors.line),
                             )
-                            .child(FieldError::new().r#match(ValidityKey::ValueMissing).render(
-                                |props, _, _, _| {
-                                    props
-                                        .apply(div().child(EMAIL_ERROR))
-                                        .aria_label(EMAIL_ERROR)
-                                },
-                            )),
+                            .child(
+                                FieldError::new()
+                                    .r#match(ValidityKey::ValueMissing)
+                                    .child(EMAIL_ERROR),
+                            ),
                     )
                     .child(target(
                         styles::button(Button::new().r#type(ButtonType::Submit), true)

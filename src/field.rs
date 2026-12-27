@@ -37,7 +37,7 @@ use gpui::{
     Window, accesskit::Role, div,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     panic::Location,
     rc::{Rc, Weak},
@@ -139,6 +139,7 @@ pub struct FieldApi {
     outer: RefCell<Weak<PrimitiveInstance<FieldApi>>>,
     registered: Rc<RefCell<Vec<(FieldSetList, SharedString)>>>,
     texts: RefCell<HashMap<(&'static str, SharedString), SharedString>>,
+    quiet: Cell<bool>,
 }
 
 impl std::fmt::Debug for FieldApi {
@@ -212,6 +213,7 @@ impl Primitive for FieldApi {
             outer: RefCell::default(),
             registered: Rc::default(),
             texts: RefCell::default(),
+            quiet: Cell::new(true),
         }
     }
 
@@ -534,13 +536,17 @@ impl Owner for PrimitiveInstance<FieldApi> {
         let mine = controls
             .iter()
             .any(|control| own.iter().any(|own| Rc::ptr_eq(own, control)));
-        if mine
-            && self
+        if mine {
+            self.quiet.set(true);
+            if self
                 .context
                 .store()
                 .update(vec![()], false, |store| store.revealed = true)
-        {
-            crate::forms::validity_changed(self, cx);
+            {
+                crate::forms::validity_changed(self, cx);
+            } else {
+                self.context.notify(cx);
+            }
         }
     }
 
@@ -680,24 +686,59 @@ impl PartSpec for ErrorPart {
                 message: part.instance.validity().message,
             }
         })
-        // GPUI has no announcer. A status node is a polite live region, so a
-        // screen reader reads an error that changes while it shows.
-        .role(Role::Status)
         .present(|_, part| part.instance.error_shown(part.props.r#match))
         .bind_rendered_text()
-        .bind_native(|part, _, cx| keep_text(part, "error", cx))
+        .bind_native(|part, _, cx| {
+            part.handle.accessible_text.take();
+            keep_text(part, "error", cx)
+        })
     }
 
-    fn bind(part: &Part<FieldErrorProps>, text: SharedString, _: &mut Window, cx: &mut App) {
-        let text = if !part.instance.error_shown(part.props.r#match) {
-            SharedString::default()
-        } else if text.is_empty() {
-            part.instance.validity().message
+    fn bind(part: &Part<FieldErrorProps>, text: SharedString, window: &mut Window, cx: &mut App) {
+        let field = &part.instance;
+        let handle = &part.handle;
+        if !field.error_shown(part.props.r#match) {
+            handle.accessible_text.take();
+            field.remember("error", handle.key(), SharedString::default(), cx);
+            return;
+        }
+        let text = if text.is_empty() {
+            field.validity().message
         } else {
             text
         };
-        let key = part.handle.key().clone();
-        part.instance.remember("error", &key, text, cx);
+        field.remember("error", handle.key(), text.clone(), cx);
+
+        // An empty edit does not reset what this binding last announced.
+        if text.trim().is_empty()
+            || handle
+                .accessible_text
+                .borrow()
+                .split_whitespace()
+                .eq(text.split_whitespace())
+        {
+            return;
+        }
+        let message: SharedString = text.split_whitespace().collect::<Vec<_>>().join(" ").into();
+        handle.accessible_text.replace(message.clone());
+        if field.quiet.get() {
+            return;
+        }
+        let handle = Rc::downgrade(handle);
+        window.defer(cx, move |window, cx| {
+            if handle.upgrade().is_some_and(|handle| {
+                handle.is_connected() && *handle.accessible_text.borrow() == message
+            }) {
+                crate::platform::announce(
+                    message,
+                    crate::platform::AnnounceOptions {
+                        window: Some(window.window_handle()),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }
+        });
     }
 
     fn children(_: &Part<FieldErrorProps>, state: &FieldErrorState) -> Option<AnyElement> {
@@ -966,6 +1007,16 @@ fn mount(
 impl RenderOnce for Field {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (field, scope, id) = mount(self.id, self.options, window, cx);
+        // The first draw and invalid submit already expose the description
+        // through page load or focus. Keep that whole render quiet.
+        if field.quiet.get() {
+            let weak = Rc::downgrade(&field);
+            cx.defer(move |_| {
+                if let Some(field) = weak.upgrade() {
+                    field.quiet.set(false);
+                }
+            });
+        }
         // GPUI draws again whenever focus moves.
         let focused = field
             .own_controls()
@@ -1513,6 +1564,98 @@ mod tests {
             assert_eq!(group["aria"]["label"], label);
             assert_eq!(group["aria"]["description"], hint);
         }
+    }
+
+    #[gpui::test]
+    fn field_errors_announce_later_changes_but_stay_quiet_on_mount_rebind_and_submit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            form::{Form, FormController},
+            input::Input,
+            platform::prepare_announcements,
+        };
+        use gpui::{Context, IntoElement, Render};
+        use std::time::Duration;
+
+        struct Page {
+            form: FormController,
+            error: Option<&'static str>,
+            forced: bool,
+        }
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().child(prepare_announcements(window, cx)).child(
+                    Form::new()
+                        .controller(&self.form)
+                        .children(self.error.map(|message| {
+                            let field = Field::new().id("email");
+                            let field = if self.forced {
+                                field.invalid(true)
+                            } else {
+                                field
+                            };
+                            field.child(Input::new().required(true)).child(
+                                FieldError::new().with_state(move |part, _| part.child(message)),
+                            )
+                        })),
+                )
+            }
+        }
+        let clock = cx.executor();
+        let form = FormController::new();
+        let mut view = crate::testing::mount(cx, |_, _| Page {
+            form: form.clone(),
+            error: Some("Enter your email."),
+            forced: true,
+        });
+        let root = view.root().clone();
+        let check = |view: &mut crate::testing::Mounted<Page>, expected: &str| {
+            view.settle();
+            clock.advance_clock(Duration::from_millis(100));
+            view.settle();
+            let tree = view.accessibility_tree().unwrap();
+            let statuses: Vec<_> = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .filter(|node| node["aria"]["role"] == "Status")
+                .map(|node| node["aria"]["label"].as_str().unwrap_or_default())
+                .collect();
+            assert_eq!(statuses, [expected]);
+        };
+        let update = |view: &mut crate::testing::Mounted<Page>, error, forced| {
+            root.update(view.context(), |page, cx| {
+                page.error = error;
+                page.forced = forced;
+                cx.notify();
+            });
+        };
+        check(&mut view, "");
+        update(&mut view, None, true);
+        check(&mut view, "");
+        update(&mut view, Some("Enter your email."), true);
+        check(&mut view, "");
+        update(&mut view, Some("Enter a   valid email."), true);
+        check(&mut view, "Enter a valid email.");
+        clock.advance_clock(Duration::from_secs(7));
+        update(&mut view, Some("Enter a valid email."), true);
+        check(&mut view, "");
+        update(&mut view, Some("   "), true);
+        check(&mut view, "");
+        update(&mut view, Some("Enter a valid email."), true);
+        check(&mut view, "");
+        update(&mut view, Some("Fill out this field."), false);
+        check(&mut view, "");
+        view.context().update(|window, cx| form.submit(window, cx));
+        check(&mut view, "");
+        update(&mut view, Some("That email is taken."), false);
+        check(&mut view, "That email is taken.");
+        clock.advance_clock(Duration::from_secs(7));
+        update(&mut view, Some("That email is taken."), false);
+        check(&mut view, "");
+        update(&mut view, Some("That code has expired."), true);
+        check(&mut view, "That code has expired.");
     }
 
     #[gpui::test]

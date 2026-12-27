@@ -3,17 +3,19 @@ use crate::shared::{log, styles};
 use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::{
     button::{Button, ButtonType},
-    field::FieldError,
-    form::{Form, ValidityKey},
+    field::{FieldError, ValidityKey},
+    form::Form,
     input::InputType,
+    platform::prepare_announcements,
 };
 
-pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
+pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let error = styles::colors().danger;
     Form::new()
         .flex()
         .flex_col()
         .gap_2()
+        .child(prepare_announcements(window, cx))
         .on_submit(|data, _, _| {
             let email = data
                 .get("email")

@@ -39,7 +39,9 @@ Set the control’s constraints and use FieldError matching to explain specific 
 
 ## Errors from Your Code
 
-Use the field controller to set a custom error if validation happens in application code.
+Pass `Field::invalid(true)` and put the message in `FieldError` when your application finds a problem. Pass `false` to hide the error.
+
+Render `platform::prepare_announcements(window, cx)` once in the window. The first render and a failed submit leave the live region quiet. A new or changed error later goes to the window’s polite live region.
 
 ## Required and Disabled
 
