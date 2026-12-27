@@ -320,6 +320,7 @@ fn toolbar_keeps_disabled_controls_reachable_without_activating_them(cx: &mut Te
 
 #[gpui::test]
 fn toolbar_only_leaves_a_field_at_a_caret_boundary(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler;
     let controller = create_toolbar_controller();
     let mut view = crate::testing::mount(cx, |window, cx| {
         let mut view = Example::new(controller.clone());
@@ -355,6 +356,23 @@ fn toolbar_only_leaves_a_field_at_a_caret_boundary(cx: &mut TestAppContext) {
     assert!(view.read(|fixture, _, cx| fixture.field.as_ref().unwrap().read(cx).caret_at_start()));
     view.keys("left");
     assert!(view.read(|_, window, _| handle(&controller, "link", "help").is_focused(window)));
+    let field = view.read(|fixture, _, _| fixture.field.clone().unwrap());
+    view.keys("right");
+    field.update_in(view.context(), |input, window, cx| {
+        input.set_selected_text_range(0..2, window, cx);
+    });
+    view.keys("left");
+    assert!(view.read(|_, window, cx| {
+        let input = field.read(cx);
+        input.focus().is_focused(window) && input.caret_at_start()
+    }));
+    view.keys("right");
+    assert!(view.read(|_, window, cx| {
+        let input = field.read(cx);
+        input.focus().is_focused(window) && !input.caret_at_start() && !input.caret_at_end()
+    }));
+    view.keys("right right");
+    assert!(view.read(|_, window, _| handle(&controller, "button", "undo").is_focused(window)));
 }
 
 #[gpui::test]

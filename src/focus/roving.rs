@@ -512,7 +512,10 @@ impl<P: 'static> RovingFocus<P> {
     fn finish(&self, window: &mut Window, cx: &mut App) {
         let rebind = self.members.borrow_mut().rebind.take();
         if let Some((key, origin)) = rebind
-            && fulfill_move(Some(&origin), window, cx)
+            // GPUI keeps the focused handle when its element leaves the
+            // tree. An explicit blur clears it, even before on_focus_out.
+            && origin.is_focused(window)
+            && (self.options.key.get)().as_ref() == Some(&key)
             && let Some(item) = self.items().into_iter().find(|item| {
                 (item.key == key || item.el.focus() == &origin)
                     && item.el.focus().is_rendered(window)
@@ -829,6 +832,15 @@ mod tests {
             self.add(key, window, cx)
         }
 
+        fn stops(&self) -> Vec<SharedString> {
+            self.group
+                .items()
+                .into_iter()
+                .filter(|item| self.group.tab_index(item) == 0)
+                .map(|item| item.key)
+                .collect()
+        }
+
         fn add(
             &mut self,
             key: &str,
@@ -871,6 +883,32 @@ mod tests {
                         },
                     ))
                 }))
+        }
+    }
+
+    #[gpui::test]
+    fn before_binding_only_the_first_eligible_or_selected_item_claims_the_stop(
+        cx: &mut TestAppContext,
+    ) {
+        for selected in [false, true] {
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                let view = ExampleRoving::with_options(cx, |options| {
+                    if selected {
+                        options.claims = Some(Rc::new(|item| item.props.1));
+                    }
+                });
+                let indices = ["a", "b", "c"].map(|key| {
+                    view.group.tab_index(&RovingFocusItem {
+                        key: key.into(),
+                        props: Rc::new((!selected && key == "a", selected && key == "c")),
+                        el: view.parts.ensure("item", &key.into(), cx),
+                    })
+                });
+                assert_eq!(indices, if selected { [-1, -1, 0] } else { [-1, 0, -1] });
+                view
+            });
+            crate::testing::settle(cx);
+            cx.update(|_, cx| assert_eq!(view.read(cx).stops(), ["three"]));
         }
     }
 
@@ -1121,6 +1159,133 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_roving_page_change_transfers_focus_and_the_only_stop_in_both_directions(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            ExampleRoving::with_options(cx, |options| {
+                options.r#move = Some(Rc::new(|event, context| {
+                    match (event.keystroke.key.as_str(), context.from.key.as_ref()) {
+                        ("pagedown", "two") => Some("four".into()),
+                        ("pageup", "four") => Some("two".into()),
+                        _ => None,
+                    }
+                }));
+            })
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.group.focus(Some("two".into()), window, cx)
+            })
+        });
+        for (key, page, index) in [
+            ("pagedown", &["four", "five"][..], 0),
+            ("pageup", &["one", "two", "three"][..], 1),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    assert_eq!(view.reveal.borrow().last().unwrap().as_ref(), page[index]);
+                    view.bindings.clear();
+                    view.items.clear();
+                    view.parts = Parts::default();
+                    for key in page {
+                        view.add(key, window, cx);
+                    }
+                });
+            });
+            crate::testing::settle(cx);
+            cx.update(|window, cx| {
+                let view = view.read(cx);
+                assert!(view.items[index].focus().is_focused(window), "{key}");
+                assert_eq!(view.stops(), [page[index]]);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn blurring_before_a_page_unmounts_cancels_the_move_to_a_late_item(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| ExampleRoving::new(cx));
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.group.focus(Some("two".into()), window, cx);
+                view.group.focus(Some("late".into()), window, cx);
+                window.blur(cx);
+                view.replace_second("late", window, cx);
+            });
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| assert!(window.focused(cx).is_none()));
+    }
+
+    #[gpui::test]
+    fn a_replacement_does_not_override_a_different_remembered_stop(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| ExampleRoving::new(cx));
+        crate::testing::settle(cx);
+        let replacement = cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.group.focus(Some("two".into()), window, cx);
+                view.group.remember("three".into());
+                view.replace_second("two", window, cx)
+            })
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            assert!(!replacement.focus().is_focused(window));
+            assert_eq!(view.read(cx).stops(), ["three"]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_replacement_never_takes_focus_after_the_user_blurs_the_group(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| ExampleRoving::new(cx));
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.group.focus(Some("three".into()), window, cx);
+                view.replace_second("two", window, cx);
+            });
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                assert!(view.items[1].focus().is_focused(window));
+                window.blur(cx);
+                view.replace_second("three", window, cx);
+            });
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| assert!(window.focused(cx).is_none()));
+    }
+
+    #[gpui::test]
+    fn a_page_that_never_binds_returns_the_only_stop_to_the_focused_item(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            ExampleRoving::with_options(cx, |options| {
+                options.r#move = Some(Rc::new(|event, _| {
+                    (event.keystroke.key == "pagedown").then(|| "missing".into())
+                }));
+            })
+        });
+        crate::testing::settle(cx);
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.group.focus(Some("two".into()), window, cx);
+            });
+            window.dispatch_keystroke(gpui::Keystroke::parse("pagedown").unwrap(), cx);
+            assert_eq!(view.read(cx).last_move.as_ref().unwrap().key, "missing");
+            assert!(view.read(cx).stops().is_empty());
+            window.simulate_next_frame(cx);
+            window.simulate_next_frame(cx);
+            let view = view.read(cx);
+            assert!(view.items[1].focus().is_focused(window));
+            assert_eq!(view.stops(), ["two"]);
+        });
+    }
+
+    #[gpui::test]
     fn a_late_item_is_revealed_and_leaves_a_tab_stop_before_it_binds(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| ExampleRoving::new(cx));
         cx.update(|window, cx| {
@@ -1133,17 +1298,21 @@ mod tests {
                     Some("late")
                 );
                 assert_eq!((view.group.options.key.get)().as_deref(), Some("late"));
+                assert!(view.stops().is_empty());
                 assert!(view.items[2].focus().is_focused(window));
             });
             window.simulate_next_frame(cx);
             let view = view.read(cx);
             assert_eq!((view.group.options.key.get)().as_deref(), Some("three"));
+            assert_eq!(view.stops(), ["three"]);
+            assert!(view.items[2].focus().is_focused(window));
         });
         cx.update(|window, cx| {
             let late = view.update(cx, |view, cx| view.add("late", window, cx));
             window.draw(cx).clear(cx);
             window.simulate_next_frame(cx);
             assert!(late.focus().is_focused(window));
+            assert_eq!(view.read(cx).stops(), ["late"]);
         });
     }
 

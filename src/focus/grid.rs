@@ -603,7 +603,7 @@ mod tests {
                 }
                 div()
                     .on_key_down(cx.listener(|this, event, window, cx| {
-                        this.grid.keydown(event, false, window, cx);
+                        assert!(this.grid.keydown(event, false, window, cx));
                     }))
                     .children(self.handles.iter().enumerate().map(|(index, handle)| {
                         let stop = self.grid.tab_index(GridCell::new(index / 3, index % 3)) == 0;
@@ -656,6 +656,10 @@ mod tests {
         });
         for (keys, row, col) in [
             ("right", 0, 1),
+            ("end", 0, 2),
+            ("pagedown", 1, 2),
+            ("ctrl-end", 2, 2),
+            ("ctrl-home", 0, 0),
             ("end", 0, 2),
             ("pagedown", 1, 2),
             ("pageup", 0, 2),

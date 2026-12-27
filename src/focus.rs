@@ -36,13 +36,11 @@ impl GridCell {
     }
 }
 
-// A pending focus move can finish if focus is still on its origin or has
-// fallen off the rendered tree. Never pull focus back from another control.
+// GPUI retains the focused handle when its element leaves the rendered
+// tree. The pending move keeps that handle alive. A different handle or
+// an explicit blur supersedes the move, even during a page replacement.
 fn fulfill_move(origin: Option<&gpui::FocusHandle>, window: &gpui::Window, cx: &gpui::App) -> bool {
-    window.focused(cx).map_or_else(
-        || origin.is_none_or(|origin| !origin.is_rendered(window)),
-        |active| origin == Some(&active) || !active.is_rendered(window),
-    )
+    window.focused(cx).as_ref() == origin
 }
 
 pub(crate) fn navigation_key(key: &str) -> Option<crate::navigation::NavigationKey> {
