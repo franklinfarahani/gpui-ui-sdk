@@ -73,9 +73,9 @@ fn shadow(y: f32, blur: f32, spread: f32, alpha: f32) -> BoxShadow {
         .spread_radius(px(spread))
 }
 
-/// A Lucide icon, in the color of the text around it.
+/// A 24-unit path in the color of the text around it.
 #[derive(IntoElement)]
-pub(crate) struct Icon(&'static str, f32);
+pub(crate) struct Icon(pub(crate) &'static str, pub(crate) f32);
 
 impl RenderOnce for Icon {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {

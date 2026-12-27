@@ -13,14 +13,12 @@ use std::{cell::RefCell, rc::Rc};
 pub(crate) enum Example {
     Focus,
     City,
-    Tiles,
 }
 
 struct Item {
     caption: String,
     rect: SpatialRect,
     focus: FocusHandle,
-    selected: bool,
 }
 
 struct Spatial {
@@ -67,19 +65,6 @@ fn fixture(example: Example) -> Vec<(String, SpatialRect)> {
                 add(label, x * 4., y * 3., 65., 28.);
             }
         }
-        Example::Tiles => {
-            for (name, x, y, width) in [
-                ("Thermostat", 0., 0., 205.),
-                ("Bedroom Fan", 213., 0., 105.),
-                ("Front Door", 326., 0., 105.),
-                ("Kitchen", 0., 87., 105.),
-                ("Living Room", 113., 87., 205.),
-                ("Coffee", 326., 87., 105.),
-                ("Speaker", 0., 174., 205.),
-            ] {
-                add(name, x, y, width, 79.);
-            }
-        }
     }
     items
 }
@@ -94,7 +79,6 @@ impl Render for Spatial {
             .aria_label(match self.example {
                 Example::Focus => "Notes",
                 Example::City => "City map",
-                Example::Tiles => "Home Dashboard",
             })
             .relative()
             .w(px(488.))
@@ -117,11 +101,6 @@ impl Render for Spatial {
                 let next = match key.key.as_str() {
                     "home" => Some(0),
                     "end" => Some(this.items.len() - 1),
-                    "enter" | "space" if this.example == Example::Tiles => {
-                        let item = &mut this.items[this.active];
-                        item.selected = !item.selected;
-                        Some(this.active)
-                    }
                     _ => direction.and_then(|direction| {
                         nearest_in_direction(
                             this.items[this.active].rect,
@@ -150,7 +129,7 @@ impl Render for Spatial {
                 .id(("spatial-item", index))
                 .role(gpui::Role::Button)
                 .aria_label(item.caption.clone())
-                .aria_selected(item.selected || (city && active))
+                .aria_selected(city && active)
                 .when(!city, |element| {
                     element
                         .track_focus(&item.focus.clone().tab_stop(active))
@@ -165,9 +144,7 @@ impl Render for Spatial {
                 .rounded_md()
                 .border_1()
                 .border_color(colors.line)
-                .when(active || item.selected, |element| {
-                    element.bg(colors.surface_2)
-                })
+                .when(active, |element| element.bg(colors.surface_2))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -180,9 +157,6 @@ impl Render for Spatial {
                             this.surface.focus(window, cx);
                         } else {
                             this.items[index].focus.focus(window, cx);
-                        }
-                        if this.example == Example::Tiles {
-                            this.items[index].selected = !this.items[index].selected;
                         }
                         cx.notify();
                     }),
@@ -203,7 +177,6 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
                 caption,
                 rect,
                 focus: cx.focus_handle(),
-                selected: false,
             })
             .collect(),
         surface: cx.focus_handle().tab_stop(true),

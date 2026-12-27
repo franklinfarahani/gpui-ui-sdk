@@ -2038,6 +2038,66 @@ fn spatial_seats_keep_ticket_order_and_recalculate_the_total(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn spatial_tiles_follow_the_responsive_grid_and_retain_state(cx: &mut TestAppContext) {
+    let view = mount("behaviors/spatial-tiles", cx);
+    let resize = |width: f32, view: &mut VisualTestContext| {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(410.)));
+        view.run_until_parked();
+    };
+    let check_focus = |label: &str, toggled: &str, view: &mut VisualTestContext| {
+        let tile = focused(view);
+        assert_eq!(tile["label"], label);
+        assert_eq!(tile["toggled"], toggled);
+    };
+
+    resize(399., view);
+    let thermostat = view.debug_bounds("thermostat").unwrap();
+    let fan = view.debug_bounds("fan").unwrap();
+    assert_eq!(thermostat.size.height, gpui::px(168.));
+    assert_eq!(fan.top(), thermostat.bottom() + gpui::px(8.));
+    assert!(view.debug_bounds("speaker").unwrap().bottom() > gpui::px(410.));
+    press("tab right", view);
+    check_focus("Thermostat Heating to 21°", "True", view);
+    press("enter", view);
+    check_focus("Thermostat Off", "False", view);
+
+    resize(400., view);
+    check_focus("Thermostat Off", "False", view);
+    let thermostat = view.debug_bounds("thermostat").unwrap();
+    let fan = view.debug_bounds("fan").unwrap();
+    assert_eq!(fan.top(), thermostat.top());
+    assert!(fan.left() >= thermostat.right());
+    press("right", view);
+    check_focus("Bedroom Fan Off", "False", view);
+    click("fan", view);
+    check_focus("Bedroom Fan Low", "True", view);
+
+    press("end", view);
+    check_focus("Speaker Paused", "False", view);
+    resize(399., view);
+    check_focus("Speaker Paused", "False", view);
+    assert!(view.debug_bounds("speaker").unwrap().bottom() <= gpui::px(410.));
+    // Speaker overlaps both the kitchen and living room horizontally.
+    // The signed distance to the living room's lower edge is smaller.
+    press("up", view);
+    check_focus("Living Room Off", "False", view);
+    press("up", view);
+    check_focus("Bedroom Fan Low", "True", view);
+    press("right", view);
+    check_focus("Front Door Locked", "True", view);
+    press("left", view);
+    check_focus("Bedroom Fan Low", "True", view);
+    press("home", view);
+    assert!(view.debug_bounds("thermostat").unwrap().top() >= gpui::px(24.));
+    check_focus("Thermostat Off", "False", view);
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|tile| tile["label"] == "Bedroom Fan Low" && tile["toggled"] == "True")
+    );
+}
+
+#[gpui::test]
 fn shortcut_demo_moves_and_archives_inbox_messages(cx: &mut TestAppContext) {
     let view = mount("shortcuts/inbox", cx);
     press("tab j", view);
