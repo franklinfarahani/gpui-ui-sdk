@@ -2014,7 +2014,9 @@ fn acknowledged_select_preserves_navigation_and_touch_focus(cx: &mut TestAppCont
                     .child(item("pear", "Pear")),
             )
         });
-        let at = page.at("select-trigger");
+        let select = page.select.0.instance().unwrap();
+        let trigger = select.context.parts().first("trigger").unwrap();
+        let at = trigger.bounds().expect("mounted trigger").center();
         crate::testing::tap(page.cx, at);
         page.cx.run_until_parked();
         assert!(page.select.is_open());

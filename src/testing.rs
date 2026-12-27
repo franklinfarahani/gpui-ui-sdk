@@ -152,7 +152,6 @@ fn redraw(cx: &mut VisualTestContext) {
 
 #[cfg(all(
     test,
-    debug_assertions,
     any(
         not(sdk_focus),
         sdk_focus = "listbox",

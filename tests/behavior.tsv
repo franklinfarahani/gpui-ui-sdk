@@ -1855,6 +1855,7 @@ match.test.ts	81	fuzzy_ranges_prefer_word_starts_then_merge_adjacent_letters
 match.test.ts	96	no_query_leaves_the_label_whole
 match.test.ts	103	fuzzy_scores_and_ranges_agree
 match.test.ts	117	list_announcements_report_counts_loading_and_removals
+match.test.ts	152	filters_and_marks_ten_thousand_localized_labels
 matches-sheet.test.ts	17	auto_sheet_requires_small_width_and_coarse_pointer
 menu-arrow.test.ts	5	composed_menu_positions_content_and_arrow_at_the_specified_side
 menu-arrow.test.ts	13	composed_menu_positions_content_and_arrow_at_the_specified_side
@@ -2922,6 +2923,7 @@ text-fields.test.ts	29	mounted_input_write_results_and_slot_states_follow_live_f
 text-fields.test.ts	58	fieldcontrol_value_requests_precede_controlled_updates
 text-fields.test.ts	82	fieldcontrol_value_requests_precede_controlled_updates
 text-fields.test.ts	95	fieldcontrol_clear_visibility_and_escape
+text-match-window.test.ts	9	matching_needs_no_window_or_event_loop
 textarea.test.ts	101	wrapping_grows_until_the_row_limit_and_reports_accessible_state
 textarea.test.ts	126	textarea_auto_resize_follows_native_edits_and_options
 textarea.test.ts	133	textarea_auto_resize_follows_native_edits_and_options

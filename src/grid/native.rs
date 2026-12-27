@@ -4,13 +4,13 @@ use crate::focus::{
     FocusRecovery, SpatialRect, create_focus_recovery, focus_lost, focus_spatial_move, keep_focus,
 };
 use crate::navigation::{GridNavigation, Item};
-#[cfg(all(test, debug_assertions, any(not(sdk_focus), sdk_focus = "grid")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid")))]
 use crate::selection::cells_to_text;
 use crate::selection::{
     CellRange, CellRangeAttrs, CellRangeOptions, CellRangeReason, CellRangeSelection,
     cell_range_moved, create_cell_range, read_cells_from_clipboard,
 };
-#[cfg(all(test, debug_assertions, any(not(sdk_focus), sdk_focus = "grid")))]
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid")))]
 use gpui::ClipboardItem;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid")))]
 use gpui::Keystroke;

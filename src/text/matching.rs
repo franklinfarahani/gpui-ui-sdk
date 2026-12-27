@@ -281,7 +281,33 @@ mod tests {
     }
 
     #[test]
+    fn matching_needs_no_window_or_event_loop() {
+        assert!(crate::text::fuzzy_score("Settings", "set") > 0.);
+        assert_eq!(ranges("Settings", "set", MatchMode::StartsWith), [(0, 3)]);
+    }
+
+    #[test]
     fn filters_and_marks_ten_thousand_localized_labels() {
+        use crate::lists::{ListData, ListEntry, ListFilter, ListItem};
+
+        // The filter and highlighter both resolve the process locale.
+        #[cfg(not(target_family = "wasm"))]
+        if std::env::var("LC_ALL").as_deref() != Ok("en") {
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let test = format!("{module}::filters_and_marks_ten_thousand_localized_labels");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &test, "--nocapture"])
+                .env("LC_ALL", "en")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stdout.contains("running 1 test") && output.status.success(),
+                "{stdout}{stderr}"
+            );
+            return;
+        }
         let words = [
             "Café",
             "Crème",
@@ -292,21 +318,44 @@ mod tests {
             "Ångström",
             "Málaga",
         ];
-        let labels: Vec<_> = (0..10_000)
-            .map(|index| format!("{} {index}", words[index % words.len()]))
-            .collect();
-        let folder = Folder::new(Some("en"));
-        let marked: Vec<_> = labels
-            .iter()
-            .filter_map(|label| {
-                let ranges = match_ranges_with_folder(label, "lodz", MatchMode::Contains, &folder);
-                (!ranges.is_empty()).then_some((label, ranges))
+        let data: ListData = (0..10_000)
+            .map(|i| {
+                ListItem::new(
+                    format!("item-{i}"),
+                    format!("{} {i}", words[i % words.len()]),
+                )
+                .into()
             })
             .collect();
-        assert_eq!(marked.len(), 1250);
-        for (label, ranges) in marked {
-            assert_eq!(ranges.len(), 1);
-            assert_eq!(&label[ranges[0].start..ranges[0].end], "Łódź");
+        let filter = ListFilter::Contains;
+        drop(filter.filter(&data, "x"));
+        let mut best = std::time::Duration::MAX;
+        for _ in 0..5 {
+            let start = web_time::Instant::now();
+            let kept = filter.filter(&data, "lodz");
+            let marked: Vec<_> = kept
+                .iter()
+                .map(|entry| {
+                    let ListEntry::Item(item) = entry else {
+                        panic!("flat data gained a group or separator")
+                    };
+                    (
+                        &item.label,
+                        match_ranges(&item.label, "lodz", MatchMode::Contains),
+                    )
+                })
+                .collect();
+            best = best.min(start.elapsed());
+            assert_eq!(marked.len(), 1250);
+            for (label, ranges) in marked {
+                assert_eq!(ranges.len(), 1);
+                assert_eq!(&label[ranges[0].start..ranges[0].end], "Łódź");
+            }
+        }
+        eprintln!("Best of five filter and mark passes: {best:?}");
+        // Compare optimized code with the upstream frame budget.
+        if !cfg!(debug_assertions) {
+            assert!(best < std::time::Duration::from_millis(16), "{best:?}");
         }
     }
 

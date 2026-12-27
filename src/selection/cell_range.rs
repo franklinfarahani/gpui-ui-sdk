@@ -768,7 +768,6 @@ impl CellRangeSelection {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "selection")))]
 mod tests {
     use super::*;
-    #[cfg(debug_assertions)]
     use crate::grid::CellRangeGrid;
     use gpui::Keystroke;
 
