@@ -1821,6 +1821,67 @@ fn focus_demos_mount_all_grids(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn focus_demo_grid_access_toggles_the_initial_grant_on_space_release(cx: &mut TestAppContext) {
+    let view = mount("behaviors/grid-focus-access", cx);
+    let grids = nodes("Grid", view);
+    assert_eq!(grids.len(), 1);
+    assert_eq!(grids[0]["label"], "Permissions by role");
+    assert_eq!(nodes("Row", view).len(), 7);
+    assert_eq!(nodes("ColumnHeader", view).len(), 5);
+    assert_eq!(nodes("RowHeader", view).len(), 6);
+    assert_eq!(nodes("Cell", view).len(), 24);
+    let grants = nodes("CheckBox", view);
+    assert_eq!(grants.len(), 24);
+    assert_eq!(
+        grants
+            .iter()
+            .filter(|grant| grant["toggled"] == "True")
+            .count(),
+        15
+    );
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Viewer, View");
+    assert_eq!(focused(view)["toggled"], "True");
+    press("enter", view);
+    assert_eq!(focused(view)["toggled"], "True");
+    press("space", view);
+    assert_eq!(focused(view)["toggled"], "True");
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    view.run_until_parked();
+    assert_eq!(focused(view)["toggled"], "False");
+}
+
+#[gpui::test]
+fn focus_demo_grid_access_reaches_locked_grants_and_navigates_after_a_click(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/grid-focus-access", cx);
+    press("tab right right right", view);
+    assert_eq!(focused(view)["label"], "Owner, View");
+    assert_eq!(focused(view)["toggled"], "True");
+
+    press("space", view);
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    view.run_until_parked();
+    assert_eq!(focused(view)["toggled"], "True");
+    click("Owner, View", view);
+    assert_eq!(focused(view)["label"], "Owner, View");
+    assert_eq!(focused(view)["toggled"], "True");
+
+    click("Editor, Publish", view);
+    assert_eq!(focused(view)["label"], "Editor, Publish");
+    assert_eq!(focused(view)["toggled"], "True");
+    press("left", view);
+    assert_eq!(focused(view)["label"], "Viewer, Publish");
+    assert_eq!(focused(view)["toggled"], "False");
+}
+
+#[gpui::test]
 fn focus_demo_grid_budget_commits_and_cancels_inline_edits(cx: &mut TestAppContext) {
     let view = mount("behaviors/grid-focus-budget", cx);
     press("tab 7", view);

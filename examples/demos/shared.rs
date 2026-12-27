@@ -84,7 +84,9 @@ impl Render for Stage {
         window.set_window_title(&self.id);
         let content_width = match self.id.as_str() {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
-            "behaviors/spatial-shelves" | "behaviors/spatial-tiles" => 584.,
+            "behaviors/grid-focus-access"
+            | "behaviors/spatial-shelves"
+            | "behaviors/spatial-tiles" => 584.,
             "behaviors/spatial-focus" => 384.,
             "behaviors/spatial-seats" => 448.,
             "behaviors/typeahead-files" | "behaviors/typeahead-contacts" => 448.,

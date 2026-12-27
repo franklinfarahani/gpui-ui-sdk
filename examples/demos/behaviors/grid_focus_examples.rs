@@ -23,7 +23,6 @@ pub(crate) enum Example {
     Range,
     Reveal,
     Month,
-    Access,
 }
 
 const LINES: [&str; 6] = ["Rent", "Food", "Transit", "Bills", "Fun", "Savings"];
@@ -35,8 +34,6 @@ const BUDGET: [[u32; 3]; 6] = [
     [160, 95, 210],
     [300, 300, 300],
 ];
-const PERMISSIONS: [&str; 6] = ["View", "Comment", "Edit", "Publish", "Invite", "Billing"];
-const ROLES: [&str; 4] = ["Viewer", "Editor", "Admin", "Owner"];
 const STATIONS: [&str; 5] = ["Leeds", "York", "Bath", "Hull", "Ely"];
 const TAKEN: [(usize, usize); 5] = [(0, 1), (0, 2), (1, 3), (2, 0), (2, 4)];
 const EVENTS: [(&str, &str); 10] = [
@@ -59,7 +56,6 @@ impl Example {
             Self::Range => (4, 4),
             Self::Reveal => (100, 3),
             Self::Month => (6, 7),
-            Self::Access => (6, 4),
             Self::Budget => (7, 4),
         }
     }
@@ -71,7 +67,6 @@ impl Example {
             Self::Range => "Sheet",
             Self::Reveal => "Departures",
             Self::Month => "Month calendar",
-            Self::Access => "Permissions by role",
             Self::Budget => "Budget, in dollars",
         }
     }
@@ -87,7 +82,6 @@ struct Grid {
     anchors: Rc<Cell<Option<GridCell>>>,
     first: Rc<Cell<usize>>,
     bound: HashMap<(usize, usize), (FocusHandle, Subscription)>,
-    toggled: Vec<GridCell>,
     amounts: [[u32; 3]; 6],
     month: String,
     selected_date: Option<String>,
@@ -157,19 +151,9 @@ impl Grid {
     }
 
     fn activate(&mut self, cell: GridCell) {
-        match self.example {
-            Example::Month => {
-                let month = month_grid(&self.month, Default::default());
-                self.selected_date = Some(month[cell.row][cell.col].clone());
-            }
-            Example::Access if cell.col != 3 => {
-                if let Some(index) = self.toggled.iter().position(|other| *other == cell) {
-                    self.toggled.remove(index);
-                } else {
-                    self.toggled.push(cell);
-                }
-            }
-            _ => {}
+        if self.example == Example::Month {
+            let month = month_grid(&self.month, Default::default());
+            self.selected_date = Some(month[cell.row][cell.col].clone());
         }
     }
 
@@ -213,13 +197,6 @@ impl Grid {
                 (
                     event.map_or(title.clone(), |event| format!("{title}, {event}")),
                     date_parts(date).unwrap().day.to_string(),
-                )
-            }
-            Example::Access => {
-                let on = self.toggled.contains(&cell) || col == 3;
-                (
-                    format!("{}, {}", ROLES[col], PERMISSIONS[row]),
-                    if on { "✓".into() } else { "·".into() },
                 )
             }
             Example::Budget => {
@@ -278,7 +255,7 @@ impl Render for Grid {
                         this.month = add_months(&this.month, delta);
                         true
                     }
-                    (Example::Month | Example::Access, "enter" | "space") => {
+                    (Example::Month, "enter" | "space") => {
                         if let Some(cell) = this.focus.active() {
                             this.activate(cell);
                         }
@@ -299,12 +276,8 @@ impl Render for Grid {
                 .role(gpui::Role::Row)
                 .flex()
                 .gap_1();
-            if matches!(kind, Example::Access | Example::Budget) {
-                let label = if kind == Example::Access {
-                    PERMISSIONS[row]
-                } else {
-                    LINES.get(row).copied().unwrap_or("Total")
-                };
+            if kind == Example::Budget {
+                let label = LINES.get(row).copied().unwrap_or("Total");
                 line = line.child(div().w(px(42.)).text_xs().child(label));
             }
             for col in 0..cols {
@@ -508,19 +481,6 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
             selected_date: Some("2026-06-13".into()),
             edit: None,
             editor: InputController::new(),
-            toggled: [
-                (0, 0),
-                (0, 1),
-                (0, 2),
-                (1, 1),
-                (1, 2),
-                (2, 1),
-                (2, 2),
-                (3, 2),
-                (4, 2),
-            ]
-            .map(|(row, col)| GridCell { row, col })
-            .into(),
         }
     })
 }

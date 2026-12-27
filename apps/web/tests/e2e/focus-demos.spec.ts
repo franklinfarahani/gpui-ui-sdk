@@ -34,3 +34,29 @@ test("the map keeps focus while opposite arrows change and restore the city", as
   await expect.poll(async () => (await canvas.screenshot()).equals(paris)).toBe(true);
   await expect(frame.locator("textarea")).toBeFocused();
 });
+
+test("permissions toggle on Space release from the first Tab and leave Owner locked", async ({
+  page,
+}) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-grid-focus/",
+    "behaviors/grid-focus-access",
+  );
+  const shot = () => canvas.screenshot();
+  await page.keyboard.press("Tab");
+  const granted = await shot();
+  await page.keyboard.down("Space");
+  expect((await shot()).equals(granted)).toBe(true);
+  await page.keyboard.up("Space");
+  await expect.poll(async () => (await shot()).equals(granted)).toBe(false);
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await shot()).equals(granted)).toBe(true);
+  await page.keyboard.press("End");
+  await expect.poll(async () => (await shot()).equals(granted)).toBe(false);
+  const owner = await shot();
+  await page.keyboard.press("Space");
+  expect((await shot()).equals(owner)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

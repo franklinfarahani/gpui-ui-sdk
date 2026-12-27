@@ -134,12 +134,10 @@ Give each visible day a coordinate and use arrows to move by day and week. The m
 
 ### Roles and Permissions
 
-Keep the Owner column reachable so users can inspect it. Use the column to guard changes in the activation handler. The other columns can be toggled with Space or Enter.
+Bind each checkbox to its grid coordinate. The grid handles arrow keys and leaves Space to the checkbox, which toggles on release. Set `read_only(true)` on the Owner checkboxes so people can still reach them and inspect their state.
 
 <Demo
   name="behaviors/grid-focus-access"
-  file="examples/demos/behaviors/grid_focus_examples.rs"
-  item="fn activate"
   height={410}
   caption="Tab to the table, then use the arrow keys to move between checkboxes and Space to change one. The Owner column is locked, and you can still move through it."
 />
