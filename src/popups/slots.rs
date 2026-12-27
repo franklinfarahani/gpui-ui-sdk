@@ -190,6 +190,9 @@ pub(super) struct TriggerTarget {
     pub(super) focus: RefCell<Option<FocusHandle>>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     unregister: RefCell<Option<UnregisterShortcut>>,
+    // GPUI test windows can activate AccessKit but cannot dispatch its actions.
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "popups")))]
+    pub(super) accessible_press: RefCell<Option<FocusAction>>,
 }
 
 impl TriggerTarget {
@@ -514,6 +517,8 @@ where
         }
     });
     let target = binding.read(cx).target.clone();
+    #[cfg(all(test, any(not(sdk_focus), sdk_focus = "popups")))]
+    target.accessible_press.take();
     let enabled = !disabled;
     let enabled_changed = target.enabled.replace(enabled) != enabled;
     let hover_changed = target.hover_enabled.replace(hover_enabled) != hover_enabled;
@@ -732,6 +737,24 @@ where
     }
     let tooltip_press = preset.behavior == PopupBehavior::Tooltip
         && (interaction.toggleable || interaction.close_on_press);
+    // Links and preview-only triggers keep their own primary action.
+    if preset.press && !link {
+        // GPUI otherwise synthesizes a mouse press at the node center for
+        // AccessKit Click. No pointer or physical key initiated this action.
+        let activate_assistive = activate.clone();
+        let assistive_press = move |window: &mut Window, cx: &mut App| {
+            crate::kernel::with_source(ChangeSource::Keyboard, || {
+                activate_assistive(true, ChangeReason::TriggerPress, None, window, cx);
+            });
+        };
+        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "popups")))]
+        target
+            .accessible_press
+            .replace(Some(Rc::new(assistive_press.clone())));
+        el = el.on_a11y_action(gpui::AccessibleAction::Click, move |_, window, cx| {
+            assistive_press(window, cx);
+        });
+    }
     if preset.press || tooltip_press {
         let activate_enter = activate.clone();
         let activate_click = activate.clone();

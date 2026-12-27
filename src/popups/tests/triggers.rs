@@ -765,6 +765,11 @@ fn popup_link_preserves_its_role_and_leaves_enter_to_the_author(cx: &mut TestApp
     });
     cx.simulate_accessibility_activation();
     redraw(cx);
+    let target = popup.0.borrow().triggers[0].upgrade().unwrap();
+    assert!(
+        target.accessible_press.borrow().is_none(),
+        "leave the link's activation to its author"
+    );
     cx.update(|window, cx| view.read(cx).trigger.clone().focus(window, cx));
     cx.simulate_keystrokes("enter");
     redraw(cx);
@@ -784,6 +789,7 @@ fn popup_link_preserves_its_role_and_leaves_enter_to_the_author(cx: &mut TestApp
         cx.notify();
     });
     redraw(cx);
+    assert!(target.accessible_press.borrow().is_some());
     cx.simulate_keystrokes("enter");
     redraw(cx);
     assert!(popup.is_open());
@@ -1045,6 +1051,81 @@ fn trigger_opening_distinguishes_enter_and_mouse_press(cx: &mut TestAppContext) 
         [
             (ChangeReason::TriggerPress, ChangeSource::Keyboard),
             (ChangeReason::TriggerPress, ChangeSource::Mouse)
+        ]
+    );
+}
+
+#[gpui::test]
+fn assistive_popup_click_opens_like_a_key_without_a_pointer_press(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let heard = changes.clone();
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        popup.configure(
+            PopupOptions {
+                on_open_change: Some(Rc::new(move |open, details| {
+                    heard.borrow_mut().push((
+                        open,
+                        details.reason,
+                        details.source,
+                        details.event.is_some(),
+                    ));
+                })),
+                ..Default::default()
+            },
+            w,
+            cx,
+        );
+        Page::new(popup.clone(), cx)
+    });
+    cx.simulate_accessibility_activation();
+    redraw(cx);
+    let target = popup.0.borrow().triggers[0].upgrade().unwrap();
+    let press = || {
+        target
+            .accessible_press
+            .borrow()
+            .clone()
+            .expect("registered AccessKit Click")
+    };
+    cx.update(|w, cx| press()(w, cx));
+    crate::testing::settle(cx);
+    assert!(popup.is_open());
+    assert!(cx.update(|w, cx| view.read(cx).inside.is_focused(w)));
+    cx.update(|w, cx| press()(w, cx));
+    crate::testing::settle(cx);
+    assert!(!popup.is_open());
+    let stale = press();
+    cx.update(|w, cx| {
+        popup.configure(
+            PopupOptions {
+                disabled: true,
+                ..Default::default()
+            },
+            w,
+            cx,
+        )
+    });
+    redraw(cx);
+    assert!(target.accessible_press.borrow().is_none());
+    cx.update(|w, cx| stale(w, cx));
+    crate::testing::settle(cx);
+    assert!(!popup.is_open());
+    assert_eq!(
+        *changes.borrow(),
+        [
+            (
+                true,
+                ChangeReason::TriggerPress,
+                ChangeSource::Keyboard,
+                false
+            ),
+            (
+                false,
+                ChangeReason::TriggerPress,
+                ChangeSource::Keyboard,
+                false
+            )
         ]
     );
 }
