@@ -60,7 +60,7 @@ impl TriggerMenu {
                     .update(cx, |_, window, cx| write(window, cx))
                     .map_err(|_| "Editor window unavailable")??
             };
-            self.sync_editor(&text, range, self.anchor, false, cx);
+            self.sync_editor_without_opening(&text, range, self.anchor, cx);
             return self.finish_agent_edit(action, cx);
         };
         self.sync_token_editor(&token_editor, false, cx);

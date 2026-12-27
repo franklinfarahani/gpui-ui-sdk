@@ -440,6 +440,108 @@ fn trigger_menu_follows_its_editor_again_after_reattaching(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn trigger_menu_dismisses_once_when_a_followed_text_field_loses_focus(cx: &mut TestAppContext) {
+    use crate::text::{NativeEditor, TextInput, text_field_adapter};
+
+    struct Page {
+        editor: Entity<TextInput>,
+        other: Entity<TextInput>,
+        menu: Entity<TriggerMenu>,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(self.editor.clone())
+                .child(self.other.clone())
+                .child(self.menu.clone())
+        }
+    }
+
+    let dismissed = Rc::new(RefCell::new(Vec::new()));
+    let observed = dismissed.clone();
+    let (page, cx) = cx.add_window_view(|window, cx| {
+        let editor = cx.new(|cx| TextInput::new("Message", window, cx));
+        let other = cx.new(|cx| TextInput::new("Other field", window, cx));
+        let focus = editor.read(cx).focus_handle(cx);
+        let menu = cx.new(|cx| {
+            let mut menu = TriggerMenu::from_options(
+                "People",
+                focus,
+                TriggerMenuOptions {
+                    triggers: vec![people("@")],
+                    on_open_change: Some(Rc::new(move |open, _, details| {
+                        if !open {
+                            observed.borrow_mut().push(details.reason);
+                        }
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            );
+            menu.follow_editor(Rc::new(text_field_adapter(&editor)), window, cx);
+            menu
+        });
+        Page {
+            editor,
+            other,
+            menu,
+        }
+    });
+    let (editor, other, menu) = page.read_with(cx, |page, _| {
+        (page.editor.clone(), page.other.clone(), page.menu.clone())
+    });
+    cx.update(|window, cx| {
+        window.activate_window();
+        editor.read(cx).focus_handle(cx).focus(window, cx);
+    });
+    crate::testing::settle(cx);
+    cx.simulate_input("@");
+    crate::testing::settle(cx);
+    assert!(menu.read_with(cx, |menu, _| menu.is_open()));
+    assert!(dismissed.borrow().is_empty());
+    let before = editor.read_with(cx, |editor, _| {
+        (editor.value().to_owned(), editor.editor_selection())
+    });
+    assert_eq!(before, ("@".to_owned(), 1..1));
+
+    cx.update(|window, cx| other.read(cx).focus_handle(cx).focus(window, cx));
+    crate::testing::settle(cx);
+
+    cx.update(|window, cx| assert!(other.read(cx).focus_handle(cx).is_focused(window)));
+    assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+    assert_eq!(
+        dismissed.borrow().as_slice(),
+        &[TriggerMenuOpenChangeReason::CaretMove]
+    );
+    assert_eq!(
+        editor.read_with(cx, |editor, _| {
+            (editor.value().to_owned(), editor.editor_selection())
+        }),
+        before
+    );
+
+    cx.update(|window, cx| editor.read(cx).focus_handle(cx).focus(window, cx));
+    crate::testing::settle(cx);
+    assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+    cx.simulate_input("a");
+    crate::testing::settle(cx);
+    menu.read_with(cx, |menu, _| {
+        assert!(menu.is_open());
+        assert_eq!(menu.matched().unwrap().query, "a");
+    });
+    assert_eq!(dismissed.borrow().len(), 1);
+    cx.simulate_keystrokes("home");
+    crate::testing::settle(cx);
+    assert!(!menu.read_with(cx, |menu, _| menu.is_open()));
+    assert_eq!(
+        *dismissed.borrow(),
+        [TriggerMenuOpenChangeReason::CaretMove; 2]
+    );
+}
+
+#[gpui::test]
 fn configured_trigger_menu_filters_keywords_and_preserves_refused_escape(cx: &mut TestAppContext) {
     use crate::trigger_menu::{TriggerMenuOptions, create_trigger_menu_controller};
     let attempts = Rc::new(std::cell::RefCell::new(Vec::new()));

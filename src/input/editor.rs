@@ -207,7 +207,8 @@ pub struct Textarea {
     dragging: bool,
     submit: Option<Submit>,
     pub(super) form: Option<FormSubmission>,
-    blur_subscription: Option<gpui::Subscription>,
+    focused: bool,
+    focus_listeners: Option<[gpui::Subscription; 2]>,
 }
 
 impl std::fmt::Debug for Textarea {
@@ -231,7 +232,7 @@ impl std::fmt::Debug for Textarea {
             .field("reveal_caret", &self.reveal_caret)
             .field("dragging", &self.dragging)
             .field("form", &self.form)
-            .field("blur_subscription", &self.blur_subscription)
+            .field("focused", &self.focused)
             .finish_non_exhaustive()
     }
 }
@@ -265,7 +266,8 @@ impl Textarea {
             dragging: false,
             submit: None,
             form: None,
-            blur_subscription: None,
+            focused: false,
+            focus_listeners: None,
         }
     }
 
@@ -1353,11 +1355,20 @@ fn set_accessible_state(node: &mut Node, state: TextareaState) {
 impl Render for Textarea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window = Some(window.window_handle());
-        if self.blur_subscription.is_none() {
-            self.blur_subscription = Some(cx.on_blur(&self.focus, window, |input, window, cx| {
-                input.dragging = false;
-                input.finish_composition(window, cx);
-            }));
+        if self.focus_listeners.is_none() {
+            self.focused = self.focus.is_focused(window);
+            self.focus_listeners = Some([
+                cx.on_focus(&self.focus, window, |input, _, cx| {
+                    input.focused = true;
+                    crate::text::notify_editor_focus(cx);
+                }),
+                cx.on_blur(&self.focus, window, |input, window, cx| {
+                    input.focused = false;
+                    input.dragging = false;
+                    input.finish_composition(window, cx);
+                    crate::text::notify_editor_focus(cx);
+                }),
+            ]);
         }
         let state = self.state();
         let mut root = div()
@@ -1507,6 +1518,7 @@ impl crate::text::NativeEditor for Textarea {
         crate::text::EditorSnapshot {
             text: self.committed_value().to_owned(),
             selection: self.document.selection(),
+            focused: self.focused,
             composing: self.composition.is_some(),
             edit: self.editor_edit,
         }

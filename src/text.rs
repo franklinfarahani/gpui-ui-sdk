@@ -168,7 +168,8 @@ pub struct TextField<const PASSWORD: bool> {
     popup_expanded: bool,
     editor_edit: (u64, bool),
     scroll: Pixels,
-    _blur: gpui::Subscription,
+    focused: bool,
+    _focus_listeners: [gpui::Subscription; 2],
     dragging: bool,
     revealed: bool,
     controlled: bool,
@@ -210,7 +211,7 @@ impl<const PASSWORD: bool> std::fmt::Debug for TextField<PASSWORD> {
             .field("form", &self.form)
             .field("geometry", &self.geometry)
             .field("scroll", &self.scroll)
-            .field("_blur", &self._blur)
+            .field("focused", &self.focused)
             .field("dragging", &self.dragging)
             .field("revealed", &self.revealed)
             .field("controlled", &self.controlled)
@@ -232,10 +233,15 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
+        let enter = cx.on_focus(&focus, window, |field, _, cx| {
+            field.focused = true;
+            crate::text::notify_editor_focus(cx);
+        });
         let blur = cx.on_blur(&focus, window, |field, _, cx| {
+            field.focused = false;
             field.dragging = false;
             field.finish_composition(cx);
-            cx.notify();
+            crate::text::notify_editor_focus(cx);
         });
         Self {
             focus,
@@ -253,7 +259,8 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
             popup_expanded: false,
             editor_edit: (0, false),
             scroll: px(0.),
-            _blur: blur,
+            focused: false,
+            _focus_listeners: [enter, blur],
             dragging: false,
             revealed: false,
             controlled: false,

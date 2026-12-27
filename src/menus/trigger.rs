@@ -514,6 +514,13 @@ impl Focusable for TriggerMenu {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EditorUpdate {
+    UserInput,
+    Programmatic,
+    Selection,
+}
+
 impl TriggerMenu {
     /// Creates a trigger menu using the editor's focus handle.
     pub fn new(
@@ -896,12 +903,15 @@ impl TriggerMenu {
                             if let Some(editor) = &menu.external_editor
                                 && !editor.composing(cx)
                             {
-                                let user = matches!(
-                                    change,
+                                let update = match change {
+                                    crate::text::EditorChange::Selection => EditorUpdate::Selection,
                                     crate::text::EditorChange::Input { user: true, .. }
-                                        | crate::text::EditorChange::CompositionEnd
-                                );
-                                menu.sync_external_editor(window, user, cx);
+                                    | crate::text::EditorChange::CompositionEnd => {
+                                        EditorUpdate::UserInput
+                                    }
+                                    _ => EditorUpdate::Programmatic,
+                                };
+                                menu.sync_external_editor(window, update, cx);
                             }
                         });
                     });
@@ -909,10 +919,15 @@ impl TriggerMenu {
             }),
             cx,
         );
-        self.sync_external_editor(window, false, cx);
+        self.sync_external_editor(window, EditorUpdate::Programmatic, cx);
     }
 
-    fn sync_external_editor(&mut self, window: &Window, user_edit: bool, cx: &mut Context<Self>) {
+    fn sync_external_editor(
+        &mut self,
+        window: &Window,
+        update: EditorUpdate,
+        cx: &mut Context<Self>,
+    ) {
         let Some(editor) = &self.external_editor else {
             return;
         };
@@ -921,13 +936,8 @@ impl TriggerMenu {
                 .selection(window, cx)
                 .zip(editor.text_before(usize::MAX, window, cx))
         else {
-            self.dismiss_with_options(
-                TriggerMenuChangeOptions {
-                    reason: Some(TriggerMenuOpenChangeReason::FocusOut),
-                    event: None,
-                },
-                cx,
-            );
+            self.editor_caret = None;
+            self.end_caret_match(self.exit_snapshot(), cx);
             return;
         };
         let bounds = editor
@@ -938,7 +948,33 @@ impl TriggerMenu {
                     gpui::size(rect.width, rect.height),
                 )
             });
-        self.sync_editor(&text, selection.start..selection.end, bounds, user_edit, cx);
+        self.sync_editor(&text, selection.start..selection.end, bounds, update, cx);
+    }
+
+    // A missing selection or a caret leaving the trigger ends the match.
+    // Unlike Escape, it does not suppress later typing in the same range.
+    fn end_caret_match(&mut self, exit: Option<TriggerExit>, cx: &mut Context<Self>) {
+        if self.matched.is_none() {
+            return;
+        }
+        let options = TriggerMenuChangeOptions {
+            reason: Some(TriggerMenuOpenChangeReason::CaretMove),
+            event: None,
+        };
+        let open = self.is_open();
+        if open && self.refuses_open_change(false, options.clone()) {
+            return;
+        }
+        self.matched = None;
+        self.command = None;
+        self.continuation = None;
+        self.cancel_load();
+        self.refresh_with_options(options, cx);
+        self.update_exit(exit, cx);
+        if open {
+            cx.emit(TriggerQueryChanged(None));
+        }
+        cx.notify();
     }
 
     /// Applies token selections directly to this editor. Continue forwarding editor snapshots and keys.
@@ -1000,7 +1036,11 @@ impl TriggerMenu {
             &text,
             byte_at(selection.start)..byte_at(selection.end),
             editor.caret_bounds().unwrap_or(self.anchor),
-            user_edit,
+            if user_edit {
+                EditorUpdate::UserInput
+            } else {
+                EditorUpdate::Programmatic
+            },
             cx,
         );
     }
@@ -1259,7 +1299,7 @@ impl TriggerMenu {
         caret: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.sync_editor(text, selection, caret, true, cx);
+        self.sync_editor(text, selection, caret, EditorUpdate::UserInput, cx);
     }
 
     /// Synchronizes a programmatic editor update without opening suggestions.
@@ -1270,7 +1310,7 @@ impl TriggerMenu {
         caret: Bounds<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.sync_editor(text, selection, caret, false, cx);
+        self.sync_editor(text, selection, caret, EditorUpdate::Programmatic, cx);
     }
 
     fn sync_editor(
@@ -1278,9 +1318,10 @@ impl TriggerMenu {
         text: &str,
         selection: Range<usize>,
         caret: Bounds<Pixels>,
-        user_edit: bool,
+        update: EditorUpdate,
         cx: &mut Context<Self>,
     ) {
+        let user_edit = update == EditorUpdate::UserInput;
         let exit = self.exit_snapshot();
         self.editor_caret = selection.is_empty().then_some(selection.end);
         let text_changed = self.editor_text != text;
@@ -1346,6 +1387,15 @@ impl TriggerMenu {
                 .is_none_or(|(id, matched)| !self.is_dismissed(*id, matched))
         {
             self.dismissed = None;
+        }
+        // External adapters return only the prefix before the caret, so a
+        // selection move can change that string without editing the document.
+        if result.is_none()
+            && previous.is_some()
+            && (!text_changed || update == EditorUpdate::Selection)
+        {
+            self.end_caret_match(exit, cx);
+            return;
         }
         if result.is_none() {
             self.continuation = None;
@@ -1634,7 +1684,7 @@ impl TriggerMenu {
             if editor.selection(window, cx).is_none() {
                 return false;
             }
-            self.sync_external_editor(window, false, cx);
+            self.sync_external_editor(window, EditorUpdate::Programmatic, cx);
         } else {
             return false;
         }
@@ -1660,7 +1710,7 @@ impl TriggerMenu {
                     window,
                     cx,
                 );
-                self.sync_external_editor(window, false, cx);
+                self.sync_external_editor(window, EditorUpdate::Programmatic, cx);
             }
         }
         if self.is_open() {
@@ -3142,11 +3192,24 @@ mod tests {
 
     #[gpui::test]
     fn moving_the_caret_cannot_open_or_switch_matches(cx: &mut TestAppContext) {
-        let (menu, cx) = cx.add_window_view(|_, cx| {
-            TriggerMenu::new(
+        let closed = Rc::new(RefCell::new(Vec::new()));
+        let log = closed.clone();
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            TriggerMenu::from_options(
                 "People",
-                vec![TriggerDefinition::new("@", Vec::new())],
                 cx.focus_handle(),
+                TriggerMenuOptions {
+                    triggers: vec![TriggerDefinition::new("@", Vec::new())],
+                    on_open_change: Some(Rc::new(move |open, trigger, details| {
+                        if !open {
+                            assert_eq!(trigger, Some("@"));
+                            log.borrow_mut().push(details.reason);
+                        }
+                    })),
+                    ..Default::default()
+                },
+                window,
+                cx,
             )
         });
         menu.update(cx, |menu, cx| {
@@ -3161,6 +3224,7 @@ mod tests {
             menu.update_editor("@al x @", 1..1, caret, cx);
             assert!(!menu.is_open());
         });
+        assert_eq!(*closed.borrow(), [TriggerMenuOpenChangeReason::CaretMove]);
     }
 
     #[gpui::test]

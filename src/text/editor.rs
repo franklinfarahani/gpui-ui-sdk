@@ -318,7 +318,8 @@ impl<T: NativeEditor> TextEditorAdapter for FieldAdapter<T> {
                     cx,
                 );
             }
-            if previous.selection != next.selection {
+            // selection() becomes absent on blur, even at unchanged offsets.
+            if previous.focused != next.focused || previous.selection != next.selection {
                 listener(EditorChange::Selection, cx);
             }
             previous = next;
@@ -342,9 +343,17 @@ impl<T: NativeEditor> TextEditorAdapter for FieldAdapter<T> {
     }
 }
 
+// GPUI runs focus listeners during drawing. In this phase notify() marks
+// the view dirty but does not deliver the observer effect used by subscribe.
+pub(crate) fn notify_editor_focus<T: 'static>(cx: &mut Context<T>) {
+    let editor = cx.entity_id();
+    cx.defer(move |cx| cx.notify(editor));
+}
+
 pub(crate) struct Snapshot {
     pub(crate) text: String,
     pub(crate) selection: Range<usize>,
+    pub(crate) focused: bool,
     pub(crate) composing: bool,
     pub(crate) edit: (u64, bool),
 }
@@ -380,6 +389,7 @@ impl<const PASSWORD: bool> NativeEditor for TextField<PASSWORD> {
         Snapshot {
             text: self.committed_value().to_owned(),
             selection: self.edit.selection(),
+            focused: self.focused,
             composing: self.is_composing(),
             edit: self.editor_edit,
         }
@@ -596,6 +606,67 @@ mod tests {
                 )
             });
             check(area, view, unmark);
+        }
+    }
+
+    #[gpui::test]
+    fn adapter_reports_selection_when_focus_moves_without_editing(cx: &mut TestAppContext) {
+        use crate::input::editor::{Textarea, TextareaOptions};
+        use gpui::{AppContext as _, IntoElement, ParentElement as _, Render, div};
+
+        struct Pair(Entity<TextInput>, Entity<Textarea>);
+        impl Render for Pair {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(self.0.clone()).child(self.1.clone())
+            }
+        }
+
+        let mut page = crate::testing::mount(cx, |window, cx| {
+            Pair(
+                cx.new(|cx| TextInput::new("Title", window, cx).with_default_value("abc")),
+                cx.new(|cx| {
+                    Textarea::new(
+                        TextareaOptions {
+                            default_value: "abc".into(),
+                            ..Default::default()
+                        },
+                        cx,
+                    )
+                }),
+            )
+        });
+        let (input, area) =
+            page.read(|view, _, _| (text_field_adapter(&view.0), text_field_adapter(&view.1)));
+        page.context().update(|window, _| window.activate_window());
+        let fields: [&dyn TextEditorAdapter; 2] = [&input, &area];
+        for (current, other) in [(0, 1), (1, 0)] {
+            let editor = fields[current];
+            page.context()
+                .update(|window, cx| editor.element(cx).unwrap().focus(window, cx));
+            page.settle();
+            let caret = page.read(|_, window, cx| editor.selection(window, cx).unwrap());
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let log = seen.clone();
+            let subscription = page.context().update(|_, cx| {
+                editor
+                    .subscribe(Box::new(move |change, _| log.borrow_mut().push(change)), cx)
+                    .unwrap()
+            });
+            for target in [other, current] {
+                page.context()
+                    .update(|window, cx| fields[target].element(cx).unwrap().focus(window, cx));
+                page.settle();
+                assert_eq!(
+                    page.read(|_, window, cx| editor.selection(window, cx)),
+                    (target == current).then_some(caret)
+                );
+                assert_eq!(seen.take(), [EditorChange::Selection]);
+            }
+            drop(subscription);
+            page.context()
+                .update(|window, cx| fields[other].element(cx).unwrap().focus(window, cx));
+            page.settle();
+            assert!(seen.borrow().is_empty());
         }
     }
 
