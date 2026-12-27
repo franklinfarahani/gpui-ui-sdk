@@ -4526,6 +4526,146 @@ fn drag_demo_day_drops_when_a_free_evening_hour_scrolls_under_the_pointer(cx: &m
 }
 
 #[gpui::test]
+fn drag_demo_divider_starts_at_half_and_steps_only_horizontally(cx: &mut TestAppContext) {
+    let view = mount("behaviors/bind-drag", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["numeric_value"], 50.);
+    assert_eq!(focused(view)["min_numeric_value"], 20.);
+    assert_eq!(focused(view)["max_numeric_value"], 80.);
+    for (keys, value) in [
+        ("up down home end", 50.),
+        ("left", 45.),
+        ("left left left left left left", 20.),
+        ("right", 25.),
+        (
+            "right right right right right right right right right right right right",
+            80.,
+        ),
+    ] {
+        press(keys, view);
+        assert_eq!(focused(view)["numeric_value"], value);
+    }
+}
+
+fn begin_divider_drag(view: &mut VisualTestContext) {
+    let start = view.debug_bounds("drag-handle").unwrap().center();
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+}
+
+fn move_divider_drag(
+    view: &mut VisualTestContext,
+    offset: gpui::Pixels,
+) -> gpui::Point<gpui::Pixels> {
+    let root = view.debug_bounds("drag-root").unwrap();
+    let position = gpui::point(root.left() + offset, root.center().y);
+    view.simulate_mouse_move(position, gpui::MouseButton::Left, Modifiers::none());
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    view.run_until_parked();
+    position
+}
+
+#[gpui::test]
+fn drag_demo_divider_tracks_the_measured_root_and_discards_canceled_drafts(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/bind-drag", cx);
+    press("tab", view);
+    begin_divider_drag(view);
+    let root = view.debug_bounds("drag-root").unwrap();
+    assert_eq!(root.size.width, gpui::px(448.));
+    assert_eq!(root.size.height, gpui::px(160.));
+    let offset = view.debug_bounds("drag-handle").unwrap().center().x - root.left();
+    move_divider_drag(view, offset + gpui::px(2.));
+    assert_eq!(focused(view)["numeric_value"], 50.);
+    move_divider_drag(view, offset + gpui::px(3.));
+    assert_eq!(focused(view)["numeric_value"], 51.);
+    move_divider_drag(view, root.size.width * 0.7);
+    assert_eq!(focused(view)["numeric_value"], 70.);
+    view.simulate_resize(gpui::size(gpui::px(300.), gpui::px(300.)));
+    gpui_ui_sdk::testing::settle(view);
+    let narrow = view.debug_bounds("drag-root").unwrap();
+    assert!(narrow.size.width < root.size.width);
+    assert_eq!(
+        view.debug_bounds("drag-handle").unwrap().size.width,
+        gpui::px(25.)
+    );
+    let end = move_divider_drag(view, narrow.size.width * 0.31);
+    assert_eq!(focused(view)["numeric_value"], 31.);
+    press("escape", view);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(focused(view)["numeric_value"], 50.);
+
+    begin_divider_drag(view);
+    let end = move_divider_drag(view, narrow.size.width * 0.9);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(focused(view)["numeric_value"], 80.);
+}
+
+#[gpui::test]
+fn drag_demo_collapse_remembers_open_width_and_exposes_range(cx: &mut TestAppContext) {
+    let view = mount("behaviors/bind-drag-collapse", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["numeric_value"], 160.);
+    assert_eq!(focused(view)["min_numeric_value"], 0.);
+    assert_eq!(focused(view)["max_numeric_value"], 280.);
+    for (keys, value) in [
+        ("space up down home end", 160.),
+        ("right", 176.),
+        ("enter", 0.),
+        ("enter", 176.),
+        ("left", 160.),
+        ("left", 0.),
+        ("right", 160.),
+    ] {
+        press(keys, view);
+        assert_eq!(focused(view)["numeric_value"], value);
+        assert_eq!(
+            focused(view)["value"],
+            if value == 0. {
+                "Collapsed".into()
+            } else {
+                format!("{value} pixels")
+            }
+        );
+    }
+}
+
+#[gpui::test]
+fn drag_demo_collapse_previews_easing_and_snaps_only_on_release(cx: &mut TestAppContext) {
+    let view = mount("behaviors/bind-drag-collapse", cx);
+    press("tab", view);
+    begin_divider_drag(view);
+    let end = move_divider_drag(view, gpui::px(60.));
+    let draft = focused(view)["numeric_value"].as_f64().unwrap();
+    assert_eq!(draft, 45.);
+    press("escape", view);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(focused(view)["numeric_value"], 160.);
+
+    begin_divider_drag(view);
+    let end = move_divider_drag(view, gpui::px(60.));
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(focused(view)["numeric_value"], 0.);
+    assert_eq!(focused(view)["value"], "Collapsed");
+    press("enter", view);
+    assert_eq!(focused(view)["numeric_value"], 160.);
+
+    begin_divider_drag(view);
+    let end = move_divider_drag(view, gpui::px(120.));
+    let draft = focused(view)["numeric_value"].as_f64().unwrap();
+    assert_eq!(draft, 140.);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
+    view.run_until_parked();
+    assert_eq!(focused(view)["numeric_value"], 160.);
+}
+
+#[gpui::test]
 fn drag_demo_compare_moves_immediately_then_tracks_the_current_width(cx: &mut TestAppContext) {
     let view = mount("behaviors/bind-drag-compare", cx);
     let handle = |view: &mut VisualTestContext| view.debug_bounds("drag-handle").unwrap();

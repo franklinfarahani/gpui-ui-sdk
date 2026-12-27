@@ -25,11 +25,11 @@ Keep the binding active in the view owning the interactive surface.
 
 ### Keep the Size in State
 
-Read and save the initial size on pointer press so each drag sample can be interpreted relative to its origin.
+Keep the committed size separate from the drag preview. On release, save the preview size. On Escape, discard it.
 
 ### Follow the Pointer
 
-Use the current pointer delta to update the divider position, clamping the result to the limits of the two panes.
+For the Files and Editor panes, subtract the split view’s left edge from the pointer’s x coordinate. Divide by the current width, convert to a percentage, and clamp the result to 20–80%.
 
 ### Connect the Divider
 
@@ -51,7 +51,7 @@ Keep the initial size available for cancellation. A cancelled drag restores that
 
 ## Collapse Past a Threshold
 
-Store the collapsed state independently so the divider can return to its previous expanded size.
+Use `scrub_to` to ease the preview toward 0 or 160 pixels. On release, use the returned snap point when present. Remember the last open width so Enter can restore it.
 
 <Demo
   name="behaviors/bind-drag-collapse"

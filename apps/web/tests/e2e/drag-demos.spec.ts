@@ -368,3 +368,20 @@ test("file preview cancels a pickup and moves a file with one tab stop in the pa
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+for (const [name, forward, back] of [
+  ["bind-drag", "ArrowRight", "ArrowLeft"],
+  ["bind-drag-collapse", "Enter", "Enter"],
+] as const) {
+  test(`${name} divider restores its width and releases focus`, async ({ page }) => {
+    const { canvas, frame } = await launch(page, "/behaviors/bind-drag/", `behaviors/${name}`);
+    await page.keyboard.press("Tab");
+    const initial = await canvas.screenshot();
+    await page.keyboard.press(forward);
+    await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+    await page.keyboard.press(back);
+    await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+    await page.keyboard.press("Tab");
+    await expect(frame.locator("textarea")).not.toBeFocused();
+  });
+}

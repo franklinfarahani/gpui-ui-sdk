@@ -4,9 +4,7 @@ use gpui_ui_sdk::drag_and_drop::{BindDragOptions, DragBinding, DragEnd, PointerS
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
-    Divider,
     Split,
-    Collapse,
     Scrub,
     Dial,
 }
@@ -14,8 +12,7 @@ pub(crate) enum Example {
 impl Example {
     fn label(self) -> &'static str {
         match self {
-            Self::Divider => "Resize panes",
-            Self::Split | Self::Collapse => "Resize sidebar",
+            Self::Split => "Resize sidebar",
             Self::Scrub => "Opacity",
             Self::Dial => "Volume",
         }
@@ -23,9 +20,7 @@ impl Example {
 
     fn initial(self) -> f32 {
         match self {
-            Self::Divider => 180.,
             Self::Split => 192.,
-            Self::Collapse => 200.,
             Self::Scrub => 80.,
             Self::Dial => 65.,
         }
@@ -33,9 +28,7 @@ impl Example {
 
     fn limits(self) -> (f32, f32) {
         match self {
-            Self::Divider => (110., 280.),
             Self::Split => (128., 280.),
-            Self::Collapse => (160., 280.),
             _ => (0., 100.),
         }
     }
@@ -46,8 +39,6 @@ struct ResizeDemo {
     value: f32,
     original: f32,
     raw: f32,
-    collapsed: bool,
-    was_collapsed: bool,
     dragging: bool,
     binding: DragBinding,
     _activation: Subscription,
@@ -70,7 +61,6 @@ impl ResizeDemo {
             _ => f32::from(sample.x - sample.origin.x),
         };
         let value = self.original + delta;
-        self.collapsed = self.example == Example::Collapse && value < 133.;
         self.adjust(value);
     }
 }
@@ -78,14 +68,9 @@ impl ResizeDemo {
 impl Render for ResizeDemo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = styles::colors();
-        let pane = matches!(
-            self.example,
-            Example::Divider | Example::Split | Example::Collapse
-        );
+        let pane = self.example == Example::Split;
         let label = self.example.label();
-        let text = if self.collapsed {
-            "Collapsed".to_owned()
-        } else if pane {
+        let text = if pane {
             format!("{} px", self.value.round())
         } else {
             format!("{}%", self.value.round())
@@ -125,9 +110,6 @@ impl Render for ResizeDemo {
                     "right" | "up" => this.adjust(this.value + step),
                     "home" => this.adjust(min),
                     "end" => this.adjust(max),
-                    "enter" | "space" if this.example == Example::Collapse => {
-                        this.collapsed = !this.collapsed;
-                    }
                     _ => return,
                 }
                 window.prevent_default();
@@ -139,20 +121,14 @@ impl Render for ResizeDemo {
             styles::row()
                 .child(
                     div()
-                        .w(px(if self.collapsed { 32. } else { self.value }))
+                        .w(px(self.value))
                         .h(px(142.))
                         .rounded_md()
                         .bg(colors.surface_2)
                         .overflow_hidden()
                         .p_2()
-                        .child(if self.example == Example::Divider {
-                            "Navigation"
-                        } else {
-                            "Files"
-                        })
-                        .children(
-                            (!self.collapsed).then(|| div().child("Inbox · Drafts · Archive")),
-                        ),
+                        .child("Files")
+                        .child("Inbox · Drafts · Archive"),
                 )
                 .child(handle)
                 .child(
@@ -208,7 +184,6 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
             |this: &mut ResizeDemo, _, _, cx| {
                 this.original = this.value;
                 this.raw = 0.;
-                this.was_collapsed = this.collapsed;
                 this.dragging = true;
                 cx.notify();
                 true
@@ -220,7 +195,6 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
             |this, end, _, cx| {
                 if matches!(end, DragEnd::Canceled(_)) {
                     this.value = this.original;
-                    this.collapsed = this.was_collapsed;
                 }
                 this.dragging = false;
                 cx.notify();
@@ -231,8 +205,6 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
             value: example.initial(),
             original: example.initial(),
             raw: 0.,
-            collapsed: false,
-            was_collapsed: false,
             dragging: false,
             binding,
             _activation: activation,

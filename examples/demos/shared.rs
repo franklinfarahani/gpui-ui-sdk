@@ -123,6 +123,7 @@ impl Render for Stage {
             "behaviors/transfer" => 304.,
             "behaviors/transfer-columns" => 448.,
             "behaviors/transfer-meals" => 352.,
+            "behaviors/bind-drag" | "behaviors/bind-drag-collapse" => 448.,
             "behaviors/bind-drag-compare" => 400.,
             "behaviors/focus-recovery" => 256.,
             "behaviors/focus-recovery-recipients" | "behaviors/focus-recovery-notifications" => {
