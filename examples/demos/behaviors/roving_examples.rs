@@ -17,8 +17,6 @@ pub(crate) enum Example {
     Basic,
     Disabled,
     Ring,
-    Selected,
-    Focusable,
     Items,
     Remember,
     Move,
@@ -38,10 +36,6 @@ const TOOLBAR: &[&str] = &[
 ];
 const DISABLED: &[&str] = &["Undo", "Redo", "Cut", "Copy", "Paste"];
 const RING: &[&str] = &["Reply", "Forward", "Archive", "Snooze", "Delete", "Label"];
-const SIZES: &[&str] = &["S", "M", "L", "XL"];
-const FOLDERS: &[&str] = &[
-    "Inbox", "Drafts", "Labels", "Work", "Family", "Travel", "Trash",
-];
 const DIGITS: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 const LABELS: &[&str] = &[
     "Bug",
@@ -68,7 +62,6 @@ struct RovingDemo {
     group: RovingFocus<Tool>,
     parts: Parts,
     bound: HashMap<SharedString, Subscription>,
-    labels_open: bool,
     chosen: Rc<RefCell<SharedString>>,
     marks: Vec<SharedString>,
     tags: Vec<SharedString>,
@@ -82,31 +75,18 @@ impl RovingDemo {
             Example::Basic => BASIC,
             Example::Disabled => DISABLED,
             Example::Ring => RING,
-            Example::Selected => SIZES,
-            Example::Focusable => FOLDERS,
             Example::Items => return self.tags.clone(),
             Example::Remember => &BASIC[..3],
             Example::Move => DIGITS,
             Example::Labels => LABELS,
             Example::Reactions => REACTIONS,
         };
-        names
-            .iter()
-            .filter(|name| {
-                self.example != Example::Focusable
-                    || self.labels_open
-                    || !matches!(**name, "Work" | "Family" | "Travel")
-            })
-            .map(|name| SharedString::from(*name))
-            .collect()
+        names.iter().map(|name| SharedString::from(*name)).collect()
     }
 
     fn click(&mut self, name: &SharedString, cx: &mut Context<Self>) {
         match self.example {
-            Example::Focusable if name == "Labels" => self.labels_open = !self.labels_open,
-            Example::Selected => {
-                self.chosen.replace(name.clone());
-            }
+            Example::Basic | Example::Disabled | Example::Ring => return,
             Example::Items => {
                 self.tags.retain(|item| item != name);
                 log(format!("{} tags", self.tags.len()));
@@ -139,7 +119,11 @@ impl Render for RovingDemo {
             .role(
                 if matches!(
                     kind,
-                    Example::Toolbar | Example::Basic | Example::Disabled | Example::Remember
+                    Example::Toolbar
+                        | Example::Basic
+                        | Example::Disabled
+                        | Example::Remember
+                        | Example::Ring
                 ) {
                     gpui::Role::Toolbar
                 } else {
@@ -149,8 +133,6 @@ impl Render for RovingDemo {
             .aria_label(match kind {
                 Example::Disabled => "Edit",
                 Example::Ring => "Message",
-                Example::Selected => "Size",
-                Example::Focusable => "Folders",
                 Example::Items => "Tags",
                 Example::Move => "Keypad",
                 Example::Labels => "Issue labels",
@@ -159,17 +141,19 @@ impl Render for RovingDemo {
             })
             .flex()
             .gap_1()
-            .when(
-                matches!(kind, Example::Disabled | Example::Focusable),
-                |d| d.flex_col(),
-            )
+            .when(kind == Example::Disabled, |d| {
+                d.flex_col().aria_orientation(gpui::Orientation::Vertical)
+            })
             .when(kind == Example::Move, |d| d.flex_wrap().w(px(100.)))
-            .when(kind == Example::Ring, |d| d.relative().h(px(156.)))
+            .when(kind == Example::Ring, |d| {
+                d.relative()
+                    .size(px(240.))
+                    .border_1()
+                    .border_color(palette.line)
+                    .rounded_full()
+            })
             .when(
-                !matches!(
-                    kind,
-                    Example::Disabled | Example::Focusable | Example::Move | Example::Ring
-                ),
+                !matches!(kind, Example::Disabled | Example::Move | Example::Ring),
                 |d| d.flex_wrap(),
             );
 
@@ -201,8 +185,7 @@ impl Render for RovingDemo {
             let stop = part.focus().clone();
             let keyboard = stop.clone();
             let press = name.clone();
-            let selected = self.marks.contains(&name)
-                || (kind == Example::Selected && *self.chosen.borrow() == name);
+            let selected = self.marks.contains(&name);
             let offset = props.index as f32 / list.len().max(1) as f32 * std::f32::consts::TAU;
             let disabled = props.disabled;
             tools = tools.child(
@@ -212,7 +195,11 @@ impl Render for RovingDemo {
                     .tab_stop(tab)
                     .role(gpui::Role::Button)
                     .aria_label(name.clone())
-                    .aria_toggled(gpui::Toggled::from(selected))
+                    .when(
+                        !matches!(kind, Example::Basic | Example::Disabled | Example::Ring),
+                        |item| item.aria_toggled(gpui::Toggled::from(selected)),
+                    )
+                    .focus_visible(move |style| style.bg(palette.tint).border_color(palette.ink))
                     .p_1()
                     .rounded_md()
                     .border_1()
@@ -220,8 +207,12 @@ impl Render for RovingDemo {
                     .when(kind == Example::Move, |item| item.w(px(28.)))
                     .when(kind == Example::Ring, |item| {
                         item.absolute()
-                            .left(px(67. + offset.sin() * 50.))
-                            .top(px(62. - offset.cos() * 49.))
+                            .w(px(76.))
+                            .h(px(32.))
+                            .text_center()
+                            .bg(palette.surface_1)
+                            .left(px(81. + offset.sin() * 99.))
+                            .top(px(103. - offset.cos() * 99.))
                     })
                     .when(disabled, |item| {
                         item.opacity(0.52)
@@ -293,9 +284,9 @@ impl Render for RovingDemo {
                     .h(px(132.))
                     .when(self.marks.iter().any(|mark| mark == "Bold"), |field| field.font_weight(gpui::FontWeight::BOLD)),
             ))
-            .when(matches!(kind, Example::Selected | Example::Move), |host| {
+            .when(kind == Example::Move, |host| {
                 let current = self.chosen.borrow().clone();
-                let label = if kind == Example::Selected { format!("Size: {current}") } else { format!("Entry: {current}") };
+                let label = format!("Entry: {current}");
                 host.child(div().id("roving-choice").role(gpui::Role::Status).aria_label(label.clone()).child(label))
             })
     }
@@ -304,13 +295,8 @@ impl Render for RovingDemo {
 pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entity<impl Render> {
     window.use_state(cx, |_, _| {
         let stop = Rc::new(RefCell::new(None::<SharedString>));
-        let chosen = Rc::new(RefCell::new(if example == Example::Selected {
-            "M".into()
-        } else {
-            SharedString::default()
-        }));
+        let chosen = Rc::new(RefCell::new(SharedString::default()));
         let read = stop.clone();
-        let selected = chosen.clone();
         let mut options = RovingFocusOptions::<Tool>::new(
             "item",
             RovingFocusKey {
@@ -320,7 +306,7 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
                 }),
             },
         );
-        let vertical = matches!(example, Example::Disabled | Example::Focusable);
+        let vertical = example == Example::Disabled;
         options.orientation = Some(Rc::new(move || {
             if vertical {
                 Orientation::Vertical
@@ -328,12 +314,10 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
                 Orientation::Horizontal
             }
         }));
-        options.r#loop = Some(Rc::new(move || example == Example::Ring));
+        options.r#loop = Some(Rc::new(move || {
+            matches!(example, Example::Ring | Example::Disabled)
+        }));
         options.disabled = Some(Rc::new(|item| item.props.disabled));
-        if example == Example::Selected {
-            options.remember = false;
-            options.preferred = Some(Rc::new(move |item| item.key == *selected.borrow()));
-        }
         if example == Example::Move {
             options.r#move = Some(Rc::new(|event, ctx| {
                 let i = ctx.from.props.index;
@@ -352,7 +336,6 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
             group: create_roving_focus(options),
             parts: Parts::default(),
             bound: HashMap::new(),
-            labels_open: false,
             chosen,
             marks: Vec::new(),
             tags: ["design".into(), "docs".into()].into(),

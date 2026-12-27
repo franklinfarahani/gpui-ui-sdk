@@ -1795,12 +1795,90 @@ fn focus_demos_mount_all_roving_examples(cx: &mut TestAppContext) {
         "reactions",
         "remember",
         "ring",
-        "selected",
         "toolbar",
     ] {
         let view = mount(&format!("behaviors/roving-focus-{name}"), cx);
         assert!(!nodes("Button", view).is_empty(), "{name}");
     }
+}
+
+#[gpui::test]
+fn roving_size_selection_follows_navigation_and_pointer(cx: &mut TestAppContext) {
+    let view = mount("behaviors/roving-focus-selected", cx);
+    assert_eq!(nodes("RadioGroup", view)[0]["label"], "Size");
+    assert_eq!(nodes("RadioButton", view).len(), 4);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "M");
+    assert_eq!(focused(view)["toggled"], "True");
+    for (key, size) in [
+        ("right", "L"),
+        ("end", "XL"),
+        ("right", "S"),
+        ("left", "XL"),
+    ] {
+        press(key, view);
+        assert_eq!(focused(view)["label"], size);
+        assert_eq!(focused(view)["toggled"], "True");
+        assert_eq!(
+            nodes("RadioButton", view)
+                .iter()
+                .filter(|n| n["toggled"] == "True")
+                .count(),
+            1
+        );
+        assert_eq!(nodes("Status", view)[0]["label"], format!("Size: {size}"));
+    }
+    click("M", view);
+    assert_eq!(focused(view)["label"], "M");
+    assert_eq!(focused(view)["toggled"], "True");
+    assert_eq!(nodes("Status", view)[0]["label"], "Size: M");
+}
+
+#[gpui::test]
+fn roving_folders_skip_closed_labels_and_include_newly_opened_children(cx: &mut TestAppContext) {
+    let view = mount("behaviors/roving-focus-focusable", cx);
+    press("tab down down", view);
+    assert_eq!(focused(view)["label"], "Labels");
+    assert_eq!(nodes("Button", view).len(), 4);
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Trash");
+    press("up enter down", view);
+    assert_eq!(focused(view)["label"], "Work");
+    assert_eq!(nodes("Button", view).len(), 7);
+    press("down down", view);
+    assert_eq!(focused(view)["label"], "Travel");
+    click("Labels", view);
+    assert_eq!(focused(view)["label"], "Labels");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Trash");
+    assert_eq!(nodes("Button", view).len(), 4);
+}
+
+#[gpui::test]
+fn roving_toolbars_wrap_only_when_configured_and_leave_plain_actions_unpressed(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/roving-focus-disabled", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Cut");
+    press("up", view);
+    assert_eq!(focused(view)["label"], "Redo");
+    press("up up", view);
+    assert_eq!(focused(view)["label"], "Paste");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Undo");
+    assert!(focused(view)["toggled"].is_null());
+    let view = mount("behaviors/roving-focus-ring", cx);
+    assert_eq!(nodes("Toolbar", view)[0]["label"], "Message");
+    press("tab left", view);
+    assert_eq!(focused(view)["label"], "Label");
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Reply");
+    assert!(focused(view)["toggled"].is_null());
+    let view = mount("behaviors/roving-focus", cx);
+    press("tab left", view);
+    assert_eq!(focused(view)["label"], "Bold");
+    assert!(focused(view)["toggled"].is_null());
 }
 
 #[gpui::test]

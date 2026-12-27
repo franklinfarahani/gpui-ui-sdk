@@ -88,6 +88,8 @@ impl Render for Stage {
             | "behaviors/spatial-shelves"
             | "behaviors/spatial-tiles" => 584.,
             "behaviors/spatial-focus" => 384.,
+            "behaviors/roving-focus-ring" => 240.,
+            "behaviors/roving-focus" => 320.,
             "behaviors/spatial-seats" => 448.,
             "behaviors/typeahead-files" | "behaviors/typeahead-contacts" => 448.,
             "core/city-picker" => 248.,
