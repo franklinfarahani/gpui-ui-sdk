@@ -106,9 +106,11 @@ impl Render for Stage {
             "behaviors/reorder-preview"
             | "behaviors/reorder"
             | "behaviors/reorder-messages"
+            | "behaviors/reorder-group"
             | "behaviors/auto-scroll" => 240.,
             "behaviors/reorder-queue" => 584.,
             "behaviors/reorder-grid" => 320.,
+            "behaviors/reorder-buttons" => 288.,
             "behaviors/reorder-apps" => 448.,
             "behaviors/auto-scroll-day" => 352.,
             "behaviors/auto-scroll-queue" => 384.,
@@ -208,6 +210,8 @@ impl Render for Stage {
                         | "behaviors/reorder"
                         | "behaviors/reorder-messages"
                         | "behaviors/reorder-queue"
+                        | "behaviors/reorder-buttons"
+                        | "behaviors/reorder-group"
                         | "behaviors/reorder-grid"
                         | "behaviors/reorder-apps"
                         | "behaviors/drag-preview-album"

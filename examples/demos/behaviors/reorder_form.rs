@@ -1,7 +1,7 @@
 // Adapted from UI SDK's drag movement example (Apache-2.0).
-use super::drag_movement_examples::{self, Example};
+use super::drag_movement_examples;
 use gpui::{App, IntoElement, Window};
 
 pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
-    drag_movement_examples::open(Example::Form, window, cx)
+    drag_movement_examples::open(window, cx)
 }

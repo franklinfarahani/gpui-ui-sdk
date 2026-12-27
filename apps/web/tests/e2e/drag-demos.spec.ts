@@ -255,6 +255,8 @@ for (const name of [
   "reorder-queue",
   "reorder-grid",
   "reorder-apps",
+  "reorder-buttons",
+  "reorder-group",
 ]) {
   const grid = name === "reorder-grid" || name === "reorder-apps";
   test(`${grid ? "grid" : "vertical"} reorder ${name} restores a draft and releases Tab`, async ({
@@ -262,6 +264,7 @@ for (const name of [
   }) => {
     const { canvas, frame } = await launch(page, "/behaviors/create-reorder/", `behaviors/${name}`);
     await page.keyboard.press("Tab");
+    if (name === "reorder-buttons") await page.keyboard.press("Tab");
     if (name === "reorder-messages") {
       const pinned = await canvas.screenshot();
       await page.keyboard.press("Space");

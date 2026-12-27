@@ -3766,6 +3766,214 @@ fn grid_reorder_apps_uses_the_resized_column_count_during_pickup(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn grouped_reorder_drag_gathers_tasks_in_list_order_from_the_second_check(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-group", cx);
+    click("Select Dark mode", view);
+    click("Select Login page", view);
+    let start = view.debug_bounds("Dark mode").unwrap().center();
+    let end =
+        view.debug_bounds("Onboarding").unwrap().center() + gpui::point(gpui::px(0.), gpui::px(6.));
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    gpui_ui_sdk::testing::settle(view);
+    let moved = [
+        "Search",
+        "Exports",
+        "Billing",
+        "Onboarding",
+        "Login page",
+        "Dark mode",
+    ];
+    assert_vertical_reorder_order(&moved, view);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_vertical_reorder_order(&moved, view);
+    assert_eq!(focused(view)["label"], "Dark mode");
+    assert_eq!(
+        nodes("CheckBox", view)
+            .iter()
+            .filter(|tick| tick["toggled"] == "True")
+            .count(),
+        2
+    );
+}
+
+#[gpui::test]
+fn recipe_reorder_pick_up_defaults_to_the_first_step_before_row_focus(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-buttons", cx);
+    click("Pick Up", view);
+    click("Move down", view);
+    click("Drop", view);
+    assert_vertical_reorder_order(
+        &[
+            "Add pasta",
+            "Boil water",
+            "Make the sauce",
+            "Drain",
+            "Serve",
+        ],
+        view,
+    );
+    // No step has received focus yet, so the first item in the new order gets Tab.
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Add pasta");
+}
+
+#[gpui::test]
+fn grouped_reorder_backlog_moves_checked_tasks_as_one_block(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-group", cx);
+    let initial = [
+        "Login page",
+        "Search",
+        "Dark mode",
+        "Exports",
+        "Billing",
+        "Onboarding",
+    ];
+    let lists = nodes("List", view);
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0]["label"], "Backlog");
+    assert_eq!(nodes("ListItem", view).len(), initial.len());
+    let assert_ticks = |selected: &[&str], view: &mut VisualTestContext| {
+        let ticks = nodes("CheckBox", view);
+        assert_eq!(ticks.len(), initial.len());
+        for task in initial {
+            let label = format!("Select {task}");
+            let tick = ticks.iter().find(|tick| tick["label"] == label).unwrap();
+            assert_eq!(
+                tick["toggled"],
+                if selected.contains(&task) {
+                    "True"
+                } else {
+                    "False"
+                },
+                "{label}"
+            );
+        }
+    };
+
+    assert_vertical_reorder_order(&initial, view);
+    assert_ticks(&[], view);
+    click("Select Login page", view);
+    click("Select Dark mode", view);
+    assert_ticks(&["Login page", "Dark mode"], view);
+    assert_vertical_reorder_order(&initial, view);
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Login page");
+    press("space end", view);
+    assert_vertical_reorder_order(
+        &[
+            "Search",
+            "Exports",
+            "Billing",
+            "Onboarding",
+            "Login page",
+            "Dark mode",
+        ],
+        view,
+    );
+    press("escape", view);
+    assert_vertical_reorder_order(&initial, view);
+    assert_eq!(focused(view)["label"], "Login page");
+    assert_ticks(&["Login page", "Dark mode"], view);
+
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Search");
+    press("space end space", view);
+    assert_vertical_reorder_order(
+        &[
+            "Login page",
+            "Dark mode",
+            "Exports",
+            "Billing",
+            "Onboarding",
+            "Search",
+        ],
+        view,
+    );
+    assert_eq!(focused(view)["label"], "Search");
+    assert_ticks(&["Login page", "Dark mode"], view);
+}
+
+#[gpui::test]
+fn recipe_reorder_controls_pick_up_move_cancel_drop_and_send_to_top(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-buttons", cx);
+    let initial = [
+        "Boil water",
+        "Add pasta",
+        "Make the sauce",
+        "Drain",
+        "Serve",
+    ];
+    let moved = [
+        "Boil water",
+        "Make the sauce",
+        "Add pasta",
+        "Drain",
+        "Serve",
+    ];
+    assert_reorder_options("Recipe", &initial, view);
+    assert_vertical_reorder_order(&initial, view);
+    for label in ["Pick Up", "Move up", "Move down", "Drop", "Cancel"] {
+        assert!(
+            nodes("Button", view)
+                .iter()
+                .any(|button| button["label"] == label),
+            "{label}"
+        );
+    }
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Pick Up");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Boil water");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Add pasta");
+    for action in ["Move up", "Move down", "Drop", "Cancel"] {
+        click(action, view);
+    }
+    assert_vertical_reorder_order(&initial, view);
+    assert_eq!(focused(view)["label"], "Add pasta");
+    assert_eq!(focused(view)["selected"], false);
+
+    click("Pick Up", view);
+    assert_eq!(focused(view)["selected"], true);
+    click("Move down", view);
+    assert_vertical_reorder_order(&moved, view);
+    click("Pick Up", view);
+    assert_vertical_reorder_order(&moved, view);
+    assert_eq!(focused(view)["selected"], true);
+    click("Move up", view);
+    assert_vertical_reorder_order(&initial, view);
+    click("Move down", view);
+    click("Cancel", view);
+    assert_vertical_reorder_order(&initial, view);
+    assert_eq!(focused(view)["selected"], false);
+
+    for action in ["Pick Up", "Move down", "Drop"] {
+        click(action, view);
+    }
+    assert_vertical_reorder_order(&moved, view);
+    assert_eq!(focused(view)["label"], "Add pasta");
+    assert_eq!(focused(view)["selected"], false);
+    click("Move Serve to top", view);
+    assert_vertical_reorder_order(
+        &[
+            "Serve",
+            "Boil water",
+            "Make the sauce",
+            "Add pasta",
+            "Drain",
+        ],
+        view,
+    );
+}
+
+#[gpui::test]
 fn drag_demos_mount_pointer_preview_list_and_tree_views(cx: &mut TestAppContext) {
     for (name, selector) in [
         ("bind-drag", "drag-handle"),
