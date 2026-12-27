@@ -105,6 +105,8 @@ impl Render for Stage {
             "behaviors/drag-preview-album" => 600.,
             "behaviors/reorder-preview" | "behaviors/auto-scroll" => 240.,
             "behaviors/auto-scroll-day" => 352.,
+            "behaviors/auto-scroll-queue" => 384.,
+            "behaviors/auto-scroll-board" => 584.,
             "behaviors/transfer-board" | "behaviors/transfer-teams" => 416.,
             "behaviors/transfer" => 304.,
             "behaviors/transfer-columns" => 448.,
@@ -189,6 +191,8 @@ impl Render for Stage {
                 matches!(
                     self.id.as_str(),
                     "behaviors/auto-scroll-day"
+                        | "behaviors/auto-scroll-board"
+                        | "behaviors/auto-scroll-queue"
                         | "behaviors/transfer-board"
                         | "behaviors/transfer"
                         | "behaviors/transfer-teams"

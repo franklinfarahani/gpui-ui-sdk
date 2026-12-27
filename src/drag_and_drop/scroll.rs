@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::{App, Pixels, Point, ScrollHandle, Window, point, px};
+use gpui::{App, Bounds, Pixels, Point, ScrollHandle, Window, point, px};
 
 type Inset = dyn Fn(&ScrollTarget) -> ScrollInset;
 
@@ -80,7 +80,16 @@ type FrameCallback = dyn Fn(&ScrollFrame, &mut Window, &mut App);
 
 struct ScrollFrame {
     reports: Vec<Scrolled>,
-    delta: Point<Pixels>,
+    delta: FrameDelta,
+}
+
+// At most one scrollport moves per axis. A list may scroll its own
+// contents while its outer board scrolls on the other axis.
+#[derive(Default)]
+pub(crate) struct FrameDelta {
+    pub(super) offset: Point<Pixels>,
+    pub(super) horizontal: Option<Bounds<Pixels>>,
+    pub(super) vertical: Option<Bounds<Pixels>>,
 }
 
 #[derive(Debug)]
@@ -143,10 +152,10 @@ impl AutoScroll {
 
     pub(super) fn for_drag(
         mut options: AutoScrollOptions,
-        track: impl Fn(Point<Pixels>) + 'static,
+        track: impl Fn(&FrameDelta) + 'static,
     ) -> Self {
         options.on_scroll = None;
-        Self::new(options, move |frame, _, _| track(frame.delta))
+        Self::new(options, move |frame, _, _| track(&frame.delta))
     }
 
     /// Resolves scrollports on each frame using the current window geometry.
@@ -268,9 +277,7 @@ fn offset(before: Pixels, delta: Pixels, max: Pixels) -> Pixels {
 }
 
 fn tick(state: &mut ScrollState, options: &AutoScrollOptions) -> Option<ScrollFrame> {
-    let mut displacement = Point::default();
-    let mut moved_x = false;
-    let mut moved_y = false;
+    let mut movement = FrameDelta::default();
     let pointer = state.point;
     let ignore = options.ignore.as_ref().and_then(|read| read());
     for target in &state.targets {
@@ -285,10 +292,15 @@ fn tick(state: &mut ScrollState, options: &AutoScrollOptions) -> Option<ScrollFr
         let (left, right, top, bottom) = (rect.left(), rect.right(), rect.top(), rect.bottom());
         let max = target.handle.max_offset();
         let mut delta = Point::default();
-        if !moved_x && max.x > px(0.) && pointer.y >= top && pointer.y <= bottom {
+        if movement.horizontal.is_none()
+            && max.x > px(0.)
+            && pointer.y >= top
+            && pointer.y <= bottom
+        {
             delta.x = velocity(pointer.x, left + inset.left, right - inset.right, options);
         }
-        if !moved_y && max.y > px(0.) && pointer.x >= left && pointer.x <= right {
+        if movement.vertical.is_none() && max.y > px(0.) && pointer.x >= left && pointer.x <= right
+        {
             delta.y = velocity(pointer.y, top + inset.top, bottom - inset.bottom, options);
         }
         if delta == Point::default() {
@@ -303,17 +315,21 @@ fn tick(state: &mut ScrollState, options: &AutoScrollOptions) -> Option<ScrollFr
             state.starts.push((target.clone(), before));
         }
         if before != after {
-            displacement += before - after;
+            movement.offset += before - after;
             target.handle.set_offset(after);
-            moved_x |= before.x != after.x;
-            moved_y |= before.y != after.y;
+            if before.x != after.x {
+                movement.horizontal = Some(rect);
+            }
+            if before.y != after.y {
+                movement.vertical = Some(rect);
+            }
         }
-        if moved_x && moved_y {
+        if movement.horizontal.is_some() && movement.vertical.is_some() {
             break;
         }
     }
-    (moved_x || moved_y).then(|| ScrollFrame {
-        delta: displacement,
+    (movement.horizontal.is_some() || movement.vertical.is_some()).then(|| ScrollFrame {
+        delta: movement,
         reports: state
             .starts
             .iter()

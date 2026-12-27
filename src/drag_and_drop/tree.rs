@@ -505,9 +505,9 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
                             .iter()
                             .filter(|r| !tree.moving(&r.key))
                             .find(|r| {
-                                measured
-                                    .iter()
-                                    .any(|(k, b)| *k == r.key && point.y + delta.y <= b.center().y)
+                                measured.iter().any(|(k, b)| {
+                                    *k == r.key && point.y + delta.offset.y <= b.center().y
+                                })
                             })
                             .map(|r| r.key.clone());
                         let indent = tree.options.indent.as_ref().map_or(24., |f| f());

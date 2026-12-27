@@ -199,7 +199,7 @@ pub(crate) fn begin<T: 'static>(
     scroll: &DragScroll,
     targets: impl Fn(&T) -> Vec<ScrollTarget> + 'static,
     start: impl Fn(&mut T) -> Option<usize> + 'static,
-    track: impl Fn(&mut T, Point<Pixels>, Point<Pixels>) + 'static,
+    track: impl Fn(&mut T, Point<Pixels>, &super::scroll::FrameDelta) + 'static,
     finish: impl Fn(&mut T, bool, Option<(&mut Window, &mut App)>) + 'static,
 ) -> Option<DragBinding> {
     if !is_drag_press(event) {
@@ -288,7 +288,7 @@ pub(crate) fn begin<T: 'static>(
             if let Some(scroll) = &scroller {
                 scroll.update(point, None, window);
             }
-            track(&mut owner.borrow_mut(), point, Point::default());
+            track(&mut owner.borrow_mut(), point, &Default::default());
             window.refresh();
         })),
         on_end: Some(Box::new(move |end, window, cx| {

@@ -1071,6 +1071,93 @@ fn transfer_pointer_measures_rows_after_pending_drop_expires() {
 }
 
 #[gpui::test]
+fn scrolling_inside_a_list_moves_its_rows_without_crossing_into_the_next_list(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::drag_and_drop::{DragBinding, DragScroll, ScrollTarget};
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, ScrollHandle, div, prelude::*};
+
+    struct Host(ScrollHandle, DragBinding);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .child(
+                    div()
+                        .id("upper")
+                        .size(px(100.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.0)
+                        .child(div().h(px(300.))),
+                )
+                .child(self.1.listener())
+        }
+    }
+    let scroll = ScrollHandle::new();
+    let port = scroll.clone();
+    let model = Rc::new(RefCell::new(create_transfer(
+        board(&[("upper", &["a", "b"]), ("lower", &[])]),
+        TransferOptions {
+            create_auto_scroll: DragScroll::Custom(
+                Default::default(),
+                Rc::new(move |_, _, _| {
+                    Some(vec![ScrollTarget {
+                        id: 1,
+                        handle: port.clone(),
+                        inset: Default::default(),
+                    }])
+                }),
+            ),
+            ..Default::default()
+        },
+    )));
+    let _guards = cx.update(|cx| {
+        let parts = crate::kernel::Parts::default();
+        let part = |slot, key: &str, bounds, cx: &mut gpui::App| {
+            let part = parts.ensure(slot, &key.into(), cx);
+            part.measure(bounds);
+            part
+        };
+        let transfer = model.borrow();
+        [
+            transfer.bind_list("upper", part("list", "upper", rect(0., 0., 100., 100.), cx)),
+            transfer.bind_list(
+                "lower",
+                part("list", "lower", rect(0., 100., 100., 100.), cx),
+            ),
+            transfer.bind_item("a", part("item", "a", rect(0., 0., 100., 40.), cx)),
+            transfer.bind_item("b", part("item", "b", rect(0., 86., 100., 40.), cx)),
+        ]
+    });
+    let binding = Transfer::pointerdown(
+        &model,
+        &MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(50.), px(20.)),
+            ..Default::default()
+        },
+        "a",
+    )
+    .unwrap();
+    let (_, cx) = cx.add_window_view(|_, _| Host(scroll.clone(), binding));
+    let target = point(px(50.), px(98.));
+    cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::default());
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    assert!(
+        scroll.offset().y < px(-8.),
+        "{:?}, {:?}, {:?}",
+        scroll.bounds(),
+        scroll.offset(),
+        scroll.max_offset()
+    );
+    assert_eq!(
+        *model.borrow_mut().lists(),
+        board(&[("upper", &["b", "a"]), ("lower", &[])])
+    );
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
+}
+
+#[gpui::test]
 fn a_bound_transfer_preview_keeps_its_grab_offset_through_group_relayout(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -21,6 +21,7 @@ use std::{
 };
 
 pub(super) struct Transfers {
+    pub(super) week: Option<super::auto_scroll_board::WeekScroll>,
     first: String,
     carry: Option<fn(&mut Transfer, &str, &gpui::KeyDownEvent) -> bool>,
     pick_on_focus: bool,
@@ -67,6 +68,7 @@ impl PartSpec for List {
             |_, _: &PartContext<TransferPrimitive, ListProps>| (),
         )
         .role(gpui::Role::ListBox)
+        .keys(&[])
     }
     fn bind(
         part: &PartContext<TransferPrimitive, ListProps>,
@@ -146,6 +148,7 @@ impl PartSpec for Item {
             |_, _: &PartContext<TransferPrimitive, ItemProps>| (),
         )
         .role(gpui::Role::ListBoxOption)
+        .press(|part, _, window, cx| part.handle.focus().focus(window, cx))
         .focusable(|_, part| {
             if part.props.tab {
                 Focusable::Tab
@@ -184,13 +187,19 @@ impl PartSpec for Item {
                     }
                 };
                 result.apply(window, cx);
-                if result == MoveKeyResult::Unhandled
-                    && host
+                let focus = match result {
+                    MoveKeyResult::Unhandled => host
                         .roving
                         .keydown(event, part.handle.focus(), false, window, cx)
-                        .is_some()
-                {
-                    cx.stop_propagation();
+                        .map(|moved| {
+                            cx.stop_propagation();
+                            moved.key
+                        }),
+                    MoveKeyResult::Handled => Some(part.props.name.clone()),
+                    MoveKeyResult::ContinueTab => None,
+                };
+                if let (Some(scroll), Some(key)) = (&host.week, focus) {
+                    scroll.reveal(host.transfer.borrow_mut().lists(), &key);
                 }
                 cx.notify();
             });
@@ -249,6 +258,7 @@ impl Transfers {
             bindings: HashMap::new(),
             drag: None,
             pending,
+            week: None,
             first,
             carry: None,
             pick_on_focus: false,
@@ -290,6 +300,9 @@ impl Transfers {
         PartElement::<List>::with_props(ListProps {
             key: key.clone(),
             host: cx.weak_entity(),
+        })
+        .when_some(self.week.as_ref(), |list, scroll| {
+            list.overflow_y_scroll().track_scroll(scroll.day(&key))
         })
         .id(key)
         .aria_label(label.clone())
@@ -358,6 +371,13 @@ impl Render for Transfers {
         }
         let lanes = (self.view)(self, &lists, cx)
             .id(id)
+            .when_some(self.week.as_ref(), |lanes, scroll| {
+                lanes
+                    .role(gpui::Role::Group)
+                    .aria_label("Week plan")
+                    .overflow_x_scroll()
+                    .track_scroll(&scroll.board)
+            })
             .debug_selector(|| "drag-movement".to_owned());
         let mut root = div()
             .w_full()

@@ -4190,6 +4190,11 @@ fn up_next_reveals_focused_episodes_and_preserves_keyboard_drops(cx: &mut TestAp
 
     press("space down", view);
     assert!(bread(view) > maps(view));
+    wait(100, view);
+    assert_eq!(
+        nodes("Status", view)[0]["label"],
+        "Bread for Beginners, position 2 of 16."
+    );
     assert_eq!(focused(view)["selected"], true);
     press("escape", view);
     assert!(bread(view) < maps(view));
@@ -4254,6 +4259,161 @@ fn up_next_scrolls_and_reorders_only_while_dragging_the_grip(cx: &mut TestAppCon
         assert_eq!(clouds(view), stopped_offset);
         assert_eq!(bread(view).top() < maps(view).top(), cancel);
         assert_eq!(focused(view)["selected"], false);
+    }
+}
+
+#[gpui::test]
+fn week_plan_projects_keyboard_transfers_and_reveals_sunday(cx: &mut TestAppContext) {
+    let view = mount("behaviors/auto-scroll-board", cx);
+    let days = [
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+    ];
+    let lists = nodes("ListBox", view);
+    assert_eq!(lists.len(), days.len());
+    for day in days {
+        assert!(lists.iter().any(|list| list["label"] == day), "{day}");
+    }
+    assert!(
+        nodes("ListBoxOption", view)
+            .iter()
+            .any(|task| task["label"] == "Team standup, Work")
+    );
+
+    let plants = |view: &mut VisualTestContext| view.debug_bounds("Water the plants").unwrap();
+    let in_day = |view: &mut VisualTestContext, day| {
+        let task = plants(view);
+        let list = view.debug_bounds(day).unwrap();
+        task.left() >= list.left() && task.right() <= list.right()
+    };
+    let board = view.debug_bounds("drag-movement").unwrap();
+    assert!(view.debug_bounds("Sunday").unwrap().left() >= board.right());
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Water the plants, Home");
+    assert!(in_day(view, "Monday"));
+    press("space right", view);
+    assert!(in_day(view, "Tuesday"));
+    wait(100, view);
+    assert_eq!(
+        nodes("Status", view)[0]["label"],
+        "Water the plants, Tuesday, position 1 of 3."
+    );
+    assert_eq!(focused(view)["label"], "Water the plants, Home");
+    assert_eq!(focused(view)["selected"], true);
+    press("escape", view);
+    assert!(in_day(view, "Monday"));
+    assert_eq!(focused(view)["selected"], false);
+    press("enter right enter", view);
+    assert!(in_day(view, "Tuesday"));
+    assert_eq!(focused(view)["selected"], false);
+
+    press("right right right right right", view);
+    assert_eq!(focused(view)["label"], "Meal prep, Home");
+    let sunday_task = view.debug_bounds("Meal prep").unwrap();
+    assert!(sunday_task.left() >= board.left() && sunday_task.right() <= board.right());
+}
+
+#[gpui::test]
+fn week_plan_scrolls_monday_under_a_stationary_pointer_and_cancels(cx: &mut TestAppContext) {
+    let view = mount("behaviors/auto-scroll-board", cx);
+    let plants = |view: &mut VisualTestContext| view.debug_bounds("Water the plants").unwrap();
+    let standup = |view: &mut VisualTestContext| view.debug_bounds("Team standup").unwrap();
+    let monday = view.debug_bounds("Monday").unwrap();
+    let start = plants(view).center();
+    let end = gpui::point(start.x, monday.bottom() - gpui::px(5.));
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    week_plan_frames(1, view);
+    let initial_standup = standup(view).top();
+    let initial_report = view.debug_bounds("Send the report").unwrap();
+    assert!(plants(view).top() < initial_report.top());
+
+    for _ in 0..32 {
+        week_plan_frames(1, view);
+        if plants(view).top() > view.debug_bounds("Send the report").unwrap().top() {
+            break;
+        }
+    }
+    assert!(standup(view).top() < initial_standup);
+    assert!(plants(view).top() > view.debug_bounds("Send the report").unwrap().top());
+    assert_eq!(focused(view)["selected"], true);
+    press("escape", view);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert!(plants(view).top() < standup(view).top());
+    assert_eq!(focused(view)["selected"], false);
+    let stopped = standup(view);
+    week_plan_frames(3, view);
+    assert_eq!(standup(view), stopped);
+}
+
+#[gpui::test]
+fn week_plan_scrolls_the_board_under_a_stationary_pointer_and_drops(cx: &mut TestAppContext) {
+    let view = mount("behaviors/auto-scroll-board", cx);
+    let plants = |view: &mut VisualTestContext| view.debug_bounds("Water the plants").unwrap();
+    let board = view.debug_bounds("drag-movement").unwrap();
+    let start = plants(view).center();
+    let end = gpui::point(board.right() - gpui::px(5.), start.y);
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    week_plan_frames(1, view);
+    let sunday = view.debug_bounds("Sunday").unwrap();
+    let placement = plants(view).left() - sunday.left();
+
+    for frame in 0..60 {
+        week_plan_frames(1, view);
+        for day in [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        ] {
+            let list = view.debug_bounds(day).unwrap();
+            if list.contains(&end) {
+                let task = plants(view);
+                assert!(
+                    task.left() >= list.left() && task.right() <= list.right(),
+                    "frame {frame} {day} {list:?} {task:?} {end:?}"
+                );
+            }
+        }
+    }
+    let scrolled_sunday = view.debug_bounds("Sunday").unwrap();
+    assert!(scrolled_sunday.left() < sunday.left());
+    let draft = plants(view);
+    assert!(draft.left() - scrolled_sunday.left() > placement);
+    assert!(draft.left() >= scrolled_sunday.left() && draft.right() <= scrolled_sunday.right());
+    assert_eq!(focused(view)["selected"], true);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    let stopped = view.debug_bounds("Sunday").unwrap();
+    assert_eq!(
+        plants(view).left() - stopped.left(),
+        draft.left() - scrolled_sunday.left()
+    );
+    assert_eq!(focused(view)["selected"], false);
+    week_plan_frames(3, view);
+    assert_eq!(view.debug_bounds("Sunday").unwrap(), stopped);
+}
+
+fn week_plan_frames(count: usize, view: &mut VisualTestContext) {
+    for _ in 0..count {
+        view.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
     }
 }
 

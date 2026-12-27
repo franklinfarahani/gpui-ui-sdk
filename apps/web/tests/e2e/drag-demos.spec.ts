@@ -226,3 +226,25 @@ test("the episode queue reveals its last item and rolls back a keyboard move", a
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("the week plan moves tasks across days, restores Monday and releases Tab", async ({
+  page,
+}) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-auto-scroll/",
+    "behaviors/auto-scroll-board",
+  );
+  await page.keyboard.press("Tab");
+  const initial = await canvas.screenshot();
+  for (const key of ["Space", "ArrowRight"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+  await page.keyboard.press("Space");
+  for (let i = 0; i < 6; ++i) await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

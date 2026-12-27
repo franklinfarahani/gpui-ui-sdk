@@ -629,6 +629,16 @@ impl Transfer {
         lists: impl IntoIterator<Item = (impl AsRef<str>, Bounds<Pixels>)>,
         row: impl Fn(&str) -> Option<Bounds<Pixels>>,
     ) -> bool {
+        self.place_pointer(pointer, lists, row, None)
+    }
+
+    fn place_pointer(
+        &mut self,
+        pointer: Point<Pixels>,
+        lists: impl IntoIterator<Item = (impl AsRef<str>, Bounds<Pixels>)>,
+        row: impl Fn(&str) -> Option<Bounds<Pixels>>,
+        scrolled: Option<(&str, Pixels)>,
+    ) -> bool {
         self.follow();
         let Some(draft) = self.draft.as_ref().filter(|d| d.pointer) else {
             return false;
@@ -644,12 +654,16 @@ impl Transfer {
         let Some((_, rows)) = draft.lists.iter().find(|(list, _)| list == name) else {
             return false;
         };
+        let y = pointer.y
+            + scrolled
+                .filter(|(list, _)| *list == name)
+                .map_or(Pixels::ZERO, |(_, dy)| dy);
         let index = rows
             .iter()
             .filter(|key| !draft.keys.contains(key))
             .filter(|key| {
                 let middle = row(key).map_or(Pixels::ZERO, |rect| rect.center().y);
-                pointer.y > middle
+                y > middle
             })
             .count();
         self.move_synced(name, index)
@@ -2297,6 +2311,36 @@ impl Transfer {
     pub fn bind_item(&self, key: impl Into<String>, part: Rc<PartHandle>) -> Subscription {
         self.items.bind_item(key.into(), part)
     }
+    fn track_pointer(&mut self, point: Point<Pixels>, delta: &super::scroll::FrameDelta) {
+        let lists = self.containers.measured();
+        let items = self.items.measured();
+        // The measurements predate this frame's scroll. Scrolling the board
+        // shifts every list. Scrolling a list only shifts its own row middles.
+        let mut pointer = point + delta.offset;
+        if delta
+            .horizontal
+            .is_some_and(|port| lists.iter().any(|(_, bounds)| *bounds == port))
+        {
+            pointer.x = point.x;
+        }
+        let scrolled = delta.vertical.and_then(|port| {
+            let (name, _) = lists.iter().find(|(_, bounds)| *bounds == port)?;
+            pointer.y = point.y;
+            Some((name.as_str(), delta.offset.y))
+        });
+        self.place_pointer(
+            pointer,
+            lists.iter().map(|(name, bounds)| (name, *bounds)),
+            |key| {
+                items
+                    .iter()
+                    .find(|(item, _)| item == key)
+                    .map(|(_, bounds)| *bounds)
+            },
+            scrolled,
+        );
+    }
+
     /// Begin following a press. Mount the returned listener for the gesture.
     pub fn pointerdown(
         owner: &Rc<RefCell<Self>>,
@@ -2322,15 +2366,7 @@ impl Transfer {
                         }
                         model.draft().map(|draft| draft.keys.len())
                     },
-                    |model, p, _| {
-                        let items = model.items.measured();
-                        model.pointer_position(p, model.containers.measured(), |k| {
-                            items
-                                .iter()
-                                .find(|(key, _)| key == k)
-                                .map(|(_, bounds)| *bounds)
-                        });
-                    },
+                    Self::track_pointer,
                     |model, cancel, _| {
                         if cancel {
                             model.cancel();
@@ -2385,7 +2421,11 @@ impl Reorder {
                     move |model, p, delta| {
                         // The list has scrolled, but its parts still hold the previous
                         // prepaint bounds. Compare in that frame's coordinates.
-                        model.pointer_position(p + delta, rtl, model.transfer.items.measured());
+                        model.pointer_position(
+                            p + delta.offset,
+                            rtl,
+                            model.transfer.items.measured(),
+                        );
                     },
                     |model, cancel, _| {
                         if cancel {
