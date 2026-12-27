@@ -5,8 +5,8 @@ use crate::shared::{
 use gpui::{App, Window, prelude::*};
 use gpui_ui_sdk::{
     button::{Button, ButtonType},
-    field::{Field, FieldDescription, FieldError, FieldLabel},
-    form::{Form, ValidityKey},
+    field::{Field, FieldDescription, FieldError, FieldLabel, ValidityKey},
+    form::Form,
     select::*,
 };
 
@@ -25,7 +25,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
         .on_submit(|data, _, _| {
             log(format!(
                 "Submitted shipping={}",
-                data.get("shipping").and_then(gpui_ui_sdk::forms::FormValue::as_text).map(|value| value.as_ref()).unwrap_or("null")
+                data.get("shipping").and_then(crate::shared::form_text).unwrap_or("null")
             ))
         })
         .child(

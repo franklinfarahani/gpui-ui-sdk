@@ -349,7 +349,7 @@ fn segmented_rtl_and_unavailable_form_items(cx: &mut TestAppContext) {
         );
         assert!(Control::validity(instance.as_ref()).is_valid());
         assert!(controller.set_value(Some("absent".into()), Default::default(), cx));
-        assert!(entries().is_empty());
+        assert!(entries().iter().next().is_none());
         assert!(!Control::validity(instance.as_ref()).is_valid());
         instance.set_options(SegmentedControlOptions {
             value: Some(Some("b".into())),
@@ -357,7 +357,7 @@ fn segmented_rtl_and_unavailable_form_items(cx: &mut TestAppContext) {
             required: true,
             ..Default::default()
         });
-        assert!(entries().is_empty());
+        assert!(entries().iter().next().is_none());
         assert!(!Control::validity(instance.as_ref()).is_valid());
     });
 }

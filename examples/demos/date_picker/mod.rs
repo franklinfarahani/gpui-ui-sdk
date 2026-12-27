@@ -10,8 +10,8 @@ use gpui_ui_sdk::{
         DatePickerTrigger, DatePickerValue, DatePickerValueChangeReason, DatePickerViewport,
         DatePickerWeek, DatePickerWeekday, DatePickerWeekdays, create_date_picker_controller,
     },
-    field::{Field, FieldDescription, FieldError, FieldLabel},
-    form::{Form, ValidityKey},
+    field::{Field, FieldDescription, FieldError, FieldLabel, ValidityKey},
+    form::Form,
     kernel::{ChangeDetails, InputEvent},
     platform::Align,
     popups::Presentation,
@@ -302,8 +302,8 @@ impl Render for Demo {
                     log(format!(
                         "Submitted due={}",
                         data.get("due")
-                            .and_then(gpui_ui_sdk::forms::FormValue::as_text)
-                            .map_or("", |date| date.as_str())
+                            .and_then(crate::shared::form_text)
+                            .unwrap_or("")
                     ))
                 })
                 .child(

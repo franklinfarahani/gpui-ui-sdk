@@ -211,8 +211,8 @@ pub(crate) mod textarea {
             .on_submit(move |data, window, cx| {
                 let text = data
                     .get("message")
-                    .and_then(gpui_ui_sdk::forms::FormValue::as_text)
-                    .map_or("", |text| text.as_str());
+                    .and_then(crate::shared::form_text)
+                    .unwrap_or("");
                 log(format!("Sent: {text}"));
                 clear.clear(Default::default(), window, cx);
             })

@@ -1629,7 +1629,7 @@ fn search_forms_reset_and_agent_actions_follow_current_policy(cx: &mut TestAppCo
         form.submit(window, cx);
         form.reset(window, cx);
     });
-    assert!(submitted.borrow().is_empty());
+    assert!(submitted.borrow().iter().next().is_none());
 
     text.update(cx, |text, cx| text.set_disabled(false, cx));
     combo.update(cx, |combo, cx| {
@@ -1968,7 +1968,7 @@ fn empty_closed_multiple_combobox_allows_native_form_submission(cx: &mut TestApp
         let combo = view.combo.read(cx);
         assert!(!combo.is_open());
         assert!(combo.get_value().values().is_empty());
-        assert!(view.submitted.borrow().is_empty());
+        assert!(view.submitted.borrow().iter().next().is_none());
     });
 }
 

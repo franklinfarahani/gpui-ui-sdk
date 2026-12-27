@@ -104,8 +104,8 @@ pub(crate) fn submit(label: &'static str) -> Button {
 
 pub(crate) fn text(data: &FormData, key: &str) -> SharedString {
     data.get(key)
-        .and_then(|value| value.as_text())
-        .cloned()
+        .and_then(crate::shared::form_text)
+        .map(SharedString::from)
         .unwrap_or_default()
 }
 

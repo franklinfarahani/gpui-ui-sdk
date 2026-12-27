@@ -19,8 +19,8 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         .on_submit(|data, _, _| {
             let email = data
                 .get("email")
-                .and_then(gpui_ui_sdk::forms::FormValue::as_text)
-                .map_or("", |value| value.as_str());
+                .and_then(crate::shared::form_text)
+                .unwrap_or("");
             log(format!("Subscribed {email}"));
         })
         .child(

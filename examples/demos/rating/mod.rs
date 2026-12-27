@@ -146,8 +146,8 @@ fn review(_: &mut Window, _: &mut App) -> AnyElement {
         .on_submit(|data, _, _| {
             let score = data
                 .get("stay")
-                .and_then(gpui_ui_sdk::forms::FormValue::as_text)
-                .map_or("", |value| value.as_str());
+                .and_then(crate::shared::form_text)
+                .unwrap_or("");
             log(format!("Submitted stay={score}"));
         })
         .child(

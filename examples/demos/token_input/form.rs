@@ -76,8 +76,8 @@ impl Render for Example {
                         log(format!(
                             "Submitted {}",
                             data.get("prompt")
-                                .and_then(gpui_ui_sdk::forms::FormValue::as_text)
-                                .map_or("", |value| value.as_ref())
+                                .and_then(crate::shared::form_text)
+                                .unwrap_or("")
                         ));
                     })
                     .child(

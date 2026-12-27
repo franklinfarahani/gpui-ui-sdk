@@ -5,7 +5,6 @@ use gpui_ui_sdk::{
     button::{Button, ButtonType},
     field::{FieldDescription, FieldError},
     form::Form,
-    forms::FormValue,
 };
 
 pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
@@ -18,7 +17,7 @@ pub(crate) fn example(_: &mut Window, _: &mut App) -> impl IntoElement {
                         .iter()
                         .filter_map(|name| {
                             data.get(name)
-                                .and_then(FormValue::as_text)
+                                .and_then(crate::shared::form_text)
                                 .map(|v| format!("{name}={v}"))
                         })
                         .collect::<Vec<_>>();

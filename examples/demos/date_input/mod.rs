@@ -206,8 +206,8 @@ fn booking(_: &mut Window, _: &mut App) -> AnyElement {
         .on_submit(|data, _, _| {
             let text = |name| {
                 data.get(name)
-                    .and_then(gpui_ui_sdk::forms::FormValue::as_text)
-                    .map_or("", |value| value.as_str())
+                    .and_then(crate::shared::form_text)
+                    .unwrap_or("")
             };
             log(format!("Booked {} at {}", text("date"), text("time")));
         })

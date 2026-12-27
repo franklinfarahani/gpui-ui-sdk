@@ -9,6 +9,14 @@ use gpui::{
 #[path = "styles.rs"]
 pub(crate) mod styles;
 
+/// Return only text entries when a demo logs form values.
+pub(crate) fn form_text(value: &gpui_ui_sdk::forms::FormValue) -> Option<&str> {
+    match value {
+        gpui_ui_sdk::forms::FormValue::Text(text) => Some(text),
+        _ => None,
+    }
+}
+
 /// Prints natively. In the browser the page's console panel receives it.
 pub(crate) fn log(message: impl AsRef<str>) {
     #[cfg(test)]

@@ -97,7 +97,7 @@ pub struct FormData(crate::forms::FormEntries);
 
 impl FormData {
     /// Adds an entry.
-    pub fn append(&mut self, name: impl Into<SharedString>, value: impl Into<SharedString>) {
+    pub(crate) fn append(&mut self, name: impl Into<SharedString>, value: impl Into<SharedString>) {
         self.0.push((name.into(), FormValue::Text(value.into())));
     }
 
@@ -132,12 +132,6 @@ impl FormData {
     /// The entries as name and value.
     pub fn iter(&self) -> impl Iterator<Item = (&SharedString, &FormValue)> {
         self.0.iter().map(|(name, value)| (name, value))
-    }
-
-    /// Whether nothing is submitted.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 }
 

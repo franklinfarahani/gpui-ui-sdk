@@ -4,7 +4,9 @@ use super::*;
 use crate::{
     button::{Button, ButtonType},
     checkbox::{Checkbox, CheckboxGroup, CheckboxIndicator},
-    field::{Field, FieldDescription, FieldError, FieldLabel, FieldSet, FieldSetLegend},
+    field::{
+        Field, FieldDescription, FieldError, FieldLabel, FieldSet, FieldSetLegend, ValidityKey,
+    },
     forms::CheckedState,
     input::{Input, InputGroup, InputGroupClear, InputType},
     label::Label,
@@ -580,7 +582,11 @@ fn password_keyboard_toggle_keeps_focus_and_disabled_submit_masks_it(cx: &mut Te
             let submitted_empty = self.submitted_empty.clone();
             Form::new()
                 .controller(&self.form)
-                .on_submit(move |data, _, _| submitted_empty.borrow_mut().push(data.is_empty()))
+                .on_submit(move |data, _, _| {
+                    submitted_empty
+                        .borrow_mut()
+                        .push(data.iter().next().is_none())
+                })
                 .child(
                     PasswordInput::new()
                         .controller(&self.password)
@@ -1866,6 +1872,7 @@ fn form_submission_retains_native_file_paths_and_in_memory_bytes(cx: &mut TestAp
                             )
                             .child(FileInputTrigger::new().child("Files")),
                     )
+                    .child(Input::new().name("docs").default_value("report"))
                     .into_any_element()
             }),
             Log::default(),
@@ -1883,8 +1890,17 @@ fn form_submission_retains_native_file_paths_and_in_memory_bytes(cx: &mut TestAp
     page.keys("ctrl-v");
     page.context().update(|window, cx| form.submit(window, cx));
     let data = captured.borrow();
-    let entries = data.as_ref().unwrap().get_all("docs");
-    assert_eq!(entries.len(), 2);
+    let data = data.as_ref().unwrap();
+    let entries = data.get_all("docs");
+    assert_eq!(entries.len(), 3);
+    assert_eq!(data.get("docs"), Some(entries[0]));
+    assert_eq!(data.get("absent"), None);
+    assert_eq!(entries[2], &FormValue::Text("report".into()));
+    assert!(
+        data.iter()
+            .map(|(_, value)| value)
+            .eq(entries.iter().copied())
+    );
     assert_eq!(entries[0], &FormValue::File(disk));
     let FormValue::FileBytes(image) = entries[1] else {
         panic!("clipboard capture lost its in-memory payload");

@@ -5934,11 +5934,6 @@
       "reason": "popup-exit-together.test.ts waits for both surfaces. GPUI cannot inspect CSS transition durations on the two caller-rendered elements."
     },
     {
-      "path": "forms::FormValue::as_text",
-      "kind": "method",
-      "reason": "Native form entries can now carry a file or text. This projection reads textual entries without losing file identity."
-    },
-    {
       "path": "forms::InputValueChangeReason::as_str",
       "kind": "method",
       "reason": "The native event enum exposes the exact reason spelling for logging and tool results, as in the shared kernel ChangeReason."

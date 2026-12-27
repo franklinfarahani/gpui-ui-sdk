@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2436
+  "extra": 2423
  },
  "present": [
   "accordion",
@@ -8362,23 +8362,10 @@
   "form::FormController::reset [method]",
   "form::FormController::submit [method]",
   "form::FormData [struct]",
-  "form::FormData::append [method]",
   "form::FormData::get [method]",
   "form::FormData::get_all [method]",
-  "form::FormData::is_empty [method]",
   "form::FormData::iter [method]",
   "form::FormOptions [struct]",
-  "form::ValidityKey [enum]",
-  "form::ValidityKey::BadInput [variant]",
-  "form::ValidityKey::CustomError [variant]",
-  "form::ValidityKey::PatternMismatch [variant]",
-  "form::ValidityKey::RangeOverflow [variant]",
-  "form::ValidityKey::RangeUnderflow [variant]",
-  "form::ValidityKey::StepMismatch [variant]",
-  "form::ValidityKey::TooLong [variant]",
-  "form::ValidityKey::TooShort [variant]",
-  "form::ValidityKey::TypeMismatch [variant]",
-  "form::ValidityKey::ValueMissing [variant]",
   "forms::AutoCapitalize::Characters [variant]",
   "forms::AutoCapitalize::None [variant]",
   "forms::AutoCapitalize::Sentences [variant]",

@@ -21,7 +21,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-pub use crate::foundation::forms::{FormData, ValidityKey};
+pub use crate::foundation::forms::FormData;
 
 type OnSubmit = Rc<dyn Fn(&FormData, &mut Window, &mut App)>;
 type OnReset = Rc<dyn Fn(&mut Window, &mut App)>;

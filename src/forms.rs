@@ -78,10 +78,11 @@ pub enum FormValue {
     FileBytes(InMemoryFile),
 }
 
+#[cfg(test)]
 impl FormValue {
     /// The text of a non-file entry.
     #[must_use]
-    pub fn as_text(&self) -> Option<&SharedString> {
+    pub(crate) fn as_text(&self) -> Option<&SharedString> {
         match self {
             Self::Text(value) => Some(value),
             Self::File(_) | Self::FileBytes(_) => None,

@@ -2,8 +2,10 @@ use crate::shared::{Example, log, styles};
 use gpui::{AnyElement, App, Div, SharedString, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     button::{Button, ButtonType},
-    field::{Field, FieldDescription, FieldError, FieldLabel, FieldSet, FieldSetLegend},
-    form::{Form, FormData, ValidityKey},
+    field::{
+        Field, FieldDescription, FieldError, FieldLabel, FieldSet, FieldSetLegend, ValidityKey,
+    },
+    form::{Form, FormData},
 };
 
 macro_rules! example_list {
@@ -31,7 +33,9 @@ fn form_buttons(label: &'static str, reset: bool) -> Div {
 fn submission(data: &FormData) {
     let entries = data
         .iter()
-        .filter_map(|(key, value)| value.as_text().map(|value| format!("{key}={value}")))
+        .filter_map(|(key, value)| {
+            crate::shared::form_text(value).map(|value| format!("{key}={value}"))
+        })
         .collect::<Vec<_>>();
     log(if entries.is_empty() {
         "Submitted nothing".into()
