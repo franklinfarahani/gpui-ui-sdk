@@ -5323,12 +5323,24 @@ fn drag_demo_album_keeps_photos_and_folders_separate_and_reachable(cx: &mut Test
     use gpui::{px, size};
     let view = mount("behaviors/drag-preview-album", cx);
     for width in [320., 375., 439., 440., 600.] {
-        view.simulate_resize(size(px(width), px(410.)));
+        view.simulate_resize(size(px(width), px(570.)));
         gpui_ui_sdk::testing::settle(view);
         let first = view.debug_bounds("preview-source-0").unwrap();
         let photo = view.debug_bounds("preview-source-11").unwrap();
         let album = view.debug_bounds("preview-target-0").unwrap();
         let last = view.debug_bounds("preview-target-2").unwrap();
+        if width < 440. {
+            assert!(
+                first.left() <= px(1.) && photo.right() >= px(width - 1.),
+                "{width} {first:?} {photo:?}"
+            );
+            assert!(album.left() <= px(1.) && album.right() >= px(width - 1.));
+            assert!(photo.bottom() < album.top());
+        } else {
+            assert_eq!(album.size.width, px(176.));
+            assert!(photo.right() < album.left());
+        }
+        assert!((first.size.width - first.size.height).abs() <= px(1.));
         assert!(
             first.size.width >= px(40.) && photo.size.width >= px(40.),
             "{width} {first:?} {photo:?}"
@@ -5340,8 +5352,8 @@ fn drag_demo_album_keeps_photos_and_folders_separate_and_reachable(cx: &mut Test
         assert!(
             first.left() >= px(0.)
                 && last.right() <= px(width)
-                && last.bottom() <= px(410.)
-                && photo.bottom() <= px(410.),
+                && last.bottom() <= px(570.)
+                && photo.bottom() <= px(570.),
             "{width} {first:?} {photo:?} {last:?}"
         );
     }

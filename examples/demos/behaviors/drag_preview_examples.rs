@@ -29,16 +29,30 @@ const PHOTO_COLORS: [(u32, u32); 12] = [
 
 // The camera roll uses the same sky, sun and two hills for tiles, covers
 // and the floating copy. Only the source tiles register input and focus.
-fn paint_photo(id: usize, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint_photo(id: usize, bounds: Bounds<Pixels>, floating: bool, window: &mut Window) {
     use gpui::{PathBuilder, fill, point, rgb, size};
     let (sky, land) = PHOTO_COLORS[id];
     let sky = rgb(sky);
     let land = rgb(land);
     let width = bounds.size.width;
     let height = bounds.size.height;
-    let at = |x: f32, y: f32| point(bounds.left() + width * x, bounds.top() + height * y);
-    window.paint_quad(fill(bounds, sky).corner_radii(px(6.)));
-    let sun = Bounds::new(at(0.22, 0.2), size(width * 0.16, height * 0.16));
+    let at = |x: f32, y: f32| {
+        let p = point(bounds.left() + width * x, bounds.top() + height * y);
+        if floating {
+            tilted(p, bounds.center())
+        } else {
+            p
+        }
+    };
+    if floating {
+        photo_rect(bounds, bounds.center(), sky, window);
+    } else {
+        window.paint_quad(fill(bounds, sky).corner_radii(px(6.)));
+    }
+    let sun = Bounds::new(
+        at(0.30, 0.28) - point(width * 0.08, height * 0.08),
+        size(width * 0.16, height * 0.16),
+    );
     window.paint_quad(fill(sun, rgb(0xffffff).opacity(0.86)).corner_radii(width * 0.08));
     for (left, right, crest, paint) in [
         (0.94, 0.61, 0.48, sky.blend(land.opacity(0.6))),
@@ -56,6 +70,104 @@ fn paint_photo(id: usize, bounds: Bounds<Pixels>, window: &mut Window) {
             window.paint_path(path, paint);
         }
     }
+}
+
+fn tilted(point: Point<Pixels>, center: Point<Pixels>) -> Point<Pixels> {
+    let (sin, cos) = (-3.0_f32).to_radians().sin_cos();
+    let offset = point - center;
+    center
+        + gpui::point(
+            offset.x * cos - offset.y * sin,
+            offset.x * sin + offset.y * cos,
+        )
+}
+
+// The preview is paint-only. Rotate its paths around the grabbed tile as a unit,
+// leaving the measured hit boxes and the label's text layout untouched.
+fn photo_rect(
+    bounds: Bounds<Pixels>,
+    center: Point<Pixels>,
+    color: gpui::Rgba,
+    window: &mut Window,
+) {
+    use gpui::{PathBuilder, point};
+    let mut rect = PathBuilder::fill();
+    let r = px(6.);
+    let (x, y) = (bounds.left(), bounds.top());
+    let (u, v) = (bounds.right(), bounds.bottom());
+    let at = |x, y| tilted(point(x, y), center);
+    rect.move_to(at(x + r, y));
+    rect.line_to(at(u - r, y));
+    rect.curve_to(at(u, y + r), at(u, y));
+    rect.line_to(at(u, v - r));
+    rect.curve_to(at(u - r, v), at(u, v));
+    rect.line_to(at(x + r, v));
+    rect.curve_to(at(x, v - r), at(x, v));
+    rect.line_to(at(x, y + r));
+    rect.curve_to(at(x + r, y), at(x, y));
+    rect.close();
+    if let Ok(path) = rect.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn paint_carry(id: usize, count: usize, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    use gpui::{BoxShadow, TextRun, point, rgb, size};
+    let c = styles::colors();
+    let center = bounds.center();
+    let grouped = count > 1;
+    let shadow = BoxShadow::new(
+        px(0.),
+        px(if grouped { 18. } else { 9. }),
+        gpui::hsla(0., 0., 0., 0.3),
+    )
+    .blur_radius(px(11.))
+    .spread_radius(px(-6.));
+    window.paint_drop_shadows(bounds, px(6.).into(), &[shadow]);
+    if grouped {
+        let (sky, land) = PHOTO_COLORS[id];
+        let land = rgb(land);
+        for (step, color) in [(10., land), (5., rgb(sky).blend(land.opacity(0.6)))] {
+            let layer = Bounds::new(bounds.origin + point(px(step), px(step)), bounds.size);
+            photo_rect(layer.dilate(px(2.)), center, c.paper, window);
+            photo_rect(layer, center, color, window);
+        }
+    }
+    photo_rect(bounds.dilate(px(2.)), center, c.paper, window);
+    paint_photo(id, bounds, true, window);
+    if !grouped {
+        return;
+    }
+
+    let text = count.to_string();
+    let mut font = gpui::font(crate::shared::SANS_FONT);
+    font.weight = gpui::FontWeight::SEMIBOLD;
+    let run = TextRun {
+        len: text.len(),
+        font,
+        color: c.paper.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.into(), px(12.), &[run], None);
+    let width = (line.width + px(10.)).max(px(22.));
+    let origin = tilted(
+        point(bounds.right() + px(10.) - width, bounds.top() - px(10.)),
+        center,
+    );
+    let badge = Bounds::new(origin, size(width, px(22.)));
+    window.paint_quad(gpui::fill(badge, c.ink).corner_radii(px(11.)));
+    let _ = line.paint(
+        origin,
+        badge.size.height,
+        gpui::TextAlign::Center,
+        Some(width),
+        window,
+        cx,
+    );
 }
 
 pub(super) fn preview_label(
@@ -281,9 +393,7 @@ impl PreviewDemo {
             .grid_rows_min_content(3)
             .gap_2()
             .min_w_0()
-            .when(album_narrow, |grid| {
-                grid.w(px(256.)).max_w_full().flex_none()
-            })
+            .when(album_narrow, |grid| grid.w_full().flex_none())
             .when(!album_narrow, |grid| grid.flex_1());
         for (id, &name) in sources.iter().enumerate() {
             let binding = self.binding.clone();
@@ -300,8 +410,14 @@ impl PreviewDemo {
                     .min_w_0()
                     .aspect_ratio(1.)
                     .overflow_hidden()
+                    .cursor_grab()
                     .when(self.selected.contains(&id), |tile| {
-                        tile.bg(colors.surface_2)
+                        tile.shadow(vec![
+                            gpui::BoxShadow::new(px(0.), px(0.), colors.ink.into())
+                                .spread_radius(px(4.)),
+                            gpui::BoxShadow::new(px(0.), px(0.), colors.paper.into())
+                                .spread_radius(px(2.)),
+                        ])
                     })
                     .track_focus(&focus.clone().tab_stop(tab))
                     .tab_stop(tab)
@@ -317,13 +433,13 @@ impl PreviewDemo {
                                 .photo_pickup
                                 .as_ref()
                                 .is_some_and(|pickup| pickup.keys.contains(&id)),
-                        |element| element.opacity(0.48),
+                        |element| element.opacity(0.4).cursor_move(),
                     )
                     .child(
                         canvas(
                             move |bounds, _, _| measure.borrow_mut().sources[id] = bounds,
                             move |bounds, (), window, _| {
-                                paint_photo(id, bounds, window);
+                                paint_photo(id, bounds, false, window);
                             },
                         )
                         .absolute()
@@ -335,8 +451,8 @@ impl PreviewDemo {
                         tile.border_color(colors.ink).child(
                             div()
                                 .absolute()
-                                .top_1()
-                                .right_1()
+                                .top(px(6.))
+                                .right(px(6.))
                                 .size(px(20.))
                                 .rounded_full()
                                 .bg(colors.ink)
@@ -446,21 +562,24 @@ impl PreviewDemo {
                     .min_w(px(120.))
                     .rounded_md()
                     .border_1()
-                    .border_color(colors.line)
-                    .when(self.over == Some(index), |element| {
-                        element.bg(colors.surface_2)
+                    .bg(colors.surface_1)
+                    .hover(move |s| s.bg(colors.tint))
+                    .when(self.over != Some(index), |s| {
+                        s.border_dashed().border_color(colors.line)
+                    })
+                    .when(self.over == Some(index), |s| {
+                        s.bg(colors.tint).border_color(colors.ink)
                     })
                     .p_2()
-                    .when(album_narrow, |album| album.p_1())
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
                     .child(
                         canvas(
                             |_, _, _| (),
                             move |bounds, (), window, _| {
                                 if let Some(id) = cover {
-                                    paint_photo(id, bounds, window);
+                                    paint_photo(id, bounds, false, window);
                                 } else {
                                     window.paint_quad(
                                         gpui::fill(bounds, colors.tint).corner_radii(px(6.)),
@@ -471,7 +590,12 @@ impl PreviewDemo {
                         .size(px(36.))
                         .flex_none(),
                     )
-                    .child(div().child(label).child(div().text_xs().child(detail)))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .child(label)
+                            .child(styles::hint().child(detail)),
+                    )
                     .on_click(move |_, window, cx| {
                         let _ = activate.update(cx, |this, cx| {
                             this.add_to_album(index, &this.selected.clone(), window, cx);
@@ -486,6 +610,7 @@ impl PreviewDemo {
             .gap_2()
             .when(!album_narrow, |albums| albums.w(px(176.)).flex_none());
         styles::row()
+            .gap_3()
             .items_start()
             .w_full()
             .when(album_narrow, |row| row.flex_col().items_center())
@@ -515,28 +640,7 @@ impl Render for PreviewDemo {
             demo = demo.child(preview.layer(move |bounds, window, cx| match kind {
                 Example::Tags => tags::paint(source, over, bounds, window, cx),
                 Example::Cart => bakery::paint(source, over, bounds, window, cx),
-                Example::Album => {
-                    if preview.count > 1 {
-                        for step in [10., 5.] {
-                            let origin = bounds.origin + gpui::point(px(step), px(step));
-                            window.paint_quad(
-                                gpui::fill(
-                                    Bounds::new(origin, bounds.size),
-                                    gpui::rgb(PHOTO_COLORS[source].1),
-                                )
-                                .corner_radii(px(6.)),
-                            );
-                        }
-                    }
-                    paint_photo(source, bounds, window);
-                    if preview.count > 1 {
-                        let badge = Bounds::new(
-                            bounds.origin - gpui::point(px(6.), px(6.)),
-                            gpui::size(px(26.), px(22.)),
-                        );
-                        preview_label(preview.count.to_string(), badge, window, cx);
-                    }
-                }
+                Example::Album => paint_carry(source, preview.count, bounds, window, cx),
             }));
         }
         self.binding.keyboard(demo)
