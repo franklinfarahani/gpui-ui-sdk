@@ -924,6 +924,80 @@ fn fieldset_disabling_is_live_and_independent_of_button_type(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_moved_button_wrapper_leaves_its_disabled_fieldset(cx: &mut TestAppContext) {
+    use gpui::AppContext;
+    use std::cell::Cell;
+
+    struct Wrapper {
+        rendered: Rc<Cell<Option<(gpui::EntityId, bool)>>>,
+        activations: Rc<Cell<usize>>,
+    }
+    impl Render for Wrapper {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let id = cx.entity_id();
+            let rendered = self.rendered.clone();
+            let activations = self.activations.clone();
+            tagged(
+                "moving-button",
+                Button::new()
+                    .id("apply")
+                    .w(px(80.))
+                    .h(px(28.))
+                    .child("Apply")
+                    .with_state(move |button, state| {
+                        rendered.set(Some((id, state.disabled)));
+                        button
+                    })
+                    .on_click(move |_, _, _| activations.set(activations.get() + 1)),
+            )
+        }
+    }
+
+    struct Reparenting {
+        wrapper: gpui::Entity<Wrapper>,
+        inside: bool,
+    }
+    impl Render for Reparenting {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .child(
+                    FieldSet::new()
+                        .id("disabled-container")
+                        .disabled(true)
+                        .children(self.inside.then(|| self.wrapper.clone())),
+                )
+                .children((!self.inside).then(|| self.wrapper.clone()))
+        }
+    }
+
+    let rendered = Rc::new(Cell::new(None));
+    let activations = Rc::new(Cell::new(0));
+    let mut page = crate::testing::mount(cx, |_, cx| Reparenting {
+        wrapper: cx.new(|_| Wrapper {
+            rendered: rendered.clone(),
+            activations: activations.clone(),
+        }),
+        inside: true,
+    });
+    let wrapper = page.read(|view, _, _| view.wrapper.entity_id());
+    assert_eq!(rendered.get(), Some((wrapper, true)));
+    click(page.context(), "moving-button");
+    assert_eq!(activations.get(), 0);
+
+    rendered.set(None);
+    page.root().clone().update(page.context(), |view, cx| {
+        view.inside = false;
+        cx.notify();
+    });
+    page.settle();
+    // The wrapper entity stays alive. GPUI can recreate the keyed Button part
+    // because the element IDs used for state include their ancestors.
+    assert_eq!(rendered.get(), Some((wrapper, false)));
+    click(page.context(), "moving-button");
+    assert_eq!(activations.get(), 1);
+}
+
+#[gpui::test]
 fn dropping_an_invalid_override_waits_for_a_new_submit_to_show_native_errors(
     cx: &mut TestAppContext,
 ) {

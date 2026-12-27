@@ -275,6 +275,72 @@ fn toolbar_moves_tab_stop_when_command_becomes_disabled(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn disabled_toolbar_button_without_focus_never_claims_the_stop(cx: &mut TestAppContext) {
+    struct Availability(ToolbarController, bool);
+    impl Render for Availability {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let disabled = !self.1;
+            Toolbar::new()
+                .id("availability")
+                .controller(self.0.clone())
+                .child(
+                    ToolbarButton::new()
+                        .key("disabled-button")
+                        .disabled(true)
+                        .focusable_when_disabled(false)
+                        .child("Disabled button")
+                        .render(|mut props, state, _, _| {
+                            let attrs = props.attrs_mut();
+                            assert_eq!(attrs.role, Some(Role::Button));
+                            assert!(attrs.disabled && state.disabled);
+                            props.apply(gpui::div())
+                        }),
+                )
+                .child(ToolbarGroup::new().disabled(disabled).child(
+                    ToolbarLink::new().key("link").child("Link").render(
+                        move |mut props, state, _, _| {
+                            let attrs = props.attrs_mut();
+                            assert_eq!(attrs.role, Some(Role::Link));
+                            assert_eq!(attrs.disabled, disabled);
+                            assert_eq!(state.disabled, disabled);
+                            props.apply(gpui::div())
+                        },
+                    ),
+                ))
+                .child(ToolbarButton::new().key("enabled").child("Enabled"))
+        }
+    }
+
+    let controller = create_toolbar_controller();
+    let mut view = crate::testing::mount(cx, |_, _| Availability(controller.clone(), false));
+    assert!(
+        !state(&controller).members["disabled-button"]
+            .rules
+            .focusable
+    );
+    assert_eq!(state(&controller).stop.as_deref(), Some("enabled"));
+    assert_eq!(
+        view.accessibility_tree().unwrap()["frame"]["tab_stop_count"],
+        1
+    );
+    view.context().update(|window, cx| window.focus_next(cx));
+    assert!(view.read(|_, window, _| handle(&controller, "button", "enabled").is_focused(window)));
+
+    let root = view.root().clone();
+    root.update(view.context(), |view, cx| {
+        view.1 = true;
+        cx.notify();
+    });
+    view.settle();
+    view.keys("left");
+    assert!(view.read(|_, window, _| handle(&controller, "link", "link").is_focused(window)));
+    assert_eq!(
+        view.accessibility_tree().unwrap()["frame"]["tab_stop_count"],
+        1
+    );
+}
+
+#[gpui::test]
 fn toolbar_keeps_disabled_controls_reachable_without_activating_them(cx: &mut TestAppContext) {
     let controller = create_toolbar_controller();
     let presses = Rc::new(Cell::new(0));

@@ -702,6 +702,101 @@ async fn agent_acknowledges_a_checkbox_removed_by_its_change_callback(cx: &mut T
 }
 
 #[gpui::test]
+fn inherited_disabling_removes_toggle_group_agent_actions_and_refuses_writes(
+    cx: &mut TestAppContext,
+) {
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
+    use gpui_ui_sdk::{
+        field::FieldSet,
+        focus::Item,
+        toggle::{
+            Toggle, ToggleGroup, ToggleGroupAgentBinding, ToggleGroupController,
+            ToggleGroupOptions, ToggleOptions, create_toggle_group_controller,
+        },
+        toolbar::Toolbar,
+    };
+    struct Format {
+        toolbar: bool,
+        disabled: bool,
+        controller: ToggleGroupController,
+    }
+    impl Render for Format {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let group = ToggleGroup::with_options(ToggleGroupOptions {
+                controller: Some(self.controller.clone()),
+                multiple: true,
+                ..Default::default()
+            })
+            .aria_label("Format")
+            .child(
+                Toggle::with_options(ToggleOptions {
+                    value: Some("bold".into()),
+                    ..Default::default()
+                })
+                .child("Bold"),
+            );
+            if self.toolbar {
+                Toolbar::new()
+                    .disabled(self.disabled)
+                    .child(group)
+                    .into_any_element()
+            } else {
+                FieldSet::new()
+                    .disabled(self.disabled)
+                    .child(group)
+                    .into_any_element()
+            }
+        }
+    }
+    for toolbar in [false, true] {
+        let controller = create_toggle_group_controller();
+        let (view, cx) = cx.add_window_view(|_, _| Format {
+            toolbar,
+            disabled: true,
+            controller: controller.clone(),
+        });
+        let binding = cx.new(|_| {
+            ToggleGroupAgentBinding::new(
+                "Format",
+                controller.clone(),
+                [(
+                    "bold".into(),
+                    Item {
+                        label: "Bold".into(),
+                        disabled: false,
+                    },
+                )],
+            )
+        });
+        let agent = cx.new(|cx| {
+            let mut agent = Agent::default();
+            agent.track(&binding, Access::Interactive, cx);
+            agent
+        });
+        for (disabled, requested, expected) in [
+            (true, json!(["bold"]), json!([])),
+            (false, json!(["bold"]), json!(["bold"])),
+            (true, json!([]), json!(["bold"])),
+        ] {
+            view.update(cx, |view, cx| {
+                view.disabled = disabled;
+                cx.notify();
+            });
+            gpui_ui_sdk::testing::settle(cx);
+            agent.update(cx, |agent, cx| {
+                let page = agent.snapshot(cx);
+                assert_eq!(page.len(), 1);
+                assert_eq!(page[0].state.properties["disabled"], disabled);
+                assert_eq!(page[0].state.actions.is_empty(), disabled);
+                let result = agent.act(&[step("Format", "setValue", requested)], cx);
+                assert_eq!(result.is_err(), disabled, "toolbar={toolbar}: {result:?}");
+                assert_eq!(json!(controller.get_value()), expected);
+            });
+        }
+    }
+}
+
+#[gpui::test]
 fn native_toggle_group_agent_checks_marks_and_disabled_members_in_sets(cx: &mut TestAppContext) {
     use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
     use gpui_ui_sdk::{
