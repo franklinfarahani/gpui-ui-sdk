@@ -1,3 +1,5 @@
+mod restore;
+
 use super::*;
 use crate::lists::{ListEntry, ListItem};
 use gpui::TestAppContext;

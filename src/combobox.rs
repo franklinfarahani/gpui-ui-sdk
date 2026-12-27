@@ -1300,6 +1300,17 @@ impl ComboboxApi {
         self.select_all_bounds.borrow_mut().clear();
         self.options.items = items.clone();
         self.data.borrow_mut().items = items;
+        if self.options.value.is_none() && self.selected.values().iter().any(Value::is_restored_key)
+        {
+            let rows = crate::lists::flatten_data(&self.options.items, |value| {
+                self.options.control.to_key(value)
+            });
+            let values = match &mut self.selected {
+                ComboboxSelection::Single(value) => value.as_mut_slice(),
+                ComboboxSelection::Multiple(values) => values.as_mut_slice(),
+            };
+            crate::lists::fill_restored(values, &rows);
+        }
         if !self.dirty.get()
             && self.options.query.is_none()
             && let Some(value) = self.selected.values().first()
@@ -1483,7 +1494,10 @@ impl ComboboxApi {
                 .values()
                 .iter()
                 .zip(value.values())
-                .all(|(old, new)| self.options.control.equal(old, new));
+                .all(|(old, new)| {
+                    old.is_restored_key() == new.is_restored_key()
+                        && self.options.control.equal(old, new)
+                });
         if equal
             || self.options.multiple != matches!(value, ComboboxSelection::Multiple(_))
             || self
@@ -1503,24 +1517,33 @@ impl ComboboxApi {
         }
         if self.options.value.is_none() {
             self.selected = value;
-            if !self.options.multiple
-                && matches!(
-                    interaction.reason,
-                    ChangeReason::Imperative | ChangeReason::Restore
-                )
-                && let Some(new) = self.selected.values().first()
-            {
-                let label = value_label(&self.options, new);
-                if label != self.get_query()
-                    && !crate::kernel::TextChangeDetails::dispatch(interaction, false, |details| {
-                        if let Some(callback) = &self.options.on_query_change {
-                            callback(&label, details);
-                        }
-                    })
-                    && self.options.query.is_none()
-                {
+            if !self.options.multiple {
+                let selected = self.selected.values().first();
+                if interaction.reason == ChangeReason::Restore && self.options.query.is_none() {
+                    let label = selected
+                        .map(|value| value_label(&self.options, value))
+                        .unwrap_or_default();
                     self.query.replace(label);
                     self.dirty.set(false);
+                } else if interaction.reason == ChangeReason::Imperative
+                    && let Some(new) = selected
+                {
+                    let label = value_label(&self.options, new);
+                    if label != self.get_query()
+                        && !crate::kernel::TextChangeDetails::dispatch(
+                            interaction,
+                            false,
+                            |details| {
+                                if let Some(callback) = &self.options.on_query_change {
+                                    callback(&label, details);
+                                }
+                            },
+                        )
+                        && self.options.query.is_none()
+                    {
+                        self.query.replace(label);
+                        self.dirty.set(false);
+                    }
                 }
             }
         }

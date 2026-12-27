@@ -237,6 +237,23 @@ pub struct Row {
     pub pinned: bool,
 }
 
+/// Resolve only the saved slots still waiting for a page of options. A value
+/// supplied by an owner, even one with the same key, keeps its own payload.
+pub(crate) fn fill_restored(values: &mut [Value], rows: &[Row]) -> bool {
+    let mut changed = false;
+    for value in values.iter_mut().filter(|v| v.is_restored_key()) {
+        let key = value.default_key();
+        if let Some(row) = rows
+            .iter()
+            .find(|row| row.key == key && !row.disabled && !row.pinned)
+        {
+            *value = row.value.clone();
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Expand data in display order, skipping separators.
 #[must_use]
 #[doc(alias = "flattenData")]

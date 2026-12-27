@@ -873,18 +873,7 @@ impl SelectApi {
         if self.options().value.is_none() && self.value().iter().any(Value::is_restored_key) {
             let available = self.agent_rows();
             let mut values = self.value();
-            let mut resolved = false;
-            for value in &mut values {
-                if value.is_restored_key()
-                    && let Some(row) = available
-                        .iter()
-                        .find(|row| row.key == self.to_key(value) && !row.disabled && !row.pinned)
-                {
-                    *value = row.value.clone();
-                    resolved = true;
-                }
-            }
-            if resolved {
+            if crate::lists::fill_restored(&mut values, &available) {
                 self.context
                     .store()
                     .update(vec![SelectKey::Value], false, |state| state.value = values);

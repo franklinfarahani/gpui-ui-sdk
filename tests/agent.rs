@@ -568,6 +568,75 @@ fn combo_expectations_match_keys_instead_of_indices(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn combobox_history_seeks_across_missing_options_without_weakening_actions(
+    cx: &mut TestAppContext,
+) {
+    use gpui_ui_sdk::{
+        agent::Control,
+        combobox::{Combobox, ComboboxOptions, ComboboxParts, ComboboxSelection},
+        lists::ListItem,
+    };
+    use std::rc::Rc;
+
+    let first = || ListItem::new("first", "One");
+    let second = || ListItem::new("second", "Two");
+    let (combo, cx) = cx.add_window_view(|_, cx| {
+        let mut options = ComboboxOptions::default();
+        options.items = Rc::from([first().into(), second().into()]);
+        options.default_value = Some(ComboboxSelection::Single(Some("first".into())));
+        Combobox::new(options, cx)
+    });
+    let registry = cx.new(|cx| {
+        let mut agent = Agent::new(8);
+        agent.track(&combo, Access::Interactive, cx);
+        agent
+    });
+    registry.update(cx, |agent, cx| {
+        agent
+            .act(&[step("combobox", "setValue", json!("second"))], cx)
+            .unwrap();
+        assert_eq!(agent.history().1, 1);
+    });
+    combo.update_in(cx, |combo, window, cx| {
+        combo.set_items(Rc::from([second().into()]), window, cx);
+        combo.set_parts(
+            ComboboxParts {
+                agent_item_confirmation: Some(Rc::new(|_| None)),
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    registry.update(cx, |agent, cx| {
+        assert!(agent.seek(0, cx).is_err());
+        assert_eq!(agent.history().1, 1);
+        assert_eq!(combo.read(cx).inspect().value, json!("second"));
+    });
+    combo.update(cx, |combo, cx| {
+        combo.set_parts(ComboboxParts::default(), cx)
+    });
+    registry.update(cx, |agent, cx| {
+        assert!(
+            agent
+                .act(&[step("combobox", "setValue", json!("first"))], cx)
+                .is_err()
+        );
+        agent.seek(0, cx).unwrap();
+        assert_eq!(agent.history().1, 0);
+        assert_eq!(combo.read(cx).inspect().value, json!("first"));
+    });
+    combo.update_in(cx, |combo, window, cx| {
+        combo.set_items(Rc::from([first().into(), second().into()]), window, cx);
+        assert_eq!(combo.get_query(), "One");
+    });
+    registry.update(cx, |agent, cx| {
+        assert_eq!(agent.history().0.len(), 1);
+        agent.seek(1, cx).unwrap();
+        assert_eq!(combo.read(cx).inspect().value, json!("second"));
+    });
+}
+
 struct NumberForm {
     controller: gpui_ui_sdk::number_input::NumberInputController,
     label: &'static str,

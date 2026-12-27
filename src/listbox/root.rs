@@ -785,27 +785,15 @@ impl ListboxApi {
 
     fn resolve_restored_values(&self, cx: &mut App) {
         let options = self.context.options();
-        let value = self.get_value();
-        if options.value.is_some() || !value.values().iter().any(Value::is_restored_key) {
+        let mut next = self.get_value();
+        if options.value.is_some() || !next.values().iter().any(Value::is_restored_key) {
             return;
         }
-        let rows = self.rows();
-        let resolve = |value: &Value| {
-            if !value.is_restored_key() {
-                return value.clone();
-            }
-            let key = options.control.to_key(value);
-            rows.iter()
-                .find(|row| row.key == key && !row.disabled)
-                .map_or_else(|| value.clone(), |row| row.value.clone())
+        let values = match &mut next {
+            ListboxValue::Single(value) => value.as_mut_slice(),
+            ListboxValue::Multiple(values) => values.as_mut_slice(),
         };
-        let next = match &value {
-            ListboxValue::Single(value) => ListboxValue::Single(value.as_ref().map(resolve)),
-            ListboxValue::Multiple(values) => {
-                ListboxValue::Multiple(values.iter().map(resolve).collect())
-            }
-        };
-        if next != value {
+        if crate::lists::fill_restored(values, &self.rows()) {
             self.context
                 .store()
                 .update(vec![()], false, |state| state.selection = next);

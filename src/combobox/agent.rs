@@ -4,6 +4,21 @@ use crate::agent::{Control, State};
 use serde_json::{Value as Json, json};
 
 impl ComboboxApi {
+    fn check_agent_write(&self) -> Result<(), String> {
+        if self.is_disabled() || self.options.read_only {
+            return Err("Combobox is unavailable".into());
+        }
+        if self
+            .parts
+            .agent_choices_ready
+            .as_ref()
+            .is_some_and(|ready| !ready())
+        {
+            return Err("Combobox options are still loading".into());
+        }
+        Ok(())
+    }
+
     fn agent_rows(&self) -> Vec<crate::lists::Row> {
         let data = self.data.borrow();
         let items = if self.get_query().trim().is_empty() {
@@ -163,18 +178,72 @@ impl Control for ComboboxApi {
         }
         state
     }
+    fn restore(&mut self, value: &Json, cx: &mut Context<Self>) -> Result<(), String> {
+        self.check_agent_write()?;
+        let keys = match (self.options.multiple, value) {
+            (true, Json::Array(keys)) => keys.as_slice(),
+            (false, Json::Null) => &[],
+            (false, Json::String(_)) => std::slice::from_ref(value),
+            _ => return Err("Expected saved Combobox keys".into()),
+        };
+        let mut rows = self.agent_rows();
+        if self.get_query().trim().is_empty() && self.options.empty_items.is_some() {
+            rows.extend(crate::lists::flatten_data(&self.options.items, |value| {
+                self.options.control.to_key(value)
+            }));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut values = Vec::with_capacity(keys.len());
+        for key in keys {
+            let key = key.as_str().ok_or("Expected a saved option key")?;
+            if !seen.insert(key) {
+                return Err("Duplicate saved option key".into());
+            }
+            // Agent confirmation metadata comes from the visible rows and held values.
+            // Do not restore a choice whose mark could not be inspected.
+            if self.parts.agent_item_confirmation.is_some()
+                && !self
+                    .list
+                    .read(cx)
+                    .visible_rows()
+                    .iter()
+                    .any(|row| row.key == key && !row.pinned)
+                && !self
+                    .selected
+                    .values()
+                    .iter()
+                    .any(|value| self.options.control.to_key(value) == key)
+            {
+                return Err("Cannot verify a hidden option".into());
+            }
+            let value = match rows.iter().find(|row| row.key == key) {
+                Some(row) if row.disabled => return Err("Cannot restore a disabled option".into()),
+                Some(row) => row.value.clone(),
+                // Without a row, the application cannot evaluate an item's confirmation policy.
+                None if self.parts.agent_item_confirmation.is_some() => {
+                    return Err("Cannot verify a missing option".into());
+                }
+                None => Value::restored(key.to_owned().into()),
+            };
+            values.push(value);
+        }
+        let next = if self.options.multiple {
+            ComboboxSelection::Multiple(values)
+        } else {
+            ComboboxSelection::Single(values.pop())
+        };
+        let how = ComboboxChangeOptions {
+            reason: Some(ChangeReason::Restore),
+            event: None,
+        };
+        if self.inspect().value == *value || self.set_value(next, how, cx) {
+            Ok(())
+        } else {
+            Err("Combobox declined the restored value".into())
+        }
+    }
     fn apply(&mut self, action: &str, args: &[Json], cx: &mut Context<Self>) -> Result<(), String> {
-        if self.is_disabled() || self.options.read_only {
-            return Err("Combobox is unavailable".into());
-        }
-        if self
-            .parts
-            .agent_choices_ready
-            .as_ref()
-            .is_some_and(|ready| !ready())
-        {
-            return Err("Combobox options are still loading".into());
-        }
+        self.check_agent_write()?;
         let rows = self.agent_rows();
         let read = |value: &Json| {
             let numeric;
