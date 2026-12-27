@@ -6165,6 +6165,104 @@ fn drag_demo_folders_stack_the_file_pane_below_416(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn drag_demo_layers_buttons_move_sibling_branches_and_lock_vetoes_pickup(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder-layers", cx);
+    assert_eq!(nodes("Tree", view)[0]["label"], "Layers");
+    assert_eq!(nodes("Image", view)[0]["label"], "Page layout");
+    assert!(
+        nodes("TreeItem", view)
+            .iter()
+            .any(|row| row["label"] == "Sign Up" && row["selected"] == true)
+    );
+    for label in ["Move Up", "Move Down", "Lock", "Header Locked"] {
+        press("tab", view);
+        assert_eq!(focused(view)["label"], label);
+    }
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(focused(view)["selected"], true);
+    press("space down", view);
+    assert_eq!(focused(view)["label"], "Logo");
+    let logo = view.debug_bounds("Logo").unwrap();
+    click("Move Up", view);
+    assert_eq!(view.debug_bounds("Logo").unwrap(), logo);
+    click("Move Down", view);
+    assert!(view.debug_bounds("Menu").unwrap().top() < view.debug_bounds("Logo").unwrap().top());
+    assert!(view.debug_bounds("Header").unwrap().top() < view.debug_bounds("Menu").unwrap().top());
+
+    click("Hero", view);
+    click("Move Up", view);
+    assert!(view.debug_bounds("Hero").unwrap().top() < view.debug_bounds("Heading").unwrap().top());
+    assert!(
+        view.debug_bounds("Sign Up").unwrap().top() < view.debug_bounds("Header").unwrap().top()
+    );
+    click("Lock", view);
+    assert_eq!(focused(view)["toggled"], "True");
+    let start = view.debug_bounds("Hero").unwrap().center();
+    let end = view.debug_bounds("Footer").unwrap().center();
+    let mods = Modifiers::none();
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(view.debug_bounds("Hero").unwrap().center(), start);
+    assert_eq!(focused(view)["label"], "Hero Locked");
+    press("space down", view);
+    assert_eq!(focused(view)["label"], "Heading");
+    click("Hero", view);
+    click("Lock", view);
+    click("Hero", view);
+    press("space down", view);
+    assert_eq!(focused(view)["label"], "Hero");
+    press("escape", view);
+}
+
+#[gpui::test]
+fn drag_demo_layers_canvas_follows_projected_depth_and_committed_drop(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder-layers", cx);
+    click("Gallery", view);
+    let gallery = |view: &mut VisualTestContext| view.debug_bounds("frame-Gallery").unwrap();
+    let initial = gallery(view);
+    press("space right", view);
+    assert_eq!(focused(view)["level"], 2);
+    let hero = view.debug_bounds("frame-Hero").unwrap();
+    let nested = gallery(view);
+    assert!(hero.top() < nested.top() && nested.bottom() <= hero.bottom());
+    assert!(hero.left() < nested.left() && nested.right() <= hero.right());
+    press("escape", view);
+    assert_eq!(focused(view)["level"], 1);
+    assert_eq!(gallery(view), initial);
+
+    press("space right space", view);
+    assert_eq!(focused(view)["label"], "Gallery");
+    assert_eq!(focused(view)["level"], 2);
+    assert_eq!(gallery(view), nested);
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Gallery is now 3 of 3 in Hero.")
+    );
+}
+
+#[gpui::test]
+fn drag_demo_layers_stacks_the_canvas_and_tree_below_416(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder-layers", cx);
+    for width in [416., 415., 320., 500.] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(680.)));
+        gpui_ui_sdk::testing::settle(view);
+        let canvas = view.debug_bounds("layer-canvas").unwrap();
+        let tree = view.debug_bounds("drag-tree").unwrap();
+        if width < 416. {
+            assert!(canvas.bottom() <= tree.top(), "{canvas:?} {tree:?}");
+        } else {
+            assert!(canvas.right() <= tree.left(), "{canvas:?} {tree:?}");
+        }
+        assert!(tree.right() <= gpui::px(width));
+        assert!(view.debug_bounds("Footer").unwrap().bottom() <= gpui::px(680.));
+    }
+}
+
+#[gpui::test]
 fn drag_demo_tree_moves_an_entire_section(cx: &mut TestAppContext) {
     let view = mount("behaviors/tree-reorder", cx);
     let row_order = |view: &mut VisualTestContext| {

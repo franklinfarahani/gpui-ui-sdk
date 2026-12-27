@@ -1,6 +1,6 @@
 use super::{
-    spatial_examples, tree_reorder_folders as folders, tree_reorder_limits as limits,
-    tree_reorder_outline as handbook,
+    spatial_examples, tree_reorder_folders as folders, tree_reorder_layers as layers,
+    tree_reorder_limits as limits, tree_reorder_outline as handbook,
 };
 use crate::shared::styles;
 use gpui::{App, Context, Entity, Render, SharedString, Window, div, prelude::*, px};
@@ -101,10 +101,6 @@ impl Example {
             _ => 16.,
         }
     }
-
-    fn locked(self, key: &str) -> bool {
-        (self == Self::Limits && key == "Inbox") || (self == Self::Layers && key == "Header")
-    }
 }
 
 struct DragTree {
@@ -112,6 +108,7 @@ struct DragTree {
     tree: Rc<RefCell<TreeReorder<String>>>,
     committed: Rc<RefCell<Vec<TreeReorderRow<String>>>>,
     binding: Option<DragBinding>,
+    locked: Rc<RefCell<HashSet<String>>>,
     expanded: Rc<RefCell<HashSet<String>>>,
     pickup: Rc<RefCell<Option<String>>>,
     leases: HashMap<String, Subscription>,
@@ -147,6 +144,28 @@ impl DragTree {
         {
             cx.notify();
         }
+    }
+
+    fn layer_action(&self, action: layers::Action, window: &Window, cx: &mut Context<Self>) {
+        let Some(key) = &self.selected else { return };
+        if action == layers::Action::Lock {
+            let mut locked = self.locked.borrow_mut();
+            if !locked.remove(key) {
+                locked.insert(key.clone());
+            }
+        } else {
+            if self.locked.borrow().contains(key) {
+                return;
+            }
+            let Some((before, depth)) = layers::destination(&self.committed.borrow(), key, action)
+            else {
+                return;
+            };
+            self.tree
+                .borrow_mut()
+                .r#move(key, before.as_ref(), depth, window, cx);
+        }
+        cx.notify();
     }
 
     fn folder_path(&self, key: &str) -> String {
@@ -270,8 +289,18 @@ impl PartSpec for TreeRow {
         let _ = part.props.view.update(cx, |this, cx| {
             this.leases.entry(key.clone()).or_insert_with(|| {
                 let focus = this.roving.bind(part.handle.clone(), window, cx);
+                let select = part.props.selected.map(|_| {
+                    let owner = part.props.view.clone();
+                    let layer = key.clone();
+                    window.on_focus_in(part.handle.focus(), cx, move |_, cx| {
+                        let _ = owner.update(cx, |this, cx| {
+                            this.selected = Some(layer.clone());
+                            cx.notify();
+                        });
+                    })
+                });
                 let movement = TreeReorder::bind(&this.tree, key, part.handle.clone(), window, cx);
-                Subscription::new(move || drop((focus, movement)))
+                Subscription::new(move || drop((focus, movement, select)))
             });
         });
     }
@@ -313,11 +342,8 @@ impl PartSpec for TreeRow {
                 let row = &part.props;
                 let _ = row.view.update(cx, |this, cx| {
                     this.roving.pointer_down();
-                    if row.selected.is_some() {
-                        this.selected = Some(row.key.clone());
-                    }
                     part.handle.focus().focus(window, cx);
-                    if !this.kind.locked(&row.key)
+                    if !this.locked.borrow().contains(&row.key)
                         && let Some(binding) =
                             TreeReorder::pointerdown(&this.tree, event, &row.key, false)
                     {
@@ -336,6 +362,12 @@ impl PartSpec for TreeRow {
                     };
                     result.apply(window, cx);
                     if result == MoveKeyResult::Unhandled {
+                        if this.kind == Example::Layers
+                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        {
+                            window.prevent_default();
+                            return;
+                        }
                         if this
                             .roving
                             .keydown(event, part.handle.focus(), false, window, cx)
@@ -374,6 +406,7 @@ impl Render for DragTree {
         }
         let outline = kind == Example::Outline;
         let file_tree = kind == Example::Folders;
+        let layers = kind == Example::Layers;
         let stacked = window.viewport_size().width < px(416.);
         let narrow = window.viewport_size().width < px(352.);
         let mut numbers = Vec::<usize>::new();
@@ -383,7 +416,13 @@ impl Render for DragTree {
             .role(gpui::Role::Tree)
             .aria_label(kind.label())
             .gap(px(2.))
-            .when(!outline && !file_tree, |s| s.p(px(5.)))
+            .when(!outline && !file_tree && !layers, |s| s.p(px(5.)))
+            .when(layers, |s| {
+                s.p(px(6.))
+                    .aria_description(layers::KEYS)
+                    .flex_none()
+                    .when(!stacked, |s| s.flex_grow_1().flex_basis(px(192.)))
+            })
             .when(file_tree, |s| {
                 s.p(px(6.))
                     .flex_none()
@@ -402,7 +441,7 @@ impl Render for DragTree {
             let active = self.selected.as_ref() == Some(&key);
             let selected = (kind == Example::Layers).then_some(active);
             let current = file_tree && active;
-            let locked = kind.locked(&key);
+            let locked = self.locked.borrow().contains(&key);
             let expanded =
                 (branch && kind == Example::Folders).then(|| self.expanded.borrow().contains(&key));
             let moving = self.tree.borrow().moving(&key);
@@ -420,6 +459,8 @@ impl Render for DragTree {
             };
             let label = if outline {
                 handbook::label(&key, &number, narrow)
+            } else if layers && locked {
+                format!("{key} Locked")
             } else {
                 key.clone()
             };
@@ -449,7 +490,7 @@ impl Render for DragTree {
                 .render(move |props, _, _, _| {
                     let row = div()
                         .ml(px(depth as f32 * kind.indent()))
-                        .h(px(if file_tree { 30. } else { 32. }))
+                        .h(px(if file_tree || layers { 30. } else { 32. }))
                         .flex_none()
                         .flex()
                         .items_center()
@@ -474,7 +515,9 @@ impl Render for DragTree {
                                 .border_color(colors.ink)
                                 .text_color(colors.muted)
                         })
-                        .when(selected == Some(true), |s| s.bg(colors.surface_2));
+                        .when(selected == Some(true) && !moving, |s| {
+                            s.bg(colors.surface_2).font_weight(gpui::FontWeight::MEDIUM)
+                        });
                     let row = match kind {
                         Example::Folders => row.child(folders::row(name, expanded, move |cx| {
                             let _ = owner.update(cx, |this, cx| {
@@ -491,11 +534,8 @@ impl Render for DragTree {
                                     .update(cx, |this, cx| this.shift(&key, indent, window, cx));
                             }))
                         }
-                        _ => row.child(if locked {
-                            format!("{name} · Locked")
-                        } else {
-                            name
-                        }),
+                        Example::Layers => row.child(layers::row(name, locked)),
+                        Example::Pages => row.child(name),
                     };
                     props
                         .apply(row)
@@ -515,10 +555,31 @@ impl Render for DragTree {
                 gpui::BoxShadow::new(px(0.), px(0.), colors.line.into()).spread_radius(px(1.)),
             ])
             .when(outline, |s| s.p(px(6.)).child(handbook::header()))
-            .when(file_tree, |s| s.flex().when(stacked, |s| s.flex_col()))
-            .child(Scope::current().with(instance).wrap(list));
+            .when(file_tree || layers, |s| {
+                s.flex().when(stacked, |s| s.flex_col())
+            });
+        if layers && let Some(selected) = &self.selected {
+            host = host.child(layers::canvas(
+                self.tree.borrow_mut().rows(),
+                selected,
+                stacked,
+            ));
+        }
+        host = host.child(Scope::current().with(instance).wrap(list));
         if file_tree && let Some(current) = &self.selected {
             host = host.child(folders::pane(current, self.folder_path(current), stacked));
+        }
+        if layers && let Some(selected) = &self.selected {
+            let owner = cx.weak_entity();
+            let controls = layers::controls(
+                &self.committed.borrow(),
+                selected,
+                self.locked.borrow().contains(selected),
+                move |action, window, cx| {
+                    let _ = owner.update(cx, |this, cx| this.layer_action(action, window, cx));
+                },
+            );
+            host = styles::stack().child(controls).child(host);
         }
         if let Some(binding) = &self.binding {
             host = binding.keyboard(host.child(binding.listener()));
@@ -588,6 +649,12 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
         let write = committed.clone();
         let pending = Rc::new(Cell::new(false));
         let changed = pending.clone();
+        let locked = Rc::new(RefCell::new(match kind {
+            Example::Limits => HashSet::from(["Inbox".to_owned()]),
+            Example::Layers => HashSet::from(["Header".to_owned()]),
+            _ => HashSet::new(),
+        }));
+        let disabled = locked.clone();
         let expanded = Rc::new(RefCell::new(HashSet::from([
             "Projects".to_owned(),
             "Website".to_owned(),
@@ -609,12 +676,14 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                     true
                 })),
                 max_depth: (kind == Example::Limits).then_some(1),
-                message: if kind == Example::Limits {
-                    Some(Box::new(limits::message))
-                } else {
-                    None
+                message: match kind {
+                    Example::Limits => Some(Box::new(limits::message)),
+                    Example::Layers => Some(Box::new(layers::message)),
+                    _ => None,
                 },
-                disabled: Some(Box::new(move |key: &String| kind.locked(key))),
+                disabled: Some(Box::new(move |key: &String| {
+                    disabled.borrow().contains(key)
+                })),
                 indent: Some(Box::new(move || kind.indent())),
                 draft: Some(Box::new(move |draft| {
                     moving.replace(draft.map(|d| d.key.clone()));
@@ -630,12 +699,17 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             tree: Rc::new(RefCell::new(tree)),
             committed,
             binding: None,
+            locked,
             expanded,
             pickup,
             leases: HashMap::new(),
             roving: create_roving_focus(spatial_examples::options("row")),
             pending,
-            selected: (kind == Example::Folders).then(|| "Website".to_owned()),
+            selected: match kind {
+                Example::Folders => Some("Website".to_owned()),
+                Example::Layers => Some("Sign Up".to_owned()),
+                _ => None,
+            },
         }
     })
 }

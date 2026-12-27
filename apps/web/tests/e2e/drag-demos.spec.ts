@@ -592,3 +592,24 @@ test("Folders keeps the current file pane through navigation and cancelled moves
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("Layers unlocks the selected Header and previews keyboard moves", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-tree-reorder/",
+    "behaviors/tree-reorder-layers",
+  );
+  for (const key of ["Tab", "Tab", "Tab", "Tab"]) await page.keyboard.press(key);
+  const locked = await canvas.screenshot();
+  await page.keyboard.press("Space");
+  expect((await canvas.screenshot()).equals(locked)).toBe(true);
+  for (const key of ["Shift+Tab", "Enter", "Tab"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(locked)).toBe(false);
+  const unlocked = await canvas.screenshot();
+  for (const key of ["Space", "ArrowDown"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(unlocked)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await canvas.screenshot()).equals(unlocked)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});
