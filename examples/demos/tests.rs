@@ -1156,7 +1156,9 @@ fn input_hints_code_rejects_an_incomplete_code_and_accepts_six_digits(cx: &mut T
 }
 
 #[gpui::test]
-fn input_hints_checkout_mounts_the_payment_controls(cx: &mut TestAppContext) {
+fn input_hints_checkout_advances_before_validation_and_returns_from_the_receipt(
+    cx: &mut TestAppContext,
+) {
     let cx = mount("behaviors/input-hints-checkout", cx);
     press("tab", cx);
     assert_eq!(focused(cx)["label"], "Email");
@@ -1165,6 +1167,94 @@ fn input_hints_checkout_mounts_the_payment_controls(cx: &mut TestAppContext) {
             .iter()
             .any(|node| node["label"] == "Pay $48.00")
     );
+    for label in [
+        "Card number",
+        "Expiry",
+        "Security code",
+        "Postal code",
+        "Email",
+    ] {
+        press("enter", cx);
+        assert_eq!(focused(cx)["label"], label);
+    }
+    for (typed, label) in [
+        ("robin@example.com", "Card number"),
+        ("1234 5678a901234567", "Expiry"),
+        ("12345", "Security code"),
+        ("1x2345", "Postal code"),
+    ] {
+        cx.simulate_input(typed);
+        press("enter", cx);
+        assert_eq!(focused(cx)["label"], label);
+    }
+    cx.simulate_input("A1B 2C3");
+    press("enter", cx);
+    settle_recovery(cx);
+    assert_eq!(focused(cx)["label"], "Payment received");
+    assert!(
+        nodes("Status", cx)
+            .iter()
+            .any(|node| node["label"] == "We sent a receipt to robin@example.com.")
+    );
+    press("tab enter", cx);
+    settle_recovery(cx);
+    assert_eq!(focused(cx)["label"], "Email");
+    assert!(focused(cx)["value"].as_str().unwrap_or_default().is_empty());
+}
+
+#[gpui::test]
+fn input_hints_checkout_rejects_incomplete_groups_in_order(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/input-hints-checkout", cx);
+    press("tab", cx);
+    for value in ["a@example.com", "1234", "01", "1"] {
+        cx.simulate_input(value);
+        press("enter", cx);
+    }
+    cx.simulate_input("98765");
+    for (field, remainder) in [
+        ("Card number", "123456789012"),
+        ("Expiry", "28"),
+        ("Security code", "00"),
+    ] {
+        press("enter", cx);
+        assert_eq!(focused(cx)["label"], field);
+        press("end", cx);
+        cx.simulate_input(remainder);
+        click("hint-input-postal", cx);
+    }
+    press("enter", cx);
+    settle_recovery(cx);
+    assert_eq!(focused(cx)["label"], "Payment received");
+}
+
+#[gpui::test]
+fn input_hints_checkout_filters_pastes_and_keeps_the_caret_at_the_edited_digit(
+    cx: &mut TestAppContext,
+) {
+    let cx = mount("behaviors/input-hints-checkout", cx);
+    press("tab tab", cx);
+    assert_eq!(focused(cx)["label"], "Card number");
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("12x34 5678-90".into()))
+    });
+    press("ctrl-v", cx);
+    assert_eq!(focused(cx)["value"], "1234 5678 90");
+    press("home right right right right delete delete", cx);
+    assert_eq!(focused(cx)["value"], "1234 6789 0");
+    cx.simulate_input("5");
+    cx.run_until_parked();
+    assert_eq!(focused(cx)["value"], "1234 5678 90");
+    cx.simulate_input("q9");
+    cx.run_until_parked();
+    assert_eq!(focused(cx)["value"], "1234 5967 890");
+    press("tab", cx);
+    cx.simulate_input("1a234567");
+    cx.run_until_parked();
+    assert_eq!(focused(cx)["value"], "12 / 34");
+    press("tab", cx);
+    cx.simulate_input("12-345");
+    cx.run_until_parked();
+    assert_eq!(focused(cx)["value"], "1234");
 }
 
 #[gpui::test]

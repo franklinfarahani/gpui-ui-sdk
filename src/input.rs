@@ -832,7 +832,10 @@ impl InputController {
             .is_some_and(|input| input.is_focused(window, cx))
     }
 
-    pub(crate) fn editor(&self) -> Option<Entity<TextInput>> {
+    /// The mounted GPUI editor, for native selection, focus and IME operations.
+    /// Resolve it again after the input is remounted.
+    #[must_use]
+    pub fn editor(&self) -> Option<Entity<TextInput>> {
         self.0.instance().and_then(|input| input.text())
     }
 

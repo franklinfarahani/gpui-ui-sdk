@@ -36,6 +36,20 @@ pub(crate) fn field_with_initial(
     required: bool,
     initial: SharedString,
 ) -> impl IntoElement {
+    field_with_input(label, name, placeholder, kind, enter, required, |input| {
+        input.default_value(initial)
+    })
+}
+
+pub(crate) fn field_with_input(
+    label: &'static str,
+    name: &'static str,
+    placeholder: &'static str,
+    kind: InputHintKind,
+    enter: Option<EnterKeyHint>,
+    required: bool,
+    configure: impl FnOnce(Input) -> Input,
+) -> impl IntoElement {
     let hints = input_hints(kind, InputHintOptions { enter });
     let keyboard = match hints.input_mode {
         Some(InputMode::Search) => "Search keys",
@@ -77,10 +91,9 @@ pub(crate) fn field_with_initial(
         .child(
             div()
                 .debug_selector(move || format!("hint-input-{name}"))
-                .child(
+                .child(configure(
                     Input::new()
                         .name(name)
-                        .default_value(initial)
                         .required(required)
                         .r#type(input_type)
                         .auto_complete(hints.auto_complete.unwrap_or("off"))
@@ -91,7 +104,7 @@ pub(crate) fn field_with_initial(
                         .rounded_md()
                         .px_2()
                         .py_1(),
-                ),
+                )),
         )
         .child(FieldDescription::new().child(description))
 }

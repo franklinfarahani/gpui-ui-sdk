@@ -2479,6 +2479,11 @@
       "reason": "The host creates a controller shared by the mounted GPUI field and its agent binding."
     },
     {
+      "path": "input::InputController::editor",
+      "kind": "method",
+      "reason": "GPUI has no HTML input ref. The mounted editor provides the native selection range, composition status and focus handle needed for formatted field edits and focus restoration."
+    },
+    {
       "path": "input::TextAgentBinding",
       "kind": "struct",
       "reason": "GPUI agents require a stable entity to access a mounted text controller and its fieldset state."
