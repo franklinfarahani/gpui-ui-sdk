@@ -199,6 +199,10 @@ impl<P: Primitive> PrimitiveContext<P> {
         patch
     }
 
+    pub(crate) fn is_destroyed(&self) -> bool {
+        self.0.lifecycle.destroyed()
+    }
+
     pub(super) fn alive(&self) -> impl Fn() -> bool + use<P> {
         let weak = Rc::downgrade(&self.0);
         move || {
@@ -553,7 +557,7 @@ impl<P: Primitive> PrimitiveInstance<P> {
 
     /// Whether the instance was destroyed, because its root left the tree.
     pub fn is_destroyed(&self) -> bool {
-        self.context.0.lifecycle.destroyed()
+        self.context.is_destroyed()
     }
 
     /// Stops external work while retaining state and options for a later keep.

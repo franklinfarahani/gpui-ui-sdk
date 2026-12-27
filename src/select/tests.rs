@@ -2607,6 +2607,142 @@ fn interrupted_select_motion_reports_only_the_settled_direction(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn pending_select_restore_keeps_the_latest_owner_write(cx: &mut TestAppContext) {
+    use crate::agent::Control;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Write {
+        None,
+        DuringRestore,
+        SameKey,
+        OtherValue,
+        Destroy,
+    }
+
+    fn check<M: SelectMode<SharedString> + 'static>(
+        cx: &mut TestAppContext,
+        build: fn() -> Select<SharedString, M>,
+        write: Write,
+    ) {
+        let select = SelectController::new();
+        let controller = select.clone();
+        let loaded = Rc::new(std::cell::Cell::new(false));
+        let page = loaded.clone();
+        let items = || [ListItem::new("One", "One"), ListItem::new("Two", "Two")];
+        let (cx, ..) = mount_any(cx, move |_| {
+            let owner = controller.clone();
+            let root = build()
+                .controller(&controller)
+                .name("choice")
+                .item_to_value(|value| match value.as_ref() {
+                    "One" => "1".into(),
+                    "Two" => "2".into(),
+                    _ => value.clone(),
+                })
+                .on_value_change(move |_, details, window, cx| {
+                    if matches!(write, Write::DuringRestore)
+                        && details.reason == ChangeReason::Restore
+                    {
+                        assert!(owner.set_value(
+                            M::read(&[Value::from("One")]),
+                            Default::default(),
+                            window,
+                            cx
+                        ));
+                    }
+                })
+                .child(trigger())
+                .child(SelectContent::new().child(SelectList::new()));
+            if page.get() {
+                root.items(items())
+            } else {
+                root
+            }
+        });
+        let binding =
+            cx.update(|window, cx| cx.new(|cx| SelectBinding::new("Item", &select, window, cx)));
+        binding
+            .update(cx, |view, cx| view.restore(&serde_json::json!(["2"]), cx))
+            .unwrap();
+        let api = select.0.instance().unwrap();
+        if !matches!(write, Write::DuringRestore) {
+            assert!(api.get_value()[0].is_restored_key());
+        }
+        if matches!(write, Write::SameKey | Write::OtherValue) {
+            let value = if matches!(write, Write::SameKey) {
+                "2"
+            } else {
+                "One"
+            };
+            cx.update(|window, cx| {
+                assert!(select.set_value(
+                    M::read(&[Value::from(value)]),
+                    Default::default(),
+                    window,
+                    cx
+                ));
+            });
+        }
+        if matches!(write, Write::Destroy) {
+            cx.update(|window, cx| {
+                let mut options = (*api.options()).clone();
+                options.items = Some(items().into_iter().map(Into::into).collect());
+                api.set_options(options.clone());
+                let queued = api.clone();
+                window.defer(cx, move |window, cx| queued.laid_out(false, window, cx));
+                api.destroy();
+                api.set_options(options);
+            });
+            cx.run_until_parked();
+        } else {
+            loaded.set(true);
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        if !matches!(write, Write::Destroy) {
+            let mut data = crate::foundation::forms::FormData::default();
+            crate::foundation::forms::Control::entries(&*api, &mut data);
+            let key = if matches!(write, Write::DuringRestore | Write::OtherValue) {
+                "1"
+            } else {
+                "2"
+            };
+            assert_eq!(
+                data.get_all("choice"),
+                [&crate::forms::FormValue::Text(key.into())]
+            );
+        }
+        let selection = api.get_value();
+        assert_eq!(selection.len(), 1);
+        let expected = match write {
+            Write::None => "Two",
+            Write::SameKey | Write::Destroy => "2",
+            Write::OtherValue | Write::DuringRestore => "One",
+        };
+        assert_eq!(
+            selection[0].get::<SharedString>().unwrap(),
+            expected,
+            "{write:?}"
+        );
+        assert_eq!(
+            selection[0].is_restored_key(),
+            matches!(write, Write::Destroy)
+        );
+    }
+
+    for write in [
+        Write::None,
+        Write::DuringRestore,
+        Write::SameKey,
+        Write::OtherValue,
+        Write::Destroy,
+    ] {
+        check(cx, Select::new, write);
+        check(cx, || Select::new().multiple(), write);
+    }
+}
+
+#[gpui::test]
 fn saved_object_keys_resolve_in_order_as_select_pages_arrive(cx: &mut TestAppContext) {
     use crate::agent::Control;
     #[derive(Clone, Debug, PartialEq)]

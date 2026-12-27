@@ -1414,7 +1414,9 @@ impl RootPart for ListboxRootPart {
             .filter(|focus| instance.context.parts().own(focus));
         let weak = Rc::downgrade(instance);
         window.defer(cx, move |window, cx| {
-            if let Some(instance) = weak.upgrade() {
+            if let Some(instance) = weak.upgrade()
+                && !instance.is_destroyed()
+            {
                 instance.resolve_restored_values(cx);
                 instance.refresh_tab_stop();
                 instance
@@ -2713,6 +2715,89 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .into()
+    }
+
+    #[gpui::test]
+    fn pending_listbox_restore_keeps_a_newer_string_or_object_write(cx: &mut TestAppContext) {
+        for multiple in [false, true] {
+            for same_key in [false, true] {
+                let mut options = ListboxOptions::default().item_to_value(|value| {
+                    value.get::<Person>().map_or_else(
+                        || value.get::<SharedString>().expect("string key").clone(),
+                        |person| person.0.to_string().into(),
+                    )
+                });
+                options.multiple = multiple;
+                options.items = Some(data(&[]));
+                let api =
+                    crate::kernel::define_primitive::<ListboxApi>().create("l", options.clone());
+                cx.update(|cx| {
+                    assert!(api.restore_keys(&["2".into()], cx));
+                    assert!(api.get_value().values()[0].is_restored_key());
+
+                    let replacement = if same_key {
+                        Value::from("2")
+                    } else {
+                        Value::from(Person(1, "New owner value"))
+                    };
+                    let next = if multiple {
+                        ListboxValue::Multiple(vec![replacement])
+                    } else {
+                        ListboxValue::Single(Some(replacement))
+                    };
+                    assert!(api.set_value(next, ListboxChangeOptions::default(), cx));
+
+                    options.items = Some(
+                        vec![
+                            crate::lists::ListItem::new(Person(1, "Ada"), "Ada").into(),
+                            crate::lists::ListItem::new(Person(2, "Grace"), "Grace").into(),
+                        ]
+                        .into(),
+                    );
+                    api.set_options(options);
+                    api.resolve_restored_values(cx);
+
+                    let selection = api.get_value();
+                    assert_eq!(selection.values().len(), 1);
+                    assert_eq!(matches!(&selection, ListboxValue::Multiple(_)), multiple);
+                    let value = &selection.values()[0];
+                    assert!(!value.is_restored_key());
+                    if same_key {
+                        assert_eq!(value.get::<&str>().copied(), Some("2"));
+                    } else {
+                        let person = value.get::<Person>().expect("owner's person value");
+                        assert_eq!((person.0, person.1), (1, "New owner value"));
+                    }
+                });
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn destroyed_listbox_ignores_queued_restore_resolution(cx: &mut TestAppContext) {
+        for multiple in [false, true] {
+            let mut options = ListboxOptions::default()
+                .item_to_value(|v| v.get::<Person>().unwrap().0.to_string().into());
+            options.multiple = multiple;
+            options.items = Some(data(&[]));
+            let api = crate::kernel::define_primitive::<ListboxApi>().create("l", options.clone());
+            let window = cx.add_empty_window();
+            window.update(|window, cx| {
+                assert!(api.restore_keys(&["2".into()], cx));
+                options.items = Some(
+                    vec![crate::lists::ListItem::new(Person(2, "Grace"), "Grace").into()].into(),
+                );
+                api.set_options(options.clone());
+                ListboxRootPart::rendered(&api, &Scope::current(), window, cx);
+                api.destroy();
+                api.set_options(options);
+            });
+            window.run_until_parked();
+            let value = api.get_value();
+            assert_eq!(value.values().len(), 1);
+            assert!(value.values()[0].is_restored_key());
+            assert_eq!(value.values()[0].get::<SharedString>().unwrap(), "2");
+        }
     }
 
     #[gpui::test]

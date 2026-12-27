@@ -859,6 +859,10 @@ impl SelectApi {
     /// Runs after a frame in which the list laid out, with every option and its
     /// bounds known. `shown` is false when it laid out closed, out of sight.
     pub(super) fn laid_out(&self, shown: bool, window: &mut Window, cx: &mut App) {
+        // The deferred layout callback can outlive its root.
+        if self.context.is_destroyed() {
+            return;
+        }
         // A cached view left items out. They join the next frame.
         if self.context.parts().is_partial() {
             self.listing.discard();
