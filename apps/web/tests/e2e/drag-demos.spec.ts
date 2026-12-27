@@ -125,27 +125,23 @@ test("the day schedule moves an event back and leaves through one tab stop", asy
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
 
-test("the transfer board restores a canceled draft and commits a keyboard drop", async ({
-  page,
-}) => {
-  const { canvas, frame } = await launch(
-    page,
-    "/behaviors/create-transfer/",
-    "behaviors/transfer-board",
-  );
-  await page.keyboard.press("Tab");
-  const initial = await canvas.screenshot();
-  await page.keyboard.press("Space");
-  await page.keyboard.press("ArrowRight");
-  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
-  await page.keyboard.press("Escape");
-  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
-  for (const key of ["Space", "ArrowRight", "Space"]) await page.keyboard.press(key);
-  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
-  await page.keyboard.press("Escape");
-  expect((await canvas.screenshot()).equals(initial)).toBe(false);
-  for (const key of ["Enter", "ArrowLeft", "Enter"]) await page.keyboard.press(key);
-  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
-  await page.keyboard.press("Tab");
-  await expect(frame.locator("textarea")).not.toBeFocused();
-});
+for (const id of ["transfer", "transfer-board", "transfer-teams"]) {
+  test(`${id} transfer lists cancel, commit, move back and release Tab`, async ({ page }) => {
+    const { canvas, frame } = await launch(page, "/behaviors/create-transfer/", `behaviors/${id}`);
+    await page.keyboard.press("Tab");
+    const initial = await canvas.screenshot();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("ArrowRight");
+    await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+    for (const key of ["Space", "ArrowRight", "Space"]) await page.keyboard.press(key);
+    await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+    await page.keyboard.press("Escape");
+    expect((await canvas.screenshot()).equals(initial)).toBe(false);
+    for (const key of ["Enter", "ArrowLeft", "Enter"]) await page.keyboard.press(key);
+    await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+    await page.keyboard.press("Tab");
+    await expect(frame.locator("textarea")).not.toBeFocused();
+  });
+}

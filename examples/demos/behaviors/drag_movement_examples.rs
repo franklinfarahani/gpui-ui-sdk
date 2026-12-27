@@ -23,10 +23,8 @@ pub(crate) enum Example {
     Queue,
     Apps,
     Form,
-    Packing,
     Columns,
     Meals,
-    Teams,
     Week,
     UpNext,
 }
@@ -88,10 +86,6 @@ impl Example {
                 "Form builder",
                 &["Full name", "Email", "Phone", "Preferred date", "Notes"],
             )],
-            Self::Packing => &[
-                ("Closet", &["Jacket", "Boots", "Scarf"]),
-                ("Bag", &["Passport", "Charger"]),
-            ],
             Self::Columns => &[
                 ("Shown", &["Name", "Role", "Team", "Status"]),
                 ("Hidden", &["City", "Joined"]),
@@ -102,11 +96,6 @@ impl Example {
                 ("Wed", &[]),
                 ("Thu", &["Veggie curry", "Lemon pasta"]),
                 ("Fri", &["Pizza night"]),
-            ],
-            Self::Teams => &[
-                ("Unassigned", &["Ana", "Ben", "Emi", "Finn"]),
-                ("Design", &["Chloe", "Dev"]),
-                ("Support", &["Gus"]),
             ],
             Self::Week => &[
                 (
@@ -366,9 +355,7 @@ impl Render for MovementDemo {
                                 return;
                             }
                             focus.focus(window, cx);
-                            if matches!(kind, Example::Backlog | Example::Teams)
-                                && event.modifiers.shift
-                            {
+                            if kind == Example::Backlog && event.modifiers.shift {
                                 let mut selected = this.selected.borrow_mut();
                                 if let Some(index) =
                                     selected.iter().position(|item| item == &press_key)
@@ -504,7 +491,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             .collect();
         let selected = Rc::new(RefCell::new(Vec::<String>::new()));
         let group = selected.clone();
-        let group = matches!(kind, Example::Backlog | Example::Teams).then(|| {
+        let group = (kind == Example::Backlog).then(|| {
             Box::new(move |item: &str| {
                 let selected = group.borrow();
                 if selected.iter().any(|selected| selected == item) {
@@ -537,25 +524,20 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             ))
         } else {
             Movement::Transfer(
-                create_transfer(
-                    lists,
-                    TransferOptions {
-                        group,
-                        ..Default::default()
+                create_transfer(lists, TransferOptions::default()).with_accepts_in(
+                    move |lists, item, target| {
+                        if kind == Example::Columns {
+                            return item != "Name" || target == "Shown";
+                        }
+                        if kind == Example::Meals {
+                            return lists.iter().any(|(name, items)| {
+                                name == target
+                                    && items.iter().filter(|key| key.as_str() != item).count() < 2
+                            });
+                        }
+                        true
                     },
-                )
-                .with_accepts_in(move |lists, item, target| {
-                    if kind == Example::Columns {
-                        return item != "Name" || target == "Shown";
-                    }
-                    if kind == Example::Meals {
-                        return lists.iter().any(|(name, items)| {
-                            name == target
-                                && items.iter().filter(|key| key.as_str() != item).count() < 2
-                        });
-                    }
-                    true
-                }),
+                ),
             )
         };
         let scroll = ScrollHandle::new();

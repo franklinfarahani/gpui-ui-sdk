@@ -3707,7 +3707,7 @@ fn drag_demo_compare_exposes_both_looks_and_five_point_keyboard_steps(cx: &mut T
     ));
 }
 
-fn board_card_is_in(
+fn transfer_item_is_in(
     view: &mut VisualTestContext,
     card: &'static str,
     column: &'static str,
@@ -3721,24 +3721,24 @@ fn drag_demo_board_keyboard_moves_respect_capacity_and_cancel(cx: &mut TestAppCo
     let view = mount("behaviors/transfer-board", cx);
     press("tab", view);
     assert_eq!(focused(view)["label"], "Search");
-    assert!(board_card_is_in(view, "Search", "To do"));
+    assert!(transfer_item_is_in(view, "Search", "To do"));
     press("space right", view);
-    assert!(board_card_is_in(view, "Search", "Doing"));
+    assert!(transfer_item_is_in(view, "Search", "Doing"));
     assert_eq!(focused(view)["selected"], true);
     press("escape", view);
-    assert!(board_card_is_in(view, "Search", "To do"));
+    assert!(transfer_item_is_in(view, "Search", "To do"));
     assert_eq!(focused(view)["selected"], false);
     press("space right space", view);
-    assert!(board_card_is_in(view, "Search", "Doing"));
+    assert!(transfer_item_is_in(view, "Search", "Doing"));
     assert_eq!(focused(view)["label"], "Search");
     assert_eq!(focused(view)["selected"], false);
 
     click("Login", view);
     assert_eq!(focused(view)["label"], "Login");
     press("space right space", view);
-    assert!(board_card_is_in(view, "Login", "Done"));
-    assert!(board_card_is_in(view, "Docs", "Doing"));
-    assert!(board_card_is_in(view, "Search", "Doing"));
+    assert!(transfer_item_is_in(view, "Login", "Done"));
+    assert!(transfer_item_is_in(view, "Docs", "Doing"));
+    assert!(transfer_item_is_in(view, "Search", "Doing"));
 }
 
 #[gpui::test]
@@ -3749,7 +3749,7 @@ fn drag_demo_board_billing_can_receive_focus_but_cannot_move(cx: &mut TestAppCon
     press("space", view);
     assert_eq!(focused(view)["label"], "Billing");
     assert_eq!(focused(view)["selected"], false);
-    assert!(board_card_is_in(view, "Billing", "To do"));
+    assert!(transfer_item_is_in(view, "Billing", "To do"));
     assert!(view.debug_bounds("Move Billing to Done").is_none());
 }
 
@@ -3771,7 +3771,7 @@ fn drag_demo_board_pointer_uses_live_columns_and_ignores_locked_cards(cx: &mut T
         view.update(|window, cx| window.simulate_next_frame(cx));
         view.run_until_parked();
         if card == "Search" {
-            assert!(board_card_is_in(view, card, "Doing"));
+            assert!(transfer_item_is_in(view, card, "Doing"));
             assert_eq!(focused(view)["selected"], true);
         }
         if cancel {
@@ -3780,7 +3780,7 @@ fn drag_demo_board_pointer_uses_live_columns_and_ignores_locked_cards(cx: &mut T
         view.simulate_mouse_up(target, gpui::MouseButton::Left, mods);
         view.run_until_parked();
         assert!(
-            board_card_is_in(view, card, expected),
+            transfer_item_is_in(view, card, expected),
             "{card} should be in {expected}"
         );
     }
@@ -3791,7 +3791,7 @@ fn drag_demo_board_finish_button_moves_the_card_and_announces_its_column(cx: &mu
     let view = mount("behaviors/transfer-board", cx);
     press("tab", view);
     click("Move Search to Done", view);
-    assert!(board_card_is_in(view, "Search", "Done"));
+    assert!(transfer_item_is_in(view, "Search", "Done"));
     assert!(view.debug_bounds("Move Search to Done").is_none());
     assert!(view.debug_bounds("Search").unwrap().top() < view.debug_bounds("Icons").unwrap().top());
     assert_eq!(focused(view)["label"], "Search");
@@ -3800,6 +3800,139 @@ fn drag_demo_board_finish_button_moves_the_card_and_announces_its_column(cx: &mu
         nodes("Status", view)
             .iter()
             .any(|node| node["label"] == "Search is in Done now.")
+    );
+}
+
+#[gpui::test]
+fn drag_demo_packing_moves_one_item_between_named_lists(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer", cx);
+    let lists = nodes("ListBox", view);
+    for name in ["Closet", "Bag"] {
+        assert!(lists.iter().any(|list| list["label"] == name));
+    }
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Jacket");
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Passport");
+    press("left space right", view);
+    assert_eq!(focused(view)["label"], "Jacket");
+    assert_eq!(focused(view)["selected"], true);
+    assert!(transfer_item_is_in(view, "Jacket", "Bag"));
+    press("escape", view);
+    assert!(transfer_item_is_in(view, "Jacket", "Closet"));
+    assert_eq!(focused(view)["selected"], false);
+
+    press("space right space", view);
+    assert!(transfer_item_is_in(view, "Jacket", "Bag"));
+    assert!(transfer_item_is_in(view, "Boots", "Closet"));
+    assert_eq!(focused(view)["label"], "Jacket");
+    assert_eq!(focused(view)["selected"], false);
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Dropped Jacket in bag, position 1 of 3.")
+    );
+}
+
+#[gpui::test]
+fn drag_demo_teams_names_columns_and_navigates_between_people(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-teams", cx);
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|group| group["label"] == "Team assignments")
+    );
+    let lists = nodes("ListBox", view);
+    for name in ["Unassigned", "Design", "Support"] {
+        assert!(lists.iter().any(|list| list["label"] == name));
+    }
+    let unassigned = view.debug_bounds("Unassigned").unwrap();
+    let design = view.debug_bounds("Design").unwrap();
+    let support = view.debug_bounds("Support").unwrap();
+    assert!(unassigned.right() <= design.left() && unassigned.right() <= support.left());
+    assert!(design.bottom() <= support.top());
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Ana Designer");
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Chloe Designer");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Dev Analyst");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Gus Manager");
+}
+
+#[gpui::test]
+fn drag_demo_teams_drop_and_cancel_change_only_the_picked_person(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-teams", cx);
+    press("tab space right", view);
+    assert!(transfer_item_is_in(view, "Ana", "Design"));
+    assert!(transfer_item_is_in(view, "Ben", "Unassigned"));
+    assert_eq!(
+        nodes("ListBoxOption", view)
+            .iter()
+            .filter(|person| person["selected"] == true)
+            .count(),
+        1
+    );
+    press("escape", view);
+    assert!(transfer_item_is_in(view, "Ana", "Unassigned"));
+    assert_eq!(focused(view)["label"], "Ana Designer");
+    assert_eq!(focused(view)["selected"], false);
+
+    press("space right space", view);
+    assert!(transfer_item_is_in(view, "Ana", "Design"));
+    assert_eq!(focused(view)["selected"], false);
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Ana joined Design.")
+    );
+
+    press("space left space", view);
+    assert!(transfer_item_is_in(view, "Ana", "Unassigned"));
+    assert_eq!(focused(view)["label"], "Ana Designer");
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Ana is unassigned.")
+    );
+}
+
+#[gpui::test]
+fn drag_demo_teams_shift_clicks_do_not_form_a_multi_person_drag(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-teams", cx);
+    let mods = Modifiers::none();
+    let ana = view.debug_bounds("Ana").unwrap().center();
+    let ben = view.debug_bounds("Ben").unwrap().center();
+    for person in [ana, ben] {
+        view.simulate_click(
+            person,
+            Modifiers {
+                shift: true,
+                ..mods
+            },
+        );
+        view.run_until_parked();
+    }
+    let gus = view.debug_bounds("Gus").unwrap().center();
+    view.simulate_mouse_move(ana, None, mods);
+    view.simulate_mouse_down(ana, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(gus, gpui::MouseButton::Left, mods);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    view.simulate_mouse_up(gus, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert!(transfer_item_is_in(view, "Ana", "Support"));
+    assert!(transfer_item_is_in(view, "Ben", "Unassigned"));
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Ana joined Support.")
     );
 }
 

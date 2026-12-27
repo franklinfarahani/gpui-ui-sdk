@@ -34,6 +34,7 @@ mod span_examples;
 mod spatial_examples;
 mod stick_stream_examples;
 mod swipe_examples;
+mod transfer_examples;
 mod tree_collection_examples;
 mod virtualizer_names;
 mod virtualizer_secondary;
