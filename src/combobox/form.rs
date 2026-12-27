@@ -198,8 +198,8 @@ impl RenderOnce for FormRoot {
             }
             member.refresh(combo, &combo.field);
         });
-        around.join(member);
-        self.0
+        let place = around.join_native(member);
+        place(self.0.into_any_element())
     }
 }
 

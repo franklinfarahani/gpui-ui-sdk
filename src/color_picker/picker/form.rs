@@ -116,8 +116,8 @@ impl RenderOnce for NativeRoot {
             member.required.set(picker.options.required);
             member.read_only.set(picker.read_only);
         });
-        around.join(member);
-        (self.content)(&self.root, window, cx)
+        let place = around.join_native(member);
+        place((self.content)(&self.root, window, cx).into_any_element())
     }
 }
 

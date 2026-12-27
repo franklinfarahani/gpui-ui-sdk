@@ -232,7 +232,14 @@ pub(crate) trait Owner {
 /// A cached subtree can skip a draw. Only reorder members that have
 /// actually appeared together in the same draw.
 #[derive(Debug)]
-pub(crate) struct Members<T: ?Sized>(RefCell<Vec<(Weak<T>, u64)>>);
+pub(crate) struct Members<T: ?Sized>(RefCell<Vec<Membership<T>>>);
+
+#[derive(Debug)]
+struct Membership<T: ?Sized> {
+    member: Weak<T>,
+    draw: u64,
+    placement: Option<crate::parts::Placement>,
+}
 
 impl<T: ?Sized> Default for Members<T> {
     fn default() -> Self {
@@ -244,28 +251,37 @@ impl<T: ?Sized> Members<T> {
     pub(crate) fn remove(&self, member: &Rc<T>) {
         self.0
             .borrow_mut()
-            .retain(|(known, _)| !std::ptr::addr_eq(known.as_ptr(), Rc::as_ptr(member)));
+            .retain(|entry| !std::ptr::addr_eq(entry.member.as_ptr(), Rc::as_ptr(member)));
     }
 
     pub(crate) fn join(&self, member: &Rc<T>) {
+        self.join_at(member, None);
+    }
+
+    pub(crate) fn join_at(&self, member: &Rc<T>, placement: Option<crate::parts::Placement>) {
         let draw = crate::parts::current_draw();
         let mut members = self.0.borrow_mut();
-        members.retain(|(member, _)| member.strong_count() > 0);
+        members.retain(|entry| entry.member.strong_count() > 0);
         let at = members
             .iter()
-            .position(|(known, _)| std::ptr::addr_eq(known.as_ptr(), Rc::as_ptr(member)));
+            .position(|entry| std::ptr::addr_eq(entry.member.as_ptr(), Rc::as_ptr(member)));
         if let Some(at) = at {
-            members[at].1 = draw;
+            members[at].draw = draw;
+            members[at].placement = placement;
             // Move past earlier arrivals without displacing skipped siblings.
             let mut position = at;
             for next in at + 1..members.len() {
-                if members[next].1 == draw {
+                if members[next].draw == draw {
                     members.swap(position, next);
                     position = next;
                 }
             }
         } else {
-            members.push((Rc::downgrade(member), draw));
+            members.push(Membership {
+                member: Rc::downgrade(member),
+                draw,
+                placement,
+            });
         }
     }
 
@@ -273,7 +289,7 @@ impl<T: ?Sized> Members<T> {
         self.0
             .borrow()
             .iter()
-            .filter_map(|(member, _)| member.upgrade())
+            .filter_map(|entry| entry.member.upgrade())
             .collect()
     }
 }
@@ -288,20 +304,26 @@ impl Members<dyn Control> {
         // from a previous draw keeps its place between its siblings.
         let mut visited = Vec::new();
         let mut positions = Vec::new();
-        for (index, (member, seen)) in members.iter().enumerate() {
-            if *seen == draw
-                && let Some(part) = member.upgrade().and_then(|control| control.part())
+        for (index, entry) in members.iter().enumerate() {
+            if entry.draw != draw {
+                continue;
+            }
+            let position = entry
+                .placement
+                .as_ref()
+                .map(|p| p.get())
+                .or_else(|| Some(entry.member.upgrade()?.part()?.traversal()));
+            if let Some((frame, order)) = position
+                && frame == draw
             {
-                let (frame, order) = part.traversal();
-                if frame == draw {
-                    positions.push(index);
-                    visited.push((order, member.clone()));
-                }
+                positions.push(index);
+                visited.push((order, entry.member.clone(), entry.placement.clone()));
             }
         }
-        visited.sort_by_key(|(order, _)| *order);
-        for (index, (_, member)) in positions.into_iter().zip(visited) {
-            members[index].0 = member;
+        visited.sort_by_key(|(order, ..)| *order);
+        for (index, (_, member, placement)) in positions.into_iter().zip(visited) {
+            members[index].member = member;
+            members[index].placement = placement;
         }
     }
 }

@@ -101,7 +101,17 @@ pub(crate) fn wrap(
     id: Option<ElementId>,
     handles: Vec<Rc<PartHandle>>,
 ) -> AnyElement {
-    wrap_at(scope, child, id, handles, (0., 0.), false)
+    wrap_at(scope, child, id, handles, (0., 0.), false).into_any_element()
+}
+
+/// Controls implemented by native views have no `PartHandle`. Record their
+/// position during the same prepaint walk without adding a layout node.
+pub(crate) type Placement = Rc<Cell<(u64, usize)>>;
+
+pub(crate) fn placed(child: impl IntoElement, placement: Placement) -> AnyElement {
+    let mut element = wrap_at(Scope::current(), child, None, Vec::new(), (0., 0.), false);
+    element.placement = Some(placement);
+    element.into_any_element()
 }
 
 fn wrap_at(
@@ -111,8 +121,9 @@ fn wrap_at(
     handles: Vec<Rc<PartHandle>>,
     translation: (f32, f32),
     tab_stop: bool,
-) -> AnyElement {
+) -> Scoped {
     Scoped {
+        placement: None,
         translation,
         tab_stop,
         scope,
@@ -121,10 +132,10 @@ fn wrap_at(
         leases: handles.iter().map(|handle| handle.lease()).collect(),
         handles,
     }
-    .into_any_element()
 }
 
 struct Scoped {
+    placement: Option<Placement>,
     translation: (f32, f32),
     tab_stop: bool,
     scope: Scope,
@@ -192,9 +203,12 @@ impl Element for Scoped {
             bounds.size.height * self.translation.1,
         );
         let bounds = Bounds::new(bounds.origin + offset, bounds.size);
-        if !self.handles.is_empty() {
+        if !self.handles.is_empty() || self.placement.is_some() {
             let draw = this_draw(cx);
             let order = TRAVERSAL_ORDER.replace(TRAVERSAL_ORDER.get() + 1);
+            if let Some(placement) = &self.placement {
+                placement.set((draw, order));
+            }
             for handle in &self.handles {
                 handle.set_traversal(draw, order);
             }
@@ -713,6 +727,7 @@ impl<S: PartSpec> Mount<S> {
             translation,
             tab_stop,
         )
+        .into_any_element()
     }
 
     /// Lays out only the children, without showing them, so that the parts

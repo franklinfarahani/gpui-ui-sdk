@@ -191,11 +191,11 @@ impl RenderOnce for NativeRoot {
             false
         };
         let member = window.use_keyed_state(self.id, cx, |_, _| Rc::new(Member(self.api.clone())));
-        around.join(member.read(cx).clone());
+        let place = around.join_native(member.read(cx).clone());
         if became_disabled {
             self.api.close(Default::default(), window, cx);
         }
-        self.child
+        place(self.child.into_any_element())
     }
 }
 

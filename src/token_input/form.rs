@@ -98,7 +98,7 @@ impl RenderOnce for TokenInputEditor {
             member.state.borrow_mut().name = editor.form_name.clone().or(props.name);
             member.refresh(editor);
         });
-        around.join(member);
-        self.0
+        let place = around.join_native(member);
+        place(self.0.into_any_element())
     }
 }

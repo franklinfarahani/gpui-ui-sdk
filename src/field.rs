@@ -467,6 +467,7 @@ fn join(
     control: &Rc<dyn Control>,
     form: Option<&Rc<PrimitiveInstance<FormApi>>>,
     label: Option<&Rc<PrimitiveInstance<LabelApi>>>,
+    placement: Option<crate::parts::Placement>,
 ) {
     let key = Rc::as_ptr(control).cast::<()>();
     FIELD_MEMBERSHIPS.with(|memberships| {
@@ -515,7 +516,7 @@ fn join(
         }
     }
     if let Some(form) = form {
-        form.controls.join(control);
+        form.controls.join_at(control, placement);
     }
 }
 
@@ -1146,11 +1147,31 @@ impl Around {
 
     /// Puts the control in its field, form and labels.
     pub(crate) fn join(&self, control: Rc<dyn Control>) {
+        self.join_at(control, None);
+    }
+
+    pub(crate) fn join_native(
+        &self,
+        control: Rc<dyn Control>,
+    ) -> impl FnOnce(AnyElement) -> AnyElement {
+        let placement = self
+            .form
+            .as_ref()
+            .map(|_| crate::parts::Placement::default());
+        self.join_at(control, placement.clone());
+        move |child| match placement {
+            Some(placement) => crate::parts::placed(child, placement),
+            None => child,
+        }
+    }
+
+    fn join_at(&self, control: Rc<dyn Control>, placement: Option<crate::parts::Placement>) {
         join(
             self.field.as_ref(),
             &control,
             self.form.as_ref(),
             self.label_scope.as_ref(),
+            placement,
         );
         crate::label::join(self.label_scope.as_ref(), &control, self.id.as_ref());
     }
@@ -1162,6 +1183,7 @@ impl Around {
             &control,
             None,
             self.label_scope.as_ref(),
+            None,
         );
         crate::label::join(self.label_scope.as_ref(), &control, self.id.as_ref());
     }
