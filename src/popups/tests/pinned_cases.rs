@@ -15,6 +15,7 @@ struct Observed {
     delay_content: Cell<bool>,
     keep_mounted: Cell<bool>,
     track_presses: Cell<bool>,
+    occluding_action: Cell<bool>,
     presses: RefCell<Vec<&'static str>>,
     expanded: [Cell<bool>; 2],
     panel: Cell<Option<Panel>>,
@@ -90,7 +91,9 @@ impl Render for Host {
                                 div()
                                     .absolute()
                                     .inset_0()
-                                    .occlude()
+                                    .when(observed.occluding_action.get(), |action| {
+                                        action.occlude()
+                                    })
                                     .id("surface-action")
                                     .on_click(move |_, _, _| {
                                         inside.presses.borrow_mut().push("panel");
@@ -887,6 +890,7 @@ fn popup_input_tracks_pointer_over_an_occluding_action(cx: &mut TestAppContext) 
     );
     let (cx, seen) = mount(cx, &popup);
     seen.track_presses.set(true);
+    seen.occluding_action.set(true);
     cx.update(|w, cx| assert!(popup.set_open(true, Default::default(), w, cx)));
     settle(cx);
     let center = seen.bounds.get().center();

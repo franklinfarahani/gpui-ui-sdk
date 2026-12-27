@@ -1562,6 +1562,7 @@ dependencies = [
 name = "gpui-ui-sdk-web"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
  "gpui",
  "gpui-ui-sdk",
  "gpui_platform",

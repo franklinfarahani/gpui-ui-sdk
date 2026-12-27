@@ -3,14 +3,14 @@ use gpui::{App, Context, FocusHandle, Render, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     button::Button,
     input::Input,
-    kernel::{ChangeReason, ChangeSource},
+    kernel::ChangeReason,
     popups::{
-        DIALOG_PRESET, HOVER_CARD_PRESET, Modal, POPOVER_PRESET, PopupChangeOptions,
-        PopupContentProps, PopupController, PopupOpenOptions, PopupOptions, PopupPreset,
-        PopupTriggerProps, TOOLTIP_PRESET, create_popup, popup_content, popup_trigger,
+        DIALOG_PRESET, HOVER_CARD_PRESET, POPOVER_PRESET, PopupChangeOptions, PopupContentProps,
+        PopupController, PopupOptions, PopupPreset, PopupTriggerProps, TOOLTIP_PRESET,
+        create_popup, popup_content, popup_trigger,
     },
 };
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc};
 
 pub(super) struct Panel {
     title: &'static str,
@@ -19,10 +19,6 @@ pub(super) struct Panel {
     popup: PopupController<&'static str, &'static str>,
     trigger: Vec<FocusHandle>,
     content: FocusHandle,
-    modal: bool,
-    hover: bool,
-    dismissible: bool,
-    auto_close: bool,
     draft: Rc<Cell<bool>>,
 }
 
@@ -33,13 +29,6 @@ impl Render for Panel {
         let draft = self.draft.clone();
         self.popup.configure(
             PopupOptions {
-                modal: (title == "Cart").then_some(if self.modal {
-                    Modal::Full
-                } else {
-                    Modal::None
-                }),
-                open_on_hover: self.hover,
-                dismissible: Some(self.dismissible),
                 on_open_change: Some(Rc::new(move |open, details| {
                     if !open {
                         if title == "Share"
@@ -49,11 +38,6 @@ impl Render for Panel {
                             details.cancel();
                             log("Finish the invite before closing");
                         } else {
-                            if title == "React"
-                                && let Some(reaction) = details.return_value
-                            {
-                                log(format!("Reacted {reaction}"));
-                            }
                             log(format!("{} closed by {:?}", title, details.reason));
                         }
                     }
@@ -166,99 +150,12 @@ impl Render for Panel {
                                 }),
                         )
                     })
-                    .when(title == "React", |panel| {
-                        panel.children(
-                            ["👍", "🎉", "❤️"]
-                                .map(|reaction| close_button(popup.clone(), reaction)),
-                        )
-                    })
                     .when(!close.is_empty(), |panel| {
                         panel.child(close_button(popup.clone(), close))
                     })
             },
         );
-        let config = match title {
-            "Cart" => &["Modal", "Open on hover", "Dismissible"][..],
-            "Note" => &["Close by itself"][..],
-            _ => &[],
-        };
-        let buttons = config
-            .iter()
-            .map(|&label| {
-                let on = match label {
-                    "Modal" => self.modal,
-                    "Open on hover" => self.hover,
-                    "Close by itself" => self.auto_close,
-                    _ => self.dismissible,
-                };
-                let view = cx.weak_entity();
-                styles::button(Button::new(), on)
-                    .child(label)
-                    .on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |view, cx| {
-                            match label {
-                                "Modal" => view.modal = !view.modal,
-                                "Open on hover" => view.hover = !view.hover,
-                                "Close by itself" => view.auto_close = !view.auto_close,
-                                _ => view.dismissible = !view.dismissible,
-                            }
-                            cx.notify();
-                        });
-                    })
-            })
-            .collect::<Vec<_>>();
-        let open = self.popup.clone();
-        let auto_close = self.auto_close;
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().flex().gap_2().children(buttons))
-            .child(div().flex().gap_2().children(triggers))
-            .when(title == "Note", |row| {
-                row.child(
-                    styles::button(Button::new(), false)
-                        .child("Open a note")
-                        .on_click(move |event, window, cx| {
-                            let answer = open.open(
-                                PopupOpenOptions {
-                                    anchor: (event.source == ChangeSource::Mouse)
-                                        .then(|| window.mouse_position().into()),
-                                    ..Default::default()
-                                },
-                                window,
-                                cx,
-                            );
-                            window
-                                .spawn(cx, async move |_| {
-                                    let result = answer.await;
-                                    log(format!(
-                                        "Note: {:?} {:?}",
-                                        result.reason, result.return_value
-                                    ));
-                                })
-                                .detach();
-                            if auto_close {
-                                let timer = cx.background_executor().timer(Duration::from_secs(2));
-                                let open = open.clone();
-                                window
-                                    .spawn(cx, async move |cx| {
-                                        timer.await;
-                                        let _ = cx.update(|window, cx| {
-                                            open.close(
-                                                PopupChangeOptions::default(),
-                                                Some("Timed out"),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    })
-                                    .detach();
-                            }
-                        }),
-                )
-            })
-            .children(content)
+        div().flex().gap_2().children(triggers).children(content)
     }
 }
 
@@ -299,10 +196,6 @@ pub(super) fn panel(
             .map(|_| cx.focus_handle().tab_stop(true))
             .collect(),
         content: cx.focus_handle(),
-        modal: false,
-        hover: false,
-        dismissible: true,
-        auto_close: false,
         draft: Rc::new(Cell::new(false)),
     })
 }

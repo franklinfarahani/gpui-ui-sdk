@@ -90,6 +90,7 @@ pub(crate) struct DialogLayer {
 }
 
 struct LayerOptions {
+    shield_content: bool,
     scope: Option<DialogLayer>,
     on_dismiss: OnDismiss,
     contains: Option<Contains>,
@@ -243,6 +244,7 @@ pub fn bind_layer(el: impl IntoElement, options: BindLayerOptions) -> AnyElement
         el,
         top_layer,
         LayerOptions {
+            shield_content: false,
             scope: None,
             contains,
             modal,
@@ -266,6 +268,7 @@ pub(crate) fn bind_popup_layer(
         el,
         false,
         LayerOptions {
+            shield_content: true,
             scope: None,
             contains,
             modal,
@@ -427,6 +430,7 @@ pub(crate) fn bind_dialog_layer(
         el,
         false,
         LayerOptions {
+            shield_content: true,
             scope: Some(scope),
             modal,
             contains: Some(contains),
@@ -623,6 +627,11 @@ impl Element for Layer {
             for block in blocks {
                 window.insert_hitbox(block, HitboxBehavior::BlockMouse);
             }
+        } else if options.as_ref().is_some_and(|o| o.shield_content) {
+            // Nonmodal panels still own presses inside their surface. Insert
+            // the hitbox before the panel so its children stay interactive
+            // and a scroll can still reach an ancestor.
+            window.insert_hitbox(bounds, HitboxBehavior::BlockMouseExceptScroll);
         }
         entry.options.replace(options);
         self.child.prepaint(window, cx);
