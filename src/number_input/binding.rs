@@ -1241,6 +1241,12 @@ impl Control for NumberInputBinding {
             .properties
             .insert("max".into(), json!(self.options.max));
         state.properties.insert("step".into(), json!(self.step));
+        state
+            .properties
+            .insert("disabled".into(), self.locked().into());
+        state
+            .properties
+            .insert("readOnly".into(), self.options.read_only.into());
         if self.locked() {
             state.actions.clear();
         } else {
@@ -1816,6 +1822,10 @@ mod tests {
                 )
             });
             view.read_with(cx, |view, _| {
+                let state = view.inspect();
+                assert_eq!(state.properties["disabled"], disabled || read_only);
+                assert_eq!(state.properties["readOnly"], read_only);
+                assert_eq!(state.actions.is_empty(), disabled || read_only);
                 assert_eq!(
                     view.button_state(true),
                     NumberButtonState {

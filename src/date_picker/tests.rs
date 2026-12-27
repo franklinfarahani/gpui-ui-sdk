@@ -959,6 +959,159 @@ fn picker_controller_rejects_malformed_values_and_restore_bypasses_locks(cx: &mu
 }
 
 #[gpui::test]
+fn date_picker_editor_trigger_and_agent_follow_root_and_fieldset_disabling(
+    app: &mut TestAppContext,
+) {
+    use crate::{
+        agent::{Access, Agent, Step},
+        field::FieldSet,
+    };
+    use std::cell::Cell;
+    struct Fixture {
+        picker: gpui::Entity<DatePicker>,
+        options: DatePickerOptions,
+        inherited: bool,
+        trigger: FocusHandle,
+        input_disabled: Cell<bool>,
+        trigger_disabled: Cell<bool>,
+    }
+    impl Render for Fixture {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.picker.update(cx, |picker, cx| {
+                picker.configure(self.options.clone(), window, cx);
+                let input = DatePickerInput::bind(
+                    picker,
+                    "date",
+                    Default::default(),
+                    window,
+                    cx,
+                    |input, state| {
+                        self.input_disabled.set(state.disabled);
+                        input.aria_label("Date").w(px(140.))
+                    },
+                );
+                let trigger = DatePickerTrigger::bind(
+                    picker,
+                    "trigger".into(),
+                    self.trigger.clone(),
+                    window,
+                    cx,
+                    |state| {
+                        self.trigger_disabled.set(state.disabled);
+                        div()
+                            .id("trigger")
+                            .debug_selector(|| "choose".into())
+                            .size(px(36.))
+                            .child("Open")
+                    },
+                );
+                FieldSet::new()
+                    .disabled(self.inherited)
+                    .child(picker.bind("picker", div().child(input).child(trigger)))
+            })
+        }
+    }
+    let controller = create_date_picker_controller();
+    let opens = Rc::new(Cell::new(0));
+    let (view, cx) = app.add_window_view(|w, cx| {
+        let count = opens.clone();
+        let options = DatePickerOptions {
+            controller: Some(controller.clone()),
+            default_month: Some("2026-10".into()),
+            on_open_change: Some(Rc::new(move |_, _| count.set(count.get() + 1))),
+            ..Default::default()
+        };
+        Fixture {
+            picker: cx.new(|cx| DatePicker::new(options.clone(), w, cx)),
+            options,
+            inherited: true,
+            trigger: cx.focus_handle().tab_stop(true),
+            input_disabled: Cell::new(false),
+            trigger_disabled: Cell::new(false),
+        }
+    });
+    cx.update(|w, _| w.activate_window());
+    crate::testing::settle(cx);
+    let picker = view.read_with(cx, |page, _| page.picker.clone());
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::new(8);
+        agent.track(&picker, Access::Interactive, cx);
+        agent
+    });
+    for (inherited, direct) in [(true, false), (false, false), (false, true), (false, false)] {
+        view.update(cx, |page, cx| {
+            page.inherited = inherited;
+            page.options.disabled = direct;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        let disabled = inherited || direct;
+        view.read_with(cx, |page, cx| {
+            assert_eq!(page.input_disabled.get(), disabled);
+            assert_eq!(page.trigger_disabled.get(), disabled);
+            let model = controller.model.borrow();
+            let editor = model.as_ref().unwrap().inputs[0]
+                .as_ref()
+                .unwrap()
+                .editor()
+                .unwrap();
+            assert_eq!(editor.read(cx).disabled(), disabled);
+        });
+        if disabled {
+            let field = controller
+                .model
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .input_bounds
+                .get()
+                .unwrap();
+            cx.simulate_click(field.center(), Modifiers::none());
+            crate::testing::settle(cx);
+            cx.update(|window, cx| {
+                let model = controller.model.borrow();
+                let input = model.as_ref().unwrap().inputs[0]
+                    .as_ref()
+                    .unwrap()
+                    .editor()
+                    .unwrap();
+                assert!(!input.read(cx).focus().is_focused(window));
+            });
+            assert!(!controller.is_open());
+        }
+        let count = opens.get();
+        let at = cx.debug_bounds("choose").unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        crate::testing::settle(cx);
+        assert_eq!(controller.is_open(), !disabled);
+        assert_eq!(opens.get(), count + usize::from(!disabled));
+        if !disabled {
+            cx.update(|w, cx| assert!(controller.set_open(false, Default::default(), w, cx)));
+            crate::testing::settle(cx);
+        }
+        agent.update(cx, |agent, cx| {
+            let snapshot = agent.snapshot(cx);
+            assert_eq!(snapshot.len(), 1);
+            let state = &snapshot[0].state;
+            assert_eq!(state.properties["disabled"], disabled);
+            assert_eq!(state.actions.is_empty(), disabled);
+            let action = |name: &str, args| Step {
+                target: "Date".into(),
+                action: name.into(),
+                args,
+            };
+            let result = agent.act(&[action("setValue", vec!["2026-10-17".into()])], cx);
+            assert_eq!(result.is_err(), disabled, "{result:?}");
+            if !disabled {
+                assert_eq!(controller.get_value(), single("2026-10-17"));
+                agent.act(&[action("clear", vec![])], cx).unwrap();
+            }
+            assert_eq!(controller.get_value(), DatePickerValue::None);
+        });
+    }
+}
+
+#[gpui::test]
 fn picker_field_disable_closes_calendar_and_preserves_owner_disable(cx: &mut TestAppContext) {
     use crate::field::Field;
     struct Host {

@@ -483,6 +483,147 @@ fn file_paste_validates_paths_and_ignores_plain_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn mounted_file_input_disabling_guards_picker_drop_and_agent(cx: &mut TestAppContext) {
+    use crate::{
+        agent::{Access, Agent, Step},
+        field::FieldSet,
+    };
+    use gpui::{AppContext, Styled, div, px};
+    use serde_json::json;
+
+    struct Attachments {
+        options: FileInputOptions,
+        inherited: bool,
+    }
+
+    impl Render for Attachments {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let disabled = self.options.disabled || self.inherited;
+            FieldSet::new().disabled(self.inherited).child(
+                FileInput::with_options(self.options.clone())
+                    .child(FileInputControl::new())
+                    .child(
+                        FileInputTrigger::new().render(move |mut props, state, _, _| {
+                            assert_eq!(state.disabled, disabled);
+                            assert_eq!(props.attrs_mut().disabled, disabled);
+                            props.apply(div().w(px(100.)).h(px(26.)).child("Choose"))
+                        }),
+                    )
+                    .child(FileInputDropzone::new().with_state(move |dropzone, state| {
+                        assert_eq!(state.disabled, disabled);
+                        dropzone.w(px(100.)).h(px(40.)).child("Drop files")
+                    })),
+            )
+        }
+    }
+
+    let controller = create_file_input_controller();
+    let proposals = Rc::new(Cell::new(0));
+    let mut view = crate::testing::mount(cx, |_, _| Attachments {
+        options: FileInputOptions {
+            controller: Some(controller.clone()),
+            default_value: Some(vec![text("/private/prior.txt")]),
+            on_value_change: Some(Rc::new({
+                let proposals = proposals.clone();
+                move |_, _| proposals.set(proposals.get() + 1)
+            })),
+            ..Default::default()
+        },
+        inherited: true,
+    });
+    let root = view.root().clone();
+    let (binding, agent) = view.context().update(|_, cx| {
+        let binding = cx.new(|_| FileInputBinding::new("Attachments", &controller));
+        let agent = cx.new(|cx| {
+            let mut agent = Agent::default();
+            agent.track(&binding, Access::Interactive, cx);
+            agent
+        });
+        (binding, agent)
+    });
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+
+    for (direct, inherited) in [(true, false), (false, false), (false, true), (false, false)] {
+        let disabled = direct || inherited;
+        root.update(view.context(), |root, cx| {
+            root.options.disabled = direct;
+            root.inherited = inherited;
+            cx.notify();
+        });
+        view.settle();
+        let api = controller.0.instance().unwrap();
+        let at = |slot| {
+            api.context()
+                .parts()
+                .first(slot)
+                .unwrap()
+                .bounds()
+                .unwrap()
+                .center()
+        };
+        let before = api.get_value();
+        let count = proposals.get();
+        view.click(at("trigger"), gpui::Modifiers::none());
+        assert_eq!(cx.did_prompt_for_paths(), !disabled);
+        if !disabled {
+            cx.simulate_path_prompt_response(|_| None);
+            view.settle();
+        }
+        assert_eq!(api.get_value(), before);
+        assert_eq!(proposals.get(), count);
+
+        agent.update(view.context(), |agent, cx| {
+            let snapshot = agent.call("snapshot", &json!({}), cx);
+            assert_eq!(snapshot.as_array().unwrap().len(), 1);
+            let state = &snapshot[0];
+            assert_eq!(state["disabled"].as_bool().unwrap_or_default(), disabled);
+            assert_eq!(state["items"][0]["label"], before[0].name());
+            assert!(
+                !snapshot
+                    .to_string()
+                    .contains(before[0].path.to_string_lossy().as_ref())
+            );
+            assert_eq!(
+                state["actions"],
+                if disabled {
+                    json!([])
+                } else {
+                    json!(["removeFile", "clear"])
+                }
+            );
+            let result = agent.act(
+                &[Step {
+                    target: "Attachments".into(),
+                    action: "clear".into(),
+                    args: vec![],
+                }],
+                cx,
+            );
+            assert_eq!(result.is_err(), disabled);
+        });
+        let position = at("dropzone");
+        let visual = view.context();
+        visual.simulate_event(gpui::FileDropEvent::Entered {
+            position,
+            paths: gpui::ExternalPaths([path.clone()].into_iter().collect()),
+        });
+        visual.simulate_event(gpui::FileDropEvent::Submit { position });
+        view.settle();
+
+        if disabled {
+            assert_eq!(api.get_value(), before);
+            assert_eq!(proposals.get(), count);
+        } else {
+            let files = api.get_value();
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].path, path);
+            assert_eq!(proposals.get(), count + 2);
+        }
+    }
+    drop(binding);
+}
+
+#[gpui::test]
 fn native_file_drop_reads_metadata_and_submits_the_path(cx: &mut TestAppContext) {
     let controller = create_file_input_controller();
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");

@@ -1736,9 +1736,16 @@ impl Render for TokenInput {
         let focus = self.focus.clone();
         let editor = cx.weak_entity();
         let announcement = self.announcement.clone();
+        let (disabled, read_only) = (self.disabled, self.read_only);
         div()
             .id("token-input")
             .a11y_synthetic_children(move |builder| {
+                if disabled {
+                    builder.parent_node().set_disabled();
+                }
+                if read_only {
+                    builder.parent_node().set_read_only();
+                }
                 if let Some((version, message)) = announcement {
                     let mut node = gpui::accesskit::Node::new(Role::Status);
                     node.set_live(gpui::accesskit::Live::Polite);
@@ -1915,6 +1922,12 @@ impl crate::agent::Control for TokenInput {
             .as_ref()
             .map_or_else(|| self.value(), |edit| edit.original.value());
         let mut state = crate::agent::State::writable(self.codec.encode(&value));
+        state
+            .properties
+            .insert("disabled".into(), (self.disabled || self.read_only).into());
+        state
+            .properties
+            .insert("readOnly".into(), self.read_only.into());
         if value.is_empty() && !self.placeholder.is_empty() {
             state
                 .properties
@@ -2068,6 +2081,90 @@ mod tests {
                         .child(TokenInputEditor(self.editor.clone()))
                         .child(FieldError::new()),
                 )
+        }
+    }
+
+    #[gpui::test]
+    fn mounted_token_editor_guards_input_and_agent_under_both_disable_sources(
+        app: &mut TestAppContext,
+    ) {
+        use crate::{
+            agent::{Access, Agent, Step},
+            field::FieldSet,
+        };
+        use serde_json::json;
+
+        struct Tags {
+            editor: Entity<TokenInput>,
+            inherited: bool,
+        }
+
+        impl Render for Tags {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                FieldSet::new().disabled(self.inherited).child(
+                    div()
+                        .w(px(180.))
+                        .debug_selector(|| "mounted-tags-editor".into())
+                        .child(TokenInputEditor(self.editor.clone())),
+                )
+            }
+        }
+
+        for direct in [true, false] {
+            let mut page = crate::testing::mount(app, |window, cx| Tags {
+                editor: cx.new(|cx| {
+                    TokenInput::new("Tags", Vec::new(), window, cx).with_disabled(direct)
+                }),
+                inherited: !direct,
+            });
+            let editor = page.read(|tags, _, _| tags.editor.clone());
+            let view = page.root().clone();
+            let cx = page.context();
+            let agent = cx.new(|cx| {
+                let mut agent = Agent::new(8);
+                agent.track(&editor, Access::Interactive, cx);
+                agent
+            });
+
+            for inherited in [!direct, direct, !direct] {
+                view.update(cx, |tags, cx| {
+                    tags.inherited = inherited;
+                    cx.notify();
+                });
+                crate::testing::settle(cx);
+                let disabled = direct || inherited;
+                let point = cx.debug_bounds("mounted-tags-editor").unwrap().center();
+                cx.simulate_click(point, gpui::Modifiers::none());
+                crate::testing::settle(cx);
+                editor.update_in(cx, |editor, window, cx| {
+                    assert_eq!(editor.focus.is_rendered(window), !disabled);
+                    assert_eq!(editor.focus.is_focused(window), !disabled);
+                    assert_eq!(editor.accepts_text_input(window, cx), !disabled);
+                });
+                cx.simulate_input("native");
+                crate::testing::settle(cx);
+                assert_eq!(
+                    editor.read_with(cx, |editor, _| editor.text()),
+                    if disabled { "" } else { "native" }
+                );
+                agent.update(cx, |agent, cx| {
+                    let snapshot = agent.snapshot(cx);
+                    assert_eq!(snapshot.len(), 1);
+                    assert_eq!(snapshot[0].state.properties["disabled"], disabled);
+                    assert_eq!(snapshot[0].state.actions.is_empty(), disabled);
+                    let set = |value| Step {
+                        target: "Tags".into(),
+                        action: "setValue".into(),
+                        args: vec![json!(value)],
+                    };
+                    let result = agent.act(&[set("agent")], cx);
+                    assert_eq!(result.is_err(), disabled);
+                    assert_eq!(editor.read(cx).text(), if disabled { "" } else { "agent" });
+                    if !disabled {
+                        agent.act(&[set("")], cx).unwrap();
+                    }
+                });
+            }
         }
     }
 
@@ -2298,6 +2395,23 @@ mod tests {
         assert_eq!(proposals[2].removed, [ada()]);
         assert_eq!(proposals[3].reason, TokenInputValueChangeReason::Paste);
         assert_eq!(proposals[3].input_type, Some("insertFromPaste"));
+    }
+
+    #[gpui::test]
+    fn agent_reports_read_only_tokens_as_unavailable(cx: &mut TestAppContext) {
+        use crate::agent::Control;
+
+        let (editor, cx) = cx.add_window_view(|window, cx| {
+            TokenInput::new("Prompt", Vec::new(), window, cx).with_read_only(true)
+        });
+        editor.update(cx, |editor, cx| {
+            let state = editor.inspect();
+            assert_eq!(state.properties["disabled"], true);
+            assert_eq!(state.properties["readOnly"], true);
+            assert!(state.actions.is_empty());
+            assert!(editor.apply("setValue", &["other".into()], cx).is_err());
+            assert!(editor.text().is_empty());
+        });
     }
 
     #[gpui::test]

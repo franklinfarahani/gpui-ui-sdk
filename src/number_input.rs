@@ -619,6 +619,146 @@ mod tests {
     }
 
     #[gpui::test]
+    fn mounted_number_input_guards_editor_steppers_and_agent_when_disabled(
+        app: &mut TestAppContext,
+    ) {
+        use crate::{
+            agent::{Access, Agent, Step},
+            field::FieldSet,
+        };
+        use gpui::{AppContext, Focusable, Styled, div, px};
+        use serde_json::json;
+
+        struct Quantity {
+            controller: NumberInputController,
+            direct: bool,
+            inherited: bool,
+            changes: Rc<Cell<usize>>,
+        }
+
+        impl Render for Quantity {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                let disabled = self.direct || self.inherited;
+                let changes = self.changes.clone();
+                FieldSet::new().disabled(self.inherited).child(
+                    NumberInput::new()
+                        .controller(self.controller.clone())
+                        .default_value(3.)
+                        .disabled(self.direct)
+                        .on_value_change(move |_, _| changes.set(changes.get() + 1))
+                        .child(
+                            NumberInputGroup::new()
+                                .child(NumberInputDecrement::new().render(
+                                    move |mut props, state, _, _| {
+                                        assert_eq!(state.disabled, disabled);
+                                        assert_eq!(props.attrs_mut().disabled, disabled);
+                                        props.apply(div().w(px(64.)).h(px(32.)).child("Less"))
+                                    },
+                                ))
+                                .child(NumberInputControl::new().aria_label("Quantity").render(
+                                    move |mut props, state, _, _| {
+                                        assert_eq!(state.disabled, disabled);
+                                        assert_eq!(props.attrs_mut().disabled, disabled);
+                                        props.apply(div().w(px(64.)).h(px(32.)))
+                                    },
+                                ))
+                                .child(NumberInputIncrement::new().render(
+                                    move |mut props, state, _, _| {
+                                        assert_eq!(state.disabled, disabled);
+                                        assert_eq!(props.attrs_mut().disabled, disabled);
+                                        props.apply(div().w(px(64.)).h(px(32.)).child("More"))
+                                    },
+                                )),
+                        ),
+                )
+            }
+        }
+
+        let controller = create_number_input_controller();
+        let changes = Rc::new(Cell::new(0));
+        let (view, cx) = app.add_window_view(|_, _| Quantity {
+            controller: controller.clone(),
+            direct: false,
+            inherited: false,
+            changes: changes.clone(),
+        });
+        cx.update(|window, _| window.activate_window());
+        crate::testing::settle(cx);
+        let binding = controller.binding().unwrap();
+        let agent = cx.new(|cx| {
+            let mut agent = Agent::new(8);
+            agent.track(&binding, Access::Interactive, cx);
+            agent
+        });
+
+        for (direct, inherited) in [
+            (false, false),
+            (true, false),
+            (false, false),
+            (false, true),
+            (false, false),
+        ] {
+            let disabled = direct || inherited;
+            view.update(cx, |view, cx| {
+                view.direct = direct;
+                view.inherited = inherited;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            let before = changes.get();
+            for (slot, enabled_value) in [("control", 3.), ("increment", 4.), ("decrement", 3.)] {
+                let instance = controller.0.instance().unwrap();
+                let bounds = instance
+                    .context()
+                    .element(slot, None)
+                    .unwrap()
+                    .bounds()
+                    .unwrap();
+                cx.simulate_click(bounds.center(), Default::default());
+                crate::testing::settle(cx);
+                assert_eq!(
+                    controller.get_value(),
+                    Some(if disabled { 3. } else { enabled_value })
+                );
+                if slot == "control" {
+                    cx.update(|window, cx| {
+                        assert_eq!(
+                            binding.read(cx).focus_handle(cx).is_focused(window),
+                            !disabled
+                        )
+                    });
+                }
+            }
+            assert_eq!(changes.get(), before + 2 * usize::from(!disabled));
+
+            for (action, enabled_value) in [("increment", 4.), ("decrement", 3.)] {
+                let expected = if disabled { 3. } else { enabled_value };
+                agent.update(cx, |agent, cx| {
+                    let snapshot = agent.snapshot(cx);
+                    assert_eq!(snapshot.len(), 1);
+                    let state = &snapshot[0].state;
+                    assert_eq!(state.value, json!(controller.get_value()));
+                    assert_eq!(state.properties.get("disabled"), Some(&json!(disabled)));
+                    assert_eq!(state.actions.is_empty(), disabled);
+                    let result = agent.act(
+                        &[Step {
+                            target: snapshot[0].id.clone(),
+                            action: action.into(),
+                            args: vec![],
+                        }],
+                        cx,
+                    );
+                    assert_eq!(result.is_err(), disabled, "{result:?}");
+                    assert_eq!(agent.snapshot(cx)[0].state.value, json!(expected));
+                });
+                // GPUI delivers the binding observer after the entity update.
+                assert_eq!(controller.get_value(), Some(expected));
+            }
+            assert_eq!(changes.get(), before + 4 * usize::from(!disabled));
+        }
+    }
+
+    #[gpui::test]
     fn composed_number_input_registers_with_form_and_vetoes_controller_proposals(
         cx: &mut TestAppContext,
     ) {
