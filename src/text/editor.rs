@@ -422,46 +422,94 @@ mod tests {
 
     #[gpui::test]
     fn adapter_reports_one_input_for_a_committed_composition(cx: &mut TestAppContext) {
-        let (field, cx) = cx.add_window_view(|window, cx| {
-            TextInput::new("Name", window, cx).with_default_value("hi @")
-        });
-        let adapter = text_field_adapter(&field);
-        let seen = Rc::new(RefCell::new(Vec::new()));
-        let log = seen.clone();
-        let _subscription = cx.update(|window, cx| {
-            let focus = field.read(cx).focus.clone();
-            focus.focus(window, cx);
-            adapter.subscribe(Box::new(move |change, _| log.borrow_mut().push(change)), cx)
-        });
-        for draft in ["やまだ", "山田"] {
+        use crate::input::editor::{Textarea, TextareaOptions};
+
+        fn check<T: TextFieldAdapterTarget + EntityInputHandler>(
+            field: Entity<T>,
+            cx: &mut gpui::VisualTestContext,
+            unmark: bool,
+        ) {
+            let adapter = text_field_adapter(&field);
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let log = seen.clone();
+            let subscription = cx.update(|window, cx| {
+                adapter.element(cx).unwrap().focus(window, cx);
+                field.update(cx, |field, cx| {
+                    field.set_selected_text_range(4..4, window, cx);
+                });
+                adapter
+                    .subscribe(
+                        Box::new(move |change, _| {
+                            if change != EditorChange::Selection {
+                                log.borrow_mut().push(change);
+                            }
+                        }),
+                        cx,
+                    )
+                    .unwrap()
+            });
+            for draft in ["やまだ", "山田"] {
+                cx.update(|window, cx| {
+                    field.update(cx, |field, cx| {
+                        field.replace_and_mark_text_in_range(None, draft, None, window, cx);
+                    });
+                    assert!(adapter.composing(cx));
+                });
+                assert_eq!(*seen.borrow(), [EditorChange::CompositionStart]);
+            }
             cx.update(|window, cx| {
                 field.update(cx, |field, cx| {
-                    field.replace_and_mark_text_in_range(None, draft, None, window, cx);
+                    if unmark {
+                        field.unmark_text(window, cx);
+                    } else {
+                        field.replace_text_in_range(None, "山田", window, cx);
+                    }
                 });
-                assert!(adapter.composing(cx));
+                assert!(!adapter.composing(cx));
+                assert_eq!(
+                    adapter.text_before(10, window, cx),
+                    Some(("hi @山田".into(), 0))
+                );
             });
+            let expected = [
+                EditorChange::CompositionStart,
+                EditorChange::CompositionEnd,
+                EditorChange::Input {
+                    range: TextRange { start: 4, end: 4 },
+                    inserted: "山田".into(),
+                    user: true,
+                },
+            ];
+            assert_eq!(*seen.borrow(), expected);
+            drop(subscription);
+            cx.update(|window, cx| {
+                field.update(cx, |field, cx| {
+                    field.replace_text_in_range(None, "!", window, cx)
+                });
+                assert_eq!(
+                    adapter.text_before(11, window, cx),
+                    Some(("hi @山田!".into(), 0))
+                );
+            });
+            assert_eq!(*seen.borrow(), expected);
         }
-        cx.update(|window, cx| {
-            field.update(cx, |field, cx| {
-                field.replace_text_in_range(None, "山田", window, cx);
+
+        for unmark in [true, false] {
+            let (input, view) = cx.add_window_view(|window, cx| {
+                TextInput::new("Name", window, cx).with_default_value("hi @")
             });
-            assert!(!adapter.composing(cx));
-        });
-        let seen = seen.borrow();
-        assert!(seen.contains(&EditorChange::CompositionStart));
-        assert!(seen.contains(&EditorChange::CompositionEnd));
-        let edits = seen
-            .iter()
-            .filter(|change| matches!(change, EditorChange::Input { .. }))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            edits,
-            [&EditorChange::Input {
-                range: TextRange { start: 4, end: 4 },
-                inserted: "山田".into(),
-                user: true,
-            }]
-        );
+            check(input, view, unmark);
+            let (area, view) = cx.add_window_view(|_, cx| {
+                Textarea::new(
+                    TextareaOptions {
+                        default_value: "hi @".into(),
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            });
+            check(area, view, unmark);
+        }
     }
 
     #[gpui::test]
