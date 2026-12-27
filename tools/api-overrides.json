@@ -2644,11 +2644,6 @@
       "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
     },
     {
-      "path": "drag_and_drop::ReorderKey",
-      "kind": "enum",
-      "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
-    },
-    {
       "path": "drag_and_drop::MoveKeyResult",
       "kind": "enum",
       "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
@@ -2679,39 +2674,9 @@
       "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
     },
     {
-      "path": "drag_and_drop::TreeReorder::drop_move",
-      "kind": "method",
-      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
-    },
-    {
-      "path": "drag_and_drop::TreeReorder::grabbed",
-      "kind": "method",
-      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
-    },
-    {
-      "path": "drag_and_drop::TreeReorder::move_before",
-      "kind": "method",
-      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
-    },
-    {
-      "path": "drag_and_drop::TreeReorder::set_rows",
-      "kind": "method",
-      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
-    },
-    {
       "path": "drag_and_drop::reorder_grid_columns",
       "kind": "function",
       "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
-    },
-    {
-      "path": "drag_and_drop::Transfer::across",
-      "kind": "method",
-      "reason": "design.md forced adaptations: Native list navigation accepts typed key actions. A destination rule inspecting the current lists must borrow them from the active transfer to avoid borrowing the owner twice."
-    },
-    {
-      "path": "drag_and_drop::Transfer::key",
-      "kind": "method",
-      "reason": "design.md forced adaptations: Native list navigation accepts typed key actions. A destination rule inspecting the current lists must borrow them from the active transfer to avoid borrowing the owner twice."
     },
     {
       "path": "drag_and_drop::Transfer::with_accepts_in",
@@ -2752,11 +2717,6 @@
       "path": "drag_and_drop::TransferOptions::controlled",
       "kind": "field",
       "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
-    },
-    {
-      "path": "drag_and_drop::Transfer::focus_left",
-      "kind": "method",
-      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
     },
     {
       "path": "drag_and_drop::Transfer::focus_left_from",
@@ -2812,11 +2772,6 @@
       "path": "drag_and_drop::ReorderOptions::controlled",
       "kind": "field",
       "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
-    },
-    {
-      "path": "drag_and_drop::Reorder::focus_left",
-      "kind": "method",
-      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
     },
     {
       "path": "drag_and_drop::Reorder::focus_left_from",

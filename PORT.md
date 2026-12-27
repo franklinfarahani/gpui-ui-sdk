@@ -28,6 +28,19 @@ live replacements in `set_items` and results from `with_loader`. Wrap each
 `with_data` and build each group with `TriggerMenuGroup::entry`. The native
 loader drops a superseded future to cancel the request.
 
+Pass the focused item and its key event to `Transfer::keydown`. It handles
+the former `ReorderKey`, `key` and `across` commands, including right-to-left
+navigation. A handled key can leave the list unchanged at a boundary.
+Use `focus_left_from(item)` on transfer and reorder handles so that blur
+from another row cannot cancel the pickup.
+
+For tree moves, supply owner rows through `TreeReorderOptions::key` and
+validate or record each proposed change in `set`. Use `drop` for a pickup
+or `r#move` for a direct move. These return whether the change went through.
+Read the moved key, parent, sibling index and reason inside `set`. The
+`draft` callback identifies the picked root, while `moving` includes its
+descendants.
+
 Read `DragPreview::el` for the current window-space bounds of the floating
 copy. It becomes `None` on removal. Replace `preview.bounds()` with a match on
 `preview.el`. To migrate `displacement` or `displacement_from`, subtract the

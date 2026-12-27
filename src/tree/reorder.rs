@@ -92,9 +92,7 @@ impl TreeApi {
     pub(super) fn cancel_keyboard_reorder_away_from(&self, target: &str) {
         if let Some(model) = &self.context.options().reorder
             && let Ok(mut model) = model.try_borrow_mut()
-            && model
-                .grabbed()
-                .is_some_and(|key| key != target && !model.dragging(key))
+            && model.keyboard_root().is_some_and(|key| key != target)
         {
             model.cancel();
         }

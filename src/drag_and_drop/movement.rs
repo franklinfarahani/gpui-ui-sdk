@@ -17,19 +17,6 @@ pub enum ReorderInput {
     Pointer,
 }
 
-/// Navigation commands while a keyboard pickup is active.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReorderKey {
-    /// Move one position toward the start.
-    Previous,
-    /// Move one position toward the end.
-    Next,
-    /// Move to the first position.
-    Home,
-    /// Move to the last position.
-    End,
-}
-
 /// Keyed lists in their navigation order. Item keys identify a single item across all lists.
 pub type TransferLists = Vec<(String, Vec<String>)>;
 
@@ -657,52 +644,6 @@ impl Transfer {
         true
     }
 
-    /// Moves within the active block's list using a keyboard navigation command.
-    ///
-    /// # Panics
-    ///
-    /// Only on a broken internal invariant: a draft always contains its block.
-    pub fn key(&mut self, key: ReorderKey) -> bool {
-        self.follow();
-        let Some(draft) = self.draft.as_ref().filter(|d| !d.pointer) else {
-            return false;
-        };
-        let (list, index) = locate(&draft.lists, &draft.keys[0]).expect("draft contains its block");
-        let (name, items) = &draft.lists[list];
-        let next = match key {
-            ReorderKey::Previous => index.saturating_sub(1),
-            ReorderKey::Next => index + 1,
-            ReorderKey::Home => 0,
-            ReorderKey::End => items.len(),
-        };
-        self.move_synced(&name.clone(), next)
-    }
-
-    /// Moves the keyboard draft to the next eligible list in the given direction.
-    ///
-    /// # Panics
-    ///
-    /// Only on a broken internal invariant: a draft always contains its block.
-    pub fn across(&mut self, forward: bool) -> bool {
-        self.follow();
-        let Some(draft) = self.draft.as_ref().filter(|d| !d.pointer) else {
-            return false;
-        };
-        let (list, index) = locate(&draft.lists, &draft.keys[0]).expect("draft contains its block");
-        let mut names: Vec<_> = self.options.order.as_ref().map_or_else(
-            || draft.lists.iter().map(|entry| entry.0.clone()).collect(),
-            |order| order(),
-        );
-        if !forward {
-            names.reverse();
-        }
-        let Some(at) = names.iter().position(|name| name == &draft.lists[list].0) else {
-            return false;
-        };
-        names.drain(..=at);
-        names.into_iter().any(|name| self.move_synced(&name, index))
-    }
-
     /// Updates a pointer pickup using registered list and row bounds. The list
     /// nearest the pointer wins, with binding order breaking ties.
     pub fn pointer_position(
@@ -930,7 +871,6 @@ impl Transfer {
             stroke.modifiers.alt || stroke.modifiers.control || stroke.modifiers.platform;
         if self.draft.is_none() {
             return if !modified
-                && !event.is_held
                 && matches!(key, "space" | "enter")
                 && self.grab(item, ReorderInput::Keyboard)
             {
@@ -940,7 +880,7 @@ impl Transfer {
                 MoveKeyResult::Unhandled
             };
         }
-        if self.dragging(&self.draft.as_ref().expect("draft is active").key) {
+        if self.draft.as_ref().is_some_and(|draft| draft.pointer) {
             return MoveKeyResult::Handled;
         }
         match key {
@@ -951,69 +891,85 @@ impl Transfer {
             "escape" => {
                 self.cancel();
             }
-            "space" | "enter" if !event.is_held => {
+            "space" | "enter" => {
                 self.drop();
             }
-            "home" | "end" if order.is_none() || !modified => {
-                self.key(if key == "home" {
-                    ReorderKey::Home
-                } else {
-                    ReorderKey::End
-                });
-            }
-            "up" | "down" if order.is_none() => {
-                self.key(if key == "up" {
-                    ReorderKey::Previous
-                } else {
-                    ReorderKey::Next
-                });
-            }
-            "left" | "right" if order.is_none() && !modified => {
-                self.across((key == "right") != rtl);
-            }
-            _ if !modified => {
-                if let Some((orientation, columns)) = order {
-                    let step = match key {
-                        "left" | "right" if orientation != ReorderOrientation::Vertical => {
-                            if (key == "right") != rtl { 1 } else { -1 }
-                        }
-                        "up" | "down" if orientation != ReorderOrientation::Horizontal => {
-                            let amount = if orientation == ReorderOrientation::Grid {
-                                columns.max(1) as isize
-                            } else {
-                                1
-                            };
-                            if key == "down" { amount } else { -amount }
-                        }
-                        _ => 0,
-                    };
-                    self.follow();
-                    let Some(draft) = self.draft.as_ref() else {
-                        return MoveKeyResult::Handled;
-                    };
-                    let (_, at) =
-                        locate(&draft.lists, &draft.keys[0]).expect("draft contains its block");
-                    let end = draft.lists[0].1.len() - draft.keys.len();
-                    if step != 0
-                        && let Some(next) = at.checked_add_signed(step)
-                        && next <= end
-                    {
-                        self.move_synced("", next);
-                    }
-                }
-            }
-            _ => {}
+            _ => self.navigate(key, modified, rtl, order),
         }
         MoveKeyResult::Handled
     }
 
-    /// Cancels a pickup started by a keystroke when focus leaves its handle.
-    pub fn focus_left(&mut self) -> bool {
-        self.keyboard_pickup && self.cancel()
+    fn navigate(
+        &mut self,
+        key: &str,
+        modified: bool,
+        rtl: bool,
+        order: Option<(ReorderOrientation, usize)>,
+    ) {
+        // Transfer reserves modified horizontal arrows for the host. Reorder
+        // leaves all modified navigation alone.
+        if modified && (order.is_some() || matches!(key, "left" | "right")) {
+            return;
+        }
+        self.follow();
+        let Some(draft) = &self.draft else {
+            return;
+        };
+        let (list, at) = locate(&draft.lists, &draft.keys[0]).expect("draft contains its block");
+        let (name, items) = &draft.lists[list];
+        let last = items.len() - draft.keys.len();
+        let next = match key {
+            "home" => 0,
+            "end" => last,
+            "up" | "down" => {
+                let stride = match order {
+                    Some((ReorderOrientation::Horizontal, _)) => return,
+                    Some((ReorderOrientation::Grid, columns)) => columns.max(1),
+                    _ => 1,
+                };
+                if key == "up" {
+                    at.checked_sub(stride)
+                } else {
+                    at.checked_add(stride)
+                }
+                .unwrap_or(at)
+            }
+            "left" | "right" if order.is_none() => {
+                let mut names = self.options.order.as_ref().map_or_else(
+                    || draft.lists.iter().map(|entry| entry.0.clone()).collect(),
+                    |order| order(),
+                );
+                if (key == "left") != rtl {
+                    names.reverse();
+                }
+                if let Some(current) = names.iter().position(|item| item == name) {
+                    for target in &names[current + 1..] {
+                        if self.move_synced(target, at) {
+                            break;
+                        }
+                    }
+                }
+                return;
+            }
+            "left" | "right" if !matches!(order, Some((ReorderOrientation::Vertical, _))) => {
+                if (key == "right") != rtl {
+                    at + 1
+                } else {
+                    at.saturating_sub(1)
+                }
+            }
+            _ => return,
+        };
+        if next <= last && next != at {
+            self.move_synced(&name.clone(), next);
+        }
     }
+
     /// Cancels a keystroke pickup if focus left the given item.
     pub fn focus_left_from(&mut self, item: &str) -> bool {
-        self.draft.as_ref().is_some_and(|draft| draft.key == item) && self.focus_left()
+        self.keyboard_pickup
+            && self.draft.as_ref().is_some_and(|draft| draft.key == item)
+            && self.cancel()
     }
 }
 
@@ -1302,11 +1258,6 @@ impl Reorder {
         self.transfer.cancel()
     }
 
-    /// Cancels a pickup started by a keystroke when focus leaves its handle.
-    pub fn focus_left(&mut self) -> bool {
-        self.transfer.focus_left()
-    }
-
     /// Cancels a keystroke pickup if focus left the given item.
     pub fn focus_left_from(&mut self, item: &str) -> bool {
         self.transfer.focus_left_from(item)
@@ -1363,16 +1314,47 @@ mod tests {
         rtl: bool,
         columns: usize,
     ) -> MoveKeyResult {
-        reorder.keydown(
-            &KeyDownEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-                is_held: false,
-                prefer_character_input: false,
-            },
-            item,
-            rtl,
-            columns,
-        )
+        reorder.keydown(&key_event(key), item, rtl, columns)
+    }
+
+    fn key_event(key: &'static str) -> KeyDownEvent {
+        KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        }
+    }
+
+    #[test]
+    fn repeated_activation_uses_the_current_pickup_for_lists_and_transfers() {
+        let held = KeyDownEvent {
+            is_held: true,
+            ..key_event("space")
+        };
+        let mut reorder = create_reorder(keys(&["a", "b"]), ReorderOptions::default());
+        assert_eq!(
+            reorder.keydown(&held, "a", false, 1),
+            MoveKeyResult::Handled
+        );
+        assert!(reorder.moving("a"));
+        press(&mut reorder, "a", "down", false, 1);
+        assert_eq!(
+            reorder.keydown(&held, "a", false, 1),
+            MoveKeyResult::Handled
+        );
+        assert!(!reorder.moving("a"));
+        assert_eq!(reorder.committed(), ["b", "a"]);
+
+        let mut transfer = create_transfer(
+            vec![("first".into(), keys(&["a"])), ("last".into(), vec![])],
+            TransferOptions::default(),
+        );
+        assert_eq!(transfer.keydown(&held, "a", true), MoveKeyResult::Handled);
+        assert!(!transfer.focus_left_from("other"));
+        transfer.keydown(&key_event("left"), "a", true);
+        assert_eq!(transfer.keydown(&held, "a", true), MoveKeyResult::Handled);
+        assert!(!transfer.moving("a"));
+        assert_eq!(transfer.committed()[1].1, ["a"]);
     }
 
     #[test]
@@ -1405,7 +1387,10 @@ mod tests {
         );
         assert!(transfer.grab("b", ReorderInput::Keyboard));
         lists.borrow_mut()[0].1.insert(0, "x".into());
-        assert!(transfer.across(true));
+        assert_eq!(
+            transfer.keydown(&key_event("right"), "b", false),
+            MoveKeyResult::Handled
+        );
         assert_eq!(transfer.lists()[1].1, ["c", "d", "b", "e"]);
     }
 
@@ -1656,14 +1641,15 @@ mod tests {
         );
         press(&mut reorder, "a", "space", false, 1);
         press(&mut reorder, "a", "down", false, 1);
-        assert!(reorder.focus_left());
+        assert!(!reorder.focus_left_from("b"));
+        assert!(reorder.focus_left_from("a"));
         assert_eq!(reorder.order(), ["a", "b", "c", "d"]);
         assert!(reorder.draft().is_none());
         press(&mut reorder, "a", "space", false, 1);
         reorder.replace_order(keys(&["b", "c", "d"]));
         assert!(reorder.draft().is_none());
         assert!(reorder.grab("b", ReorderInput::Keyboard));
-        assert!(!reorder.focus_left());
+        assert!(!reorder.focus_left_from("b"));
         assert!(reorder.moving("b"));
         assert_eq!(
             press(&mut reorder, "b", "tab", false, 1),
@@ -1917,10 +1903,16 @@ mod tests {
             },
         );
         assert!(transfer.grab("a", ReorderInput::Keyboard));
-        assert!(transfer.across(true));
+        assert_eq!(
+            transfer.keydown(&key_event("right"), "a", false),
+            MoveKeyResult::Handled
+        );
         assert!(transfer.drop());
         assert!(transfer.grab("c", ReorderInput::Keyboard));
-        assert!(transfer.across(false));
+        assert_eq!(
+            transfer.keydown(&key_event("left"), "c", false),
+            MoveKeyResult::Handled
+        );
         assert!(transfer.drop());
         let proposals = changes.borrow();
         assert_eq!(proposals[1].1.from, "right");
@@ -2073,7 +2065,10 @@ mod tests {
             },
         );
         assert!(transfer.grab("a", ReorderInput::Keyboard));
-        assert!(transfer.across(true));
+        assert_eq!(
+            transfer.keydown(&key_event("right"), "a", false),
+            MoveKeyResult::Handled
+        );
         assert_eq!(transfer.lists()[2].1, ["a", "c"]);
         assert!(!transfer.drop());
         assert!(transfer.draft().is_none());
