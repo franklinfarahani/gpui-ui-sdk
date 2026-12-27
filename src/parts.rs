@@ -235,8 +235,9 @@ pub trait PartSpec: Sized + 'static {
         SharedString::default()
     }
 
-    /// Runs as the part joins the frame, before its state is read. `text` is
-    /// the text of its plain text children.
+    /// Runs as the part joins the frame. Custom parts receive their plain
+    /// text children before state is read. Built-in field labels, hints and
+    /// errors also collect text added by [`PartElement::with_state`].
     fn bind(
         _: &PartContext<Self::Primitive, Self::Props>,
         _text: SharedString,
@@ -473,7 +474,11 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
             .handle
             .explicit_label
             .replace(self.attrs.label.clone());
-        S::bind(&context, std::mem::take(&mut self.text).into(), window, cx);
+        // Most bindings supply state or placement. Labels that only publish
+        // text wait for with_state to finish adding their children.
+        if !declared.bind_rendered_text {
+            S::bind(&context, std::mem::take(&mut self.text).into(), window, cx);
+        }
         S::place(
             Mount {
                 translation: (0., 0.),
@@ -531,6 +536,9 @@ impl<S: PartSpec> Mount<S> {
             .resolve_slot::<S::Props, S::State>(declared.name());
         let slot = resolved.as_deref().unwrap_or(&declared);
         let Some(part) = slot.part(&context) else {
+            if declared.bind_rendered_text {
+                S::bind(&context, SharedString::default(), window, cx);
+            }
             return Empty.into_any_element();
         };
         let lease = context.handle.lease();
@@ -551,6 +559,9 @@ impl<S: PartSpec> Mount<S> {
         });
         for restyle in std::mem::take(&mut element.restyle) {
             element = restyle(element, part.state());
+        }
+        if declared.bind_rendered_text {
+            S::bind(&context, element.text.into(), window, cx);
         }
         if element.children.is_empty() {
             element.children.extend(S::children(&context, part.state()));

@@ -572,6 +572,7 @@ impl PartSpec for LabelPart {
     fn slot() -> SlotDefinition<FieldApi, (), FieldState> {
         SlotDefinition::new("label", |_, part: &Part<()>| part.instance.field_state())
             .role(Role::Label)
+            .bind_rendered_text()
             .bind_native(|part, _, cx| keep_text(part, "label", cx))
             .on_mouse_down(|part, _, window, cx| {
                 if !part.instance.own_controls().is_empty() {
@@ -619,6 +620,7 @@ impl PartSpec for DescriptionPart {
         SlotDefinition::new("description", |_, part: &Part<FieldDescriptionProps>| {
             part.instance.field_state()
         })
+        .bind_rendered_text()
         .bind_native(|part, _, cx| keep_text(part, "description", cx))
     }
 
@@ -682,6 +684,7 @@ impl PartSpec for ErrorPart {
         // screen reader reads an error that changes while it shows.
         .role(Role::Status)
         .present(|_, part| part.instance.error_shown(part.props.r#match))
+        .bind_rendered_text()
         .bind_native(|part, _, cx| keep_text(part, "error", cx))
     }
 
@@ -736,6 +739,7 @@ impl PartSpec for LegendPart {
         SlotDefinition::new("legend", |_, part: &Part<()>| FieldSetState {
             disabled: part.instance.disabled(),
         })
+        .bind_rendered_text()
         .bind_native(|part, _, cx| keep_text(part, "legend", cx))
     }
 
@@ -1237,6 +1241,7 @@ impl PartSpec for SetDescriptionPart {
         SlotDefinition::new("description", |_, part: &Part<Self::Props>| FieldSetState {
             disabled: part.instance.disabled(),
         })
+        .bind_rendered_text()
         .bind_native(|part, _, cx| keep_text(part, "description", cx))
     }
     fn key(props: &Self::Props, scope: &Scope) -> SharedString {
@@ -1453,6 +1458,61 @@ mod tests {
                 ("two", Some("Shared project".into()))
             ]
         );
+    }
+
+    #[gpui::test]
+    fn field_set_text_follows_rendered_children_when_disabled_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{Context, IntoElement, Render};
+        struct Details(bool);
+        impl Render for Details {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                FieldSet::new()
+                    .disabled(self.0)
+                    .child(
+                        FieldSetLegend::new()
+                            .child("Account")
+                            .with_state(|part, state| {
+                                if state.disabled {
+                                    part.child(" (locked)")
+                                } else {
+                                    part
+                                }
+                            }),
+                    )
+                    .child(FieldSetDescription::new().with_state(|part, state| {
+                        part.child(if state.disabled {
+                            "Read only"
+                        } else {
+                            "Edit details"
+                        })
+                    }))
+                    .child(crate::input::Input::new())
+            }
+        }
+        let mut view = crate::testing::mount(cx, |_, _| Details(false));
+        let root = view.root().clone();
+        for (disabled, label, hint) in [
+            (false, "Account", "Edit details"),
+            (true, "Account (locked)", "Read only"),
+            (false, "Account", "Edit details"),
+        ] {
+            root.update(view.context(), |view, cx| {
+                view.0 = disabled;
+                cx.notify();
+            });
+            view.settle();
+            let tree = view.accessibility_tree().unwrap();
+            let group = tree["nodes"]
+                .as_object()
+                .unwrap()
+                .values()
+                .find(|node| node["aria"]["role"] == "Group")
+                .unwrap();
+            assert_eq!(group["aria"]["label"], label);
+            assert_eq!(group["aria"]["description"], hint);
+        }
     }
 
     #[gpui::test]

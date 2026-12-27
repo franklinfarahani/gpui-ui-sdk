@@ -606,6 +606,7 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
     requires_scope: fn(&PrimitiveInstance<P>, &Scope) -> bool,
     bind: Option<Bind<P, Props>>,
     pub(crate) native_bind: Option<NativeBind<P, Props>>,
+    pub(crate) bind_rendered_text: bool,
     pub(super) asleep: Option<Bind<P, Props>>,
     connect: Option<fn(&PartHandle) -> Subscription>,
     external_files: Option<Handler<P, Props, gpui::ExternalPaths>>,
@@ -678,6 +679,7 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
             requires_scope: |_, _| true,
             bind: None,
             native_bind: None,
+            bind_rendered_text: false,
             asleep: None,
             connect: None,
             external_files: None,
@@ -844,6 +846,11 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
     #[must_use]
     pub fn bind(mut self, run: Bind<P, Props>) -> Self {
         self.bind = Some(run);
+        self
+    }
+
+    pub(crate) fn bind_rendered_text(mut self) -> Self {
+        self.bind_rendered_text = true;
         self
     }
 

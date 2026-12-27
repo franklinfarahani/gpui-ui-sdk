@@ -178,6 +178,7 @@ impl PartSpec for LabelPart {
     fn slot() -> SlotDefinition<LabelApi, (), ()> {
         SlotDefinition::new("root", |_, _: &PartContext<LabelApi, ()>| ())
             .role(Role::Label)
+            .bind_rendered_text()
             .on_mouse_down(|part, event, window, _| {
                 // A double press doesn't select the label's text, and focus
                 // stays where the press sends it.
@@ -325,7 +326,7 @@ mod tests {
                         Label::new()
                             .id("secondary-label")
                             .html_for(if self.0 { "beta" } else { "alpha" })
-                            .child("settings"),
+                            .with_state(|part, _| part.child("settings")),
                     )
                     .child(Input::new().id("alpha"))
                     .child(Input::new().id("beta"))

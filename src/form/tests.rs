@@ -968,6 +968,60 @@ fn password_toggle_without_a_pointer_uses_the_programmatic_press(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn fields_read_state_built_labels_hints_and_errors_on_each_render(cx: &mut TestAppContext) {
+    use crate::field::FieldControl;
+    for initial in [false, true] {
+        let invalid = Rc::new(std::cell::Cell::new(initial));
+        let current = invalid.clone();
+        let (cx, log) = mount(cx, move |log| {
+            let log = log.clone();
+            Field::new()
+                .invalid(current.get())
+                .child(FieldLabel::new().child("Email").with_state(|part, state| {
+                    if state.invalid {
+                        part.child(" address")
+                    } else {
+                        part
+                    }
+                }))
+                .child(FieldDescription::new().with_state(|part, state| {
+                    part.child(if state.invalid {
+                        "Use email format"
+                    } else {
+                        "Notifications"
+                    })
+                }))
+                .child(FieldError::new().with_state(|part, _| part.child("Enter an address")))
+                .child(FieldControl::new().described_by("Work").render(
+                    move |mut props, _, _, _| {
+                        let attrs = props.attrs_mut();
+                        log.borrow_mut().push(format!(
+                            "{} / {}",
+                            attrs.label.as_deref().unwrap_or_default(),
+                            attrs.description.as_deref().unwrap_or_default()
+                        ));
+                        props.apply(div())
+                    },
+                ))
+        });
+        for value in [initial, !initial, initial] {
+            invalid.set(value);
+            log.borrow_mut().clear();
+            cx.update(|window, _| window.refresh());
+            crate::testing::settle(cx);
+            assert_eq!(
+                log.borrow().last().map(String::as_str),
+                Some(if value {
+                    "Email address / Work. Use email format. Enter an address"
+                } else {
+                    "Email / Work. Notifications"
+                })
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn a_control_announces_its_own_description_before_the_fields(cx: &mut TestAppContext) {
     use crate::field::FieldControl;
     let (_, log) = mount(cx, |log| {
