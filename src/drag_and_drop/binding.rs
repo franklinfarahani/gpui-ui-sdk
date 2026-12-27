@@ -55,6 +55,45 @@ impl<K: Clone + Eq + Hash + 'static> Targets<K> {
             }
         })
     }
+    pub(super) fn bind_item(&self, key: K, part: Rc<PartHandle>) -> Subscription {
+        part.focus_children.get_or_init(Default::default);
+        self.bind(key, part)
+    }
+
+    pub(super) fn move_focus(
+        &self,
+        key: &K,
+        window: &Window,
+        cx: &App,
+    ) -> Option<impl Fn(&Window, &App) -> Option<gpui::FocusHandle> + use<K>> {
+        let row = self.get(key)?;
+        let active = window.focused(cx)?;
+        if !row.focus().contains_focused(window, cx) {
+            return None;
+        }
+        let index = row.focus_children.get().and_then(|children| {
+            children
+                .controls()
+                .iter()
+                .position(|part| part.focus() == &active)
+        });
+        let items = Rc::downgrade(&self.0);
+        let key = key.clone();
+        Some(move |window: &Window, _: &App| {
+            let row = Targets(items.upgrade()?).get(&key)?;
+            let child = index.and_then(|at| {
+                let children = row.focus_children.get()?.controls();
+                Some(children.get(at)?.focus().clone())
+            });
+            let target = child.unwrap_or_else(|| active.clone());
+            if target.is_rendered(window) && row.focus().contains(&target, window) {
+                Some(target)
+            } else {
+                Some(row.focus().clone())
+            }
+        })
+    }
+
     pub(crate) fn measured(&self) -> Vec<(K, Bounds<Pixels>)> {
         let entries = self.0.borrow();
         let mut seen = HashSet::new();

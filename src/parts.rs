@@ -60,6 +60,28 @@ impl Provide for Scope {
     }
 }
 
+// GPUI can test ancestry but cannot enumerate a row's focusable descendants.
+// Retain disabled controls in their original positions across a reorder.
+#[derive(Default)]
+pub(crate) struct FocusChildren(crate::foundation::forms::Members<PartHandle>);
+
+impl FocusChildren {
+    pub(crate) fn controls(&self) -> Vec<Rc<PartHandle>> {
+        let mut controls = self.0.live();
+        controls.retain(|part| part.is_connected());
+        controls
+    }
+}
+
+/// Wrap the content of a native move handle to preserve the position of a
+/// focused SDK control when the row is rendered with new controls.
+impl Provide for Rc<PartHandle> {
+    fn wrap(self, child: impl IntoElement) -> AnyElement {
+        let controls = self.focus_children.get_or_init(Default::default);
+        Scope::current().with(controls.clone()).wrap(child)
+    }
+}
+
 // Native bindTabStop. GPUI's tab map is private and includes descendants
 // only when they paint. Count their painted lifetimes in the nearest region,
 // so a cached view keeps its stop but a hidden or clipped view loses it.
@@ -700,6 +722,14 @@ impl<S: PartSpec> Mount<S> {
         }
         if element.attrs.description.is_some() {
             props.attrs_mut().description = element.attrs.description;
+        }
+        if (props.focus.is_some() || (slot.has_focus_policy() && props.attrs_mut().disabled))
+            && let Some(children) = context.around.find::<FocusChildren>()
+        {
+            children.0.join(&context.handle);
+        }
+        if let Some(children) = context.handle.focus_children.get() {
+            scope = scope.with(children.clone());
         }
         let id = props.id().clone();
         let tab_stop = matches!(props.focus, Some((_, true)));

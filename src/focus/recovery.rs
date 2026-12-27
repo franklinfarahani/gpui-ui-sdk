@@ -211,6 +211,70 @@ mod tests {
     use super::*;
     use gpui::{Context, InteractiveElement, ParentElement, Render, TestAppContext, div};
 
+    #[gpui::test]
+    fn keep_focus_leaves_a_newly_disabled_button_mounted(cx: &mut TestAppContext) {
+        use crate::button::Button;
+
+        struct Buttons {
+            disabled: bool,
+            first: Rc<RefCell<Option<FocusHandle>>>,
+            next: Rc<RefCell<Option<FocusHandle>>>,
+        }
+
+        impl Render for Buttons {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                div().children(
+                    [
+                        ("First", self.disabled, self.first.clone()),
+                        ("Next", false, self.next.clone()),
+                    ]
+                    .map(|(id, disabled, handle)| {
+                        Button::new().id(id).child(id).disabled(disabled).render(
+                            move |props, state, _, _| {
+                                assert_eq!(state.disabled, disabled);
+                                handle
+                                    .replace(props.focus.as_ref().map(|(focus, _)| focus.clone()));
+                                props.apply(div())
+                            },
+                        )
+                    }),
+                )
+            }
+        }
+
+        for disable in [false, true] {
+            let (view, cx) = cx.add_window_view(|_, _| Buttons {
+                disabled: false,
+                first: Default::default(),
+                next: Default::default(),
+            });
+            crate::testing::settle(cx);
+            let first = view.update_in(cx, |view, window, cx| {
+                let first = view.first.borrow().clone().unwrap();
+                first.focus(window, cx);
+                first
+            });
+            crate::testing::settle(cx);
+            view.update_in(cx, |view, window, cx| {
+                assert!(first.is_focused(window));
+                view.disabled = disable;
+                let next = view.next.clone();
+                keep_focus(move |_, _| next.borrow().clone(), window, cx);
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            cx.update(|window, cx| {
+                let view = view.read(cx);
+                assert_eq!(view.first.borrow().is_none(), disable);
+                assert_eq!(first.is_focused(window), !disable);
+                assert_eq!(
+                    view.next.borrow().as_ref().unwrap().is_focused(window),
+                    disable
+                );
+            });
+        }
+    }
+
     struct Nested {
         outer: FocusHandle,
         inner: FocusHandle,

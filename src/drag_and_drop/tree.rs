@@ -340,7 +340,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         window: &mut gpui::Window,
         cx: &mut gpui::App,
     ) -> Subscription {
-        let registration = owner.borrow().items.bind(key.clone(), part.clone());
+        let registration = owner.borrow().items.bind_item(key.clone(), part.clone());
         let weak = Rc::downgrade(owner);
         let blur = window.on_focus_out(part.focus(), cx, move |_, window, _| {
             if let Some(owner) = weak.upgrade() {
@@ -361,9 +361,21 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
     pub fn drop(&mut self) -> bool {
         self.drop_move(|_, _| true).is_some()
     }
-    /// Move a subtree without a pickup.
-    pub fn r#move(&mut self, key: &K, before: Option<&K>, depth: usize) -> bool {
-        self.move_before(key, before, depth, |_, _| true).is_some()
+    /// Move a subtree without a pickup, keeping focus within the bound row.
+    pub fn r#move(
+        &mut self,
+        key: &K,
+        before: Option<&K>,
+        depth: usize,
+        window: &gpui::Window,
+        cx: &mut gpui::App,
+    ) -> bool {
+        let focus = self.items.move_focus(key, window, cx);
+        let done = self.move_before(key, before, depth, |_, _| true).is_some();
+        if done && let Some(target) = focus {
+            crate::focus::keep_focus(target, window, cx);
+        }
+        done
     }
     /// Handle a pickup key on a registered tree row.
     pub fn keydown(&mut self, event: &gpui::KeyDownEvent, key: &K, rtl: bool) -> MoveKeyResult {
@@ -919,8 +931,11 @@ mod tests {
         outline(&[('i', 0), ('p', 0), ('s', 1), ('c', 2), ('a', 1), ('z', 0)])
     }
 
-    #[test]
-    fn tree_reads_acknowledged_rows_after_the_deadline_without_another_move() {
+    #[gpui::test]
+    fn tree_reads_acknowledged_rows_after_the_deadline_without_another_move(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
         for synchronous in [true, false] {
             let owner = Rc::new(RefCell::new(outline(&[('a', 0), ('b', 0)])));
             let read = owner.clone();
@@ -939,7 +954,7 @@ mod tests {
                 },
             )
             .unwrap();
-            assert!(tree.r#move(&'a', None, 0));
+            assert!(cx.update(|window, cx| tree.r#move(&'a', None, 0, window, cx)));
             let accepted = outline(&[('b', 0), ('a', 0)]);
             if synchronous {
                 assert!(tree.pending.is_none());
@@ -953,93 +968,145 @@ mod tests {
 
     #[gpui::test]
     fn native_tree_move_can_restore_a_replaced_action_or_its_row(cx: &mut gpui::TestAppContext) {
+        use crate::{button::Button, parts::Provide};
         use gpui::{FocusHandle, MouseButton, Window, div, prelude::*, px};
 
-        #[derive(Clone, Copy)]
+        #[derive(Clone, Copy, Debug, PartialEq)]
         enum Destination {
-            Action,
+            Stable,
+            Replaced,
             Ancestor,
-            Row,
+            Removed,
+            Disabled,
             Elsewhere,
+            Veto,
         }
 
         struct View {
-            tree: TreeReorder<char>,
-            row: FocusHandle,
-            action: FocusHandle,
+            tree: Rc<RefCell<TreeReorder<char>>>,
+            row: Rc<PartHandle>,
+            _lease: Subscription,
+            action: Rc<RefCell<Option<FocusHandle>>>,
             other: FocusHandle,
             destination: Destination,
-            moved: bool,
+            clicked: bool,
+        }
+
+        impl View {
+            fn move_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+                let accepted = self
+                    .tree
+                    .borrow_mut()
+                    .r#move(&'g', Some(&'i'), 0, window, cx);
+                assert_eq!(accepted, self.destination != Destination::Veto);
+                self.clicked = true;
+                match self.destination {
+                    Destination::Ancestor => self.row.focus().focus(window, cx),
+                    Destination::Elsewhere => self.other.focus(window, cx),
+                    _ => {}
+                }
+                cx.notify();
+            }
         }
 
         impl Render for View {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let destination = self.destination;
+                let rows = self.tree.borrow().rows().to_owned();
                 div()
                     .child(div().track_focus(&self.other))
-                    .children(self.tree.rows().iter().map(|row| {
+                    .children(rows.into_iter().map(|row| {
                         let el = div().id(row.key.to_string()).h(px(38.));
                         if row.key != 'g' {
                             return el.child(row.key.to_string());
                         }
-                        el.track_focus(&self.row).when(
-                            !self.moved || !matches!(self.destination, Destination::Row),
-                            |el| {
-                                el.child(
-                                    div()
-                                        .id("move-tree-goals")
-                                        .debug_selector(|| "move-tree-goals".to_string())
-                                        .track_focus(&self.action)
-                                        .size(px(30.))
-                                        .on_click(cx.listener(|view, _, window, cx| {
-                                            assert!(view.tree.r#move(&'g', Some(&'i'), 0));
-                                            view.moved = true;
-                                            view.action = cx.focus_handle();
-                                            // The native adapter knows which handle represents
-                                            // this control after the owner renders the new order.
-                                            let target =
-                                                if matches!(view.destination, Destination::Row) {
-                                                    view.row.clone()
-                                                } else {
-                                                    view.action.clone()
-                                                };
-                                            if matches!(view.destination, Destination::Ancestor) {
-                                                view.row.focus(window, cx);
-                                            }
-                                            crate::focus::keep_focus(
-                                                move |_, _| Some(target.clone()),
-                                                window,
-                                                cx,
-                                            );
-                                            if matches!(view.destination, Destination::Elsewhere) {
-                                                view.other.focus(window, cx);
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child("Up"),
-                                )
-                            },
-                        )
+                        let owner = cx.weak_entity();
+                        let action = self.action.clone();
+                        let replaced = self.clicked
+                            && matches!(
+                                destination,
+                                Destination::Replaced
+                                    | Destination::Ancestor
+                                    | Destination::Elsewhere
+                                    | Destination::Veto
+                            );
+                        let removed = self.clicked && destination == Destination::Removed;
+                        let disabled = self.clicked && destination == Destination::Disabled;
+                        let up = Button::new()
+                            .id(if replaced { "new-up" } else { "up" })
+                            .disabled(disabled)
+                            .child("Up")
+                            .on_click(move |_, window, cx| {
+                                owner
+                                    .update(cx, |view, cx| view.move_up(window, cx))
+                                    .unwrap();
+                            })
+                            .render(move |props, state, _, _| {
+                                assert_eq!(state.disabled, disabled);
+                                action
+                                    .replace(props.focus.as_ref().map(|(focus, _)| focus.clone()));
+                                let hit = div()
+                                    .absolute()
+                                    .size_full()
+                                    .debug_selector(|| "move-tree-goals".into());
+                                props.apply(div().relative().size(px(30.)).child(hit))
+                            });
+                        let actions = div()
+                            .flex()
+                            .child(
+                                crate::checkbox::CheckboxGroup::new()
+                                    .disabled(replaced)
+                                    .child(
+                                        crate::checkbox::Checkbox::new()
+                                            .value("move")
+                                            .aria_label("Include row")
+                                            .child("Include"),
+                                    ),
+                            )
+                            .when(!removed, |el| el.child(up));
+                        el.track_focus(self.row.focus())
+                            .child(self.row.clone().wrap(actions))
                     }))
             }
         }
 
         for destination in [
-            Destination::Action,
+            Destination::Disabled,
+            Destination::Stable,
+            Destination::Replaced,
             Destination::Ancestor,
-            Destination::Row,
+            Destination::Removed,
             Destination::Elsewhere,
+            Destination::Veto,
         ] {
-            let (view, cx) = cx.add_window_view(|_, cx| View {
-                tree: create_tree_reorder(outline(&[('i', 0), ('w', 1), ('g', 1)]), None).unwrap(),
-                row: cx.focus_handle(),
-                action: cx.focus_handle(),
-                other: cx.focus_handle(),
-                destination,
-                moved: false,
+            let original = outline(&[('i', 0), ('w', 1), ('g', 1)]);
+            let (view, cx) = cx.add_window_view(|window, cx| {
+                let tree = Rc::new(RefCell::new(
+                    create_tree_reorder(
+                        original.clone(),
+                        TreeReorderOptions::<char> {
+                            set: Some(Box::new(move |_, _| destination != Destination::Veto)),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap(),
+                ));
+                let row = crate::kernel::Parts::default().ensure("row", &"g".into(), cx);
+                let lease = TreeReorder::bind(&tree, 'g', row.clone(), window, cx);
+                View {
+                    tree,
+                    row,
+                    _lease: lease,
+                    action: Default::default(),
+                    other: cx.focus_handle(),
+                    destination,
+                    clicked: false,
+                }
             });
+            cx.update(|window, _| window.activate_window());
             crate::testing::settle(cx);
             let old = cx.update(|window, cx| {
-                let handle = view.read(cx).action.clone();
+                let handle = view.read(cx).action.borrow().clone().unwrap();
                 handle.focus(window, cx);
                 handle
             });
@@ -1047,16 +1114,34 @@ mod tests {
             cx.simulate_mouse_down(position, MouseButton::Left, Default::default());
             cx.simulate_mouse_up(position, MouseButton::Left, Default::default());
             crate::testing::settle(cx);
+            assert_eq!(
+                cx.debug_bounds("move-tree-goals").is_some(),
+                destination != Destination::Removed
+            );
             cx.update(|window, cx| {
                 let view = view.read(cx);
-                assert_eq!(view.tree.rows(), outline(&[('g', 0), ('i', 0), ('w', 1)]));
-                assert!(!old.is_rendered(window));
+                assert!(view.clicked, "{destination:?}");
+                if destination == Destination::Veto {
+                    assert_eq!(view.tree.borrow().rows(), original);
+                    assert!(!view.action.borrow().as_ref().unwrap().is_focused(window));
+                    return;
+                }
+                assert_eq!(
+                    view.tree.borrow().rows(),
+                    outline(&[('g', 0), ('i', 0), ('w', 1)])
+                );
+                assert_eq!(
+                    old.is_rendered(window),
+                    destination == Destination::Stable,
+                    "{destination:?}"
+                );
+                let current = view.action.borrow();
                 let expected = match destination {
-                    Destination::Action | Destination::Ancestor => &view.action,
-                    Destination::Row => &view.row,
+                    Destination::Disabled | Destination::Removed => view.row.focus(),
                     Destination::Elsewhere => &view.other,
+                    _ => current.as_ref().unwrap(),
                 };
-                assert!(expected.is_focused(window));
+                assert!(expected.is_focused(window), "{destination:?}");
             });
         }
     }

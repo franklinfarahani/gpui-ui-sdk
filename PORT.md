@@ -28,6 +28,15 @@ live replacements in `set_items` and results from `with_loader`. Wrap each
 `with_data` and build each group with `TriggerMenuGroup::entry`. The native
 loader drops a superseded future to cancel the request.
 
+Pass `window, cx` after the destination when calling `Reorder::r#move`,
+`Transfer::r#move` or `TreeReorder::r#move`. These methods use the native
+focus tree before the change and after redraw. A bound row can restore a
+replacement SDK control at the same position or take focus itself if that
+control becomes disabled. For a custom GPUI row, track the part's focus
+handle and wrap SDK children with `part.clone().wrap(children)` using
+`parts::Provide`. Keep stable handles for plain GPUI controls because GPUI
+does not expose their sibling order.
+
 For a controlled draft, use `kernel::settle_draft` and call the returned stop
 function on teardown. It observes the owner's value and clears the draft after
 one second if the owner keeps the old value. This replaces manual polling with

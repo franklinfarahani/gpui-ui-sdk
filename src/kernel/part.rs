@@ -45,6 +45,7 @@ pub struct PartHandle {
     pub(crate) explicit_label: RefCell<Option<SharedString>>,
     pub(crate) accessible_text: RefCell<SharedString>,
     focus: FocusHandle,
+    pub(crate) focus_children: OnceCell<Rc<crate::parts::FocusChildren>>,
     scroll: ScrollHandle,
     pub(crate) scroll_path: RefCell<Option<Rc<ScrollPath>>>,
     bounds: Cell<Option<Bounds<Pixels>>>,
@@ -359,6 +360,7 @@ impl Parts {
                     explicit_label: RefCell::default(),
                     accessible_text: RefCell::default(),
                     focus: cx.focus_handle(),
+                    focus_children: OnceCell::new(),
                     scroll: ScrollHandle::new(),
                     scroll_path: RefCell::default(),
                     bounds: Cell::new(None),
@@ -623,7 +625,7 @@ pub struct SlotDefinition<P: Primitive, Props, V> {
     attrs: Read<P, Props, Attrs>,
     live: Option<Live<P, Props>>,
     selects: Vec<Selects<P, Props>>,
-    focusable: Read<P, Props, Focusable>,
+    focusable: Option<Read<P, Props, Focusable>>,
     scrolls: bool,
     occludes: bool,
     on: Vec<On<P, Props>>,
@@ -641,7 +643,6 @@ struct RoleChecks {
     first_role: OnceCell<Role>,
     roles: Option<&'static [Role]>,
     keys: Option<&'static [&'static str]>,
-    focus: bool,
     reported: RefCell<std::collections::HashSet<(Role, &'static str)>>,
 }
 
@@ -690,7 +691,7 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
             attrs: |_, _| Attrs::default(),
             live: None,
             selects: Vec::new(),
-            focusable: |_, _| Focusable::No,
+            focusable: None,
             scrolls: false,
             occludes: false,
             on: Vec::new(),
@@ -763,12 +764,12 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
     /// Whether the part takes keyboard focus.
     #[must_use]
     pub fn focusable(mut self, focusable: Read<P, Props, Focusable>) -> Self {
-        #[cfg(debug_assertions)]
-        {
-            self.checks.focus = true;
-        }
-        self.focusable = focusable;
+        self.focusable = Some(focusable);
         self
+    }
+
+    pub(crate) fn has_focus_policy(&self) -> bool {
+        self.focusable.is_some()
     }
 
     /// Lets the API read and set the part's scroll position.
@@ -986,7 +987,7 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
                 | Role::Tree
                 | Role::TreeGrid
         );
-        if focus && !self.checks.focus {
+        if focus && !self.has_focus_policy() {
             self.report(role, "needs a focus policy");
         }
         if press && self.press.is_none() {
@@ -1138,7 +1139,10 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         self.present
             .is_none_or(|read| read(&state, context))
             .then(|| {
-                let focus = match (self.focusable)(&state, context) {
+                let focus = match self
+                    .focusable
+                    .map_or(Focusable::No, |read| read(&state, context))
+                {
                     Focusable::No => None,
                     focusable => Some((context.handle.focus.clone(), focusable == Focusable::Tab)),
                 };

@@ -1329,6 +1329,7 @@ drag-helpers.test.ts	125	settle_draft_clears_on_immediate_and_late_writes
 drag-helpers.test.ts	135	settle_draft_clears_once_at_the_deadline_and_stop_cancels
 drag-helpers.test.ts	150	settle_draft_clears_once_at_the_deadline_and_stop_cancels
 drag-helpers.test.ts	169	native_tree_move_can_restore_a_replaced_action_or_its_row
+drag-helpers.test.ts	190	keep_focus_leaves_a_newly_disabled_button_mounted
 drag-helpers.test.ts	215	native_tree_move_can_restore_a_replaced_action_or_its_row
 drag-helpers.test.ts	227	native_tree_move_can_restore_a_replaced_action_or_its_row
 drag-session.test.ts	46	native_touch_uses_one_finger_and_reports_threshold_then_frame_then_release
@@ -2915,6 +2916,7 @@ slot-roles.test.ts	221	strict_native_warning_policy_respects_development_builds
 slot-roles.test.ts	237	disabled_listbox_option_stays_out_of_native_tab_order
 slot-roles.test.ts	250	listbox_projects_the_declared_native_roles
 slot-roles.test.ts	259	built_in_slot_declarations_meet_their_role_requirements
+sortable-move-focus.test.ts	44	native_tree_move_can_restore_a_replaced_action_or_its_row
 storage.test.ts	24	needs_an_id
 storage.test.ts	28	keeps_reads_and_removes_a_value_in_local_storage
 storage.test.ts	39	local_and_session_storage_keep_separate_values

@@ -224,8 +224,9 @@ fn dropping_reorder_controller_leaves_unacknowledged_owner_value_alone() {
     assert_eq!(owner, ["a", "b", "c"]);
 }
 
-#[test]
-fn transfer_keyboard_moves_within_and_across_lists_and_commits_once() {
+#[gpui::test]
+fn transfer_keyboard_moves_within_and_across_lists_and_commits_once(cx: &mut gpui::TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
     let mut options = TransferOptions::default();
     let changes = record_proposals(&mut options);
     let mut transfer = create_transfer(
@@ -267,7 +268,7 @@ fn transfer_keyboard_moves_within_and_across_lists_and_commits_once() {
             }
         )]
     );
-    assert!(transfer.r#move("b", "done", 1));
+    assert!(cx.update(|window, cx| transfer.r#move("b", "done", 1, window, cx)));
     assert_eq!(
         changes.borrow()[1].1.moved,
         [TransferOrigin {
@@ -359,8 +360,9 @@ fn transfer_owner_changes_rebase_the_block_and_delete_its_pickup() {
     }
 }
 
-#[test]
-fn transfer_pending_drops_start_the_next_pickup_and_imperative_move() {
+#[gpui::test]
+fn transfer_pending_drops_start_the_next_pickup_and_imperative_move(cx: &mut gpui::TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
     let mut options = TransferOptions {
         controlled: true,
         ..Default::default()
@@ -384,7 +386,7 @@ fn transfer_pending_drops_start_the_next_pickup_and_imperative_move() {
         changes.borrow()[1].0,
         board(&[("todo", &[]), ("done", &["a", "b"])])
     );
-    assert!(transfer.r#move("a", "todo", 0));
+    assert!(cx.update(|window, cx| transfer.r#move("a", "todo", 0, window, cx)));
     assert_eq!(
         changes.borrow()[2].0,
         board(&[("todo", &["a"]), ("done", &["b"])])
@@ -545,8 +547,9 @@ fn transfer_group_checks_every_card_and_leaves_ineligible_cards_behind() {
     assert_eq!(*transfer.lists(), original);
 }
 
-#[test]
-fn transfer_announcements_name_the_list_and_count_the_group() {
+#[gpui::test]
+fn transfer_announcements_name_the_list_and_count_the_group(cx: &mut gpui::TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
     let messages = Rc::new(RefCell::new(Vec::new()));
     let capture = messages.clone();
     let mut transfer = create_transfer(
@@ -587,7 +590,7 @@ fn transfer_announcements_name_the_list_and_count_the_group() {
         board(&[("todo", &["a"]), ("done", &[])]),
         TransferOptions::default(),
     );
-    assert!(transfer.r#move("a", "done", 0));
+    assert!(cx.update(|window, cx| transfer.r#move("a", "done", 0, window, cx)));
     assert_eq!(
         *transfer.committed(),
         board(&[("todo", &[]), ("done", &["a"])])
@@ -642,6 +645,65 @@ fn native_transfer_focus_follows_the_card_to_a_different_parent(cx: &mut gpui::T
     view.update(cx, |view, _| {
         assert!(view.transfer.draft().is_none());
         assert_eq!(view.transfer.committed()[1].1, ["a"]);
+    });
+}
+
+#[gpui::test]
+fn transfer_move_resolves_the_new_card_binding_in_the_destination(cx: &mut gpui::TestAppContext) {
+    use gpui::{InteractiveElement, ParentElement, Render};
+
+    struct Board {
+        transfer: Transfer,
+        card: Rc<crate::kernel::PartHandle>,
+        lease: crate::kernel::Subscription,
+    }
+
+    impl Render for Board {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div().children(self.transfer.lists().iter().map(|(name, cards)| {
+                gpui::div()
+                    .id(name.clone())
+                    .children(cards.iter().map(|key| {
+                        gpui::div()
+                            .track_focus(self.card.focus())
+                            .child(key.clone())
+                    }))
+            }))
+        }
+    }
+
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let transfer = create_transfer(
+            board(&[("todo", &["a"]), ("done", &[])]),
+            Default::default(),
+        );
+        let card = crate::kernel::Parts::default().ensure("item", &"a".into(), cx);
+        let lease = transfer.bind_item("a", card.clone());
+        Board {
+            transfer,
+            card,
+            lease,
+        }
+    });
+    crate::testing::settle(cx);
+    view.update_in(cx, |view, window, cx| view.card.focus().focus(window, cx));
+    crate::testing::settle(cx);
+    view.update_in(cx, |view, window, cx| {
+        assert!(view.card.focus().is_focused(window));
+        assert!(view.transfer.r#move("a", "done", 0, window, cx));
+        view.card = crate::kernel::Parts::default().ensure("item", &"a".into(), cx);
+        view.lease = view.transfer.bind_item("a", view.card.clone());
+        cx.notify();
+    });
+    crate::testing::settle(cx);
+    cx.update(|window, cx| {
+        let view = view.read(cx);
+        assert_eq!(view.transfer.committed()[1].1, ["a"]);
+        assert!(view.card.focus().is_focused(window));
     });
 }
 

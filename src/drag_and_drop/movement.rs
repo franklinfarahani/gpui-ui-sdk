@@ -779,7 +779,15 @@ impl Transfer {
     }
 
     /// Moves one item immediately, using the same veto callback as a drop.
-    pub fn r#move(&mut self, key: &str, list: &str, index: usize) -> bool {
+    /// Focus follows the bound item after an accepted change.
+    pub fn r#move(
+        &mut self,
+        key: &str,
+        list: &str,
+        index: usize,
+        window: &Window,
+        cx: &mut App,
+    ) -> bool {
         self.follow();
         let lists = self.latest();
         if locate(lists, key).is_none() {
@@ -793,7 +801,12 @@ impl Transfer {
         }
         let keys = [key.into()];
         let next = transferred(lists, &keys, target, index);
-        self.commit(next, key, &keys, ReorderReason::Imperative)
+        let focus = self.items.move_focus(&keys[0], window, cx);
+        let done = self.commit(next, key, &keys, ReorderReason::Imperative);
+        if done && let Some(target) = focus {
+            crate::focus::keep_focus(target, window, cx);
+        }
+        done
     }
 
     fn commit(
@@ -1300,8 +1313,8 @@ impl Reorder {
     }
 
     /// Moves an individual item immediately.
-    pub fn r#move(&mut self, key: &str, index: usize) -> bool {
-        self.transfer.r#move(key, "", index)
+    pub fn r#move(&mut self, key: &str, index: usize, window: &Window, cx: &mut App) -> bool {
+        self.transfer.r#move(key, "", index, window, cx)
     }
 }
 
@@ -1845,8 +1858,9 @@ mod tests {
         assert_eq!(reorder.order(), ["b", "a", "c"]);
     }
 
-    #[test]
-    fn imperative_reorder_commits_once_and_clamps_to_end() {
+    #[gpui::test]
+    fn imperative_reorder_commits_once_and_clamps_to_end(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
         let reasons = Rc::new(RefCell::new(Vec::new()));
         let changes = reasons.clone();
         let mut reorder = create_reorder(
@@ -1859,15 +1873,15 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(!reorder.r#move("a", 0));
-        assert!(reorder.r#move("c", 0));
+        assert!(!cx.update(|window, cx| reorder.r#move("a", 0, window, cx)));
+        assert!(cx.update(|window, cx| reorder.r#move("c", 0, window, cx)));
         assert_eq!(reorder.committed(), ["c", "a", "b"]);
-        assert!(!reorder.r#move("c", 0));
+        assert!(!cx.update(|window, cx| reorder.r#move("c", 0, window, cx)));
         assert_eq!(
             reasons.borrow().as_slice(),
             &[(keys(&["c", "a", "b"]), ReorderReason::Imperative)]
         );
-        assert!(reorder.r#move("a", 5));
+        assert!(cx.update(|window, cx| reorder.r#move("a", 5, window, cx)));
         assert_eq!(reorder.committed(), ["c", "b", "a"]);
     }
 
@@ -2144,7 +2158,7 @@ impl Transfer {
     /// Register a measured item for pointer pickup and placement.
     #[doc(alias = "bindItem")]
     pub fn bind_item(&self, key: impl Into<String>, part: Rc<PartHandle>) -> Subscription {
-        self.items.bind(key.into(), part)
+        self.items.bind_item(key.into(), part)
     }
     /// Begin following a press. Mount the returned listener for the gesture.
     pub fn pointerdown(

@@ -93,7 +93,7 @@ Use the disabled predicate to leave a fixed row in the order and keep it out of 
 
 ## Move from Code
 
-Call `Reorder::move` with a stable key and a destination index.
+Pass the item key and destination index to `reorder.r#move(key, index, window, cx)`. After an accepted move, a bound row [keeps focus](/behaviors/keep-focus/) on the moved control when possible.
 
 <Demo
   name="behaviors/reorder-buttons"

@@ -67,7 +67,7 @@ When using a preview, draw the current root of the moving subtree separately fro
 
 ## Move from Code
 
-Call `TreeReorder::move` with a key, an optional following row, and the requested depth.
+Call `tree.r#move(key, before, depth, window, cx)` with the row key, optional following row and requested depth. After an accepted move, a bound row [keeps focus](/behaviors/keep-focus/) on the moved control when possible.
 
 <Demo
   name="behaviors/tree-reorder-limits"

@@ -77,7 +77,9 @@ Call the helper from a custom native view or an SDK interaction handler wherever
 
 ## Behaviors That Already Keep Focus
 
-GPUI keeps the same rendered focus handle active when you reorder a view. If you replace controls when moving items with [createReorder](/behaviors/create-reorder/), [createTreeReorder](/behaviors/create-tree-reorder/), [createTransfer](/behaviors/create-transfer/) or [createSpans](/behaviors/create-spans/), call `keep_focus` from your view. Those controllers have no access to the new view’s handles. For example, after moving a tree item, resolve its action in the new row or fall back to the row itself.
+[createReorder](/behaviors/create-reorder/), [createTreeReorder](/behaviors/create-tree-reorder/) and [createTransfer](/behaviors/create-transfer/) accept `window, cx` at the end of `r#move`. When focus starts in a bound row, an accepted move looks up the row again after redraw. It restores the SDK control at the same position. If the control disappears or becomes disabled, the row takes focus. Moving focus elsewhere takes precedence.
+
+A custom GPUI row can track the bound part’s focus handle and wrap its SDK children with `part.clone().wrap(children)` using `parts::Provide`. Give plain GPUI controls stable focus handles because GPUI does not expose their order. For replacements outside the SDK or in [createSpans](/behaviors/create-spans/), resolve the new handle with `keep_focus` in the view.
 
 ## Examples
 

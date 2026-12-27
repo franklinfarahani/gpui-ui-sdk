@@ -61,7 +61,7 @@ Use the group callback to collect the selected items whenever a selected item is
 
 ## Move from Code
 
-Call `Transfer::move` with the item, destination list and insertion index.
+Call `transfer.r#move(key, list, index, window, cx)` with the item key, destination list and insertion index. After an accepted move, a bound row [keeps focus](/behaviors/keep-focus/) on the moved control when possible.
 
 ## Respond to a Move
 

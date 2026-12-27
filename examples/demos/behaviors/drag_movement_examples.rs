@@ -440,11 +440,15 @@ impl Render for MovementDemo {
                             .role(gpui::Role::Button)
                             .aria_label(label)
                             .child(label)
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 let _ = state.update(cx, |this, cx| {
                                     if let Movement::Reorder(reorder) = &mut this.movement {
-                                        reorder
-                                            .r#move(&item, position.saturating_add_signed(delta));
+                                        reorder.r#move(
+                                            &item,
+                                            position.saturating_add_signed(delta),
+                                            window,
+                                            cx,
+                                        );
                                         cx.notify();
                                     }
                                 });

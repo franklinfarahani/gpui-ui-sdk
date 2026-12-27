@@ -18,6 +18,12 @@
 //! [`reorder_grid_columns`] with the measured item tops to obtain the keyboard stride.
 //! Call [`Reorder::focus_left_from`] when focus leaves the item that started the pickup.
 //!
+//! For an imperative move, pass the window and app after the destination.
+//! A bound SDK row keeps focus on the same control or its replacement. For
+//! a plain GPUI row, track the bound part's focus on the row and wrap its
+//! SDK children with `part.clone().wrap(children)` using [`crate::parts::Provide`].
+//! Give plain GPUI descendants stable handles. GPUI does not expose their order.
+//!
 //! A platform integration that grants pointer lock can get a
 //! [`PointerLockInput`] from the binding during the drag. Use it to send
 //! relative motion, releases handled by the platform, and lock loss.
