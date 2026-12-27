@@ -523,8 +523,12 @@ impl Control for PrimitiveInstance<RatingApi> {
             .iter()
             .any(|part| part.focus().is_focused(window))
     }
+    fn part(&self) -> Option<std::rc::Rc<crate::kernel::PartHandle>> {
+        self.context.parts().get("root", "")
+    }
+
     fn bounds(&self) -> Option<Bounds<Pixels>> {
-        self.context.parts().get("root", "")?.bounds()
+        Control::part(self)?.bounds()
     }
     fn reset(&self, _: &mut Window, cx: &mut App) {
         let options = self.context.options();

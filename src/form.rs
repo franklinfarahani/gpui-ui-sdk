@@ -338,6 +338,15 @@ impl RenderOnce for Form {
             // A control before its form may already have laid out in this frame.
             window.on_next_frame(|window, _| window.refresh());
         }
+        // Cached views lay out their controls in prepaint, after ordinary
+        // siblings have registered. Reconcile once the traversal is known.
+        let drawn = Rc::downgrade(&form);
+        let draw = crate::parts::current_draw();
+        cx.defer(move |_| {
+            if let Some(form) = drawn.upgrade() {
+                form.controls.finish_draw(draw);
+            }
+        });
         Scope::for_window(window)
             .with(form)
             .wrap(self.host.id(id).role(Role::Form).children(self.children))

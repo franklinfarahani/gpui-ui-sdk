@@ -691,8 +691,12 @@ impl Control for PrimitiveInstance<SliderApi> {
             .iter()
             .any(|h| h.focus().is_focused(w))
     }
+    fn part(&self) -> Option<std::rc::Rc<crate::kernel::PartHandle>> {
+        self.context.parts().first("root")
+    }
+
     fn bounds(&self) -> Option<Bounds<Pixels>> {
-        self.context.parts().first("root")?.bounds()
+        Control::part(self)?.bounds()
     }
     fn reset(&self, _: &mut Window, cx: &mut App) {
         let o = self.context.options();

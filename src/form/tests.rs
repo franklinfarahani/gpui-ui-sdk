@@ -109,6 +109,113 @@ fn button(tag: &'static str, kind: ButtonType) -> impl IntoElement {
 }
 
 #[gpui::test]
+fn cached_form_members_keep_submission_and_validation_in_tree_order(cx: &mut TestAppContext) {
+    use gpui::AppContext;
+    struct Row(&'static str, bool, usize);
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.2 += 1;
+            Input::new()
+                .id(self.0)
+                .aria_label(self.0)
+                .name("item")
+                .required(true)
+                .default_value(if self.1 { "" } else { self.0 })
+        }
+    }
+    struct Rows {
+        inputs: [gpui::Entity<Row>; 3],
+        form: FormController,
+        log: Log,
+    }
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Form::new()
+                .controller(&self.form)
+                .on_submit(submitted(&self.log))
+                .flex()
+                .flex_col()
+                .children(self.inputs.iter().cloned().map(|input| {
+                    input.cached(gpui::StyleRefinement::default().w(px(150.)).h(px(40.)))
+                }))
+        }
+    }
+    for empty in [false, true] {
+        let form = FormController::new();
+        let log = Log::default();
+        let mut view = crate::testing::mount(cx, |_, cx| Rows {
+            inputs: ["A", "middle", "B"].map(|name| cx.new(|_| Row(name, empty, 0))),
+            form: form.clone(),
+            log: log.clone(),
+        });
+        view.settle();
+        for (first, second) in [("A", "B"), ("B", "A")] {
+            if first == "A" {
+                let [a, _, b] = view.read(|view, _, _| view.inputs.clone());
+                let old = view.read(|_, _, cx| (a.read(cx).2, b.read(cx).2));
+                a.update(view.context(), |_, cx| cx.notify());
+                view.settle();
+                view.read(|_, _, cx| {
+                    assert!(a.read(cx).2 > old.0);
+                    assert_eq!(b.read(cx).2, old.1);
+                });
+            }
+            view.context().update(|window, cx| form.submit(window, cx));
+            view.settle();
+            if empty {
+                assert!(log.borrow().is_empty());
+                let tree = view.accessibility_tree().unwrap();
+                let focused = tree["gpui_focus"].as_str().unwrap();
+                assert_eq!(tree["nodes"][focused]["aria"]["label"], first);
+            } else {
+                assert_eq!(
+                    log.take(),
+                    [format!("submitted item={first}&item=middle&item={second}")]
+                );
+            }
+            view.context().update(|window, cx| window.blur(cx));
+            let root = view.root().clone();
+            root.update(view.context(), |view, cx| {
+                view.inputs.swap(0, 2);
+                cx.notify();
+            });
+            view.settle();
+        }
+    }
+}
+
+#[gpui::test]
+fn cached_and_ordinary_controls_submit_in_tree_order(cx: &mut TestAppContext) {
+    use gpui::AppContext;
+    struct Cached;
+    impl Render for Cached {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Input::new().name("item").default_value("cached")
+        }
+    }
+    let cached = cx.new(|_| Cached);
+    let form = FormController::new();
+    let submit = form.clone();
+    let (cx, log) = mount(cx, move |log| {
+        Form::new()
+            .controller(&form)
+            .on_submit(submitted(log))
+            .child(Input::new().name("item").default_value("before"))
+            .child(
+                cached
+                    .clone()
+                    .cached(gpui::StyleRefinement::default().w(px(150.)).h(px(40.))),
+            )
+            .child(Input::new().name("item").default_value("after"))
+    });
+    for _ in 0..2 {
+        crate::testing::settle(cx);
+        cx.update(|window, cx| submit.submit(window, cx));
+        assert_eq!(log.take(), ["submitted item=before&item=cached&item=after"]);
+    }
+}
+
+#[gpui::test]
 fn a_form_validates_submits_and_resets_its_controls(cx: &mut TestAppContext) {
     let country = SelectController::new();
     let frequency = SelectController::new();

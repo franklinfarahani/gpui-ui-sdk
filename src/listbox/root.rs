@@ -1457,8 +1457,12 @@ impl Control for crate::kernel::PrimitiveInstance<ListboxApi> {
             .is_some_and(|part| part.focus().contains_focused(window, cx))
     }
 
+    fn part(&self) -> Option<std::rc::Rc<crate::kernel::PartHandle>> {
+        self.context.element("root", None)
+    }
+
     fn bounds(&self) -> Option<Bounds<Pixels>> {
-        self.context.element("root", None)?.bounds()
+        Control::part(self)?.bounds()
     }
 
     fn reset(&self, _: &mut Window, cx: &mut App) {

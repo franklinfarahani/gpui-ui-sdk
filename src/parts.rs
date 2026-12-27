@@ -677,6 +677,10 @@ fn this_draw(cx: &mut App) -> u64 {
     DRAW.get()
 }
 
+pub(crate) fn current_draw() -> u64 {
+    DRAW.get()
+}
+
 /// The instance behind a root, and the ID the root's element takes. It lives as
 /// long as a root with this ID keeps rendering in the same place.
 ///

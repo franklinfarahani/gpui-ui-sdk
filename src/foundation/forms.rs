@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, accesskit::Role, div,
 };
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     rc::{Rc, Weak},
 };
 
@@ -235,12 +235,8 @@ pub(crate) trait Owner {
     fn reset(&self, cx: &mut App);
 }
 
-thread_local! {
-    static DRAWN: Cell<u64> = const { Cell::new(0) };
-}
-
-/// Members in the order they last rendered, which is the page's order. A
-/// member leaves when GPUI drops it.
+/// A cached subtree can skip a draw. Only reorder members that have
+/// actually appeared together in the same draw.
 #[derive(Debug)]
 pub(crate) struct Members<T: ?Sized>(RefCell<Vec<(Weak<T>, u64)>>);
 
@@ -258,27 +254,60 @@ impl<T: ?Sized> Members<T> {
     }
 
     pub(crate) fn join(&self, member: &Rc<T>) {
-        let order = DRAWN.with(|drawn| {
-            drawn.set(drawn.get() + 1);
-            drawn.get()
-        });
+        let draw = crate::parts::current_draw();
         let mut members = self.0.borrow_mut();
         members.retain(|(member, _)| member.strong_count() > 0);
         let at = members
             .iter()
             .position(|(known, _)| std::ptr::addr_eq(known.as_ptr(), Rc::as_ptr(member)));
-        match at {
-            Some(at) => members[at].1 = order,
-            None => members.push((Rc::downgrade(member), order)),
+        if let Some(at) = at {
+            members[at].1 = draw;
+            // Move past earlier arrivals without displacing skipped siblings.
+            let mut position = at;
+            for next in at + 1..members.len() {
+                if members[next].1 == draw {
+                    members.swap(position, next);
+                    position = next;
+                }
+            }
+        } else {
+            members.push((Rc::downgrade(member), draw));
         }
     }
 
     pub(crate) fn live(&self) -> Vec<Rc<T>> {
-        let mut members = self.0.borrow().clone();
-        members.sort_by_key(|(_, order)| *order);
-        members
+        self.0
+            .borrow()
             .iter()
             .filter_map(|(member, _)| member.upgrade())
             .collect()
+    }
+}
+
+impl Members<dyn Control> {
+    pub(crate) fn finish_draw(&self, draw: u64) {
+        let mut members = self.0.borrow_mut();
+        if members.len() < 2 {
+            return;
+        }
+        // Only compare controls visited in this traversal. A cached view
+        // from a previous draw keeps its place between its siblings.
+        let mut visited = Vec::new();
+        let mut positions = Vec::new();
+        for (index, (member, seen)) in members.iter().enumerate() {
+            if *seen == draw
+                && let Some(part) = member.upgrade().and_then(|control| control.part())
+            {
+                let (frame, order) = part.traversal();
+                if frame == draw {
+                    positions.push(index);
+                    visited.push((order, member.clone()));
+                }
+            }
+        }
+        visited.sort_by_key(|(order, _)| *order);
+        for (index, (_, member)) in positions.into_iter().zip(visited) {
+            members[index].0 = member;
+        }
     }
 }
