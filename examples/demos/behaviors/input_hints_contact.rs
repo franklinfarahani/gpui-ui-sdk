@@ -2,7 +2,7 @@
 use super::hint_fields::{button, field_with_input, submit, text};
 use crate::shared::styles;
 use gpui::{
-    App, Context, FocusHandle, Focusable, Render, Role, SharedString, Window, div, prelude::*,
+    App, Context, FocusHandle, Focusable, Render, Role, SharedString, Window, div, prelude::*, px,
 };
 use gpui_ui_sdk::{
     field::{Field, FieldGroup, FieldLabel, FieldSet, FieldSetLegend},
@@ -190,9 +190,10 @@ impl Render for Delivery {
                                 .gap_2()
                                 .child(street)
                                 .child(
-                                    div().flex().gap_2().children(
-                                        [city, postal]
-                                            .map(|field| div().flex_1().min_w_0().child(field)),
+                                    div().flex().flex_wrap().gap_2().children(
+                                        [city, postal].map(|field| {
+                                            div().flex_1().min_w(px(96.)).child(field)
+                                        }),
                                     ),
                                 )
                                 .child(

@@ -3,7 +3,7 @@ use super::hint_fields::{button, field_with_input, submit, text};
 use crate::shared::styles;
 use gpui::{
     App, Context, EntityInputHandler, FocusHandle, Focusable, KeyDownEvent, Render, Role,
-    SharedString, Window, div, prelude::*,
+    SharedString, Window, div, prelude::*, px,
 };
 use gpui_ui_sdk::{
     focus::keep_focus,
@@ -191,8 +191,8 @@ impl Checkout {
                 .gap_2()
                 .child(email)
                 .child(card)
-                .child(div().flex().gap_2().children(
-                    [expiry, code, postal].map(|field| div().flex_1().min_w_0().child(field)),
+                .child(div().flex().flex_wrap().gap_2().children(
+                    [expiry, code, postal].map(|field| div().flex_1().min_w(px(88.)).child(field)),
                 ))
                 .children(self.error.map(|message| {
                     div()

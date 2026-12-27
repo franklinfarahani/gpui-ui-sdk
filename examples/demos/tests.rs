@@ -1122,12 +1122,25 @@ fn storage_demo_saves_and_clears_the_selected_session_note(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn input_hints_show_the_native_email_field_and_return_description(cx: &mut TestAppContext) {
+fn input_hints_describe_each_layout_without_submitting_on_enter(cx: &mut TestAppContext) {
     let cx = mount("behaviors/input-hints", cx);
-    press("tab", cx);
-    let email = focused(cx);
-    assert_eq!(email["label"], "Email");
-    assert_eq!(email["description"], "Email keys · Return says next or ›");
+    for (label, description) in [
+        ("Email", "Email keys · Return says next or ›"),
+        ("Phone", "Phone pad with + * #"),
+        ("Verification code", "Number pad"),
+        ("Search", "Search keys · Return says search or →"),
+        ("Message", "Letter keys · Return says send or ↑"),
+    ] {
+        press("tab", cx);
+        let field = focused(cx);
+        assert_eq!(field["label"], label);
+        assert_eq!(field["description"], description);
+        cx.simulate_input("test");
+        press("enter", cx);
+        let field = focused(cx);
+        assert_eq!(field["label"], label);
+        assert_eq!(field["value"], "test");
+    }
 }
 
 #[gpui::test]
@@ -1210,6 +1223,9 @@ fn input_hints_checkout_advances_before_validation_and_returns_from_the_receipt(
     cx: &mut TestAppContext,
 ) {
     let cx = mount("behaviors/input-hints-checkout", cx);
+    for field in ["hint-input-expiry", "hint-input-code", "hint-input-postal"] {
+        assert!(cx.debug_bounds(field).unwrap().size.width >= gpui::px(88.));
+    }
     press("tab", cx);
     assert_eq!(focused(cx)["label"], "Email");
     assert!(

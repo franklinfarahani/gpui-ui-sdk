@@ -116,6 +116,8 @@ impl Render for Stage {
             "behaviors/roving-focus-ring" => 240.,
             "behaviors/roving-focus" => 320.,
             "behaviors/spatial-seats" => 448.,
+            "behaviors/input-hints-checkout" | "behaviors/input-hints-contact" => 448.,
+            "behaviors/input-hints" | "behaviors/input-hints-code" => 320.,
             "behaviors/typeahead-files" | "behaviors/typeahead-contacts" => 448.,
             "core/city-picker" => 248.,
             "core/command-search" | "core/command-highlights" | "behaviors/typeahead-countries" => {

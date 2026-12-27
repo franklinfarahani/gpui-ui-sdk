@@ -96,9 +96,16 @@
       const host = window.frameElement ? parent : window;
       const moduleKey = Symbol.for("gpui.preview.module");
       const compiled = (host[moduleKey] ??= host.WebAssembly.compileStreaming(
-        host.fetch("/wasm/preview_bg.wasm.gz").then((response) => {
+        host.fetch("/wasm/preview_bg.wasm.gz").then(async (response) => {
           if (!response.ok || !response.body) throw new Error("Could not load the GPUI preview");
-          const wasm = response.body.pipeThrough(new host.DecompressionStream("gzip"));
+          // A server can send the archive as a file or set Content-Encoding so
+          // fetch decodes it. Inspect the first byte without buffering the module.
+          const [probe, body] = response.body.tee();
+          const reader = probe.getReader();
+          const { value } = await reader.read();
+          void reader.cancel();
+          const wasm =
+            value?.[0] === 0x1f ? body.pipeThrough(new host.DecompressionStream("gzip")) : body;
           return new host.Response(wasm, { headers: { "Content-Type": "application/wasm" } });
         }),
       ));

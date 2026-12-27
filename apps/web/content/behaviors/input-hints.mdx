@@ -4,10 +4,13 @@ description: Describe input purpose and the expected Return key without changing
 ---
 
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/input-hints.mdx">UI SDK's Input Hints guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
+
+Choose the purpose of a field with `input_hints`. For example, a card number needs digits, while a postal code can include letters. The checkout below uses both and moves to the next field when you press Enter.
 
 <Demo
   name="behaviors/input-hints-checkout"
@@ -15,21 +18,41 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/input-hints.m
   caption="On a phone, tap each field: the email field has an @ key, the card fields open a number pad, and the Return key says next until the last field. With a keyboard, press Enter to move from field to field, then to pay."
 />
 
-The previews describe requested keys below each field. GPUI's current text widgets have no host API for changing an on-screen keyboard layout or Return label. The editable fields, validation and submission are native. The payment is a local example.
+The previews describe the keyboard below each field. Number pads omit the Return label. The checkout runs locally and takes no payment.
+
+The phone and autofill instructions in the captions describe the original browser examples. GPUI stores the requested autofill purpose as metadata. These previews cannot fill a saved address, read a text message or choose the phone keyboard.
 
 ## What It Does
 
-`input_hints` describes a field's purpose as keyboard layout, Return label, autofill purpose, capitalization, automatic correction and spellcheck metadata.
+The function returns six optional settings for the keyboard layout, Return label, autofill, capitalization, autocorrection and spelling checks. It holds no state. You can call it while building a field and keep the same form and validation logic.
 
 ## Use It
 
+Import `input_hints`, `InputHintKind`, `InputHintOptions` and `EnterKeyHint` from `gpui_ui_sdk::forms`.
+
 ### Pick a Kind
 
-Choose the purpose that fits the field, such as `InputHintKind::Email`, `InputHintKind::OneTimeCode` or `InputHintKind::Message`.
+Choose a kind by what the person will type. Pass `InputHintOptions::default()` to keep that kind’s Return label. The basic example takes a kind and an optional label for each field.
+
+<Snippet
+  file="examples/demos/behaviors/hint_fields.rs"
+  item="fn field_with_input"
+  line="let hints = input_hints"
+/>
 
 ### Spread It on a Field
 
-Read the typed `InputHints` fields. A native host can use them for text services it supports. The example maps the autofill purpose into Input metadata and uses native input types for text, email, URL, search and phone.
+Apply the settings your host supports. The shared field builder passes the autofill purpose to `Input` and uses the other hints to describe the keyboard.
+
+<Snippet
+  file="examples/demos/behaviors/hint_fields.rs"
+  item="fn field_with_input"
+  line=".auto_complete("
+/>
+
+Here is how the five fields choose their hints. Press Tab to move through them. Pressing Enter leaves the current field in place.
+
+<Snippet file="examples/demos/behaviors/input_hints.rs" item="fn example" />
 
 <Demo
   name="behaviors/input-hints"
@@ -39,23 +62,35 @@ Read the typed `InputHints` fields. A native host can use them for text services
 
 ## Choose a Kind
 
-Select according to meaning. Search, email, telephone and URL request their corresponding layouts. Numeric and Decimal request digits, with a decimal separator for Decimal. A one-time code requests digits and declares its autofill purpose.
+Use `Tel` for a phone number that might include a plus sign. Choose `OneTimeCode` for a verification code so the host can recognize its purpose. Both `Numeric` and `Decimal` request digits, but `Decimal` also requests a decimal separator.
+
+For a person’s name, `Name` requests capitals at word boundaries. `Username` preserves the spelling of an account identifier. See [Kinds](#kinds) for all thirteen presets.
 
 ## Label the Return Key
 
-Pass `InputHintOptions { enter: Some(EnterKeyHint::Next) }` to request a Return label appropriate to the flow. An application still owns what pressing Return does.
+Use `Some(EnterKeyHint::Next)` while more fields follow and `Some(EnterKeyHint::Done)` on the last one. You can also request `Enter`, `Go`, `Previous`, `Search` or `Send`. Some number pads omit the Return key, so keep the submit button available.
+
+The label describes the action. The application handles the key. Checkout checks for marked text before moving focus, then lets the final field submit the form.
+
+<Snippet file="examples/demos/behaviors/input_hints_checkout.rs" item="fn key_down" />
 
 ## Replace a Hint
 
-Use the returned values individually, and replace the behavior you want to control in your host. The Enter option overrides the default Return label without changing other values.
+Start with the closest kind. Checkout uses `Numeric` and replaces the default `off` autofill setting with the purpose of each card field.
+
+<Snippet file="examples/demos/behaviors/input_hints_checkout.rs" item="fn autocomplete" />
 
 ## Keep the Field's Own Checks
 
-Hints do not validate input. Provide the applicable required, type and format checks. The code demo requires six digits before accepting a code.
+Use `Input::r#type(InputType::Email)` and `.required(true)` for an address the form must validate. A keyboard hint alone accepts arbitrary text, including a paste.
+
+The sign-in example limits edits to six UTF-16 units. Before accepting the code it checks that all six characters are ASCII digits.
+
+<Snippet file="examples/demos/behaviors/input_hints_code.rs" item="fn valid_code" />
 
 ## Use It in Any Framework
 
-The helper returns data. A GPUI part can read the data in its options, and the host can apply the bits its text input APIs support.
+The same `InputHints` value works outside a GPUI view. A host can map `input_mode` to a native keyboard request and `enter_key_hint` to an action label. Leave the host setting alone when the corresponding field is `None`.
 
 ## Examples
 
@@ -79,8 +114,36 @@ The helper returns data. A GPUI part can read the data in its options, and the h
 
 ### Options
 
-`InputHintOptions::enter` overrides the default Return label. `InputHints` supplies the selected layout and text-service metadata.
+`input_hints(kind, options)` returns `InputHints`. The only option, `InputHintOptions::enter`, has type `Option<EnterKeyHint>`. Its default, `None`, preserves the preset. A supplied label replaces just the Return key setting.
 
 ### Kinds
 
-`InputHintKind` includes Search, Email, Tel, Url, OneTimeCode, Numeric, Decimal, Name, Username, CurrentPassword, NewPassword, PostalCode and Message.
+Each row names an `InputHintKind` variant. A dash means `None`. The other cells show the values inside `Some`.
+
+| Kind              | `input_mode` | `enter_key_hint` | `auto_complete`    |
+| ----------------- | ------------ | ---------------- | ------------------ |
+| `Search`          | `Search`     | `Search`         | `off`              |
+| `Email`           | `Email`      | —                | `email`            |
+| `Tel`             | `Tel`        | —                | `tel`              |
+| `Url`             | `Url`        | —                | `url`              |
+| `OneTimeCode`     | `Numeric`    | —                | `one-time-code`    |
+| `Numeric`         | `Numeric`    | —                | `off`              |
+| `Decimal`         | `Decimal`    | —                | `off`              |
+| `Name`            | —            | —                | `name`             |
+| `Username`        | —            | —                | `username`         |
+| `CurrentPassword` | —            | —                | `current-password` |
+| `NewPassword`     | —            | —                | `new-password`     |
+| `PostalCode`      | —            | —                | `postal-code`      |
+| `Message`         | —            | `Send`           | `off`              |
+
+The capitalization setting uses `AutoCapitalize`. Its `None` variant explicitly requests no capitalization. A dash leaves the choice to the host. The last two settings are optional booleans.
+
+| Kind                                         | `auto_capitalize` | `auto_correct` | `spell_check` |
+| -------------------------------------------- | ----------------- | -------------- | ------------- |
+| `Search`                                     | `None`            | —              | `false`       |
+| `Email`, `Url`, `OneTimeCode`                | `None`            | `false`        | `false`       |
+| `Tel`, `Numeric`, `Decimal`                  | —                 | —              | —             |
+| `Name`                                       | `Words`           | `false`        | `false`       |
+| `Username`, `CurrentPassword`, `NewPassword` | `None`            | `false`        | `false`       |
+| `PostalCode`                                 | `Characters`      | `false`        | `false`       |
+| `Message`                                    | `Sentences`       | `true`         | `true`        |

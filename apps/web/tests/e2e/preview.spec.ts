@@ -97,6 +97,23 @@ for (const outcome of ["ready", "failure"]) {
 }
 
 test.describe("runtime with a stand-in module", () => {
+  test("accepts a WASM response already decoded by the browser", async ({ page }) => {
+    const asked = await fakeWasm(page);
+    await page.route("**/wasm/preview_bg.wasm.gz", (route) =>
+      route.fulfill({
+        contentType: "application/wasm",
+        body: Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]),
+      }),
+    );
+    const { canvas } = await launch(
+      page,
+      "/behaviors/input-hints/",
+      "behaviors/input-hints-checkout",
+    );
+    await expect(canvas).toHaveCount(1);
+    expect(asked.downloads).toBe(1);
+  });
+
   test("starts near the viewport, keeps at most 8 live, snapshots evicted demos", async ({
     page,
   }) => {

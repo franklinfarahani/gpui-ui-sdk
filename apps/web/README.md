@@ -32,8 +32,9 @@ The [browser entry point](examples/src/lib.rs) runs GPUI 0.3 on a single
 thread. The desktop and browser demos share [one registry](../../examples/demos/shared.rs).
 Each frame has its own instance, canvas, focus and event loop. Restarting the
 frame resets the Rust state. The parent page downloads one gzip archive from
-`/wasm/preview_bg.wasm.gz` and streams it through `DecompressionStream` into
-the WebAssembly compiler. Sharing the compiled module keeps the download
+`/wasm/preview_bg.wasm.gz` and streams it into the WebAssembly compiler. It
+uses `DecompressionStream` for gzip bytes and passes through bytes already
+decoded by Fetch. Sharing the compiled module keeps the download
 independent of each frame's lifetime. The archive must fit the host's 25 MiB
 asset limit.
 

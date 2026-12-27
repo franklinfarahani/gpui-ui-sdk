@@ -64,6 +64,9 @@ pub(crate) fn field_with_input(
         };
         format!("{keyboard} · Return says {enter}")
     };
+    // The preview's bundled symbol subset has the heavy right arrow only.
+    #[cfg(target_arch = "wasm32")]
+    let description = description.replace('→', "➔");
     let colors = styles::colors();
     Field::new()
         .map(styles::field)
