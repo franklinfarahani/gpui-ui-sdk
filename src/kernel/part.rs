@@ -976,7 +976,10 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
             self.report(role, "needs a press handler");
         }
         if keys && self.checks.keys.is_none() {
-            self.report(role, "needs its keyboard handling declared with keys");
+            self.report(
+                role,
+                "needs its keyboard handling declared with keys and on_key_down, or delegated with keys(&[])",
+            );
         }
         if self.checks.keys.is_some_and(|keys| !keys.is_empty())
             && !self
@@ -984,7 +987,10 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
                 .iter()
                 .any(|h| matches!(h, On::KeyDown(_) | On::CaptureKeyDown(_)))
         {
-            self.report(role, "lists keys but has no keydown handler");
+            self.report(
+                role,
+                "lists keys but has no keydown handler (on_key_down or capture_key_down)",
+            );
         }
     }
 
@@ -1006,18 +1012,51 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         {
             self.report(role, "is absent from the declared roles");
         }
+        // Required states in foundation/kernel/roles.ts. GPUI exposes these
+        // explicitly, including false toggles and the zero value of a range.
         match role {
-            Role::CheckBox if attrs.toggled.is_none() => self.report(role, "needs aria-checked"),
-            Role::ListBoxOption if attrs.selected.is_none() => {
-                self.report(role, "needs aria-selected")
+            Role::CheckBox
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::RadioButton
+            | Role::Switch
+                if attrs.toggled.is_none() =>
+            {
+                self.report(role, "needs aria-checked (set toggled in attrs or live)")
+            }
+            Role::ComboBox | Role::EditableComboBox if attrs.expanded.is_none() => {
+                self.report(role, "needs aria-expanded (set expanded in attrs or live)")
+            }
+            Role::ListBoxOption | Role::Tab if attrs.selected.is_none() => {
+                self.report(role, "needs aria-selected (set selected in attrs or live)")
+            }
+            Role::Meter | Role::Slider
+                if attrs.numeric_range.and_then(|(_, _, now)| now).is_none() =>
+            {
+                self.report(
+                    role,
+                    "needs aria-valuenow (set the current numeric_range value in attrs or live)",
+                )
             }
             Role::Group | Role::GenericContainer if attrs.orientation.is_some() => {
                 self.report(role, "does not take aria-orientation")
             }
-            Role::GenericContainer if attrs.label.is_some() => {
-                self.report(role, "does not take an accessible name")
-            }
             _ => {}
+        }
+        if attrs.label.is_some()
+            && matches!(
+                role,
+                Role::GenericContainer
+                    | Role::Caption
+                    | Role::Code
+                    | Role::ContentDeletion
+                    | Role::ContentInsertion
+                    | Role::Emphasis
+                    | Role::Paragraph
+                    | Role::Strong
+            )
+        {
+            self.report(role, "does not take an accessible name (aria-label)");
         }
     }
 

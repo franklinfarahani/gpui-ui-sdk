@@ -1505,6 +1505,165 @@ fn slot_roles_check_the_declaration_then_validate_each_live_result_once(cx: &mut
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn role_diagnostics_name_the_missing_or_unsupported_field(cx: &mut TestAppContext) {
+    if !dev::enabled() {
+        return;
+    }
+    dev::WARNINGS.take();
+    let slot = |name| SlotDefinition::new(name, |_, _: &PartContext<List, ()>| ());
+    let checkbox = |name| {
+        slot(name)
+            .role(Role::CheckBox)
+            .focusable(|_, _| Focusable::Tab)
+            .press(|_, _, _, _| {})
+    };
+    let slider = |name| {
+        slot(name).role(Role::Slider).attrs(|_, _| Attrs {
+            numeric_range: Some((0., 10., Some(1.))),
+            ..Default::default()
+        })
+    };
+    let slots = SlotFactory::default()
+        .slot(
+            slot("option")
+                .role(Role::ListBoxOption)
+                .press(|_, _, _, _| {})
+                .attrs(|_, _| Attrs {
+                    selected: Some(false),
+                    ..Default::default()
+                }),
+        )
+        .slot(
+            slot("button")
+                .role(Role::Button)
+                .focusable(|_, _| Focusable::Tab),
+        )
+        .slot(slider("slider").focusable(|_, _| Focusable::Tab))
+        .slot(
+            slider("keyed")
+                .keys(&["ArrowUp"])
+                .on_key_down(|_, _, _, _| {}),
+        )
+        .slot(slot("unhandled").role(Role::ListBox).keys(&["ArrowDown"]))
+        .slot(checkbox("noAttrs"))
+        .slot(checkbox("unchecked").attrs(|_, _| Attrs::default()))
+        .slot(slot("oriented").role(Role::Group).attrs(|_, _| Attrs {
+            orientation: Some(gpui::Orientation::Vertical),
+            ..Default::default()
+        }))
+        .slot(
+            slot("named")
+                .role(Role::GenericContainer)
+                .attrs(|_, _| Attrs {
+                    label: Some("Divider".into()),
+                    ..Default::default()
+                }),
+        );
+    let instance = define_primitive::<List>().create("p", Options::default());
+    instance.r#use(Rc::new(Feature {
+        slots,
+        extend: None,
+    }));
+    let cases = [
+        ("option", "focus"),
+        ("button", "press"),
+        ("slider", "on_key_down"),
+        ("keyed", "focus"),
+        ("unhandled", "keydown"),
+        ("noAttrs", "attrs"),
+        ("unchecked", "aria-checked"),
+        ("oriented", "aria-orientation"),
+        ("named", "aria-label"),
+    ];
+    cx.update(|cx| {
+        for (name, _) in cases {
+            let part = instance
+                .part::<(), ()>(name, Default::default(), Rc::new(()), cx)
+                .unwrap();
+            let _ = part_attrs(&part);
+            let _ = part_attrs(&part);
+        }
+    });
+    let messages = dev::WARNINGS.take();
+    assert_eq!(messages.len(), cases.len(), "{messages:?}");
+    for (name, field) in cases {
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains(&format!("\"{name}\"")) && message.contains(field)),
+            "{name}: {field}, {messages:?}"
+        );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn required_role_states_distinguish_absence_from_false_or_zero(cx: &mut TestAppContext) {
+    if !dev::enabled() {
+        return;
+    }
+    let instance = define_primitive::<List>().create("p", Options::default());
+    let cases = [
+        ("check", Role::CheckBox, "aria-checked"),
+        ("combo", Role::ComboBox, "aria-expanded"),
+        ("editable", Role::EditableComboBox, "aria-expanded"),
+        ("menuCheck", Role::MenuItemCheckBox, "aria-checked"),
+        ("menuRadio", Role::MenuItemRadio, "aria-checked"),
+        ("meter", Role::Meter, "aria-valuenow"),
+        ("choice", Role::ListBoxOption, "aria-selected"),
+        ("radio", Role::RadioButton, "aria-checked"),
+        ("slider", Role::Slider, "aria-valuenow"),
+        ("switch", Role::Switch, "aria-checked"),
+        ("tab", Role::Tab, "aria-selected"),
+    ];
+    let mut slots = SlotFactory::default();
+    for (name, role, _) in cases {
+        slots = slots.slot(
+            SlotDefinition::new(name, |_, _: &PartContext<List, (Role, bool)>| ())
+                .role(role)
+                .focusable(|_, _| Focusable::Tab)
+                .keys(&[])
+                .press(|_, _, _, _| {})
+                .live(live(|_, p, attrs| {
+                    let (role, valid) = *p.props;
+                    match role {
+                        Role::Meter | Role::Slider => {
+                            attrs.numeric_range = Some((0., 1., valid.then_some(0.)))
+                        }
+                        Role::ComboBox | Role::EditableComboBox => {
+                            attrs.expanded = valid.then_some(false)
+                        }
+                        Role::ListBoxOption | Role::Tab => attrs.selected = valid.then_some(false),
+                        _ => attrs.toggled = valid.then_some(false.into()),
+                    }
+                })),
+        );
+    }
+    instance.r#use(Rc::new(Feature {
+        slots,
+        extend: None,
+    }));
+    dev::WARNINGS.take();
+    cx.update(|cx| {
+        for (name, role, field) in cases {
+            for valid in [true, false, false] {
+                let part = instance
+                    .part::<(Role, bool), ()>(name, Default::default(), Rc::new((role, valid)), cx)
+                    .unwrap();
+                let _ = part_attrs(&part);
+                if valid {
+                    assert!(dev::WARNINGS.take().is_empty(), "{name}");
+                }
+            }
+            let messages = dev::WARNINGS.take();
+            assert_eq!(messages.len(), 1, "{name}: {messages:?}");
+            assert!(messages[0].contains(field), "{messages:?}");
+        }
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn role_checks_cover_every_declared_choice_and_explicit_delegation(cx: &mut TestAppContext) {
     if !dev::enabled() {
         return;
