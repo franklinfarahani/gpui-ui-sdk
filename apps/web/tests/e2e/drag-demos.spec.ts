@@ -249,8 +249,17 @@ test("the week plan moves tasks across days, restores Monday and releases Tab", 
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
 
-for (const name of ["reorder", "reorder-messages", "reorder-queue"]) {
-  test(`vertical reorder ${name} restores a draft and releases Tab`, async ({ page }) => {
+for (const name of [
+  "reorder",
+  "reorder-messages",
+  "reorder-queue",
+  "reorder-grid",
+  "reorder-apps",
+]) {
+  const grid = name === "reorder-grid" || name === "reorder-apps";
+  test(`${grid ? "grid" : "vertical"} reorder ${name} restores a draft and releases Tab`, async ({
+    page,
+  }) => {
     const { canvas, frame } = await launch(page, "/behaviors/create-reorder/", `behaviors/${name}`);
     await page.keyboard.press("Tab");
     if (name === "reorder-messages") {
@@ -260,6 +269,12 @@ for (const name of ["reorder", "reorder-messages", "reorder-queue"]) {
       await page.keyboard.press("ArrowDown");
     }
     const initial = await canvas.screenshot();
+    if (grid) {
+      await page.keyboard.press("ArrowRight");
+      await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+      await page.keyboard.press("ArrowLeft");
+      await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+    }
     for (const key of ["Space", "ArrowDown"]) await page.keyboard.press(key);
     await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
     await page.keyboard.press("Escape");

@@ -7,29 +7,21 @@ use gpui_ui_sdk::{
     checkbox::{Checkbox, CheckboxIndicator},
     drag_and_drop::{
         BindDragOptions, DragBinding, DragEnd, MoveKeyResult, Reorder, ReorderInput,
-        ReorderOptions, ReorderOrientation, create_reorder,
+        ReorderOptions, create_reorder,
     },
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
-    Album,
     Backlog,
     Steps,
-    Apps,
     Form,
 }
 
 impl Example {
     fn entry(self) -> (&'static str, &'static [&'static str]) {
         match self {
-            Self::Album => (
-                "Album",
-                &[
-                    "Dawn", "Dune", "Fern", "Fjord", "Glacier", "Harbor", "Mesa", "Reef",
-                ],
-            ),
             Self::Backlog => (
                 "Backlog",
                 &[
@@ -51,22 +43,11 @@ impl Example {
                     "Serve",
                 ],
             ),
-            Self::Apps => (
-                "Home screen",
-                &[
-                    "Mail", "Calendar", "Photos", "Camera", "Maps", "Weather", "Clock", "Notes",
-                    "Music", "Messages", "Files", "Settings",
-                ],
-            ),
             Self::Form => (
                 "Form builder",
                 &["Full name", "Email", "Phone", "Preferred date", "Notes"],
             ),
         }
-    }
-
-    fn grid(self) -> bool {
-        matches!(self, Self::Album | Self::Apps)
     }
 }
 
@@ -173,12 +154,7 @@ impl Render for MovementDemo {
                     if !keyboard_focus.is_focused(window) {
                         return;
                     }
-                    let result = this.movement.keydown(
-                        event,
-                        &keydown_key,
-                        false,
-                        if kind.grid() { 3 } else { 1 },
-                    );
+                    let result = this.movement.keydown(event, &keydown_key, false, 1);
                     result.apply(window, cx);
                     if result != MoveKeyResult::Unhandled {
                         cx.notify();
@@ -238,17 +214,10 @@ impl Render for MovementDemo {
             }
             rows.push(row);
         }
-        if kind.grid() {
-            let mut rows = rows.into_iter().peekable();
-            while rows.peek().is_some() {
-                panel = panel.child(styles::row().children(rows.by_ref().take(3)));
-            }
-        } else {
-            let rows = styles::stack()
-                .id(format!("move-rows-{name}"))
-                .children(rows);
-            panel = panel.child(rows);
-        }
+        let rows = styles::stack()
+            .id(format!("move-rows-{name}"))
+            .children(rows);
+        panel = panel.child(rows);
         let mut shell = styles::stack()
             .child(display.child(panel))
             .child(self.binding.listener());
@@ -292,11 +261,6 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             order,
             ReorderOptions {
                 group,
-                orientation: if kind.grid() {
-                    ReorderOrientation::Grid
-                } else {
-                    ReorderOrientation::Vertical
-                },
                 ..Default::default()
             },
         );

@@ -108,6 +108,8 @@ impl Render for Stage {
             | "behaviors/reorder-messages"
             | "behaviors/auto-scroll" => 240.,
             "behaviors/reorder-queue" => 584.,
+            "behaviors/reorder-grid" => 320.,
+            "behaviors/reorder-apps" => 448.,
             "behaviors/auto-scroll-day" => 352.,
             "behaviors/auto-scroll-queue" => 384.,
             "behaviors/auto-scroll-board" => 584.,
@@ -206,6 +208,8 @@ impl Render for Stage {
                         | "behaviors/reorder"
                         | "behaviors/reorder-messages"
                         | "behaviors/reorder-queue"
+                        | "behaviors/reorder-grid"
+                        | "behaviors/reorder-apps"
                         | "behaviors/drag-preview-album"
                 ),
                 |stage| stage.child(gpui_ui_sdk::platform::prepare_announcements(window, cx)),

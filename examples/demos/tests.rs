@@ -3435,11 +3435,7 @@ fn shortcut_demos_mount_six_native_registries(cx: &mut TestAppContext) {
     }
 }
 
-fn assert_vertical_reorder_options(
-    label: &str,
-    titles: &[&'static str],
-    view: &mut VisualTestContext,
-) {
+fn assert_reorder_options(label: &str, titles: &[&'static str], view: &mut VisualTestContext) {
     let lists = nodes("ListBox", view);
     assert_eq!(lists.len(), 1);
     assert_eq!(lists[0]["label"], label);
@@ -3467,7 +3463,7 @@ fn vertical_reorder_ranking_projects_cancels_and_drops(cx: &mut TestAppContext) 
     let view = mount("behaviors/reorder", cx);
     let initial = ["Spring", "Summer", "Autumn", "Winter"];
     let moved = ["Summer", "Spring", "Autumn", "Winter"];
-    assert_vertical_reorder_options("Favorite seasons", &initial, view);
+    assert_reorder_options("Favorite seasons", &initial, view);
     assert_vertical_reorder_order(&initial, view);
     press("tab down", view);
     assert_eq!(focused(view)["label"], "Summer");
@@ -3519,7 +3515,7 @@ fn vertical_reorder_tracks_can_move_across_the_pinned_track(cx: &mut TestAppCont
     let view = mount("behaviors/reorder-messages", cx);
     let initial = ["Intro", "Tides", "Ember", "Static"];
     let moved = ["Tides", "Intro", "Ember", "Static"];
-    assert_vertical_reorder_options("Tracks", &initial, view);
+    assert_reorder_options("Tracks", &initial, view);
     assert_vertical_reorder_order(&initial, view);
     press("tab", view);
     assert_eq!(focused(view)["label"], "Intro");
@@ -3562,7 +3558,7 @@ fn vertical_reorder_play_queue_announces_the_new_next_song(cx: &mut TestAppConte
         "Open Windows",
         "Kite Weather",
     ];
-    assert_vertical_reorder_options("Next up", &initial, view);
+    assert_reorder_options("Next up", &initial, view);
     assert_vertical_reorder_order(&initial, view);
     for width in [480., 479., 320., 584.] {
         view.simulate_resize(gpui::size(gpui::px(width), gpui::px(460.)));
@@ -3601,6 +3597,172 @@ fn vertical_reorder_play_queue_announces_the_new_next_song(cx: &mut TestAppConte
             .iter()
             .any(|node| node["label"] == "Night Bus Home plays next.")
     );
+}
+
+fn assert_grid_reorder_positions(
+    titles: &[&'static str],
+    columns: usize,
+    view: &mut VisualTestContext,
+) {
+    let bounds: Vec<_> = titles
+        .iter()
+        .map(|title| {
+            view.debug_bounds(title)
+                .unwrap_or_else(|| panic!("no {title}"))
+        })
+        .collect();
+    for (index, tile) in bounds.iter().enumerate() {
+        let column = index % columns;
+        let row_start = index - column;
+        assert_eq!(tile.left(), bounds[column].left(), "{}", titles[index]);
+        assert_eq!(tile.top(), bounds[row_start].top(), "{}", titles[index]);
+        if column > 0 {
+            assert!(
+                tile.left() >= bounds[index - 1].right(),
+                "{}",
+                titles[index]
+            );
+        }
+        if index >= columns {
+            assert!(
+                tile.top() >= bounds[index - columns].bottom(),
+                "{}",
+                titles[index]
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn grid_reorder_album_pointer_follows_both_axes_and_drops_on_harbor(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-grid", cx);
+    let start = view.debug_bounds("Dawn").unwrap().center();
+    let end =
+        view.debug_bounds("Harbor").unwrap().center() + gpui::point(gpui::px(4.), gpui::px(4.));
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    gpui_ui_sdk::testing::settle(view);
+    assert_eq!(focused(view)["label"], "Dawn");
+    assert_eq!(focused(view)["selected"], true);
+    assert_eq!(view.debug_bounds("Dawn").unwrap().center(), end);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_grid_reorder_positions(
+        &[
+            "Dune", "Fern", "Fjord", "Glacier", "Harbor", "Dawn", "Mesa", "Reef",
+        ],
+        4,
+        view,
+    );
+    assert_eq!(focused(view)["selected"], false);
+}
+
+#[gpui::test]
+fn grid_reorder_album_uses_four_columns_for_idle_and_grabbed_arrows(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-grid", cx);
+    let initial = [
+        "Dawn", "Dune", "Fern", "Fjord", "Glacier", "Harbor", "Mesa", "Reef",
+    ];
+    let down = [
+        "Dune", "Fern", "Fjord", "Glacier", "Dawn", "Harbor", "Mesa", "Reef",
+    ];
+    let right = [
+        "Dune", "Fern", "Fjord", "Glacier", "Harbor", "Dawn", "Mesa", "Reef",
+    ];
+    assert_reorder_options("Album", &initial, view);
+    assert_grid_reorder_positions(&initial, 4, view);
+    let tile = view.debug_bounds("Dawn").unwrap();
+    assert_eq!(tile.size.width, tile.size.height);
+
+    press("tab right down", view);
+    assert_eq!(focused(view)["label"], "Harbor");
+    assert_eq!(focused(view)["selected"], false);
+    assert_grid_reorder_positions(&initial, 4, view);
+
+    press("up left space down", view);
+    assert_grid_reorder_positions(&down, 4, view);
+    assert_eq!(focused(view)["label"], "Dawn");
+    assert_eq!(focused(view)["selected"], true);
+    press("down right", view);
+    assert_grid_reorder_positions(&right, 4, view);
+    press("escape", view);
+    assert_grid_reorder_positions(&initial, 4, view);
+    assert_eq!(focused(view)["label"], "Dawn");
+    assert_eq!(focused(view)["selected"], false);
+
+    press("enter down right enter", view);
+    assert_grid_reorder_positions(&right, 4, view);
+    assert_eq!(focused(view)["label"], "Dawn");
+    assert_eq!(focused(view)["selected"], false);
+}
+
+#[gpui::test]
+fn grid_reorder_apps_uses_the_resized_column_count_during_pickup(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-apps", cx);
+    let initial = [
+        "Mail", "Calendar", "Photos", "Camera", "Maps", "Weather", "Clock", "Notes", "Music",
+        "Messages", "Files", "Settings",
+    ];
+    let narrow_move = [
+        "Calendar", "Photos", "Camera", "Mail", "Maps", "Weather", "Clock", "Notes", "Music",
+        "Messages", "Files", "Settings",
+    ];
+    let wide_move = [
+        "Calendar", "Photos", "Camera", "Maps", "Weather", "Clock", "Notes", "Mail", "Music",
+        "Messages", "Files", "Settings",
+    ];
+    view.simulate_resize(gpui::size(gpui::px(423.), gpui::px(460.)));
+    gpui_ui_sdk::testing::settle(view);
+    assert_reorder_options("Apps", &initial, view);
+    assert_grid_reorder_positions(&initial, 3, view);
+    let mail = view.debug_bounds("Mail").unwrap();
+    assert_eq!(mail.size, gpui::size(gpui::px(64.), gpui::px(72.)));
+    assert_eq!(
+        view.debug_bounds("Maps").unwrap().origin - mail.origin,
+        gpui::point(gpui::px(80.), gpui::px(84.))
+    );
+    press("tab down", view);
+    assert_eq!(focused(view)["label"], "Camera");
+    assert_eq!(focused(view)["selected"], false);
+    assert_grid_reorder_positions(&initial, 3, view);
+
+    press("up space down", view);
+    assert_grid_reorder_positions(&narrow_move, 3, view);
+    assert_eq!(focused(view)["label"], "Mail");
+    assert_eq!(focused(view)["selected"], true);
+    view.simulate_resize(gpui::size(gpui::px(424.), gpui::px(460.)));
+    gpui_ui_sdk::testing::settle(view);
+    assert_grid_reorder_positions(&narrow_move, 4, view);
+    assert_eq!(
+        view.debug_bounds("Weather").unwrap().origin
+            - view.debug_bounds("Calendar").unwrap().origin,
+        gpui::point(gpui::px(104.), gpui::px(92.))
+    );
+    assert_eq!(focused(view)["label"], "Mail");
+    assert_eq!(focused(view)["selected"], true);
+
+    press("down", view);
+    assert_grid_reorder_positions(&wide_move, 4, view);
+    press("escape", view);
+    assert_grid_reorder_positions(&initial, 4, view);
+    assert_eq!(focused(view)["label"], "Mail");
+    assert_eq!(focused(view)["selected"], false);
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Maps");
+    press("up space down down space", view);
+    assert_grid_reorder_positions(
+        &[
+            "Calendar", "Photos", "Camera", "Maps", "Weather", "Clock", "Notes", "Music", "Mail",
+            "Messages", "Files", "Settings",
+        ],
+        4,
+        view,
+    );
+    assert_eq!(focused(view)["label"], "Mail");
+    assert_eq!(focused(view)["selected"], false);
 }
 
 #[gpui::test]
