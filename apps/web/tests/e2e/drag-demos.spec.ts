@@ -385,3 +385,24 @@ for (const [name, forward, back] of [
     await expect(frame.locator("textarea")).not.toBeFocused();
   });
 }
+
+test("mailbox workspace toggles once and allows folder changes in the rail", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/bind-drag/",
+    "behaviors/bind-drag-split",
+  );
+  for (let i = 0; i < 6; i++) await page.keyboard.press("Tab");
+  const open = await canvas.screenshot();
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await canvas.screenshot()).equals(open)).toBe(false);
+  const rail = await canvas.screenshot();
+  for (const key of ["Shift+Tab", "Shift+Tab", "Enter", "Tab", "Tab"])
+    await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(rail)).toBe(false);
+  const archive = await canvas.screenshot();
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await canvas.screenshot()).equals(archive)).toBe(false);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

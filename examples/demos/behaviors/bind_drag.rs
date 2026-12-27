@@ -16,6 +16,7 @@ pub(super) fn grip(
     focus: &FocusHandle,
     active: bool,
     window: &Window,
+    on_press: impl Fn() + Clone + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let c = styles::colors();
     let outset = if window.viewport_size().width <= px(640.) || window.last_input_was_touch() {
@@ -26,6 +27,7 @@ pub(super) fn grip(
     let line = if active { c.ink } else { c.line };
     let mouse = focus.clone();
     let touch = focus.clone();
+    let on_touch = on_press.clone();
     let handle = div()
         .id("drag-handle")
         .debug_selector(|| "drag-handle".to_owned())
@@ -63,11 +65,13 @@ pub(super) fn grip(
                 .group_hover("divider", move |s| s.border_color(c.ink)),
         )
         .child(binding.touch_handle(move |_, window, cx| {
+            on_touch();
             touch.focus(window, cx);
             true
         }))
         .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
             if !window.default_prevented() {
+                on_press();
                 mouse.focus(window, cx);
             }
         });
@@ -126,9 +130,15 @@ impl Render for Split {
         let c = styles::colors();
         let measure = self.root.clone();
         let value = self.draft.map_or(self.value, |d| d.value);
-        let handle = grip(&self.binding, &self.focus, self.draft.is_some(), window)
-            .aria_numeric_value(value.round())
-            .on_key_down(cx.listener(Self::keydown));
+        let handle = grip(
+            &self.binding,
+            &self.focus,
+            self.draft.is_some(),
+            window,
+            || {},
+        )
+        .aria_numeric_value(value.round())
+        .on_key_down(cx.listener(Self::keydown));
         let root = div()
             .relative()
             .debug_selector(|| "drag-root".to_owned())

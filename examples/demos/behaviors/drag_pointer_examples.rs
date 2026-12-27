@@ -4,7 +4,6 @@ use gpui_ui_sdk::drag_and_drop::{BindDragOptions, DragBinding, DragEnd, PointerS
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
-    Split,
     Scrub,
     Dial,
 }
@@ -12,7 +11,6 @@ pub(crate) enum Example {
 impl Example {
     fn label(self) -> &'static str {
         match self {
-            Self::Split => "Resize sidebar",
             Self::Scrub => "Opacity",
             Self::Dial => "Volume",
         }
@@ -20,16 +18,8 @@ impl Example {
 
     fn initial(self) -> f32 {
         match self {
-            Self::Split => 192.,
             Self::Scrub => 80.,
             Self::Dial => 65.,
-        }
-    }
-
-    fn limits(self) -> (f32, f32) {
-        match self {
-            Self::Split => (128., 280.),
-            _ => (0., 100.),
         }
     }
 }
@@ -47,8 +37,7 @@ struct ResizeDemo {
 
 impl ResizeDemo {
     fn adjust(&mut self, value: f32) {
-        let (min, max) = self.example.limits();
-        self.value = value.clamp(min, max);
+        self.value = value.clamp(0., 100.);
     }
 
     fn moved(&mut self, sample: PointerSample) {
@@ -68,26 +57,17 @@ impl ResizeDemo {
 impl Render for ResizeDemo {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = styles::colors();
-        let pane = self.example == Example::Split;
         let label = self.example.label();
-        let text = if pane {
-            format!("{} px", self.value.round())
-        } else {
-            format!("{}%", self.value.round())
-        };
+        let text = format!("{}%", self.value.round());
         let handle = div()
             .id("drag-handle")
             .debug_selector(|| "drag-handle".to_owned())
-            .role(if pane {
-                gpui::Role::Splitter
-            } else {
-                gpui::Role::Slider
-            })
+            .role(gpui::Role::Slider)
             .aria_label(label)
             .track_focus(&self.focus)
             .tab_stop(true)
-            .w(if pane { px(32.) } else { px(86.) })
-            .h(if pane { px(142.) } else { px(40.) })
+            .w(px(86.))
+            .h(px(40.))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -97,14 +77,9 @@ impl Render for ResizeDemo {
             .when(self.dragging, |handle| {
                 handle.border_1().border_color(colors.line)
             })
-            .child(if pane { "⋮".into() } else { text.clone() })
+            .child(text.clone())
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let (min, max) = this.example.limits();
-                let step = if this.example.limits().1 > 100. {
-                    10.
-                } else {
-                    1.
-                };
+                let (min, max, step) = (0., 100., 1.);
                 match event.keystroke.key.as_str() {
                     "left" | "down" => this.adjust(this.value - step),
                     "right" | "up" => this.adjust(this.value + step),
@@ -117,45 +92,20 @@ impl Render for ResizeDemo {
                 cx.notify();
             }));
         let handle = self.binding.keyboard(self.binding.handle(handle));
-        let body = if pane {
-            styles::row()
+        let body = styles::row().child(handle).child(
+            div()
+                .w(px(180.))
+                .h(px(12.))
+                .rounded_md()
+                .bg(colors.surface_2)
                 .child(
                     div()
-                        .w(px(self.value))
-                        .h(px(142.))
-                        .rounded_md()
-                        .bg(colors.surface_2)
-                        .overflow_hidden()
-                        .p_2()
-                        .child("Files")
-                        .child("Inbox · Drafts · Archive"),
-                )
-                .child(handle)
-                .child(
-                    div()
-                        .flex_1()
-                        .h(px(142.))
-                        .rounded_md()
-                        .bg(colors.surface_2)
-                        .p_2()
-                        .child("Project notes"),
-                )
-        } else {
-            styles::row().child(handle).child(
-                div()
-                    .w(px(180.))
-                    .h(px(12.))
-                    .rounded_md()
-                    .bg(colors.surface_2)
-                    .child(
-                        div()
-                            .w(px(self.value * 1.8))
-                            .h_full()
-                            .bg(colors.line)
-                            .rounded_md(),
-                    ),
-            )
-        };
+                        .w(px(self.value * 1.8))
+                        .h_full()
+                        .bg(colors.line)
+                        .rounded_md(),
+                ),
+        );
         styles::stack()
             .child(label)
             .child(body)
