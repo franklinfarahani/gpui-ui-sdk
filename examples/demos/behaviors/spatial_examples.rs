@@ -5,7 +5,6 @@ use gpui_ui_sdk::focus::{SpatialRect, nearest_in_direction};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
     Focus,
-    Shelves,
     City,
     Seats,
     Tiles,
@@ -62,47 +61,6 @@ fn fixture(example: Example) -> Vec<(String, SpatialRect)> {
                 add(label, x * 4., y * 3., 65., 28.);
             }
         }
-        Example::Shelves => {
-            for (row, names) in [
-                &[
-                    "The Paper Kite",
-                    "Salt and Cedar",
-                    "Quiet Orbit",
-                    "Lemon Street",
-                    "Low Tide Club",
-                    "Nine Lanterns",
-                ][..],
-                &[
-                    "Moth Season",
-                    "Tin Robot Summer",
-                    "The Slow Train North",
-                    "Glass Garden",
-                    "Pocket Atlas",
-                    "Small Hours",
-                    "Copper Moon",
-                    "Bright Static",
-                    "Winter Bees",
-                    "Third Floor Left",
-                ][..],
-                &[
-                    "Kettle",
-                    "Two Umbrellas",
-                    "Night Bus Home",
-                    "Sandbox",
-                    "The Last Postcard",
-                    "Fold",
-                    "Paper Boats",
-                    "Echo Room",
-                ][..],
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                for (col, name) in names.iter().enumerate() {
-                    add(name, 48. * col as f64, 26. + 94. * row as f64, 44., 66.);
-                }
-            }
-        }
         Example::Seats => {
             for (row, count) in [4, 6, 8, 10, 12].into_iter().enumerate() {
                 for index in 0..count {
@@ -139,13 +97,11 @@ impl Render for Spatial {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = styles::colors();
         let city = self.example == Example::City;
-        let shelves = self.example == Example::Shelves;
         let mut surface = div()
             .id("spatial-surface")
             .role(gpui::Role::Group)
             .aria_label(match self.example {
                 Example::Focus => "Notes",
-                Example::Shelves => "Shelves",
                 Example::City => "City map",
                 Example::Seats => "Seat map",
                 Example::Tiles => "Home Dashboard",
@@ -172,10 +128,7 @@ impl Render for Spatial {
                     "home" => Some(0),
                     "end" => Some(this.items.len() - 1),
                     "enter" | "space"
-                        if matches!(
-                            this.example,
-                            Example::Seats | Example::Tiles | Example::Shelves
-                        ) =>
+                        if matches!(this.example, Example::Seats | Example::Tiles) =>
                     {
                         let item = &mut this.items[this.active];
                         item.selected = !item.selected;
@@ -203,20 +156,6 @@ impl Render for Spatial {
                     cx.notify();
                 }
             }));
-        if shelves {
-            for (row, label) in ["Continue Watching", "New This Week", "Short Films"]
-                .into_iter()
-                .enumerate()
-            {
-                surface = surface.child(
-                    div()
-                        .absolute()
-                        .top(px((row * 94) as f32))
-                        .text_xs()
-                        .child(label),
-                );
-            }
-        }
         for (index, item) in self.items.iter().enumerate() {
             let active = index == self.active;
             let part = div()
@@ -254,10 +193,7 @@ impl Render for Spatial {
                         } else {
                             this.items[index].focus.focus(window, cx);
                         }
-                        if matches!(
-                            this.example,
-                            Example::Seats | Example::Tiles | Example::Shelves
-                        ) {
+                        if matches!(this.example, Example::Seats | Example::Tiles) {
                             this.items[index].selected = !this.items[index].selected;
                         }
                         cx.notify();

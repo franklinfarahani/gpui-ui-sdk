@@ -1868,6 +1868,104 @@ fn focus_demos_mount_spatial_fixtures(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn spatial_shelves_keep_horizontal_navigation_local_and_reveal_posters(cx: &mut TestAppContext) {
+    let view = mount("behaviors/spatial-shelves", cx);
+    let bounds = |name: &'static str, view: &mut VisualTestContext| {
+        view.debug_bounds(name)
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+
+    press("tab left", view);
+    assert_eq!(focused(view)["label"], "The Paper Kite");
+    let center = bounds("The Paper Kite", view).center().x;
+    let mut distance =
+        |poster: &'static str| f32::from(bounds(poster, view).center().x - center).abs();
+    let closest = [
+        "Moth Season",
+        "Tin Robot Summer",
+        "The Slow Train North",
+        "Glass Garden",
+        "Pocket Atlas",
+        "Small Hours",
+        "Copper Moon",
+        "Bright Static",
+        "Winter Bees",
+        "Third Floor Left",
+    ]
+    .into_iter()
+    .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    .unwrap();
+    press("down", view);
+    assert_eq!(focused(view)["label"], closest);
+    press("home left", view);
+    assert_eq!(focused(view)["label"], "Moth Season");
+    assert!(bounds("Third Floor Left", view).right() > bounds("shelf-1", view).right());
+
+    press("end", view);
+    assert_eq!(focused(view)["label"], "Third Floor Left");
+    assert!(bounds("Third Floor Left", view).right() <= bounds("shelf-1", view).right());
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Third Floor Left");
+    // The second shelf has scrolled, the third has not. Ignoring the
+    // scroll offset would make Echo Room win regardless of viewport width.
+    let center = bounds("Third Floor Left", view).center().x;
+    let nearest = [
+        "Kettle",
+        "Two Umbrellas",
+        "Night Bus Home",
+        "Sandbox",
+        "The Last Postcard",
+        "Fold",
+        "Paper Boats",
+        "Echo Room",
+    ]
+    .into_iter()
+    .min_by_key(|name| (bounds(name, view).center().x - center).abs())
+    .unwrap();
+    assert_ne!(nearest, "Echo Room");
+    press("down", view);
+    assert_eq!(focused(view)["label"], nearest);
+    press("up", view);
+    assert_eq!(focused(view)["label"], "Third Floor Left");
+    press("home", view);
+    assert_eq!(focused(view)["label"], "Moth Season");
+    assert!(bounds("Moth Season", view).left() >= bounds("shelf-1", view).left());
+}
+
+#[gpui::test]
+fn spatial_shelves_toggle_a_saved_poster_with_enter_and_click(cx: &mut TestAppContext) {
+    let view = mount("behaviors/spatial-shelves", cx);
+    press("tab right right", view);
+    assert_eq!(focused(view)["label"], "Quiet Orbit");
+    assert_eq!(focused(view)["toggled"], "True");
+
+    press("enter", view);
+    assert_eq!(focused(view)["label"], "Quiet Orbit");
+    assert_eq!(focused(view)["toggled"], "False");
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Quiet Orbit removed from My List.")
+    );
+
+    click("Quiet Orbit", view);
+    assert_eq!(focused(view)["label"], "Quiet Orbit");
+    assert_eq!(focused(view)["toggled"], "True");
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Quiet Orbit added to My List.")
+    );
+    click("Salt and Cedar", view);
+    assert_eq!(focused(view)["label"], "Salt and Cedar");
+    assert_eq!(focused(view)["toggled"], "True");
+    press("left", view);
+    assert_eq!(focused(view)["label"], "The Paper Kite");
+}
+
+#[gpui::test]
 fn shortcut_demo_moves_and_archives_inbox_messages(cx: &mut TestAppContext) {
     let view = mount("shortcuts/inbox", cx);
     press("tab j", view);

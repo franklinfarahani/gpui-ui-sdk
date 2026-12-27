@@ -73,41 +73,57 @@ pub fn spatial_move<P>(
             rect.as_ref()
                 .map_or_else(|| el.bounds().map(SpatialRect::from), |read| read(el))
         };
-        let items = context
-            .items
-            .iter()
-            .map(|item| (&item.key, rect(&item.el)))
-            .collect::<Vec<_>>();
-        spatial_key(&event.keystroke, &&context.from.key, &items).map(|key| (*key).clone())
+        let from = &context.from;
+        spatial_target(
+            &event.keystroke,
+            &context.items,
+            |item| &item.key,
+            || rect(&from.el),
+            |item| (item.key != from.key).then(|| rect(&item.el)).flatten(),
+        )
+        .cloned()
     }
 }
 
-pub(crate) fn spatial_key<'a, K: PartialEq>(
+fn spatial_target<'a, T, K>(
     key: &Keystroke,
-    from: &K,
-    items: &'a [(K, Option<SpatialRect>)],
+    items: &'a [T],
+    id: impl Fn(&T) -> &K,
+    origin: impl FnOnce() -> Option<SpatialRect>,
+    rect: impl Fn(&T) -> Option<SpatialRect>,
 ) -> Option<&'a K> {
     let modifiers = key.modifiers;
     if modifiers.alt || modifiers.control || modifiers.platform {
         return None;
     }
     let direction = match navigation_key(&key.key)? {
-        NavigationKey::Home => return items.first().map(|(key, _)| key),
-        NavigationKey::End => return items.last().map(|(key, _)| key),
+        NavigationKey::Home => return items.first().map(id),
+        NavigationKey::End => return items.last().map(id),
         NavigationKey::Left => [-1., 0.],
         NavigationKey::Right => [1., 0.],
         NavigationKey::Up => [0., -1.],
         NavigationKey::Down => [0., 1.],
         _ => return None,
     };
-    let rect = items.iter().find(|(key, _)| key == from)?.1?;
-    nearest_in_direction(
-        rect,
-        items
-            .iter()
-            .filter(|(key, _)| key != from)
-            .filter_map(|(key, rect)| Some((key, (*rect)?))),
-        direction,
+    let candidates = items
+        .iter()
+        .filter_map(|item| Some((id(item), rect(item)?)))
+        .collect::<Vec<_>>();
+    nearest_in_direction(origin()?, candidates, direction)
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "grid", sdk_focus = "selection")))]
+pub(crate) fn spatial_key<'a, K: PartialEq>(
+    key: &Keystroke,
+    from: &K,
+    items: &'a [(K, Option<SpatialRect>)],
+) -> Option<&'a K> {
+    spatial_target(
+        key,
+        items,
+        |item| &item.0,
+        || items.iter().find(|(key, _)| key == from)?.1,
+        |(key, rect)| if key != from { *rect } else { None },
     )
 }
 
@@ -129,4 +145,74 @@ pub(crate) fn focus_spatial_move(
     };
     handle.focus(window, cx);
     true
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "focus")))]
+mod tests {
+    use super::*;
+    use crate::{focus::RovingFocusItem, kernel::Parts};
+    use gpui::TestAppContext;
+    use std::cell::RefCell;
+
+    #[gpui::test]
+    fn spatial_move_reads_the_origin_outside_the_candidate_shelf(cx: &mut TestAppContext) {
+        let parts = Parts::default();
+        let (from, farther, nearer) = cx.update(|cx| {
+            let mut item = |name: &str| {
+                let key: SharedString = name.to_owned().into();
+                RovingFocusItem {
+                    el: parts.ensure("item", &key, cx),
+                    key,
+                    props: Rc::new(()),
+                }
+            };
+            (item("origin"), item("farther"), item("nearer"))
+        });
+        let reads = Rc::new(RefCell::new(Vec::new()));
+        let read_log = reads.clone();
+        let movement = spatial_move(Some(Rc::new(move |el| {
+            read_log.borrow_mut().push(el.key().clone());
+            let left = match el.key().as_str() {
+                "origin" => 100.,
+                "farther" => 180.,
+                "nearer" => 130.,
+                key => panic!("unexpected rectangle for {key}"),
+            };
+            Some(SpatialRect {
+                left,
+                top: 0.,
+                right: left + 10.,
+                bottom: 10.,
+            })
+        })));
+        let press = |key| {
+            movement(
+                &KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                },
+                RovingFocusMoveContext {
+                    from: from.clone(),
+                    items: vec![farther.clone(), nearer.clone()],
+                    rtl: false,
+                },
+            )
+        };
+
+        assert_eq!(press("right").as_deref(), Some("nearer"));
+        let mut measured = reads.take();
+        measured.sort();
+        assert_eq!(
+            measured,
+            ["farther", "nearer", "origin"].map(SharedString::from)
+        );
+
+        assert_eq!(press("home").as_deref(), Some("farther"));
+        assert_eq!(press("end").as_deref(), Some("nearer"));
+        for key in ["a", "pageup", "alt-right", "ctrl-right", "cmd-right"] {
+            assert_eq!(press(key), None, "{key}");
+        }
+        assert!(reads.borrow().is_empty());
+    }
 }
