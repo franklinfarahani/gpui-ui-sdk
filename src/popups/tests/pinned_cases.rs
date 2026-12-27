@@ -13,9 +13,13 @@ type Panel = (Option<u8>, Presentation, Modal);
 #[derive(Default)]
 struct Observed {
     delay_content: Cell<bool>,
+    keep_mounted: Cell<bool>,
+    track_presses: Cell<bool>,
+    presses: RefCell<Vec<&'static str>>,
     expanded: [Cell<bool>; 2],
     panel: Cell<Option<Panel>>,
     bounds: Cell<Bounds<Pixels>>,
+    painted: Cell<Option<Bounds<Pixels>>>,
 }
 
 struct Host {
@@ -55,6 +59,7 @@ impl Render for Host {
             })
             .collect::<Vec<_>>();
         self.observed.panel.set(None);
+        self.observed.painted.set(None);
         let observed = self.observed.clone();
         let content = if self.observed.delay_content.get() {
             None
@@ -62,7 +67,10 @@ impl Render for Host {
             popup_content(
                 &self.controller,
                 self.content.clone(),
-                PopupContentProps::default(),
+                PopupContentProps {
+                    keep_mounted: observed.keep_mounted.get(),
+                    ..Default::default()
+                },
                 window,
                 cx,
                 move |state| {
@@ -70,18 +78,54 @@ impl Render for Host {
                         .panel
                         .set(Some((state.payload, state.presentation, state.modal)));
                     let observed = observed.clone();
-                    div().w(px(96.)).h(px(72.)).child(
-                        canvas(
-                            move |bounds, _, _| observed.bounds.set(bounds),
-                            |_, (), _, _| {},
+                    let painted = observed.clone();
+                    div()
+                        .w(px(96.))
+                        .h(px(72.))
+                        .when(observed.track_presses.get(), |panel| {
+                            let inside = observed.clone();
+                            panel.child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .occlude()
+                                    .id("surface-action")
+                                    .on_click(move |_, _, _| {
+                                        inside.presses.borrow_mut().push("panel");
+                                    }),
+                            )
+                        })
+                        .child(
+                            canvas(
+                                move |bounds, _, _| observed.bounds.set(bounds),
+                                move |bounds, (), window, _| {
+                                    painted
+                                        .painted
+                                        .set(Some(bounds.intersect(&window.content_mask().bounds)));
+                                },
+                            )
+                            .size_full(),
                         )
-                        .size_full(),
-                    )
                 },
             )
         };
         div()
             .size_full()
+            .when(self.observed.track_presses.get(), |root| {
+                let down = self.observed.clone();
+                let click = self.observed.clone();
+                root.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .id("underlay-action")
+                        .on_mouse_down(gpui::MouseButton::Left, move |_, window, _| {
+                            assert!(!window.default_prevented());
+                            down.presses.borrow_mut().push("down");
+                        })
+                        .on_click(move |_, _, _| click.presses.borrow_mut().push("click")),
+                )
+            })
             .child(div().flex().children(triggers))
             .children(content)
     }
@@ -369,4 +413,97 @@ fn a_live_popup_waits_for_late_content_before_completing_its_open(cx: &mut TestA
     cx.update(|window, cx| assert!(popup.set_open(false, Default::default(), window, cx)));
     crate::testing::settle(cx);
     assert_eq!(*changes.borrow(), [true, false]);
+}
+
+#[gpui::test]
+fn escape_exit_passes_the_press_through_the_retained_popup(cx: &mut TestAppContext) {
+    for modal in [Modal::None, Modal::Full] {
+        let duration = std::time::Duration::from_millis(200);
+        let popup = create_popup(POPOVER_PRESET, None, None);
+        let (cx, observed) = mount(cx, &popup);
+        observed.track_presses.set(true);
+        cx.update(|w, cx| {
+            popup.configure(
+                PopupOptions {
+                    modal: Some(modal),
+                    exit_duration: duration,
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            assert!(popup.set_open(true, Default::default(), w, cx));
+        });
+        settle(cx);
+        let position = observed.bounds.get().center();
+        cx.simulate_click(position, Default::default());
+        settle(cx);
+        assert_eq!(observed.presses.take(), ["panel"]);
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(!popup.is_open() && popup.state().mounted);
+        assert!(observed.painted.get().unwrap().contains(&position));
+        cx.simulate_click(position, Default::default());
+        settle(cx);
+        assert_eq!(observed.presses.take(), ["down", "click"], "{modal:?}");
+        assert!(popup.state().mounted);
+
+        cx.update(|w, cx| assert!(popup.set_open(true, Default::default(), w, cx)));
+        settle(cx);
+        cx.executor().advance_clock(duration);
+        settle(cx);
+        cx.simulate_click(position, Default::default());
+        settle(cx);
+        assert_eq!(observed.presses.take(), ["panel"]);
+        assert!(popup.is_open() && popup.state().mounted);
+    }
+}
+
+#[gpui::test]
+fn hidden_and_fresh_content_share_enter_timing_and_release_instant_exits(cx: &mut TestAppContext) {
+    for keep in [false, true] {
+        let popup = create_popup(POPOVER_PRESET, None, None);
+        let (cx, observed) = mount(cx, &popup);
+        let completed = Rc::new(RefCell::new(Vec::new()));
+        let duration = std::time::Duration::from_millis(100);
+        observed.keep_mounted.set(keep);
+        popup.set_enter_duration(duration);
+        cx.update(|w, cx| {
+            let events = completed.clone();
+            popup.configure(
+                PopupOptions {
+                    on_open_change_complete: Some(Rc::new(move |open| {
+                        events.borrow_mut().push(open)
+                    })),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            w.refresh();
+        });
+        settle(cx);
+        assert_eq!(observed.panel.get().is_some(), keep);
+        let trigger = cx.debug_bounds("a").unwrap().center();
+        for n in 0..2 {
+            cx.simulate_click(trigger, Default::default());
+            settle(cx);
+            assert!(popup.is_open() && popup.state().mounted);
+            assert!(observed.panel.get().is_some());
+            assert!(observed.painted.get().is_some());
+            cx.executor().advance_clock(duration / 2);
+            settle(cx);
+            assert_eq!(completed.borrow().len(), n * 2);
+            cx.executor().advance_clock(duration / 2);
+            settle(cx);
+            assert_eq!(completed.borrow().len(), n * 2 + 1);
+            cx.simulate_click(trigger, Default::default());
+            settle(cx);
+            assert!(!popup.is_open() && !popup.state().mounted);
+            assert!(popup.0.borrow().exit.is_none());
+            assert!(observed.painted.get().is_none());
+            assert_eq!(observed.panel.get().is_some(), keep);
+        }
+        assert_eq!(*completed.borrow(), [true, false, true, false]);
+    }
 }

@@ -978,6 +978,62 @@ pub(crate) fn popup_content_with_focus<P: Clone + PartialEq + 'static, R: Clone 
     render_popup_content(controller, focus, props, false, true, window, cx, render)
 }
 
+// Keep the exit visible while presses fall through to the page. GPUI records
+// the current content mask on each hitbox during prepaint. Paint runs later
+// with the normal mask, including the panel's own overflow clipping.
+struct ExitingPanel(AnyElement);
+
+impl gpui::Element for ExitingPanel {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let empty = gpui::ContentMask {
+            bounds: Bounds::default(),
+        };
+        window.with_content_mask(Some(empty), |window| self.0.prepaint(window, cx));
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(window, cx);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     controller: &PopupController<P, R>,
@@ -1035,7 +1091,12 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                     panel.opacity(1. - progress)
                 });
             return Some(
-                deferred(anchored().position(bounds.origin).child(panel)).into_any_element(),
+                deferred(
+                    anchored()
+                        .position(bounds.origin)
+                        .child(ExitingPanel(panel.into_any_element())),
+                )
+                .into_any_element(),
             );
         }
         return Some(panel.hidden().into_any_element());
