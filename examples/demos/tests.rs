@@ -4547,7 +4547,7 @@ fn drag_demo_divider_starts_at_half_and_steps_only_horizontally(cx: &mut TestApp
     }
 }
 
-fn begin_divider_drag(view: &mut VisualTestContext) {
+fn begin_handle_drag(view: &mut VisualTestContext) {
     let start = view.debug_bounds("drag-handle").unwrap().center();
     let mods = Modifiers::none();
     view.simulate_mouse_move(start, None, mods);
@@ -4572,7 +4572,7 @@ fn drag_demo_divider_tracks_the_measured_root_and_discards_canceled_drafts(
 ) {
     let view = mount("behaviors/bind-drag", cx);
     press("tab", view);
-    begin_divider_drag(view);
+    begin_handle_drag(view);
     let root = view.debug_bounds("drag-root").unwrap();
     assert_eq!(root.size.width, gpui::px(448.));
     assert_eq!(root.size.height, gpui::px(160.));
@@ -4598,7 +4598,7 @@ fn drag_demo_divider_tracks_the_measured_root_and_discards_canceled_drafts(
     view.run_until_parked();
     assert_eq!(focused(view)["numeric_value"], 50.);
 
-    begin_divider_drag(view);
+    begin_handle_drag(view);
     let end = move_divider_drag(view, narrow.size.width * 0.9);
     view.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
     view.run_until_parked();
@@ -4638,7 +4638,7 @@ fn drag_demo_collapse_remembers_open_width_and_exposes_range(cx: &mut TestAppCon
 fn drag_demo_collapse_previews_easing_and_snaps_only_on_release(cx: &mut TestAppContext) {
     let view = mount("behaviors/bind-drag-collapse", cx);
     press("tab", view);
-    begin_divider_drag(view);
+    begin_handle_drag(view);
     let end = move_divider_drag(view, gpui::px(60.));
     let draft = focused(view)["numeric_value"].as_f64().unwrap();
     assert_eq!(draft, 45.);
@@ -4647,7 +4647,7 @@ fn drag_demo_collapse_previews_easing_and_snaps_only_on_release(cx: &mut TestApp
     view.run_until_parked();
     assert_eq!(focused(view)["numeric_value"], 160.);
 
-    begin_divider_drag(view);
+    begin_handle_drag(view);
     let end = move_divider_drag(view, gpui::px(60.));
     view.simulate_mouse_up(end, gpui::MouseButton::Left, Modifiers::none());
     view.run_until_parked();
@@ -4656,7 +4656,7 @@ fn drag_demo_collapse_previews_easing_and_snaps_only_on_release(cx: &mut TestApp
     press("enter", view);
     assert_eq!(focused(view)["numeric_value"], 160.);
 
-    begin_divider_drag(view);
+    begin_handle_drag(view);
     let end = move_divider_drag(view, gpui::px(120.));
     let draft = focused(view)["numeric_value"].as_f64().unwrap();
     assert_eq!(draft, 140.);
@@ -4777,7 +4777,7 @@ fn drag_demo_workspace_keeps_the_grab_offset_and_cancels_the_live_draft(cx: &mut
     view.run_until_parked();
     assert_eq!(focused(view)["numeric_value"], 160.);
 
-    begin_divider_drag(view);
+    begin_handle_drag(view);
     let drag_center = view.debug_bounds("drag-handle").unwrap().center();
     let end = move_divider_drag(view, drag_center.x - root.left() - gpui::px(80.));
     view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
@@ -4785,6 +4785,131 @@ fn drag_demo_workspace_keeps_the_grab_offset_and_cancels_the_live_draft(cx: &mut
     assert_eq!(focused(view)["numeric_value"], 48.);
     press("enter", view);
     assert_eq!(focused(view)["numeric_value"], 160.);
+}
+
+#[gpui::test]
+fn drag_demo_dial_supports_single_steps_pages_and_endpoints(cx: &mut TestAppContext) {
+    let view = mount("behaviors/bind-drag-dial", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Volume");
+    assert_eq!(focused(view)["min_numeric_value"], 0.);
+    assert_eq!(focused(view)["max_numeric_value"], 100.);
+    assert_eq!(focused(view)["numeric_value"], 40.);
+    for (key, value) in [
+        ("left", 39.),
+        ("down", 38.),
+        ("right", 39.),
+        ("up", 40.),
+        ("pageup", 50.),
+        ("pagedown", 40.),
+        ("home", 0.),
+        ("left", 0.),
+        ("end", 100.),
+        ("up", 100.),
+    ] {
+        press(key, view);
+        assert_eq!(focused(view)["numeric_value"], value);
+    }
+}
+
+#[gpui::test]
+fn drag_demo_dial_uses_shortest_arcs_resets_at_the_center_and_restores_on_escape(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/bind-drag-dial", cx);
+    press("tab", view);
+    let knob = view.debug_bounds("drag-handle").unwrap();
+    assert_eq!(knob.size, gpui::size(gpui::px(136.), gpui::px(136.)));
+    let center = knob.center();
+    let at = |x, y| center + gpui::point(gpui::px(x), gpui::px(y));
+    let mods = Modifiers::none();
+    let start = at(-48., 2.);
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+
+    for (position, level) in [
+        (at(-48., -2.), 42.),
+        (at(5., 0.), 42.),
+        (at(0., 48.), 42.),
+        (at(-48., 0.), 75.),
+    ] {
+        view.simulate_mouse_move(position, gpui::MouseButton::Left, mods);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        view.run_until_parked();
+        assert_eq!(focused(view)["numeric_value"], level, "{position:?}");
+    }
+    press("escape", view);
+    view.simulate_mouse_up(at(-48., 0.), gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(focused(view)["numeric_value"], 40.);
+}
+
+#[gpui::test]
+fn drag_demo_scrub_applies_half_of_each_sample_and_keeps_work_after_escape(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/bind-drag-scrub", cx);
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Opacity");
+    assert_eq!(focused(view)["min_numeric_value"], 0.);
+    assert_eq!(focused(view)["max_numeric_value"], 100.);
+    assert_eq!(focused(view)["numeric_value"], 50.);
+    let start = view.debug_bounds("drag-handle").unwrap().center();
+    let mods = Modifiers::none();
+    begin_handle_drag(view);
+    for (dx, value) in [(2., 50.), (7., 54.), (8., 55.), (7., 55.)] {
+        let position = start + gpui::point(gpui::px(dx), gpui::px(0.));
+        view.simulate_mouse_move(position, gpui::MouseButton::Left, mods);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        view.run_until_parked();
+        assert_eq!(focused(view)["numeric_value"], value, "{dx}");
+    }
+    press("escape", view);
+    view.simulate_mouse_up(
+        start + gpui::point(gpui::px(7.), gpui::px(0.)),
+        gpui::MouseButton::Left,
+        mods,
+    );
+    view.run_until_parked();
+    assert_eq!(focused(view)["numeric_value"], 55.);
+}
+
+#[gpui::test]
+fn drag_demo_scrub_lock_vetoes_pointer_motion_and_preserves_keyboard_steps(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/bind-drag-scrub", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Locked");
+    assert_eq!(nodes("CheckBox", view).len(), 1);
+    press("space", view);
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    view.run_until_parked();
+    assert_eq!(focused(view)["toggled"], "True");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Opacity");
+
+    for (key, value) in [
+        ("left", 49.),
+        ("down", 48.),
+        ("right", 49.),
+        ("up", 50.),
+        ("home end pageup pagedown", 50.),
+    ] {
+        press(key, view);
+        assert_eq!(focused(view)["numeric_value"], value);
+    }
+    let start = view.debug_bounds("drag-handle").unwrap().center();
+    let end = start + gpui::point(gpui::px(42.), gpui::px(0.));
+    let mods = Modifiers::none();
+    begin_handle_drag(view);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(focused(view)["numeric_value"], 50.);
 }
 
 #[gpui::test]

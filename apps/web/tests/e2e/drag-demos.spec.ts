@@ -406,3 +406,35 @@ test("mailbox workspace toggles once and allows folder changes in the rail", asy
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("volume dial supports page steps and returns to the initial level", async ({ page }) => {
+  const { canvas, frame } = await launch(page, "/behaviors/bind-drag/", "behaviors/bind-drag-dial");
+  await page.keyboard.press("Tab");
+  const initial = await canvas.screenshot();
+  await page.keyboard.press("PageUp");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  await page.keyboard.press("PageDown");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});
+
+test("locked opacity scrubber still accepts the arrow keys", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/bind-drag/",
+    "behaviors/bind-drag-scrub",
+  );
+  await page.keyboard.press("Tab");
+  const initial = await canvas.screenshot();
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  await page.keyboard.press("Tab");
+  const locked = await canvas.screenshot();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(async () => (await canvas.screenshot()).equals(locked)).toBe(false);
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(async () => (await canvas.screenshot()).equals(locked)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

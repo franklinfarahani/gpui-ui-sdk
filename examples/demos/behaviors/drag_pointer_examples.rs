@@ -1,6 +1,12 @@
-use crate::shared::styles;
-use gpui::{App, Context, Entity, FocusHandle, Render, Subscription, Window, div, prelude::*, px};
-use gpui_ui_sdk::drag_and_drop::{BindDragOptions, DragBinding, DragEnd, PointerSample};
+use super::{bind_drag_dial as dial, bind_drag_scrub as scrub};
+use gpui::{
+    App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Point, Render, Role,
+    Subscription, Window, canvas, div, prelude::*,
+};
+use gpui_ui_sdk::drag_and_drop::{
+    BindDragOptions, DRAG_THRESHOLD, DragBinding, DragEnd, PointerSample,
+};
+use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
@@ -8,115 +14,131 @@ pub(crate) enum Example {
     Dial,
 }
 
-impl Example {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Scrub => "Opacity",
-            Self::Dial => "Volume",
-        }
-    }
-
-    fn initial(self) -> f32 {
-        match self {
-            Self::Scrub => 80.,
-            Self::Dial => 65.,
-        }
-    }
+fn angle(center: Point<Pixels>, position: Point<Pixels>) -> Option<f32> {
+    let delta = position - center;
+    let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+    (dx.hypot(dy) >= 12.).then(|| dy.atan2(dx).to_degrees())
 }
 
-struct ResizeDemo {
+struct Turn {
+    from: f32,
+    level: f32,
+    last: Option<f32>,
+}
+
+pub(super) struct Meter {
     example: Example,
     value: f32,
-    original: f32,
-    raw: f32,
-    dragging: bool,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    turn: Option<Turn>,
+    pub(super) locked: bool,
     binding: DragBinding,
     _activation: Subscription,
     focus: FocusHandle,
 }
 
-impl ResizeDemo {
-    fn adjust(&mut self, value: f32) {
-        self.value = value.clamp(0., 100.);
+impl Meter {
+    fn press(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        if self.example == Example::Dial {
+            self.turn = Some(Turn {
+                from: self.value,
+                level: self.value,
+                last: angle(self.bounds.get().center(), position),
+            });
+            cx.notify();
+        }
     }
 
     fn moved(&mut self, sample: PointerSample) {
-        let delta = match self.example {
-            Example::Dial => -f32::from(sample.y - sample.origin.y),
-            Example::Scrub if sample.locked => {
-                self.raw += f32::from(sample.movement_x);
-                self.raw
+        match self.example {
+            Example::Scrub => {
+                self.value = (self.value + f32::from(sample.movement_x) / 2.)
+                    .clamp(0., 100.)
+                    .round()
             }
-            _ => f32::from(sample.x - sample.origin.x),
+            Example::Dial => {
+                let Some(turn) = self.turn.as_mut() else {
+                    return;
+                };
+                let next = angle(self.bounds.get().center(), sample.event.position);
+                if let (Some(last), Some(now)) = (turn.last, next) {
+                    let delta = (now - last + 540.) % 360. - 180.;
+                    turn.level = (turn.level + delta / dial::SWEEP * 100.).clamp(0., 100.);
+                    self.value = turn.level.round();
+                }
+                turn.last = next;
+            }
+        }
+    }
+
+    fn keydown(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = match event.keystroke.key.as_str() {
+            "left" | "down" => -1.,
+            "right" | "up" => 1.,
+            "pageup" if self.example == Example::Dial => 10.,
+            "pagedown" if self.example == Example::Dial => -10.,
+            "home" if self.example == Example::Dial => -100.,
+            "end" if self.example == Example::Dial => 100.,
+            _ => return,
         };
-        let value = self.original + delta;
-        self.adjust(value);
+        self.value = (self.value + delta).clamp(0., 100.);
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
     }
 }
 
-impl Render for ResizeDemo {
+impl Render for Meter {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = styles::colors();
-        let label = self.example.label();
-        let text = format!("{}%", self.value.round());
+        let bounds = self.bounds.clone();
+        let owner = cx.weak_entity();
+        let label = match self.example {
+            Example::Dial => "Volume",
+            Example::Scrub => "Opacity",
+        };
         let handle = div()
             .id("drag-handle")
             .debug_selector(|| "drag-handle".to_owned())
-            .role(gpui::Role::Slider)
+            .role(Role::Slider)
             .aria_label(label)
+            .aria_min_numeric_value(0.)
+            .aria_max_numeric_value(100.)
+            .aria_numeric_value(self.value.into())
             .track_focus(&self.focus)
             .tab_stop(true)
-            .w(px(86.))
-            .h(px(40.))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .bg(colors.surface_2)
-            .when(self.dragging, |handle| {
-                handle.border_1().border_color(colors.line)
-            })
-            .child(text.clone())
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let (min, max, step) = (0., 100., 1.);
-                match event.keystroke.key.as_str() {
-                    "left" | "down" => this.adjust(this.value - step),
-                    "right" | "up" => this.adjust(this.value + step),
-                    "home" => this.adjust(min),
-                    "end" => this.adjust(max),
-                    _ => return,
-                }
-                window.prevent_default();
-                cx.stop_propagation();
-                cx.notify();
-            }));
-        let handle = self.binding.keyboard(self.binding.handle(handle));
-        let body = styles::row().child(handle).child(
-            div()
-                .w(px(180.))
-                .h(px(12.))
-                .rounded_md()
-                .bg(colors.surface_2)
-                .child(
-                    div()
-                        .w(px(self.value * 1.8))
-                        .h_full()
-                        .bg(colors.line)
-                        .rounded_md(),
-                ),
-        );
-        styles::stack()
-            .child(label)
-            .child(body)
+            .relative()
+            .when(self.example == Example::Dial, |s| s.cursor_grab())
+            .when(self.turn.is_some(), |s| s.cursor_move())
             .child(
-                div()
-                    .id("drag-value")
-                    .role(gpui::Role::Status)
-                    .aria_label(text.clone())
-                    .child(text),
+                canvas(move |rect, _, _| bounds.set(rect), |_, (), _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
             )
-            .child(self.binding.listener())
+            .child(self.binding.touch_handle(move |event, window, cx| {
+                owner
+                    .update(cx, |this, cx| this.press(event.start_position, window, cx))
+                    .is_ok()
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    if !window.default_prevented()
+                        && !window.last_input_was_touch()
+                        && this.binding.press(event)
+                    {
+                        this.press(event.position, window, cx);
+                    }
+                }),
+            )
+            .on_key_down(cx.listener(Self::keydown));
+        let body = match self.example {
+            Example::Dial => dial::layout(handle, self.value),
+            Example::Scrub => scrub::layout(handle, self.value, self.locked, cx),
+        };
+        self.binding.keyboard(body.child(self.binding.listener()))
     }
 }
 
@@ -124,38 +146,36 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
     window.use_state(cx, |window, cx| {
         let (binding, activation) = DragBinding::for_view(
             BindDragOptions {
-                threshold: px(5.),
-                cancel_on_escape: true,
+                threshold: DRAG_THRESHOLD,
+                cancel_on_escape: example == Example::Dial,
                 lock: example == Example::Scrub,
                 ..Default::default()
             },
             window,
             cx,
-            |this: &mut ResizeDemo, _, _, cx| {
-                this.original = this.value;
-                this.raw = 0.;
-                this.dragging = true;
-                cx.notify();
-                true
-            },
+            |this: &mut Meter, _, _, _| !this.locked,
             |this, sample, _, cx| {
                 this.moved(sample);
                 cx.notify();
             },
             |this, end, _, cx| {
-                if matches!(end, DragEnd::Canceled(_)) {
-                    this.value = this.original;
+                if let Some(turn) = this.turn.take() {
+                    if matches!(end, DragEnd::Canceled(_)) {
+                        this.value = turn.from;
+                    }
+                    cx.notify();
                 }
-                this.dragging = false;
-                cx.notify();
             },
         );
-        ResizeDemo {
+        Meter {
             example,
-            value: example.initial(),
-            original: example.initial(),
-            raw: 0.,
-            dragging: false,
+            value: match example {
+                Example::Dial => 40.,
+                Example::Scrub => 50.,
+            },
+            bounds: Default::default(),
+            turn: None,
+            locked: false,
             binding,
             _activation: activation,
             focus: cx.focus_handle().tab_stop(true),
