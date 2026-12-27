@@ -568,3 +568,27 @@ test("depth limits protect Inbox and the entire Work subtree", async ({ page }) 
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("Folders keeps the current file pane through navigation and cancelled moves", async ({
+  page,
+}) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-tree-reorder/",
+    "behaviors/tree-reorder-folders",
+  );
+  for (const key of ["Tab", "ArrowRight"]) await page.keyboard.press(key);
+  const website = await canvas.screenshot();
+  await page.keyboard.press("Enter");
+  expect((await canvas.screenshot()).equals(website)).toBe(true);
+  for (const key of ["ArrowRight", "Enter", "ArrowLeft"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(website)).toBe(false);
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await canvas.screenshot()).equals(website)).toBe(true);
+  for (const key of ["Space", "ArrowLeft"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(website)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await canvas.screenshot()).equals(website)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

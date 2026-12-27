@@ -1,4 +1,7 @@
-use super::{spatial_examples, tree_reorder_limits as limits, tree_reorder_outline as handbook};
+use super::{
+    spatial_examples, tree_reorder_folders as folders, tree_reorder_limits as limits,
+    tree_reorder_outline as handbook,
+};
 use crate::shared::styles;
 use gpui::{App, Context, Entity, Render, SharedString, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
@@ -62,7 +65,7 @@ impl Example {
                 ("Projects", 0),
                 ("Website", 1),
                 ("Drafts", 2),
-                ("Launch", 2),
+                ("Launch", 1),
                 ("Recipes", 0),
                 ("Soups", 1),
                 ("Baking", 1),
@@ -85,9 +88,8 @@ impl Example {
     fn label(self) -> &'static str {
         match self {
             Self::Pages => "Pages",
-            Self::Limits => "Folders",
+            Self::Limits | Self::Folders => "Folders",
             Self::Outline => "Team Handbook outline",
-            Self::Folders => "File tree",
             Self::Layers => "Layers",
         }
     }
@@ -110,7 +112,8 @@ struct DragTree {
     tree: Rc<RefCell<TreeReorder<String>>>,
     committed: Rc<RefCell<Vec<TreeReorderRow<String>>>>,
     binding: Option<DragBinding>,
-    closed: HashSet<String>,
+    expanded: Rc<RefCell<HashSet<String>>>,
+    pickup: Rc<RefCell<Option<String>>>,
     leases: HashMap<String, Subscription>,
     roving: RovingFocus<RowProps>,
     pending: Rc<Cell<bool>>,
@@ -146,25 +149,76 @@ impl DragTree {
         }
     }
 
+    fn folder_path(&self, key: &str) -> String {
+        let rows = self.committed.borrow();
+        let mut path = Vec::new();
+        for row in rows.iter() {
+            path.truncate(row.depth);
+            if row.key == key {
+                break;
+            }
+            path.push(row.key.as_str());
+        }
+        if path.is_empty() {
+            "All folders".to_owned()
+        } else {
+            path.join(" / ")
+        }
+    }
+
+    fn toggle(&self, key: &str) {
+        let mut expanded = self.expanded.borrow_mut();
+        if !expanded.remove(key) {
+            expanded.insert(key.to_owned());
+        }
+    }
+
+    fn folder_key(&mut self, row: &RowProps, key: &str, window: &mut Window, cx: &mut App) -> bool {
+        if self.kind != Example::Folders || self.pickup.borrow().is_some() {
+            return false;
+        }
+        match (key, row.expanded) {
+            ("enter", _) => self.selected = Some(row.key.clone()),
+            ("right", Some(false)) | ("left", Some(true)) => self.toggle(&row.key),
+            ("right", Some(true)) | ("left", _) => {
+                let rows = self.committed.borrow();
+                let Some(at) = rows.iter().position(|r| r.key == row.key) else {
+                    return false;
+                };
+                let target = if key == "right" {
+                    rows.get(at + 1)
+                } else {
+                    rows[..at].iter().rev().find(|r| r.depth < rows[at].depth)
+                };
+                let Some(target) = target else { return false };
+                self.roving
+                    .focus(Some(target.key.clone().into()), window, cx);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn visible(&self) -> Vec<(String, usize, bool)> {
         let mut tree = self.tree.borrow_mut();
         let rows = tree.rows();
+        let expanded = self.expanded.borrow();
+        let pickup = self.pickup.borrow();
         let mut hidden = None;
         let mut visible = Vec::new();
         for (index, row) in rows.iter().enumerate() {
-            if let Some(depth) = hidden {
-                if row.depth > depth {
-                    continue;
-                }
-                hidden = None;
-            }
             let branch = rows
                 .get(index + 1)
                 .is_some_and(|next| next.depth > row.depth);
-            visible.push((row.key.clone(), row.depth, branch));
-            if self.closed.contains(&row.key) {
-                hidden = Some(row.depth);
+            if hidden.is_some_and(|depth| row.depth > depth) {
+                if pickup.as_ref() != Some(&row.key) {
+                    continue;
+                }
+            } else {
+                hidden = (self.kind == Example::Folders && branch && !expanded.contains(&row.key))
+                    .then_some(row.depth);
             }
+            visible.push((row.key.clone(), row.depth, branch));
         }
         visible
     }
@@ -192,6 +246,7 @@ struct RowProps {
     key: String,
     tab: bool,
     selected: Option<bool>,
+    current: bool,
     expanded: Option<bool>,
     view: gpui::WeakEntity<DragTree>,
 }
@@ -223,7 +278,18 @@ impl PartSpec for TreeRow {
     fn slot() -> SlotDefinition<RowPrimitive, RowProps, ()> {
         SlotDefinition::new("row", |_, _: &PartContext<RowPrimitive, RowProps>| ())
             .role(gpui::Role::TreeItem)
-            .press(|part, _, window, cx| part.handle.focus().focus(window, cx))
+            .press(|part, press, window, cx| {
+                if matches!(press.event, Some(gpui::ClickEvent::Keyboard(_))) {
+                    return;
+                }
+                part.handle.focus().focus(window, cx);
+                let _ = part.props.view.update(cx, |this, cx| {
+                    if this.kind == Example::Folders {
+                        this.selected = Some(part.props.key.clone());
+                        cx.notify();
+                    }
+                });
+            })
             .focusable(|_, part| {
                 if part.props.tab {
                     Focusable::Tab
@@ -234,6 +300,10 @@ impl PartSpec for TreeRow {
             .attrs(|_, part| Attrs {
                 expanded: part.props.expanded,
                 selected: part.props.selected,
+                current: part
+                    .props
+                    .current
+                    .then_some(gpui::accesskit::AriaCurrent::True),
                 ..Default::default()
             })
             .on_mouse_down(|part, event, window, cx| {
@@ -259,7 +329,11 @@ impl PartSpec for TreeRow {
             .on_key_down(|part, event, window, cx| {
                 let row = &part.props;
                 let _ = row.view.update(cx, |this, cx| {
-                    let result = this.tree.borrow_mut().keydown(event, &row.key, false);
+                    let result = if this.folder_key(row, &event.keystroke.key, window, cx) {
+                        MoveKeyResult::Handled
+                    } else {
+                        this.tree.borrow_mut().keydown(event, &row.key, false)
+                    };
                     result.apply(window, cx);
                     if result == MoveKeyResult::Unhandled {
                         if this
@@ -299,6 +373,8 @@ impl Render for DragTree {
             );
         }
         let outline = kind == Example::Outline;
+        let file_tree = kind == Example::Folders;
+        let stacked = window.viewport_size().width < px(416.);
         let narrow = window.viewport_size().width < px(352.);
         let mut numbers = Vec::<usize>::new();
         let mut list = styles::stack()
@@ -307,7 +383,14 @@ impl Render for DragTree {
             .role(gpui::Role::Tree)
             .aria_label(kind.label())
             .gap(px(2.))
-            .when(!outline, |s| s.p(px(5.)))
+            .when(!outline && !file_tree, |s| s.p(px(5.)))
+            .when(file_tree, |s| {
+                s.p(px(6.))
+                    .flex_none()
+                    .bg(colors.tint)
+                    .aria_description(folders::KEYS)
+                    .when(!stacked, |s| s.w(px(240.)).min_h(px(320.)))
+            })
             .when(outline, |s| {
                 s.pt(px(6.))
                     .border_t_1()
@@ -316,11 +399,12 @@ impl Render for DragTree {
             });
         let mut carried = None;
         for (index, (key, depth, branch)) in shown.into_iter().enumerate() {
-            let selected = matches!(kind, Example::Folders | Example::Layers)
-                .then(|| self.selected.as_ref() == Some(&key));
+            let active = self.selected.as_ref() == Some(&key);
+            let selected = (kind == Example::Layers).then_some(active);
+            let current = file_tree && active;
             let locked = kind.locked(&key);
             let expanded =
-                (branch && kind == Example::Folders).then(|| !self.closed.contains(&key));
+                (branch && kind == Example::Folders).then(|| self.expanded.borrow().contains(&key));
             let moving = self.tree.borrow().moving(&key);
             let dragging = self.tree.borrow().dragging(&key);
             let number = if outline {
@@ -339,7 +423,11 @@ impl Render for DragTree {
             } else {
                 key.clone()
             };
-            let count = (kind == Example::Limits).then(|| limits::count(&key));
+            let count = match kind {
+                Example::Limits => Some(limits::count(&key)),
+                Example::Folders => Some(folders::files(&key).len()),
+                _ => None,
+            };
             if carried.is_none() && dragging {
                 carried = Some(key.clone());
             }
@@ -351,6 +439,7 @@ impl Render for DragTree {
                 PartElement::<TreeRow>::with_props(RowProps {
                     key: key.clone(),
                     selected,
+                    current,
                     expanded,
                     tab,
                     view: owner.clone(),
@@ -358,16 +447,19 @@ impl Render for DragTree {
                 .id(SharedString::from(key.clone()))
                 .aria_label(label)
                 .render(move |props, _, _, _| {
-                    let mut row = div()
+                    let row = div()
                         .ml(px(depth as f32 * kind.indent()))
-                        .h(px(32.))
+                        .h(px(if file_tree { 30. } else { 32. }))
                         .flex_none()
                         .flex()
                         .items_center()
                         .gap_2()
                         .px_2()
                         .rounded_md()
-                        .when(!locked, |s| s.cursor_grab())
+                        .when(!locked && !file_tree, |s| s.cursor_grab())
+                        .when(current, |s| {
+                            s.bg(colors.surface_2).font_weight(gpui::FontWeight::MEDIUM)
+                        })
                         .when(outline && depth == 0, |s| {
                             s.font_weight(gpui::FontWeight::SEMIBOLD)
                         })
@@ -383,31 +475,13 @@ impl Render for DragTree {
                                 .text_color(colors.muted)
                         })
                         .when(selected == Some(true), |s| s.bg(colors.surface_2));
-                    if let Some(expanded) = expanded {
-                        let owner = owner.clone();
-                        let toggle = key.clone();
-                        row = row.child(
-                            div()
-                                .id("disclosure")
-                                .role(gpui::Role::Button)
-                                .aria_label(if expanded { "Collapse" } else { "Expand" })
-                                .child(if expanded { "▾" } else { "▸" })
-                                .on_mouse_down(gpui::MouseButton::Left, |_, window, cx| {
-                                    window.prevent_default();
-                                    cx.stop_propagation();
-                                })
-                                .on_click(move |_, _, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        if !this.closed.remove(&toggle) {
-                                            this.closed.insert(toggle.clone());
-                                        }
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    });
-                                }),
-                        );
-                    }
                     let row = match kind {
+                        Example::Folders => row.child(folders::row(name, expanded, move |cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.toggle(&key);
+                                cx.notify();
+                            });
+                        })),
                         Example::Outline => {
                             row.child(handbook::row(&name, &number, narrow, dragging))
                         }
@@ -441,7 +515,11 @@ impl Render for DragTree {
                 gpui::BoxShadow::new(px(0.), px(0.), colors.line.into()).spread_radius(px(1.)),
             ])
             .when(outline, |s| s.p(px(6.)).child(handbook::header()))
+            .when(file_tree, |s| s.flex().when(stacked, |s| s.flex_col()))
             .child(Scope::current().with(instance).wrap(list));
+        if file_tree && let Some(current) = &self.selected {
+            host = host.child(folders::pane(current, self.folder_path(current), stacked));
+        }
         if let Some(binding) = &self.binding {
             host = binding.keyboard(host.child(binding.listener()));
             if let (Some(preview), Some(name)) = (binding.preview(), carried) {
@@ -510,11 +588,23 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
         let write = committed.clone();
         let pending = Rc::new(Cell::new(false));
         let changed = pending.clone();
+        let expanded = Rc::new(RefCell::new(HashSet::from([
+            "Projects".to_owned(),
+            "Website".to_owned(),
+        ])));
+        let opened = expanded.clone();
+        let pickup = Rc::new(RefCell::new(None));
+        let moving = pickup.clone();
         let tree = create_tree_reorder(
             rows,
             TreeReorderOptions {
                 key: Some(Box::new(move || read.borrow().clone())),
-                set: Some(Box::new(move |rows, _| {
+                set: Some(Box::new(move |rows, details| {
+                    if kind == Example::Folders
+                        && let Some(parent) = &details.parent
+                    {
+                        opened.borrow_mut().insert(parent.clone());
+                    }
                     write.replace(rows.to_vec());
                     true
                 })),
@@ -526,7 +616,10 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                 },
                 disabled: Some(Box::new(move |key: &String| kind.locked(key))),
                 indent: Some(Box::new(move || kind.indent())),
-                draft: Some(Box::new(move |_| changed.set(true))),
+                draft: Some(Box::new(move |draft| {
+                    moving.replace(draft.map(|d| d.key.clone()));
+                    changed.set(true);
+                })),
                 preview: matches!(kind, Example::Pages | Example::Outline),
                 ..Default::default()
             },
@@ -537,11 +630,12 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             tree: Rc::new(RefCell::new(tree)),
             committed,
             binding: None,
-            closed: HashSet::new(),
+            expanded,
+            pickup,
             leases: HashMap::new(),
             roving: create_roving_focus(spatial_examples::options("row")),
             pending,
-            selected: None,
+            selected: (kind == Example::Folders).then(|| "Website".to_owned()),
         }
     })
 }

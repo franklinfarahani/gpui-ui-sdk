@@ -6047,6 +6047,124 @@ fn drag_demo_limits_buttons_preserve_row_focus_and_keyboard_drop_announces_level
 }
 
 #[gpui::test]
+fn drag_demo_folders_disclosure_and_focus_do_not_change_the_open_pane(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder-folders", cx);
+    assert_eq!(nodes("Tree", view)[0]["label"], "Folders");
+    assert_eq!(nodes("Region", view)[0]["label"], "Open folder");
+    for selector in [
+        "folder-path-Projects",
+        "folder-title-Website",
+        "home.md",
+        "pricing.md",
+        "about.md",
+    ] {
+        assert!(view.debug_bounds(selector).is_some(), "{selector}");
+    }
+    assert!(view.debug_bounds("Soups").is_none());
+    press("tab right", view);
+    assert_eq!(focused(view)["label"], "Website");
+    assert_eq!(focused(view)["value"], "3");
+    press("right left left", view);
+    assert_eq!(focused(view)["label"], "Website");
+    assert_eq!(focused(view)["expanded"], false);
+    assert!(view.debug_bounds("Drafts").is_none());
+    assert!(view.debug_bounds("folder-title-Website").is_some());
+
+    click("Toggle Website", view);
+    assert_eq!(focused(view)["label"], "Website");
+    assert_eq!(focused(view)["expanded"], true);
+    press("right enter", view);
+    assert_eq!(focused(view)["label"], "Drafts");
+    assert!(
+        view.debug_bounds("folder-path-Projects / Website")
+            .is_some()
+    );
+    assert!(view.debug_bounds("new-menu.md").is_some());
+
+    press("end enter", view);
+    assert_eq!(focused(view)["label"], "Archive");
+    assert!(view.debug_bounds("folder-path-All folders").is_some());
+    assert!(view.debug_bounds("No files yet.").is_some());
+}
+
+#[gpui::test]
+fn drag_demo_folders_breadcrumb_uses_committed_parents_and_drop_opens_new_parent(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/tree-reorder-folders", cx);
+    press("tab right right enter", view);
+    assert_eq!(focused(view)["label"], "Drafts");
+    press("space left", view);
+    assert_eq!(focused(view)["level"], 2);
+    assert!(
+        view.debug_bounds("folder-path-Projects / Website")
+            .is_some()
+    );
+    press("escape", view);
+    assert_eq!(focused(view)["level"], 3);
+    assert!(
+        view.debug_bounds("folder-path-Projects / Website")
+            .is_some()
+    );
+    press("space left space", view);
+    assert_eq!(focused(view)["level"], 2);
+    assert!(view.debug_bounds("folder-path-Projects").is_some());
+    assert!(view.debug_bounds("new-menu.md").is_some());
+
+    press("end up enter", view);
+    assert_eq!(focused(view)["label"], "Travel");
+    assert!(view.debug_bounds("Soups").is_none());
+    press("space right space", view);
+    assert_eq!(focused(view)["label"], "Travel");
+    assert_eq!(focused(view)["level"], 2);
+    assert!(view.debug_bounds("folder-path-Recipes").is_some());
+    assert!(view.debug_bounds("Soups").is_some());
+    assert!(view.debug_bounds("Baking").is_some());
+}
+
+#[gpui::test]
+fn drag_demo_folders_pointer_drop_keeps_the_open_folder_until_click(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder-folders", cx);
+    let start = view.debug_bounds("Launch").unwrap().center();
+    let end = start - gpui::point(gpui::px(16.), gpui::px(0.));
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    assert_eq!(focused(view)["level"], 2);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    gpui_ui_sdk::testing::settle(view);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(focused(view)["label"], "Launch");
+    assert_eq!(focused(view)["level"], 1);
+    assert!(view.debug_bounds("folder-title-Website").is_some());
+    click("Launch", view);
+    assert!(view.debug_bounds("checklist.md").is_some());
+    assert!(view.debug_bounds("folder-path-All folders").is_some());
+}
+
+#[gpui::test]
+fn drag_demo_folders_stack_the_file_pane_below_416(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder-folders", cx);
+    click("Toggle Recipes", view);
+    for width in [416., 415., 320., 480.] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(570.)));
+        gpui_ui_sdk::testing::settle(view);
+        let tree = view.debug_bounds("drag-tree").unwrap();
+        let pane = view.debug_bounds("folder-pane").unwrap();
+        assert!(view.debug_bounds("about.md").unwrap().bottom() <= gpui::px(570.));
+        if width < 416. {
+            assert!(tree.bottom() <= pane.top(), "{tree:?} {pane:?}");
+        } else {
+            assert!(tree.right() <= pane.left(), "{tree:?} {pane:?}");
+        }
+        assert!(pane.right() <= gpui::px(width));
+        assert!(view.debug_bounds("folder-title-Website").is_some());
+    }
+}
+
+#[gpui::test]
 fn drag_demo_tree_moves_an_entire_section(cx: &mut TestAppContext) {
     let view = mount("behaviors/tree-reorder", cx);
     let row_order = |view: &mut VisualTestContext| {
