@@ -29,7 +29,7 @@ Keep the source data and committed drop result in application state.
 
 ### Make the Copy When the Drag Starts
 
-Create the preview from the items captured at pickup, including any selected group.
+Capture the selected keys on pointer down. Once the drag starts, call `bind_drag_preview` with the source bounds and original pointer position. Each `r#move` updates `preview.el` while preserving the grab offset. Use the captured keys for the badge and the drop even if selection changes during the drag.
 
 ### Decide on the Drop
 
@@ -47,7 +47,7 @@ Install the binding on the drag source and retain a keyed handle for keyboard ac
 
 ## Style the Copy
 
-Give the preview the source item’s text and a visual treatment appropriate for the host.
+Paint the source text and colors in `preview.layer` at the window root. The paint callback receives the current bounds without adding a second focus target, accessibility node or interactive control. Call `remove` when the drag ends. This clears `preview.el` and stops painting the layer on the next render.
 
 ## Show Where It Will Drop
 

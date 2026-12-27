@@ -2634,21 +2634,6 @@
       "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."
     },
     {
-      "path": "drag_and_drop::DragPreview::bounds",
-      "kind": "method",
-      "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."
-    },
-    {
-      "path": "drag_and_drop::DragPreview::displacement",
-      "kind": "method",
-      "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."
-    },
-    {
-      "path": "drag_and_drop::DragPreview::displacement_from",
-      "kind": "method",
-      "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."
-    },
-    {
       "path": "drag_and_drop::DragPreview::layer",
       "kind": "method",
       "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."

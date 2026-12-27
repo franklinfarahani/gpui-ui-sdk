@@ -925,10 +925,9 @@ fn lock_position(binding: &Binding) -> Option<Point<Pixels>> {
 pub struct DragPreview {
     /// Number of items carried by this preview, for painting a group badge.
     pub count: usize,
-    /// The source bounds while the preview is mounted.
+    /// Current window-space bounds of the floating copy, absent after removal.
     pub el: Option<Bounds<Pixels>>,
-    origin: Point<Pixels>,
-    current: Point<Pixels>,
+    grab_offset: Point<Pixels>,
 }
 
 /// Creates a floating preview with the source's original bounds and grab offset.
@@ -938,42 +937,21 @@ pub fn bind_drag_preview(bounds: Bounds<Pixels>, pointer: Point<Pixels>) -> Drag
     DragPreview {
         el: Some(bounds),
         count: 1,
-        origin: pointer,
-        current: pointer,
+        grab_offset: pointer - bounds.origin,
     }
 }
 
 impl DragPreview {
     /// Sets the latest pointer position.
     pub fn r#move(&mut self, pointer: Point<Pixels>) {
-        self.current = pointer;
+        if let Some(bounds) = &mut self.el {
+            bounds.origin = pointer - self.grab_offset;
+        }
     }
 
     /// Removes the preview from the next paint.
     pub fn remove(&mut self) {
         self.el = None;
-    }
-
-    /// The bounds translated by how far the pointer moved since pickup.
-    #[must_use]
-    pub fn bounds(&self) -> Bounds<Pixels> {
-        Bounds {
-            origin: self.el.unwrap_or_default().origin + self.displacement(),
-            size: self.el.unwrap_or_default().size,
-        }
-    }
-
-    /// Translation from the original source position.
-    #[must_use]
-    pub fn displacement(&self) -> Point<Pixels> {
-        self.current - self.origin
-    }
-
-    /// Translation needed to draw the source in place after the surrounding
-    /// layout has moved it to its current draft position.
-    #[must_use]
-    pub fn displacement_from(&self, laid_out: Bounds<Pixels>) -> Point<Pixels> {
-        self.bounds().origin - laid_out.origin
     }
 
     /// Draws an inert preview at its window-space bounds. Mount at the window
@@ -986,8 +964,8 @@ impl DragPreview {
             canvas(
                 |_, _, _| (),
                 move |_, (), window, cx| {
-                    if self.el.is_some() {
-                        paint(self.bounds(), window, cx)
+                    if let Some(bounds) = self.el {
+                        paint(bounds, window, cx)
                     }
                 },
             )
@@ -1061,6 +1039,7 @@ mod tests {
         cx.simulate_accessibility_activation();
         crate::testing::settle(cx);
         assert_eq!(paints.borrow().last(), Some(&source));
+        assert_eq!(view.read_with(cx, |view, _| view.preview.el), Some(source));
         view.update(cx, |view, cx| {
             view.preview.r#move(point(px(31.), px(18.)));
             cx.notify();
@@ -1068,6 +1047,10 @@ mod tests {
         crate::testing::settle(cx);
         let translated = Bounds::new(point(px(26.), px(14.)), source.size);
         assert_eq!(paints.borrow().last(), Some(&translated));
+        assert_eq!(
+            view.read_with(cx, |view, _| view.preview.el),
+            Some(translated)
+        );
         cx.update(|window, _| {
             let tree: serde_json::Value =
                 serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
@@ -1087,6 +1070,8 @@ mod tests {
 
         view.update(cx, |view, cx| {
             view.preview.remove();
+            view.preview.r#move(point(px(5.), px(5.)));
+            assert!(view.preview.el.is_none());
             cx.notify();
         });
         paints.borrow_mut().clear();
@@ -1931,7 +1916,10 @@ mod tests {
                     .borrow_mut()
                     .pointer_position(sample.event.position, false, rows);
                 assert_eq!(moving.borrow().order(), ["b", "c", "a", "d"]);
-                assert_eq!(ghost.displacement_from(row(2.)), point(px(5.), px(10.)));
+                assert_eq!(
+                    ghost.el.unwrap().origin - row(2.).origin,
+                    point(px(5.), px(10.))
+                );
             },
             move |end, _, _| {
                 clearing.borrow_mut().take();

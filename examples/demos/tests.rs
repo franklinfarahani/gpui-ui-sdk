@@ -3489,6 +3489,115 @@ fn drag_demos_mount_pointer_preview_list_and_tree_views(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn drag_demo_album_respects_endpoints_and_modified_navigation(cx: &mut TestAppContext) {
+    let view = mount("behaviors/drag-preview-album", cx);
+    press("tab end space home ctrl-right space", view);
+    let selected = nodes("ListBoxOption", view)
+        .into_iter()
+        .filter(|option| option["selected"] == true)
+        .map(|option| option["label"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(selected, ["Morning fog", "City rooftops"]);
+}
+
+#[gpui::test]
+fn drag_demo_album_keeps_photos_and_folders_separate_and_reachable(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+    let view = mount("behaviors/drag-preview-album", cx);
+    for width in [320., 375., 439., 440., 600.] {
+        view.simulate_resize(size(px(width), px(410.)));
+        gpui_ui_sdk::testing::settle(view);
+        let first = view.debug_bounds("preview-source-0").unwrap();
+        let photo = view.debug_bounds("preview-source-11").unwrap();
+        let album = view.debug_bounds("preview-target-0").unwrap();
+        let last = view.debug_bounds("preview-target-2").unwrap();
+        assert!(
+            first.size.width >= px(40.) && photo.size.width >= px(40.),
+            "{width} {first:?} {photo:?}"
+        );
+        assert!(
+            photo.right() <= album.left() || photo.bottom() <= album.top(),
+            "{width} {photo:?} {album:?}"
+        );
+        assert!(
+            first.left() >= px(0.)
+                && last.right() <= px(width)
+                && last.bottom() <= px(410.)
+                && photo.bottom() <= px(410.),
+            "{width} {first:?} {photo:?} {last:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn drag_demo_album_cancellation_keeps_the_picked_selection(cx: &mut TestAppContext) {
+    let view = mount("behaviors/drag-preview-album", cx);
+    click("preview-source-0", view);
+    let start = view.debug_bounds("preview-source-0").unwrap().center();
+    let target = view.debug_bounds("preview-target-2").unwrap().center();
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(target, gpui::MouseButton::Left, mods);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    press("escape", view);
+    view.simulate_mouse_up(target, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|album| album["label"] == "Add 1 photo to Family")
+    );
+    press("escape", view);
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|album| album["label"] == "Family, 0 photos")
+    );
+}
+
+#[gpui::test]
+fn drag_demo_album_carries_the_selection_at_press_and_leaves_later_choices(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/drag-preview-album", cx);
+    press("tab space right space", view);
+    let start = view.debug_bounds("preview-source-1").unwrap().center();
+    let target = view.debug_bounds("preview-target-1").unwrap().center();
+    assert!(view.debug_bounds("preview-source-1").unwrap().size.width > gpui::px(40.));
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    press("right space", view);
+    let selected = |view: &mut VisualTestContext| {
+        nodes("ListBoxOption", view)
+            .into_iter()
+            .filter(|option| option["selected"] == true)
+            .map(|option| option["label"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(selected(view).len(), 3);
+    view.simulate_mouse_move(target, gpui::MouseButton::Left, mods);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    view.simulate_mouse_up(target, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(selected(view), ["Tide pools"]);
+    press("escape", view);
+    assert!(selected(view).is_empty());
+    let albums = nodes("Button", view);
+    for label in [
+        "Favorites, 1 photo",
+        "Road trip, 2 photos",
+        "Family, 0 photos",
+    ] {
+        assert!(
+            albums.iter().any(|album| album["label"] == label),
+            "{label}: {albums:?}"
+        );
+    }
+}
+
+#[gpui::test]
 fn drag_demo_album_moves_two_selected_photos_to_favorites(cx: &mut TestAppContext) {
     let view = mount("behaviors/drag-preview-album", cx);
     press("tab space right space", view);
@@ -3500,12 +3609,13 @@ fn drag_demo_album_moves_two_selected_photos_to_favorites(cx: &mut TestAppContex
         2
     );
     press("tab", view);
-    assert_eq!(focused(view)["label"], "Favorites");
+    assert_eq!(focused(view)["label"], "Add 2 photos to Favorites");
     press("enter", view);
     view.simulate_event(gpui::KeyUpEvent {
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
     });
     view.run_until_parked();
+    assert_eq!(focused(view)["label"], "Favorites, 2 photos");
     assert!(
         !nodes("ListBoxOption", view)
             .iter()

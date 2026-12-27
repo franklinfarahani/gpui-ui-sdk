@@ -28,6 +28,12 @@ live replacements in `set_items` and results from `with_loader`. Wrap each
 `with_data` and build each group with `TriggerMenuGroup::entry`. The native
 loader drops a superseded future to cancel the request.
 
+Read `DragPreview::el` for the current window-space bounds of the floating
+copy. It becomes `None` on removal. Replace `preview.bounds()` with a match on
+`preview.el`. To migrate `displacement` or `displacement_from`, subtract the
+original or current source origin from the floating copy’s origin. The
+`layer` callback receives those same bounds.
+
 Pass `window, cx` after the destination when calling `Reorder::r#move`,
 `Transfer::r#move` or `TreeReorder::r#move`. These methods use the native
 focus tree before the change and after redraw. A bound row can restore a

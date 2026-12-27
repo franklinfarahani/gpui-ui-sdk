@@ -966,7 +966,7 @@ fn native_transfer_pointer_carries_a_group_and_clears_its_preview(cx: &mut gpui:
     cx.simulate_mouse_move(target, MouseButton::Left, mods);
     cx.update(|window, app| window.simulate_next_frame(app));
     assert_eq!(
-        preview.borrow().as_ref().unwrap().displacement(),
+        preview.borrow().as_ref().unwrap().el.unwrap().origin,
         point(px(120.), px(40.))
     );
     let expected = board(&[("todo", &["b"]), ("doing", &["d", "a", "c"])]);
@@ -1105,8 +1105,11 @@ fn a_bound_transfer_preview_keeps_its_grab_offset_through_group_relayout(
     assert_eq!(laid_out.top(), px(100.));
     let preview = binding.preview().unwrap();
     assert_eq!(preview.count, 2);
-    assert_eq!(target - preview.bounds().origin, point(px(50.), px(20.)));
-    assert_eq!(preview.displacement_from(laid_out), point(px(0.), px(-40.)));
+    assert_eq!(target - preview.el.unwrap().origin, point(px(50.), px(20.)));
+    assert_eq!(
+        preview.el.unwrap().origin - laid_out.origin,
+        point(px(0.), px(-40.))
+    );
     cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     assert!(binding.preview().is_none());
     assert_eq!(
@@ -1176,7 +1179,7 @@ fn bound_reorder_tracks_the_pointer_and_releases_preview(cx: &mut gpui::TestAppC
     cx.update(|window, app| window.simulate_next_frame(app));
     assert_eq!(owner.borrow().order(), ["c", "a", "b"]);
     assert_eq!(binding.preview().unwrap().count, 2);
-    assert_eq!(binding.preview().unwrap().bounds().top(), px(72.));
+    assert_eq!(binding.preview().unwrap().el.unwrap().top(), px(72.));
     assert_eq!(owner.borrow().announcement(), Some("a at 2"));
     assert_eq!(steps.get(), 2);
     assert!(writes.borrow().is_empty());
