@@ -1249,7 +1249,10 @@ fn controlled_touch_open_focuses_the_panel_instead_of_the_first_field(cx: &mut T
 }
 
 mod dismissal_layers;
+mod focus_loss;
+mod nested_keys;
 mod pinned_cases;
+mod registration;
 mod triggers;
 
 #[gpui::test]

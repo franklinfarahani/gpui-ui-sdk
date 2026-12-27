@@ -990,7 +990,7 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     let focus_target = focus.clone();
     window.use_keyed_state(key, cx, |window, cx| ContentBinding {
         _mount: controller.mount(),
-        _watch: window.on_focus_out(focus, cx, move |_, window, cx| {
+        _watch: window.on_focus_out(focus, cx, move |event, window, cx| {
             let Some(session) = owner.upgrade().map(|popup| popup.borrow().session) else {
                 return;
             };
@@ -1018,7 +1018,18 @@ fn watch_content_focus<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                     .as_ref()
                     .is_some_and(|focus| focus.contains_focused(window, cx));
                 drop(popup);
-                if matches!(modal, Modal::Full | Modal::TrapFocus) {
+                // Removing the focused child is not a move to the page. Give
+                // the child view a chance to pick a successor before recovering.
+                let lost_child = behavior != PopupBehavior::Tooltip
+                    && focus.is_rendered(window)
+                    && event
+                        .blurred
+                        .upgrade()
+                        .is_none_or(|old| !old.is_rendered(window))
+                    && window
+                        .focused(cx)
+                        .is_none_or(|new| !new.is_rendered(window));
+                if lost_child || matches!(modal, Modal::Full | Modal::TrapFocus) {
                     if crate::platform::covered_focus(&focus, window, cx) {
                         return;
                     }

@@ -15,6 +15,7 @@ struct Page {
     after: FocusHandle,
     panel: Rc<Cell<Bounds<Pixels>>>,
     beneath: Rc<Cell<usize>>,
+    page_scrolls: usize,
 }
 
 impl Page {
@@ -32,6 +33,7 @@ impl Page {
             after: cx.focus_handle().tab_index(2).tab_stop(true),
             panel: Rc::default(),
             beneath: Rc::default(),
+            page_scrolls: 0,
         }
     }
 }
@@ -140,6 +142,7 @@ impl Render for Page {
                     .top(px(200.))
                     .size(px(40.))
                     .track_focus(&self.after)
+                    .on_scroll(cx.listener(|page, _, _, _| page.page_scrolls += 1))
                     .on_mouse_down(MouseButton::Left, move |_, w, cx| page_target.focus(w, cx)),
             )
             .children(content)
@@ -229,6 +232,65 @@ fn a_popup_closed_before_deferred_focus_leaves_the_page_target_alone(cx: &mut Te
     });
     redraw(cx);
     cx.update(|w, cx| assert!(view.read(cx).after.is_focused(w)));
+}
+
+#[gpui::test]
+fn trap_focus_wraps_tab_but_allows_page_scroll_and_outside_press(cx: &mut TestAppContext) {
+    for live in [false, true] {
+        let popup = create_popup(POPOVER_PRESET, None, None);
+        let configure = |modal, w: &mut Window, cx: &mut gpui::App| {
+            popup.configure(
+                PopupOptions {
+                    modal: Some(modal),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+        };
+        let mut view = crate::testing::mount(cx, |w, cx| {
+            configure(if live { Modal::Full } else { Modal::TrapFocus }, w, cx);
+            let mut page = Page::new(popup.clone(), cx);
+            page.close_value = Some("closed".into());
+            page
+        });
+        view.context()
+            .update(|w, cx| drop(popup.open(Default::default(), w, cx)));
+        view.settle();
+        let outside = point(px(320.), px(220.));
+        let wheel = gpui::ScrollEvent {
+            position: outside,
+            delta: gpui::ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        };
+        if live {
+            view.context().simulate_event(wheel.clone());
+            assert_eq!(view.read(|page, _, _| page.page_scrolls), 0);
+            view.context()
+                .update(|w, cx| configure(Modal::TrapFocus, w, cx));
+            view.settle();
+        }
+        assert_eq!(popup.state().modal, Modal::TrapFocus);
+        assert!(view.read(|page, w, _| page.inside.is_focused(w)));
+        for (key, first) in [
+            ("shift-tab", false),
+            ("tab", true),
+            ("tab", false),
+            ("shift-tab", true),
+        ] {
+            view.keys(key);
+            assert!(view.read(|page, w, cx| page.content.contains_focused(w, cx)));
+            assert_eq!(view.read(|page, w, _| page.inside.is_focused(w)), first);
+            assert!(popup.is_open());
+        }
+        assert!(view.read(|page, w, _| page.inside.is_focused(w)));
+        view.context().simulate_event(wheel);
+        assert_eq!(view.read(|page, _, _| page.page_scrolls), 1);
+        view.click(outside, Default::default());
+        view.settle();
+        assert!(!popup.is_open());
+        assert!(view.read(|page, w, _| page.after.is_focused(w)));
+    }
 }
 
 #[gpui::test]
