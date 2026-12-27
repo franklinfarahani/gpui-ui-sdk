@@ -308,6 +308,9 @@ impl CollapsibleApi {
 }
 
 /// A handle to the mounted collapsible.
+///
+/// A GPUI entity containing a clone of this controller can also be tracked
+/// with [`crate::agent::Agent::track`] while the disclosure is mounted.
 #[derive(Clone, Debug, Default)]
 pub struct CollapsibleController(Controller<CollapsibleApi>);
 
@@ -353,6 +356,91 @@ impl CollapsibleController {
     #[must_use]
     pub fn toggle(&self, options: CollapsibleChangeOptions, cx: &mut App) -> bool {
         self.set_open(!self.is_open(), options, cx)
+    }
+}
+
+impl CollapsibleApi {
+    fn trigger_label(&self) -> Option<SharedString> {
+        let trigger = self.context.element("trigger", None)?;
+        let label = trigger.accessible_text.borrow().clone();
+        (!label.trim().is_empty()).then_some(label)
+    }
+}
+
+impl crate::agent::Control for CollapsibleController {
+    fn name(&self) -> (&str, &str) {
+        ("collapsible", "")
+    }
+
+    fn inspect(&self) -> crate::agent::State {
+        let Some(api) = self.0.instance() else {
+            return Default::default();
+        };
+        let state = api.get();
+        let mut snapshot = crate::agent::State {
+            value: state.open.into(),
+            properties: [
+                ("open".into(), state.open.into()),
+                ("disabled".into(), state.disabled.into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        if state.open
+            && let Some(label) = api.trigger_label()
+        {
+            snapshot
+                .properties
+                .insert("buttons".into(), serde_json::json!([label]));
+        }
+        if !state.disabled {
+            snapshot.actions.push("setOpen");
+            if api.context.element("trigger", None).is_some() {
+                snapshot.actions.push("press");
+            }
+        }
+        snapshot
+    }
+
+    fn apply(
+        &mut self,
+        action: &str,
+        args: &[serde_json::Value],
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<(), String> {
+        use serde_json::Value;
+        let api = self.0.instance().ok_or("Collapsible is not mounted")?;
+        if api.get().disabled {
+            return Err("Collapsible is disabled".into());
+        }
+        let (open, reason) = match (action, args) {
+            ("setOpen", [Value::Bool(open)]) => (*open, CollapsibleOpenChangeReason::Imperative),
+            ("press", []) if api.context.element("trigger", None).is_some() => {
+                (!api.is_open(), CollapsibleOpenChangeReason::TriggerPress)
+            }
+            ("press", [Value::String(label)]) => {
+                let buttons = api.trigger_label().into_iter().map(|name| (name, ()));
+                crate::agent::named_button(buttons, label)?.ok_or("Unknown disclosure trigger")?;
+                (!api.is_open(), CollapsibleOpenChangeReason::TriggerPress)
+            }
+            _ => {
+                return Err(
+                    "Expected setOpen with a boolean or press with an optional trigger name".into(),
+                );
+            }
+        };
+        if api.is_open() == open {
+            return Ok(());
+        }
+        let options = CollapsibleChangeOptions {
+            reason: Some(reason),
+            event: None,
+        };
+        if !crate::kernel::with_source(ChangeSource::Agent, || api.set_open(open, options, cx)) {
+            return Err("Collapsible declined the change".into());
+        }
+        cx.notify();
+        Ok(())
     }
 }
 
@@ -447,8 +535,18 @@ impl PartSpec for TriggerPart {
     type Primitive = CollapsibleApi;
     type Props = CollapsibleTriggerProps;
     type State = CollapsibleTriggerState;
+    fn bind(
+        part: &crate::kernel::PartContext<CollapsibleApi, Self::Props>,
+        text: SharedString,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+        let label = part.handle.explicit_label.borrow().clone().unwrap_or(text);
+        part.handle.accessible_text.replace(label);
+    }
     fn slot() -> SlotDefinition<CollapsibleApi, (), CollapsibleTriggerState> {
         SlotDefinition::<CollapsibleApi, (), _>::new("trigger", |s, _| *s)
+            .bind_rendered_text()
             .focusable(|_, _| Focusable::Tab)
             .attrs(|s, _| Attrs {
                 role: Some(Role::Button),

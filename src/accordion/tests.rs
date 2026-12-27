@@ -444,3 +444,115 @@ fn accordion_activates_a_custom_button_on_space_release(cx: &mut TestAppContext)
         vec![SharedString::from("first item")]
     );
 }
+
+#[gpui::test]
+fn accordion_root_and_fieldset_disable_the_trigger_and_agent(cx: &mut TestAppContext) {
+    use crate::{
+        agent::{Access, Agent, Step},
+        field::FieldSet,
+    };
+    use gpui::{Modifiers, px};
+    use std::cell::Cell;
+
+    struct Disclosure {
+        controller: AccordionController,
+        root_disabled: bool,
+        fieldset_disabled: bool,
+        trigger_disabled: Rc<Cell<Option<bool>>>,
+    }
+
+    impl Render for Disclosure {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let trigger_disabled = self.trigger_disabled.clone();
+            FieldSet::new().disabled(self.fieldset_disabled).child(
+                Accordion::new()
+                    .controller(self.controller.clone())
+                    .disabled(self.root_disabled)
+                    .collapsible(true)
+                    .child(
+                        AccordionItem::new()
+                            .value("a")
+                            .child(AccordionHeader::new().child(
+                                AccordionTrigger::new().aria_label("A").render(
+                                    move |mut props, state, _, _| {
+                                        assert_eq!(props.attrs_mut().disabled, state.disabled);
+                                        trigger_disabled.set(Some(state.disabled));
+                                        props.apply(gpui::div().size(px(32.)).child("A"))
+                                    },
+                                ),
+                            ))
+                            .child(AccordionPanel::new().child("Details")),
+                    ),
+            )
+        }
+    }
+
+    let controller = create_accordion_controller();
+    let trigger_disabled = Rc::new(Cell::new(None));
+    let (view, cx) = cx.add_window_view(|_, _| Disclosure {
+        controller: controller.clone(),
+        root_disabled: false,
+        fieldset_disabled: false,
+        trigger_disabled: trigger_disabled.clone(),
+    });
+    cx.update(|window, _| window.activate_window());
+    let binding = cx.new(|_| AccordionAgentBinding::new("Questions", controller.clone()));
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::default();
+        agent.track(&binding, Access::Interactive, cx);
+        agent
+    });
+    let step = |action: &str| Step {
+        target: "Questions".into(),
+        action: action.into(),
+        args: vec![serde_json::json!("a")],
+    };
+
+    for (root_disabled, fieldset_disabled) in [
+        (false, false),
+        (true, false),
+        (false, false),
+        (false, true),
+        (false, false),
+    ] {
+        let disabled = root_disabled || fieldset_disabled;
+        trigger_disabled.set(None);
+        view.update(cx, |view, cx| {
+            view.root_disabled = root_disabled;
+            view.fieldset_disabled = fieldset_disabled;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        assert_eq!(trigger_disabled.get(), Some(disabled));
+        let bounds = controller
+            .0
+            .instance()
+            .unwrap()
+            .context()
+            .parts()
+            .get("trigger", "a")
+            .unwrap()
+            .bounds()
+            .unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        crate::testing::settle(cx);
+        assert_eq!(controller.get_value().is_empty(), disabled);
+
+        agent.update(cx, |agent, cx| {
+            let snapshot = agent.snapshot(cx);
+            assert_eq!(snapshot.len(), 1);
+            let state = &snapshot[0].state;
+            assert_eq!(state.properties["disabled"], disabled);
+            if disabled {
+                assert!(state.actions.is_empty());
+                assert!(agent.act(&[step("open")], cx).is_err());
+                assert!(controller.get_value().is_empty());
+            } else {
+                assert_eq!(controller.get_value(), [SharedString::from("a")]);
+                assert!(state.actions.contains(&"close"));
+                agent.act(&[step("close")], cx).unwrap();
+                assert!(controller.get_value().is_empty());
+            }
+        });
+    }
+}

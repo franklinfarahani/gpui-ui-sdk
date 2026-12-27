@@ -283,3 +283,129 @@ fn disclosure_space_activation_follows_the_authored_role(cx: &mut TestAppContext
         assert_eq!(controller.is_open(), !keep_link);
     }
 }
+
+#[gpui::test]
+fn collapsible_disabling_guards_the_trigger_and_agent_and_recovers(app: &mut TestAppContext) {
+    use crate::{
+        agent::{Access, Agent, Step},
+        field::FieldSet,
+    };
+    use serde_json::json;
+    struct Details {
+        controller: CollapsibleController,
+        inherited: bool,
+        disabled: bool,
+        requests: Rc<RefCell<Vec<(bool, ChangeSource, CollapsibleOpenChangeReason)>>>,
+    }
+    impl Render for Details {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let disabled = self.disabled;
+            let requests = self.requests.clone();
+            FieldSet::new().disabled(disabled && self.inherited).child(
+                Collapsible::new()
+                    .controller(self.controller.clone())
+                    .disabled(disabled && !self.inherited)
+                    .on_open_change(move |open, details| {
+                        requests
+                            .borrow_mut()
+                            .push((open, details.source, details.reason))
+                    })
+                    .child(CollapsibleTrigger::new().child("Details").render(
+                        move |mut props, state, _, _| {
+                            assert_eq!(state.disabled, disabled);
+                            assert_eq!(props.attrs_mut().disabled, disabled);
+                            props.apply(gpui::div().size(gpui::px(40.)).child("Details"))
+                        },
+                    ))
+                    .child(CollapsiblePanel::new().child("More")),
+            )
+        }
+    }
+    for inherited in [false, true] {
+        let controller = create_collapsible_controller();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = app.add_window_view(|_, _| Details {
+            controller: controller.clone(),
+            inherited,
+            disabled: true,
+            requests: requests.clone(),
+        });
+        crate::testing::settle(cx);
+        let binding = cx.new(|_| controller.clone());
+        let agent = cx.new(|cx| {
+            let mut agent = Agent::new(8);
+            agent.track(&binding, Access::Interactive, cx);
+            agent
+        });
+        let step = |action: &str, arg| Step {
+            target: "collapsible".into(),
+            action: action.into(),
+            args: vec![arg],
+        };
+        for disabled in [true, false, true] {
+            view.update(cx, |view, cx| {
+                view.disabled = disabled;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            requests.borrow_mut().clear();
+            let trigger = controller
+                .0
+                .instance()
+                .unwrap()
+                .context
+                .element("trigger", None)
+                .unwrap();
+            cx.simulate_click(trigger.bounds().unwrap().center(), gpui::Modifiers::none());
+            crate::testing::settle(cx);
+            assert_eq!(controller.is_open(), !disabled);
+            agent.update(cx, |agent, cx| {
+                let snapshot = agent.snapshot(cx);
+                assert_eq!(snapshot.len(), 1);
+                let state = &snapshot[0].state;
+                assert_eq!(state.properties["disabled"], disabled);
+                assert_eq!(state.properties["open"], !disabled);
+                let press = step("press", json!("Details"));
+                if disabled {
+                    assert!(state.actions.is_empty());
+                    assert!(agent.act(&[step("setOpen", json!(true))], cx).is_err());
+                    assert!(agent.act(&[press], cx).is_err());
+                    assert!(requests.borrow().is_empty());
+                } else {
+                    assert_eq!(state.actions, ["setOpen", "press"]);
+                    assert_eq!(state.properties["buttons"], json!(["Details"]));
+                    assert!(agent.act(&[step("press", json!("Unknown"))], cx).is_err());
+                    agent.act(&[press], cx).unwrap();
+                    assert!(!controller.is_open());
+                    let closed = agent.snapshot(cx);
+                    assert!(!closed[0].state.properties.contains_key("buttons"));
+                    let sole = Step {
+                        target: "collapsible".into(),
+                        action: "press".into(),
+                        args: vec![],
+                    };
+                    agent.act(&[sole], cx).unwrap();
+                    assert!(controller.is_open());
+                    agent.act(&[step("press", json!("details"))], cx).unwrap();
+                    assert!(!controller.is_open());
+                    for open in [true, false] {
+                        agent.act(&[step("setOpen", json!(open))], cx).unwrap();
+                        assert_eq!(controller.is_open(), open);
+                    }
+                    use CollapsibleOpenChangeReason::{Imperative, TriggerPress};
+                    assert_eq!(
+                        *requests.borrow(),
+                        [
+                            (true, ChangeSource::Mouse, TriggerPress),
+                            (false, ChangeSource::Agent, TriggerPress),
+                            (true, ChangeSource::Agent, TriggerPress),
+                            (false, ChangeSource::Agent, TriggerPress),
+                            (true, ChangeSource::Agent, Imperative),
+                            (false, ChangeSource::Agent, Imperative),
+                        ]
+                    );
+                }
+            });
+        }
+    }
+}

@@ -561,3 +561,115 @@ fn calendar_keeps_extreme_month_counts_within_iso_boundaries(cx: &mut TestAppCon
     assert_eq!(controller.get_month().as_deref(), Some("9999-12"));
     cx.update(|_, cx| assert!(!controller.next(Default::default(), cx)));
 }
+
+#[gpui::test]
+fn calendar_navigation_and_agent_actions_follow_root_and_fieldset_disabling(
+    app: &mut TestAppContext,
+) {
+    use crate::agent::{Access, Agent, Step};
+    use gpui::AppContext;
+    use serde_json::json;
+
+    struct CalendarAvailability {
+        options: CalendarOptions,
+        field_disabled: bool,
+    }
+
+    impl Render for CalendarAvailability {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let disabled = self.options.disabled || self.field_disabled;
+            FieldSet::new().disabled(self.field_disabled).child(
+                Calendar::with_options(self.options.clone())
+                    .child(
+                        CalendarHeading::new()
+                            .with_state(|part, state| part.child(state.label.clone())),
+                    )
+                    .child(
+                        CalendarPrevious::new().render(move |mut props, state, _, _| {
+                            assert_eq!(state.disabled, disabled);
+                            assert_eq!(props.attrs_mut().disabled, disabled);
+                            props.apply(div().size(px(24.)).child("Previous"))
+                        }),
+                    )
+                    .child(CalendarNext::new().render(move |mut props, state, _, _| {
+                        assert_eq!(state.disabled, disabled);
+                        assert_eq!(props.attrs_mut().disabled, disabled);
+                        props.apply(div().size(px(24.)).child("Next"))
+                    })),
+            )
+        }
+    }
+
+    let controller = create_calendar_controller();
+    let proposals = Rc::new(std::cell::Cell::new(0));
+    let (view, cx) = app.add_window_view(|_, _| CalendarAvailability {
+        options: CalendarOptions {
+            controller: Some(controller.clone()),
+            on_month_change: Some(Rc::new({
+                let proposals = proposals.clone();
+                move |_, _| proposals.set(proposals.get() + 1)
+            })),
+            ..opts()
+        },
+        field_disabled: false,
+    });
+    cx.update(|window, _| window.activate_window());
+    repaint(cx);
+    let instance = controller.0.instance().unwrap();
+    let binding = cx.new(|_| instance.clone());
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::new(16);
+        agent.track(&binding, Access::Interactive, cx);
+        agent
+    });
+
+    for (root_disabled, field_disabled) in [
+        (false, false),
+        (true, false),
+        (false, false),
+        (false, true),
+        (false, false),
+    ] {
+        let disabled = root_disabled || field_disabled;
+        view.update(cx, |view, cx| {
+            view.options.disabled = root_disabled;
+            view.field_disabled = field_disabled;
+            cx.notify();
+        });
+        repaint(cx);
+        let before = proposals.get();
+        for (slot, month) in [("previous", "2026-09"), ("next", "2026-10")] {
+            let bounds = instance.context().parts().all(slot)[0].bounds().unwrap();
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            repaint(cx);
+            assert_eq!(
+                controller.get_month().as_deref(),
+                Some(if disabled { "2026-10" } else { month })
+            );
+        }
+
+        agent.update(cx, |agent, cx| {
+            let snapshot = agent.snapshot(cx);
+            assert_eq!(snapshot.len(), 1);
+            let component = &snapshot[0];
+            assert_eq!(component.state.properties["disabled"], disabled);
+            assert_eq!(component.state.properties["month"], "2026-10");
+            assert_eq!(component.state.actions.is_empty(), disabled);
+            let step = |month: &str| Step {
+                target: "calendar".into(),
+                action: "setMonth".into(),
+                args: vec![json!(month)],
+            };
+            let result = agent.act(&[step("2026-11")], cx);
+            assert_eq!(result.is_err(), disabled);
+            assert_eq!(
+                controller.get_month().as_deref(),
+                Some(if disabled { "2026-10" } else { "2026-11" })
+            );
+            if !disabled {
+                agent.act(&[step("2026-10")], cx).unwrap();
+            }
+        });
+        assert_eq!(proposals.get(), before + if disabled { 0 } else { 4 });
+    }
+}
