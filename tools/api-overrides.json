@@ -2679,11 +2679,6 @@
       "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
     },
     {
-      "path": "drag_and_drop::Transfer::with_accepts_in",
-      "kind": "method",
-      "reason": "design.md forced adaptations: Native list navigation accepts typed key actions. A destination rule inspecting the current lists must borrow them from the active transfer to avoid borrowing the owner twice."
-    },
-    {
       "path": "drag_and_drop::Transfer::committed",
       "kind": "method",
       "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."

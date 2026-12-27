@@ -170,7 +170,6 @@ pub struct TransferChange {
 type Group = dyn Fn(&str) -> Vec<String>;
 type Disabled = dyn Fn(&str) -> bool;
 type Accepts = dyn Fn(&str, &str) -> bool;
-type AcceptsIn = dyn Fn(&TransferLists, &str, &str) -> bool;
 type MoveStep = dyn FnMut(&mut dyn FnMut());
 type Label = dyn Fn(&str) -> Option<String>;
 type TransferSet = dyn FnMut(&TransferLists, &TransferChange) -> bool;
@@ -196,7 +195,8 @@ pub struct TransferOptions {
     pub group: Option<Box<Group>>,
     /// Rejects pickup and group membership for disabled items.
     pub disabled: Option<Box<Disabled>>,
-    /// Rejects moving an item into a different list.
+    /// Rejects moving an item into a different list. Capture the same owner
+    /// as [`Self::key`] for rules that depend on current capacity.
     pub accepts: Option<Box<Accepts>>,
     /// Overrides item names in announcements.
     pub label: Option<Box<Label>>,
@@ -245,7 +245,6 @@ pub struct Transfer {
     draft_moved: bool,
     keyboard_pickup: bool,
     step: Option<Box<MoveStep>>,
-    accepts_in: Option<Box<AcceptsIn>>,
     options: TransferOptions,
 }
 
@@ -280,7 +279,6 @@ pub fn create_transfer(lists: TransferLists, mut options: TransferOptions) -> Tr
         draft_moved: false,
         keyboard_pickup: false,
         step: options.step.take(),
-        accepts_in: None,
         options,
     }
 }
@@ -305,17 +303,6 @@ fn transferred(lists: &TransferLists, keys: &[String], list: usize, index: usize
 }
 
 impl Transfer {
-    /// Adds a destination rule that can inspect the lists being moved or rebased.
-    /// Items already in the destination can still be reordered there.
-    #[must_use]
-    pub fn with_accepts_in(
-        mut self,
-        accepts: impl Fn(&TransferLists, &str, &str) -> bool + 'static,
-    ) -> Self {
-        self.accepts_in = Some(Box::new(accepts));
-        self
-    }
-
     fn in_step<T>(&mut self, operation: impl FnOnce(&mut Self) -> T) -> T {
         let Some(mut step) = self.step.take() else {
             return operation(self);
@@ -421,15 +408,11 @@ impl Transfer {
     fn takes(&self, lists: &TransferLists, list: usize, key: &str) -> bool {
         let (name, items) = &lists[list];
         items.iter().any(|item| item == key)
-            || (self
+            || self
                 .options
                 .accepts
                 .as_ref()
                 .is_none_or(|accepts| accepts(key, name))
-                && self
-                    .accepts_in
-                    .as_ref()
-                    .is_none_or(|accepts| accepts(lists, key, name)))
     }
 
     fn announce(&mut self, phase: MovePhase, key: &str, count: usize) {
@@ -481,13 +464,16 @@ impl Transfer {
     /// Picks up and gathers the enabled members of the supplied item's group.
     pub fn grab(&mut self, key: &str, input: ReorderInput) -> bool {
         self.follow();
-        if self.draft.is_some() || self.disabled(key) {
+        if self.draft.is_some() {
             return false;
         }
         let latest = self.latest();
         let Some((list, index)) = locate(latest, key) else {
             return false;
         };
+        if self.disabled(key) {
+            return false;
+        }
         let group = self
             .options
             .group

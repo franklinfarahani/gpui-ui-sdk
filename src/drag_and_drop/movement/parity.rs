@@ -288,19 +288,46 @@ fn transfer_keyboard_moves_within_and_across_lists_and_commits_once(cx: &mut gpu
 }
 
 #[test]
+fn transfer_checks_live_membership_before_calling_the_disabled_rule() {
+    let (owner, read) = controlled_owner(board(&[("todo", &["a", "b"])]));
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let seen = calls.clone();
+    let mut transfer = create_transfer(
+        vec![],
+        TransferOptions {
+            key: Some(read),
+            disabled: Some(Box::new(move |key| {
+                seen.borrow_mut().push(key.to_owned());
+                key == "b"
+            })),
+            ..Default::default()
+        },
+    );
+    *owner.borrow_mut() = board(&[("todo", &["b"])]);
+    assert!(!transfer.grab("a", ReorderInput::Keyboard));
+    assert!(calls.borrow().is_empty());
+    assert!(!transfer.grab("b", ReorderInput::Keyboard));
+    assert_eq!(*calls.borrow(), ["b"]);
+    assert!(transfer.draft().is_none());
+}
+
+#[test]
 fn transfer_capacity_uses_current_lists_for_navigation_and_owner_rebase() {
     let (owner, read) =
         controlled_owner(board(&[("todo", &["a"]), ("doing", &["c"]), ("done", &[])]));
+    let capacity = owner.clone();
     let mut options = TransferOptions {
         key: Some(read),
+        accepts: Some(Box::new(move |_, name| {
+            capacity
+                .borrow()
+                .iter()
+                .any(|(list, items)| list == name && items.is_empty())
+        })),
         ..Default::default()
     };
     let changes = record_proposals(&mut options);
-    let mut transfer = create_transfer(vec![], options).with_accepts_in(|lists, _, name| {
-        lists
-            .iter()
-            .any(|(list, items)| list == name && items.is_empty())
-    });
+    let mut transfer = create_transfer(vec![], options);
     press(&mut transfer, "a", "enter");
     press(&mut transfer, "a", "right");
     assert_eq!(transfer.lists()[2].1, ["a"]);
