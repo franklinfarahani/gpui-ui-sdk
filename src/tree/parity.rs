@@ -755,9 +755,14 @@ impl gpui::Render for FlatOutline {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         use gpui::{InteractiveElement, Styled, div, px};
         let options = self.options.clone();
-        let model = self.options.reorder.as_ref().unwrap().borrow();
         let rows = if self.visible_draft {
-            model.rows().to_vec()
+            self.options
+                .reorder
+                .as_ref()
+                .unwrap()
+                .borrow_mut()
+                .rows()
+                .to_vec()
         } else {
             let data = tree_data_nodes(&options.items);
             let tree = create_tree_collection(data.into_iter().map(|(node, _)| node)).unwrap();
@@ -873,12 +878,12 @@ fn tree_focus_leaving_grabbed_row_restores_the_original_outline(cx: &mut TestApp
     settle(cx);
     cx.update(|window, app| controller.focus(Some("src/a"), window, app));
     cx.simulate_keystrokes("space down");
-    assert_ne!(model.borrow().rows(), original);
+    assert_ne!(model.borrow_mut().rows(), original);
     cx.update(|window, app| controller.reveal(&"docs".into(), window, app));
     settle(cx);
     assert!(has_focus(&controller, "docs", cx));
     assert!(model.borrow().grabbed().is_none());
-    assert_eq!(model.borrow().rows(), original);
+    assert_eq!(model.borrow_mut().rows(), original);
 }
 
 #[gpui::test]
@@ -922,7 +927,7 @@ fn tree_reorder_moves_the_subtree_in_the_draft_and_emits_once_on_drop(cx: &mut T
     cx.simulate_keystrokes("space down");
     settle(cx);
     assert_eq!(
-        model.borrow().rows(),
+        model.borrow_mut().rows(),
         outline(&[
             ("docs", 0),
             ("src", 0),
@@ -937,7 +942,7 @@ fn tree_reorder_moves_the_subtree_in_the_draft_and_emits_once_on_drop(cx: &mut T
     settle(cx);
     let commits = commits.borrow();
     assert_eq!(commits.len(), 1);
-    assert_eq!(commits[0].0, model.borrow().rows());
+    assert_eq!(commits[0].0, model.borrow_mut().rows());
     assert_eq!(commits[0].1.key, "src");
     assert_eq!(commits[0].1.parent, None);
     assert_eq!(commits[0].1.index, 1);
@@ -985,7 +990,7 @@ fn tree_escape_during_pointer_drag_restores_rows_and_ignores_drop(cx: &mut TestA
     assert_eq!(model.borrow().grabbed().map(AsRef::as_ref), Some("docs"));
     assert_eq!(
         model
-            .borrow()
+            .borrow_mut()
             .rows()
             .iter()
             .find(|row| row.key == "docs")
@@ -996,7 +1001,7 @@ fn tree_escape_during_pointer_drag_restores_rows_and_ignores_drop(cx: &mut TestA
     cx.simulate_keystrokes("escape");
     cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
     assert!(model.borrow().grabbed().is_none());
-    assert_eq!(model.borrow().rows(), original);
+    assert_eq!(model.borrow_mut().rows(), original);
 }
 
 struct ObservedTree {
@@ -1244,9 +1249,9 @@ fn keyboard_reorder_cancels_and_commits_nesting(cx: &mut TestAppContext) {
     settle(cx);
     cx.update(|window, app| controller.focus(Some("docs"), window, app));
     cx.simulate_keystrokes("space right escape");
-    assert_eq!(model.borrow().rows(), original);
+    assert_eq!(model.borrow_mut().rows(), original);
     cx.simulate_keystrokes("space right space");
-    let moved = model.borrow();
+    let mut moved = model.borrow_mut();
     assert_eq!(
         moved
             .rows()
@@ -1323,7 +1328,7 @@ fn pointer_tree_reorder_uses_row_middles_and_indent_steps(cx: &mut TestAppContex
     cx.simulate_mouse_move(two, MouseButton::Left, Modifiers::default());
     settle(cx);
     let draft = |depth| {
-        let model = model.borrow();
+        let mut model = model.borrow_mut();
         let rows = model.rows();
         let index = rows.iter().position(|row| row.key == "archive").unwrap();
         assert_eq!(rows[index - 1].key, "copy");
@@ -1466,7 +1471,7 @@ fn tree_committed_drop_stays_visible_until_owner_applies_saved_rows(cx: &mut Tes
     cx.simulate_keystrokes("space down space");
     settle(cx);
     assert_eq!(*applied.borrow(), original);
-    assert_eq!(model.borrow().rows(), dropped);
+    assert_eq!(model.borrow_mut().rows(), dropped);
     assert_eq!(commits.borrow().as_slice(), std::slice::from_ref(&dropped));
     #[cfg(debug_assertions)]
     assert!(
@@ -1476,7 +1481,7 @@ fn tree_committed_drop_stays_visible_until_owner_applies_saved_rows(cx: &mut Tes
     applied.replace(dropped.clone());
     view.update(cx, |_, cx| cx.notify());
     settle(cx);
-    assert_eq!(model.borrow().rows(), dropped);
+    assert_eq!(model.borrow_mut().rows(), dropped);
     assert_eq!(commits.borrow().len(), 1);
 }
 

@@ -33,7 +33,7 @@ Construct the controller with valid rows and a configured depth and movement pol
 
 ### Render the Rows
 
-Render the rows reported by the controller and indent from their current depth.
+Read `tree.rows()` at render time and indent each row from its current depth. The read takes a mutable borrow so the controller can reconcile the latest owner rows with an active move. Release that borrow before handling input.
 
 ### Connect the Row
 

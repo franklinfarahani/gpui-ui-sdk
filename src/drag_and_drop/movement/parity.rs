@@ -1371,7 +1371,7 @@ fn tree_recovers_a_missed_release_before_testing_its_draft(cx: &mut gpui::TestAp
         },
         || {
             model
-                .borrow()
+                .borrow_mut()
                 .rows()
                 .iter()
                 .map(|row| row.key.clone())

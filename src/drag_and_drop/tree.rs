@@ -186,7 +186,6 @@ struct PendingRows<K> {
     authoritative: Vec<TreeReorderRow<K>>,
     earlier: Vec<Vec<TreeReorderRow<K>>>,
     deadline: web_time::Instant,
-    settled: std::cell::OnceCell<Vec<TreeReorderRow<K>>>,
 }
 
 /// Reorders whole subtrees with a provisional draft and a validated commit.
@@ -292,6 +291,14 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
                 }
             }
             if rows != self.rows && self.set_rows(rows).is_err() {
+                if self
+                    .pending
+                    .as_ref()
+                    .is_some_and(|pending| web_time::Instant::now() >= pending.deadline)
+                    && let Some(pending) = self.pending.take()
+                {
+                    self.rebase(pending.authoritative);
+                }
                 self.cancel();
             }
         }
@@ -305,7 +312,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         let rows = if phase == MovePhase::Drop {
             &self.rows[..]
         } else {
-            self.rows()
+            self.displayed()
         };
         let Some(at) = Self::index(rows, key) else {
             return;
@@ -462,6 +469,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         key: &K,
         rtl: bool,
     ) -> Option<super::DragBinding> {
+        owner.borrow_mut().follow();
         super::binding::begin_move(
             owner,
             |tree| {
@@ -489,10 +497,11 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
                         tree.draft.as_ref().map(|draft| draft.keys.len())
                     },
                     move |tree, point, delta| {
+                        tree.follow();
                         let measured = tree.items.measured();
                         let shown = measured.iter().map(|(key, _)| key.clone()).collect();
                         let before = tree
-                            .rows()
+                            .displayed()
                             .iter()
                             .filter(|r| !tree.moving(&r.key))
                             .find(|r| {
@@ -518,25 +527,14 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         )
     }
     /// Returns the draft rows during a move and the committed rows otherwise.
-    pub fn rows(&self) -> &[TreeReorderRow<K>] {
-        if let Some(draft) = &self.draft {
-            return &draft.rows;
-        }
-        if let Some(pending) = &self.pending
-            && web_time::Instant::now() >= pending.deadline
-        {
-            // A controlled owner may acknowledge between input events. Resolve
-            // its value once at expiry, even if the next operation is a read.
-            return pending.settled.get_or_init(|| {
-                self.options
-                    .key
-                    .as_ref()
-                    .map(|read| read())
-                    .filter(|rows| validate_rows(rows).is_ok())
-                    .unwrap_or_else(|| pending.authoritative.clone())
-            });
-        }
-        &self.rows
+    /// Reads the controlled owner before projecting the current subtree.
+    pub fn rows(&mut self) -> &[TreeReorderRow<K>] {
+        self.follow();
+        self.displayed()
+    }
+
+    fn displayed(&self) -> &[TreeReorderRow<K>] {
+        self.draft.as_ref().map_or(&self.rows, |draft| &draft.rows)
     }
 
     /// Returns the key of the grabbed subtree root.
@@ -603,7 +601,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
             .map(|(key, _)| key)
             .collect();
         let before = self
-            .rows()
+            .displayed()
             .iter()
             .filter(|r| !self.moving(&r.key) && shown.contains(&r.key))
             .nth(slot)
@@ -792,14 +790,12 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         if self.options.key.as_ref().is_some_and(|read| read() != rows) {
             let deadline = web_time::Instant::now() + std::time::Duration::from_secs(1);
             if let Some(pending) = &mut self.pending {
-                pending.settled.take();
                 pending.earlier.push(self.rows.clone());
                 pending.deadline = deadline;
             } else {
                 self.pending = Some(PendingRows {
                     authoritative: self.rows.clone(),
                     earlier: Vec::new(),
-                    settled: Default::default(),
                     deadline,
                 });
             }
@@ -1071,7 +1067,7 @@ mod tests {
         impl Render for View {
             fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
                 let destination = self.destination;
-                let rows = self.tree.borrow().rows().to_owned();
+                let rows = self.tree.borrow_mut().rows().to_owned();
                 div()
                     .child(div().track_focus(&self.other))
                     .children(rows.into_iter().map(|row| {
@@ -1181,12 +1177,12 @@ mod tests {
                 let view = view.read(cx);
                 assert!(view.clicked, "{destination:?}");
                 if destination == Destination::Veto {
-                    assert_eq!(view.tree.borrow().rows(), original);
+                    assert_eq!(view.tree.borrow_mut().rows(), original);
                     assert!(!view.action.borrow().as_ref().unwrap().is_focused(window));
                     return;
                 }
                 assert_eq!(
-                    view.tree.borrow().rows(),
+                    view.tree.borrow_mut().rows(),
                     outline(&[('g', 0), ('i', 0), ('w', 1)])
                 );
                 assert_eq!(
@@ -1253,7 +1249,7 @@ mod tests {
             if programmatic.is_some() {
                 assert!(tree.borrow_mut().cancel());
             } else {
-                assert_eq!(tree.borrow().rows(), rows());
+                assert_eq!(tree.borrow_mut().rows(), rows());
             }
         }
     }
@@ -1480,6 +1476,52 @@ mod tests {
     }
 
     #[test]
+    fn reading_rows_tracks_idle_changes_and_removed_pickups_without_input() {
+        let (mut tree, owner) = controlled_tree(rows(), |_, _| panic!("no drop"));
+        let changed = outline(&[('b', 0), ('d', 0)]);
+        owner.replace(changed.clone());
+        assert_eq!(tree.rows(), changed);
+        assert!(tree.grab(&'b'));
+        let nested = outline(&[('b', 0), ('z', 1), ('d', 0)]);
+        owner.replace(nested.clone());
+        assert_eq!(tree.rows(), nested);
+        assert!(tree.moving(&'z'));
+        owner.replace(outline(&[('d', 0)]));
+        assert_eq!(tree.rows(), outline(&[('d', 0)]));
+        assert!(tree.grabbed().is_none());
+    }
+
+    #[test]
+    fn controlled_reads_settle_a_pending_drop_on_the_first_owner_reply() {
+        let (mut tree, owner) = controlled_tree(outline(&[('a', 0), ('b', 0)]), |_, _| true);
+        assert!(tree.grab(&'a'));
+        assert!(tree.place_before(None, 0));
+        assert!(tree.drop());
+        let proposed = outline(&[('b', 0), ('a', 0)]);
+        assert_eq!(tree.rows(), proposed);
+        owner.replace(proposed.clone());
+        assert_eq!(tree.rows(), proposed);
+        assert!(tree.pending.is_none());
+        let changed = outline(&[('d', 0), ('a', 0)]);
+        owner.replace(changed.clone());
+        assert_eq!(tree.rows(), changed);
+    }
+
+    #[test]
+    fn invalid_owner_rows_cannot_extend_a_pending_drop_past_expiry() {
+        let initial = outline(&[('a', 0), ('b', 0)]);
+        let (mut tree, owner) = controlled_tree(initial.clone(), |_, _| true);
+        assert!(tree.grab(&'a'));
+        assert!(tree.place_before(None, 0));
+        assert!(tree.drop());
+        owner.replace(outline(&[('z', 1)]));
+        tree.pending.as_mut().unwrap().deadline = web_time::Instant::now();
+        assert_eq!(tree.rows(), initial);
+        assert!(tree.pending.is_none());
+        assert_eq!(tree.rows(), initial);
+    }
+
+    #[test]
     fn only_new_pickups_of_present_rows_consult_disabled() {
         let (mut tree, owner) = controlled_tree(rows(), |_, _| true);
         let calls = Rc::new(RefCell::new(Vec::new()));
@@ -1493,7 +1535,7 @@ mod tests {
         assert!(!tree.grab(&'e'));
         assert!(tree.grab(&'b'));
         *owner.borrow_mut() = outline(&[('a', 0), ('b', 1), ('z', 2), ('d', 0)]);
-        tree.follow();
+        assert_eq!(tree.rows(), *owner.borrow());
         assert_eq!(tree.grabbed(), Some(&'b'));
         assert!(tree.moving(&'z'));
         assert!(!tree.moving(&'c'));
@@ -1539,7 +1581,7 @@ mod tests {
             controlled_tree(outline(&[('a', 0), ('b', 1), ('d', 0)]), |_, _| true);
         assert!(tree.grab(&'b'));
         *owner.borrow_mut() = outline(&[('a', 0), ('b', 0), ('d', 0)]);
-        tree.follow();
+        assert_eq!(tree.rows(), *owner.borrow());
         assert!(tree.keyboard_step("end", &HashSet::from(['a', 'b', 'd']), false));
         assert_eq!(tree.rows(), outline(&[('a', 0), ('d', 0), ('b', 1)]));
     }

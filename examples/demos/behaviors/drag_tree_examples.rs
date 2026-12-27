@@ -105,7 +105,7 @@ struct DragTree {
 
 impl DragTree {
     fn visible(&self) -> Vec<(String, usize, bool)> {
-        let tree = self.tree.borrow();
+        let mut tree = self.tree.borrow_mut();
         let rows = tree.rows();
         let mut hidden = None;
         let mut visible = Vec::new();

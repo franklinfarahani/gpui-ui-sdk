@@ -2852,9 +2852,9 @@ mod tests {
         crate::testing::settle(cx);
         cx.update(|window, cx| controller.focus(Some("source"), window, cx));
         cx.simulate_keystrokes("space down escape");
-        assert_eq!(model.borrow().rows(), rows);
+        assert_eq!(model.borrow_mut().rows(), rows);
         cx.simulate_keystrokes("space down space");
-        let moved = model.borrow();
+        let mut moved = model.borrow_mut();
         assert_eq!(
             moved.rows(),
             [rows[2].clone(), rows[0].clone(), rows[1].clone()]
@@ -2899,7 +2899,7 @@ mod tests {
         assert_eq!(model.borrow().grabbed().map(AsRef::as_ref), Some("source"));
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
         assert_eq!(
-            model.borrow().rows(),
+            model.borrow_mut().rows(),
             [rows[1].clone(), rows[2].clone(), rows[0].clone()]
         );
         assert!(model.borrow().grabbed().is_none());

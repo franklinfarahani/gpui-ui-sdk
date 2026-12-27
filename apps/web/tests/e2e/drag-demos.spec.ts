@@ -188,3 +188,21 @@ test("column transfers update the preview and let Tab leave the table", async ({
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("the outline renders a moved section and restores its position on Escape", async ({
+  page,
+}) => {
+  const { canvas } = await launch(
+    page,
+    "/behaviors/create-tree-reorder/",
+    "behaviors/tree-reorder-outline",
+  );
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Space");
+  const picked = await canvas.screenshot();
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(async () => (await canvas.screenshot()).equals(picked)).toBe(false);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await canvas.screenshot()).equals(picked)).toBe(true);
+});
