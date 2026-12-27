@@ -143,6 +143,85 @@ fn redraw(cx: &mut gpui::VisualTestContext) {
 }
 
 #[gpui::test]
+fn return_focus_stops_resolving_after_the_first_usable_handle(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| Page::new(popup, cx));
+    redraw(cx);
+    cx.update(|w, cx| {
+        let trigger = view.read(cx).trigger.clone();
+        let missing = cx.focus_handle();
+        let candidates =
+            [missing.clone(), trigger.clone()]
+                .into_iter()
+                .chain(std::iter::once_with(|| {
+                    panic!("resolved another candidate after the trigger")
+                }));
+        assert_eq!(first_return_target(candidates, None, w), Some(trigger));
+        assert_eq!(first_return_target([missing], None, w), None);
+    });
+}
+
+#[gpui::test]
+fn popup_close_skips_unavailable_and_departing_targets_before_returning_focus(
+    cx: &mut TestAppContext,
+) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| Page::new(popup.clone(), cx));
+    cx.update(|w, _| w.activate_window());
+    redraw(cx);
+    let (trigger, inside, after, missing) = cx.update(|_, cx| {
+        let page = view.read(cx);
+        (
+            page.trigger.clone(),
+            page.inside.clone(),
+            page.after.clone(),
+            cx.focus_handle(),
+        )
+    });
+    for (requested, expected) in [
+        (missing, &trigger),
+        (inside.clone(), &trigger),
+        (after.clone(), &after),
+    ] {
+        view.update(cx, |page, cx| {
+            page.props.initial_focus = PopupFocusTarget::Content;
+            page.props.final_focus = Some(PopupFocusTarget::Handle(requested));
+            cx.notify();
+        });
+        cx.update(|w, cx| trigger.focus(w, cx));
+        cx.simulate_keystrokes("enter");
+        redraw(cx);
+        assert!(popup.is_open());
+        cx.update(|w, cx| assert!(view.read(cx).content.is_focused(w)));
+        cx.simulate_keystrokes("escape");
+        redraw(cx);
+        assert!(!popup.is_open());
+        cx.update(|w, _| assert!(expected.is_focused(w)));
+    }
+}
+
+#[gpui::test]
+fn a_popup_closed_before_deferred_focus_leaves_the_page_target_alone(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut page = Page::new(popup.clone(), cx);
+        page.props.initial_focus = PopupFocusTarget::Content;
+        page
+    });
+    cx.update(|w, _| w.activate_window());
+    redraw(cx);
+    cx.update(|w, cx| {
+        let after = view.read(cx).after.clone();
+        assert!(popup.set_open(true, Default::default(), w, cx));
+        w.draw(cx).clear(cx);
+        assert!(popup.set_open(false, Default::default(), w, cx));
+        after.focus(w, cx);
+    });
+    redraw(cx);
+    cx.update(|w, cx| assert!(view.read(cx).after.is_focused(w)));
+}
+
+#[gpui::test]
 fn dialog_dismissal_requires_an_outside_release_and_shields_lower_layers(cx: &mut TestAppContext) {
     let popup = create_popup(DIALOG_PRESET, None, Some(true));
     let requests = Rc::new(RefCell::new(Vec::new()));

@@ -353,6 +353,19 @@ struct ReturnRoute {
     targets: Vec<FocusHandle>,
 }
 
+// A handle can still be registered while its popup is leaving. Returning
+// focus to that subtree would strand it when the panel unmounts.
+fn first_return_target(
+    candidates: impl IntoIterator<Item = FocusHandle>,
+    panel: Option<&FocusHandle>,
+    window: &Window,
+) -> Option<FocusHandle> {
+    candidates.into_iter().find(|candidate| {
+        candidate.is_rendered(window)
+            && !panel.is_some_and(|panel| panel.contains(candidate, window))
+    })
+}
+
 fn return_path(
     window: &mut Window,
     cx: &mut gpui::App,
@@ -659,6 +672,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         if matches!(popup.final_focus, PopupFocusTarget::None) {
             return;
         }
+        let panel = popup.content_focus.clone();
         let mut targets = popup.return_path.clone();
         if let PopupFocusTarget::Handle(handle) = &popup.final_focus {
             targets.insert(0, handle.clone());
@@ -681,7 +695,7 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             {
                 return;
             }
-            if let Some(handle) = targets.iter().find(|handle| handle.is_rendered(window)) {
+            if let Some(handle) = first_return_target(targets, panel.as_ref(), window) {
                 handle.focus(window, cx);
             } else {
                 window.blur(cx);
@@ -1259,18 +1273,17 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                 .is_some_and(|focus| focus.contains_focused(window, cx));
         let final_focus = popup.final_focus.clone();
         let opener = if !open {
-            let original = popup
-                .opener
-                .take()
-                .filter(|handle| handle.is_rendered(window));
-            let trigger = popup
-                .trigger_focus
-                .clone()
-                .filter(|handle| handle.is_rendered(window));
-            let path = std::mem::take(&mut popup.return_path);
-            original
-                .or(trigger)
-                .or_else(|| path.into_iter().find(|handle| handle.is_rendered(window)))
+            let requested = match &final_focus {
+                PopupFocusTarget::Handle(handle) => Some(handle.clone()),
+                PopupFocusTarget::Trigger => popup.trigger_focus.clone(),
+                _ => None,
+            };
+            let candidates = requested
+                .into_iter()
+                .chain(popup.opener.take())
+                .chain(popup.trigger_focus.clone())
+                .chain(std::mem::take(&mut popup.return_path));
+            first_return_target(candidates, popup.content_focus.as_ref(), window)
         } else {
             None
         };
@@ -1288,7 +1301,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         drop(popup);
         if restore {
             match final_focus {
-                PopupFocusTarget::Auto => {
+                PopupFocusTarget::Auto
+                | PopupFocusTarget::Trigger
+                | PopupFocusTarget::Handle(_) => {
                     if let Some(target) = opener {
                         target.focus(window, cx);
                     } else {
@@ -1305,8 +1320,6 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                         }
                     }
                 }
-                PopupFocusTarget::Trigger => self.focus(window, cx),
-                PopupFocusTarget::Handle(focus) => focus.focus(window, cx),
                 PopupFocusTarget::Content | PopupFocusTarget::None => {}
             }
         }

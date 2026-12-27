@@ -127,6 +127,108 @@ fn popover_preserves_link_activation_and_follows_the_mounted_title(cx: &mut Test
     }
 }
 
+#[gpui::test]
+fn popover_initial_focus_falls_back_to_content_and_uses_the_live_replacement(
+    cx: &mut TestAppContext,
+) {
+    struct FocusFixture {
+        root: Popover,
+        trigger: FocusHandle,
+        content: FocusHandle,
+        unusable: FocusHandle,
+        cancel: FocusHandle,
+        disabled_button: bool,
+        use_cancel: bool,
+    }
+
+    impl Render for FocusFixture {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let trigger = PopoverTrigger::bind(
+                Some(&self.root),
+                "open".into(),
+                self.trigger.clone(),
+                None,
+                PopoverTriggerProps::default(),
+                window,
+                cx,
+                |_| div().child("Open"),
+            );
+            // GPUI takes a handle in place of a selector. Neither a disabled
+            // button nor ordinary text renders the requested focus handle.
+            let initial = if self.use_cancel {
+                self.cancel.clone()
+            } else {
+                self.unusable.clone()
+            };
+            let cancel = self.cancel.clone();
+            let disabled_button = self.disabled_button;
+            let content = PopoverContent::bind(
+                &self.root,
+                self.content.clone(),
+                PopoverContentProps {
+                    initial_focus: PopoverInitialFocus::Handle(initial),
+                    ..Default::default()
+                },
+                window,
+                cx,
+                move |_| {
+                    div()
+                        .child(if disabled_button {
+                            crate::button::Button::new()
+                                .disabled(true)
+                                .child("Save")
+                                .into_any_element()
+                        } else {
+                            div().child("Saved").into_any_element()
+                        })
+                        .child(
+                            div()
+                                .id("cancel")
+                                .role(gpui::Role::Button)
+                                .track_focus(&cancel)
+                                .tab_stop(true)
+                                .child("Cancel"),
+                        )
+                },
+            );
+            div().child(trigger).children(content)
+        }
+    }
+
+    for disabled_button in [true, false] {
+        let (view, cx) = cx.add_window_view(|window, cx| FocusFixture {
+            root: Popover::new(Default::default(), window, cx),
+            trigger: cx.focus_handle().tab_stop(true),
+            content: cx.focus_handle(),
+            unusable: cx.focus_handle(),
+            cancel: cx.focus_handle().tab_stop(true),
+            disabled_button,
+            use_cancel: false,
+        });
+        crate::testing::settle(cx);
+        for use_cancel in [false, true] {
+            view.update(cx, |view, cx| {
+                view.use_cancel = use_cancel;
+                cx.notify();
+            });
+            cx.update(|window, cx| view.read(cx).trigger.clone().focus(window, cx));
+            cx.simulate_keystrokes("enter");
+            crate::testing::settle(cx);
+            cx.update(|window, cx| {
+                let view = view.read(cx);
+                assert!(view.root.api().is_open());
+                assert!(!view.unusable.is_rendered(window));
+                assert!(view.cancel.is_rendered(window));
+                assert_eq!(view.content.is_focused(window), !use_cancel);
+                assert_eq!(view.cancel.is_focused(window), use_cancel);
+            });
+            cx.simulate_keystrokes("escape");
+            crate::testing::settle(cx);
+            view.read_with(cx, |view, _| assert!(!view.root.api().is_open()));
+        }
+    }
+}
+
 impl Render for Fixture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let trigger = self.show_trigger.then(|| {
@@ -771,7 +873,7 @@ fn popover_restores_editor_focus_with_reversed_or_app_replaced_selection(cx: &mu
                     div()
                         .w(px(180.))
                         .h(px(35.))
-                        .child(Input::new().controller(&url))
+                        .child(Input::new().controller(&url).default_value("example.org"))
                 },
             );
             div()
@@ -806,8 +908,11 @@ fn popover_restores_editor_focus_with_reversed_or_app_replaced_selection(cx: &mu
             .update(|window, cx| drop(popup.open(Default::default(), window, cx)));
         page.settle();
         page.context().update(|window, cx| {
-            url.focus(window, cx);
             assert!(url.is_focused(window, cx));
+            url.editor().unwrap().update(cx, |editor, cx| {
+                let selection = editor.selected_text_range(false, window, cx).unwrap();
+                assert_eq!(selection.range, 0.."example.org".len());
+            });
             if replace {
                 assert!(opener.set_value("Hello world link", Default::default(), window, cx));
             }

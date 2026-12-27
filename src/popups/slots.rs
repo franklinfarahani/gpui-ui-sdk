@@ -864,6 +864,53 @@ fn focus_content(focus: &FocusHandle, window: &mut Window, cx: &mut App) {
     }
 }
 
+fn schedule_initial_focus<P: 'static, R: 'static>(
+    controller: &PopupController<P, R>,
+    panel: &FocusHandle,
+    source: ChangeSource,
+    setting: PopupFocusTarget,
+    preferred: Option<FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let session = controller.0.borrow().session;
+    let owner = Rc::downgrade(&controller.0);
+    let panel = panel.clone();
+    window.defer(cx, move |window, cx| {
+        let Some(owner) = owner.upgrade() else {
+            return;
+        };
+        let popup = owner.borrow();
+        if !popup.state.open
+            || popup.session != session
+            || popup.content_focus.as_ref() != Some(&panel)
+            || popup
+                .rules
+                .as_ref()
+                .is_some_and(|rules| (rules.child_active)())
+            || !panel.is_rendered(window)
+        {
+            return;
+        }
+        drop(popup);
+        match setting {
+            PopupFocusTarget::Auto if source == ChangeSource::Touch => panel.focus(window, cx),
+            PopupFocusTarget::Auto => match preferred {
+                Some(handle) if handle.is_rendered(window) => handle.focus(window, cx),
+                _ => focus_content(&panel, window, cx),
+            },
+            PopupFocusTarget::Handle(handle) if handle.is_rendered(window) => {
+                handle.focus(window, cx)
+            }
+            PopupFocusTarget::Content | PopupFocusTarget::Handle(_) => panel.focus(window, cx),
+            PopupFocusTarget::Trigger | PopupFocusTarget::None => return,
+        }
+        if panel.contains_focused(window, cx) {
+            crate::text::select_initial_text(window, cx);
+        }
+    });
+}
+
 struct ContentBinding<P, R> {
     _mount: PopupLease<P, R>,
     _watch: gpui::Subscription,
@@ -1138,7 +1185,6 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     popup.content_focus = Some(focus.clone());
     popup.final_focus = props.final_focus.unwrap_or(PopupFocusTarget::Auto);
     let focus_pending = std::mem::take(&mut popup.initial_focus_pending);
-    let focus_initial = focus.clone();
     let content_bounds = popup.content_bounds.clone();
     drop(popup);
     super::warm::change(
@@ -1153,17 +1199,15 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     if let Some(source) = focus_pending
         && (preset.press || focus_on_open)
     {
-        window.defer(cx, move |window, cx| match props.initial_focus {
-            PopupFocusTarget::Auto if source == ChangeSource::Touch => {
-                focus_initial.focus(window, cx)
-            }
-            PopupFocusTarget::Auto => {
-                focus_content(&focus_initial, window, cx);
-            }
-            PopupFocusTarget::Content => focus_initial.focus(window, cx),
-            PopupFocusTarget::Handle(focus) => focus.focus(window, cx),
-            PopupFocusTarget::None | PopupFocusTarget::Trigger => {}
-        });
+        schedule_initial_focus(
+            controller,
+            &focus,
+            source,
+            props.initial_focus,
+            None,
+            window,
+            cx,
+        );
     }
     let layer_id = SharedString::from(format!("popup-layer-{:p}", Rc::as_ptr(&controller.0)));
     let controller = controller.clone();
@@ -1691,37 +1735,15 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
         });
     }
     if let Some(source) = initial {
-        let owner = Rc::downgrade(&controller.0);
-        let target = focus.clone();
-        window.defer(cx, move |window, cx| {
-            let Some(owner) = owner.upgrade() else {
-                return;
-            };
-            let popup = owner.borrow();
-            if !popup.state.open
-                || popup.session != session
-                || popup.rules.as_ref().is_some_and(|r| (r.child_active)())
-            {
-                return;
-            }
-            drop(popup);
-            match props.initial_focus {
-                PopupFocusTarget::Auto if source == ChangeSource::Touch => target.focus(window, cx),
-                PopupFocusTarget::Auto => match preferred_focus {
-                    Some(handle) if handle.is_rendered(window) => handle.focus(window, cx),
-                    _ => focus_content(&target, window, cx),
-                },
-                PopupFocusTarget::Content => target.focus(window, cx),
-                PopupFocusTarget::Handle(handle) if handle.is_rendered(window) => {
-                    handle.focus(window, cx)
-                }
-                PopupFocusTarget::Handle(_) => target.focus(window, cx),
-                PopupFocusTarget::Trigger | PopupFocusTarget::None => return,
-            }
-            if target.contains_focused(window, cx) {
-                crate::text::select_initial_text(window, cx);
-            }
-        });
+        schedule_initial_focus(
+            controller,
+            &focus,
+            source,
+            props.initial_focus,
+            preferred_focus,
+            window,
+            cx,
+        );
     }
     let panel = panel
         .track_focus(&focus)

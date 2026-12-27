@@ -301,6 +301,34 @@ fn only_the_active_mounted_trigger_is_expanded_and_supplies_the_payload(cx: &mut
 }
 
 #[gpui::test]
+fn rebinding_nonmodal_popover_content_after_blur_does_not_take_focus(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (cx, observed) = mount(cx, &popup);
+    cx.update(|w, cx| assert!(popup.set_open(true, Default::default(), w, cx)));
+    settle(cx);
+    cx.update(|w, _| {
+        assert!(
+            popup
+                .0
+                .borrow()
+                .content_focus
+                .as_ref()
+                .unwrap()
+                .is_focused(w)
+        )
+    });
+    observed.delay_content.set(true);
+    settle(cx);
+    assert!(observed.panel.get().is_none());
+    cx.update(|w, cx| w.blur(cx));
+    observed.delay_content.set(false);
+    settle(cx);
+    assert!(popup.is_open());
+    assert!(observed.panel.get().is_some());
+    cx.update(|w, cx| assert!(w.focused(cx).is_none()));
+}
+
+#[gpui::test]
 fn default_popover_acquires_a_viewport_after_reopening_as_a_sheet(cx: &mut TestAppContext) {
     let popup = create_popup(POPOVER_PRESET, None, Some(true));
     let (cx, observed) = mount(cx, &popup);
