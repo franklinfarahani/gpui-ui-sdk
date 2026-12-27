@@ -1336,3 +1336,217 @@ fn disabled_handle_locks_agent_layout_but_allows_explicit_resize(app: &mut TestA
     assert_eq!(controller.get_layout(), Some(vec![25., 75.]));
     assert!(cx.update(|_, cx| controller.set_layout(vec![50., 50.], Default::default(), cx)));
 }
+
+#[gpui::test]
+fn disabled_handle_separates_agent_actions_from_owner_commands_with_events(
+    app: &mut TestAppContext,
+) {
+    let controller = create_resizable_controller();
+    let (_, cx) = app.add_window_view(|_, _| Dynamic {
+        options: ResizableOptions {
+            controller: Some(controller.clone()),
+            default_layout: Some(vec![40., 60.]),
+            ..Default::default()
+        },
+        minimum: 20.0.into(),
+        width: px(208.),
+        collapsed: Some(0.0.into()),
+        handle_disabled: true,
+    });
+    redraw(cx);
+    let options = || ChangeOptions {
+        reason: None,
+        event: Some(InputEvent::Key(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        })),
+    };
+    cx.update(|_, cx| {
+        assert!(!crate::kernel::with_source(ChangeSource::Agent, || {
+            controller.collapse("first", options(), cx)
+        }));
+        assert!(controller.collapse("first", options(), cx));
+        assert_eq!(controller.get_layout(), Some(vec![0., 100.]));
+        assert!(!crate::kernel::with_source(ChangeSource::Agent, || {
+            controller.expand("first", options(), cx)
+        }));
+        assert!(controller.expand("first", options(), cx));
+        assert_eq!(controller.get_layout(), Some(vec![40., 60.]));
+    });
+}
+
+#[gpui::test]
+fn explicit_and_inherited_disabling_block_resizable_drag_and_agent_layout(
+    app: &mut TestAppContext,
+) {
+    use crate::{
+        agent::{Access, Agent, Step},
+        field::FieldSet,
+    };
+    use serde_json::json;
+
+    struct Split {
+        controller: ResizableController,
+        inherited: bool,
+        cap: Option<ResizableSize>,
+        proposals: Rc<RefCell<Vec<(ChangeSource, ResizableLayoutChangeReason)>>>,
+        disabled: bool,
+        handle_disabled: Rc<Cell<Option<bool>>>,
+    }
+
+    impl Render for Split {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let proposals = self.proposals.clone();
+            let handle_disabled = self.handle_disabled.clone();
+            FieldSet::new()
+                .disabled(self.inherited && self.disabled)
+                .child(
+                    Resizable::with_options(ResizableOptions {
+                        controller: Some(self.controller.clone()),
+                        on_layout_change: Some(Rc::new(move |_, details| {
+                            proposals
+                                .borrow_mut()
+                                .push((details.source, details.reason));
+                        })),
+                        default_layout: Some(vec![40., 60.]),
+                        disabled: !self.inherited && self.disabled,
+                        ..Default::default()
+                    })
+                    .flex()
+                    .w(px(208.))
+                    .h(px(60.))
+                    .child(
+                        ResizablePanel::with_props(ResizablePanelProps {
+                            id: "first".into(),
+                            min_size: Some(20.0.into()),
+                            collapsible: true,
+                            collapsed_size: Some(0.0.into()),
+                            ..Default::default()
+                        })
+                        .with_state(|panel, state| panel.w(px(state.size * 2.))),
+                    )
+                    .child(ResizableHandle::new().with_state(move |handle, state| {
+                        handle_disabled.set(Some(state.disabled));
+                        handle.w(px(8.)).h_full()
+                    }))
+                    .child(
+                        ResizablePanel::with_props(ResizablePanelProps {
+                            id: "second".into(),
+                            max_size: self.cap,
+                            ..Default::default()
+                        })
+                        .with_state(|panel, state| panel.w(px(state.size * 2.))),
+                    ),
+                )
+        }
+    }
+
+    for inherited in [true, false] {
+        let controller = create_resizable_controller();
+        let handle_disabled = Rc::new(Cell::new(None));
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = app.add_window_view(|_, _| Split {
+            controller: controller.clone(),
+            inherited,
+            cap: None,
+            proposals: proposals.clone(),
+            disabled: true,
+            handle_disabled: handle_disabled.clone(),
+        });
+        cx.update(|window, _| window.activate_window());
+        redraw(cx);
+        let binding = cx.new(|_| controller.clone());
+        let agent = cx.new(|cx| {
+            let mut agent = Agent::new(8);
+            agent.track(&binding, Access::Interactive, cx);
+            agent
+        });
+        let step = |action: &str, arg| Step {
+            target: "resizable".into(),
+            action: action.into(),
+            args: vec![arg],
+        };
+        agent.update(cx, |agent, cx| {
+            let snapshot = agent.snapshot(cx);
+            let state = &snapshot[0].state;
+            assert_eq!(state.properties["disabled"], true);
+            assert!(state.actions.is_empty());
+            assert!(
+                agent
+                    .act(&[step("setLayout", json!([45, 55]))], cx)
+                    .is_err()
+            );
+            assert!(agent.act(&[step("collapse", json!("first"))], cx).is_err());
+        });
+        let drag = |cx: &mut VisualTestContext| {
+            let at = controller.0.instance().unwrap().ctx.parts().all("handle")[0]
+                .bounds()
+                .unwrap()
+                .center();
+            let end = at + gpui::point(px(10.), px(0.));
+            cx.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            redraw(cx);
+        };
+
+        assert_eq!(handle_disabled.get(), Some(true), "inherited={inherited}");
+        drag(cx);
+        assert_eq!(controller.get_layout(), Some(vec![40., 60.]));
+        assert!(!cx.update(
+            |_, cx| crate::kernel::with_source(Some(ChangeSource::Agent), || {
+                controller.set_layout(vec![45., 55.], Default::default(), cx)
+            })
+        ));
+        assert_eq!(controller.get_layout(), Some(vec![40., 60.]));
+        assert!(proposals.borrow().is_empty());
+        assert!(cx.update(|_, cx| controller.set_layout(vec![45., 55.], Default::default(), cx)));
+        redraw(cx);
+        assert_eq!(controller.get_layout(), Some(vec![45., 55.]));
+
+        view.update(cx, |view, cx| {
+            view.disabled = false;
+            cx.notify();
+        });
+        redraw(cx);
+        assert_eq!(handle_disabled.get(), Some(false), "inherited={inherited}");
+        drag(cx);
+        let layout = controller.get_layout().unwrap();
+        proposals.borrow_mut().clear();
+        assert!(layout[0] > 45. && layout[1] < 55., "{layout:?}");
+        agent.update(cx, |agent, cx| {
+            let snapshot = agent.snapshot(cx);
+            let state = &snapshot[0].state;
+            assert_eq!(state.properties["disabled"], false);
+            assert_eq!(state.actions, ["setLayout", "collapse", "expand"]);
+            assert_eq!(state.properties["layout"], json!(layout));
+            assert!(
+                agent
+                    .act(&[step("setLayout", json!(["45", 55]))], cx)
+                    .is_err()
+            );
+            assert!(agent.act(&[step("collapse", json!(2))], cx).is_err());
+            agent
+                .act(&[step("setLayout", json!([35, 65]))], cx)
+                .unwrap();
+            agent.act(&[step("collapse", json!(0))], cx).unwrap();
+            assert_eq!(controller.get_layout(), Some(vec![0., 100.]));
+            agent.act(&[step("expand", json!("first"))], cx).unwrap();
+            assert_eq!(controller.get_layout(), Some(vec![35., 65.]));
+        });
+        let expected = (ChangeSource::Agent, ResizableLayoutChangeReason::Imperative);
+        assert_eq!(*proposals.borrow(), [expected; 3]);
+        view.update(cx, |view, cx| {
+            view.cap = Some(75.0.into());
+            cx.notify();
+        });
+        redraw(cx);
+        agent.update(cx, |agent, cx| {
+            assert!(agent.act(&[step("collapse", json!(0))], cx).is_err());
+        });
+        assert_eq!(controller.get_layout(), Some(vec![35., 65.]));
+        assert_eq!(proposals.borrow().len(), 3);
+    }
+}

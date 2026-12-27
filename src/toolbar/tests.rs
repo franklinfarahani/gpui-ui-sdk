@@ -589,6 +589,138 @@ fn toolbar_agent_presses_buttons_by_text(cx: &mut TestAppContext) {
     assert_eq!(presses.get(), 1);
 }
 
+#[gpui::test]
+fn toolbar_root_and_fieldset_disable_pointer_and_agent_actions(cx: &mut TestAppContext) {
+    use crate::{
+        agent::{Access, Agent, Step},
+        field::FieldSet,
+    };
+    use serde_json::json;
+
+    struct Availability {
+        controller: ToolbarController,
+        root_disabled: bool,
+        fieldset_disabled: bool,
+        editor: Entity<crate::text::TextInput>,
+        button_disabled: Rc<Cell<bool>>,
+        presses: Rc<Cell<usize>>,
+    }
+
+    impl Render for Availability {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let disabled = self.root_disabled || self.fieldset_disabled;
+            let presses = self.presses.clone();
+            let button_disabled = self.button_disabled.clone();
+            FieldSet::new().disabled(self.fieldset_disabled).child(
+                Toolbar::new()
+                    .id("tracked-toolbar")
+                    .aria_label("Document tools")
+                    .controller(self.controller.clone())
+                    .disabled(self.root_disabled)
+                    .child(
+                        ToolbarButton::new()
+                            .key("bold")
+                            .child("Bold")
+                            .on_press(move |_, _, _| presses.set(presses.get() + 1))
+                            .render(move |mut props, state, _, _| {
+                                assert_eq!(props.attrs_mut().disabled, state.disabled);
+                                button_disabled.set(state.disabled);
+                                props.apply(gpui::div().size(px(32.)).child("Bold"))
+                            }),
+                    )
+                    .child(
+                        ToolbarInput::new()
+                            .key("size")
+                            .editor(self.editor.clone())
+                            .with_state(move |input, state| {
+                                assert_eq!(state.disabled, disabled);
+                                input
+                            }),
+                    ),
+            )
+        }
+    }
+
+    let controller = create_toolbar_controller();
+    let presses = Rc::new(Cell::new(0));
+    let button_disabled = Rc::new(Cell::new(false));
+    let (view, visual) = cx.add_window_view(|window, cx| Availability {
+        editor: cx.new(|cx| crate::text::TextInput::new("Size", window, cx)),
+        controller: controller.clone(),
+        root_disabled: false,
+        fieldset_disabled: false,
+        button_disabled: button_disabled.clone(),
+        presses: presses.clone(),
+    });
+    crate::testing::settle(visual);
+    let owner = visual.update(|window, cx| {
+        cx.new(|_| ToolbarAgent::new("Document tools", controller.clone(), window))
+    });
+    let agent = visual.new(|_| Agent::new(16));
+    agent.update(visual, |agent, cx| {
+        agent.track(&owner, Access::Interactive, cx)
+    });
+
+    for (root_disabled, fieldset_disabled) in [
+        (false, false),
+        (true, false),
+        (false, false),
+        (false, true),
+        (false, false),
+    ] {
+        let disabled = root_disabled || fieldset_disabled;
+        view.update(visual, |view, cx| {
+            view.root_disabled = root_disabled;
+            view.fieldset_disabled = fieldset_disabled;
+            cx.notify();
+        });
+        crate::testing::settle(visual);
+        assert_eq!(button_disabled.get(), disabled);
+        let editor = visual.update(|_, cx| view.read(cx).editor.clone());
+        editor.update_in(visual, |input, window, cx| {
+            use gpui::EntityInputHandler;
+            let len = input.value().len();
+            input.replace_text_in_range(None, "1", window, cx);
+            assert_eq!(input.value().len(), len + usize::from(!disabled));
+        });
+        let before = presses.get();
+        let bounds = controller
+            .0
+            .instance()
+            .unwrap()
+            .context()
+            .parts()
+            .get("button", "bold")
+            .unwrap()
+            .bounds()
+            .unwrap();
+        visual.simulate_click(bounds.center(), gpui::Modifiers::none());
+        crate::testing::settle(visual);
+        assert_eq!(presses.get(), before + usize::from(!disabled));
+
+        agent.update(visual, |agent, cx| {
+            let snapshot = agent.snapshot(cx);
+            assert_eq!(snapshot.len(), 1);
+            assert_eq!(snapshot[0].state.properties["disabled"], disabled);
+            if disabled {
+                assert!(snapshot[0].state.actions.is_empty());
+            } else {
+                assert_eq!(snapshot[0].state.actions, ["press"]);
+            }
+            let result = agent.act(
+                &[Step {
+                    target: "Document tools".into(),
+                    action: "press".into(),
+                    args: vec![json!("Bold")],
+                }],
+                cx,
+            );
+            assert_eq!(result.is_err(), disabled);
+        });
+        assert_eq!(presses.get(), before + 2 * usize::from(!disabled));
+    }
+}
+
 struct ToolPalette {
     controller: ToolbarController,
     checked: Rc<Cell<&'static str>>,

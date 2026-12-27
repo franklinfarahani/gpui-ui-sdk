@@ -58,10 +58,11 @@ impl ToolbarAgent {
         if buttons.next().is_some() {
             return Err(format!("More than one toolbar button matches {label:?}"));
         }
-        if store
-            .members
-            .get(button.key())
-            .is_some_and(|member| member.rules.disabled)
+        if store.root.disabled
+            || store
+                .members
+                .get(button.key())
+                .is_some_and(|member| member.rules.disabled)
         {
             return Err(format!("Toolbar button {label:?} is disabled"));
         }
@@ -108,7 +109,9 @@ impl Control for ToolbarAgent {
         let mut state = State::default();
         if !buttons.is_empty() {
             state.properties.insert("buttons".into(), json!(buttons));
-            state.actions.push("press");
+            if !store.root.disabled {
+                state.actions.push("press");
+            }
         }
         state
             .properties

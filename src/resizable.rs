@@ -21,6 +21,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
+mod agent;
 mod layout;
 use layout::{Constraints, all_handle_bounds, constrain, transfer_locked};
 
@@ -530,53 +531,49 @@ impl ResizableApi {
         let Some(size) = size.into().resolve(self.space.get(), self.rem.get()) else {
             return false;
         };
-        self.resize_index(
-            index,
-            size,
-            options,
-            ResizableLayoutChangeReason::Imperative,
-            cx,
-        )
+        self.resize_index(index, size, options, None, false, cx)
     }
 
     /// Requests collapse of a collapsible panel.
     pub fn collapse(&self, id: &str, options: ResizableChangeOptions, cx: &mut App) -> bool {
-        let Some(index) = self.index(id) else {
-            return false;
-        };
-        let Some(target) = self.limits.borrow()[index].collapsed else {
-            return false;
-        };
-        self.resize_index(
-            index,
-            target,
-            options,
-            ResizableLayoutChangeReason::Collapse,
-            cx,
-        )
+        self.set_collapsed(id, true, options, by_agent(), cx)
     }
 
     /// Restores a panel's size before it collapsed.
     pub fn expand(&self, id: &str, options: ResizableChangeOptions, cx: &mut App) -> bool {
+        self.set_collapsed(id, false, options, by_agent(), cx)
+    }
+
+    fn set_collapsed(
+        &self,
+        id: &str,
+        collapsed: bool,
+        options: ResizableChangeOptions,
+        respect_locks: bool,
+        cx: &mut App,
+    ) -> bool {
         let Some(index) = self.index(id) else {
             return false;
         };
-        if !self.is_collapsed(id) {
+        let limit = self.limits.borrow()[index];
+        let Some(closed) = limit.collapsed else {
+            return false;
+        };
+        if self.is_collapsed(id) == collapsed {
             return false;
         }
-        let size = self
-            .restored
-            .borrow()
-            .get(id)
-            .copied()
-            .unwrap_or(self.limits.borrow()[index].min);
-        self.resize_index(
-            index,
-            size,
-            options,
-            ResizableLayoutChangeReason::Collapse,
-            cx,
-        )
+        let size = if collapsed {
+            closed
+        } else {
+            self.restored
+                .borrow()
+                .get(id)
+                .copied()
+                .or(limit.default)
+                .unwrap_or(limit.min)
+                .max(limit.min)
+        };
+        self.resize_index(index, size, options, Some(collapsed), respect_locks, cx)
     }
 
     /// Whether a panel is at its collapsed size.
@@ -601,7 +598,8 @@ impl ResizableApi {
         index: usize,
         size: f32,
         options: ResizableChangeOptions,
-        reason: ResizableLayoutChangeReason,
+        target_collapsed: Option<bool>,
+        respect_locks: bool,
         cx: &mut App,
     ) -> bool {
         let sizes = self.get_layout();
@@ -614,7 +612,7 @@ impl ResizableApi {
             Some((index, delta)),
             index.checked_sub(1).map(|index| (index, -delta)),
         ];
-        let locks = if by_agent() && reason == ResizableLayoutChangeReason::Collapse {
+        let locks = if respect_locks {
             self.locked(sizes.len())
         } else {
             Vec::new()
@@ -626,8 +624,20 @@ impl ResizableApi {
                 next = candidate;
             }
         }
+        // A constrained resize can stop halfway. Collapse and expand are atomic.
+        if let Some(target) = target_collapsed
+            && limits[index].is_collapsed(next[index]) != target
+        {
+            return false;
+        }
         drop(limits);
-        self.propose(next, options, reason, true, cx)
+        self.propose(
+            next,
+            options,
+            ResizableLayoutChangeReason::Imperative,
+            true,
+            cx,
+        )
     }
     fn propose(
         &self,
@@ -642,6 +652,9 @@ impl ResizableApi {
             return false;
         }
         let opts = self.ctx.options();
+        if opts.disabled && by_agent() {
+            return false;
+        }
         let event = options.event;
         let cause = Cause::current();
         let source = if cause.source == Some(ChangeSource::Agent) {
@@ -1138,18 +1151,14 @@ impl ResizableApi {
     }
 
     fn reset_handle(&self, boundary: usize, event: InputEvent, cx: &mut App) {
-        if self.toggle(
-            boundary,
-            event.clone(),
-            ResizableLayoutChangeReason::HandleReset,
-            cx,
-        ) || self
-            .limits
-            .borrow()
-            .iter()
-            .skip(boundary)
-            .take(2)
-            .any(|limit| limit.collapsed.is_some())
+        if self.toggle(boundary, event.clone(), cx)
+            || self
+                .limits
+                .borrow()
+                .iter()
+                .skip(boundary)
+                .take(2)
+                .any(|limit| limit.collapsed.is_some())
         {
             return;
         }
@@ -1171,13 +1180,7 @@ impl ResizableApi {
         );
     }
 
-    fn toggle(
-        &self,
-        boundary: usize,
-        event: InputEvent,
-        default: ResizableLayoutChangeReason,
-        cx: &mut App,
-    ) -> bool {
+    fn toggle(&self, boundary: usize, event: InputEvent, cx: &mut App) -> bool {
         let choice = [boundary, boundary + 1].into_iter().find(|&index| {
             self.limits
                 .borrow()
@@ -1189,13 +1192,9 @@ impl ResizableApi {
         };
         let options = ChangeOptions {
             event: Some(event),
-            reason: Some(default),
+            reason: Some(ResizableLayoutChangeReason::Collapse),
         };
-        if self.is_collapsed(&id) {
-            self.expand(&id, options, cx)
-        } else {
-            self.collapse(&id, options, cx)
-        }
+        self.set_collapsed(&id, !self.is_collapsed(&id), options, true, cx)
     }
 
     fn step_handle(&self, boundary: usize, event: &gpui::KeyDownEvent, cx: &mut App) -> bool {
@@ -1278,6 +1277,10 @@ impl PartSpec for ResizableApi {
 }
 
 impl RootPart for ResizableApi {
+    fn prepare(options: &mut ResizableOptions, scope: &Scope) {
+        options.disabled |= crate::field::set_disables(scope);
+    }
+
     fn rendered(
         instance: &Rc<PrimitiveInstance<Self>>,
         _: &Scope,
@@ -1565,12 +1568,10 @@ impl PartSpec for ResizableHandlePart {
             }
             if let Some(boundary) = part.instance.boundary(part.handle.key()) {
                 if event.keystroke.key == "enter" {
-                    if part.instance.toggle(
-                        boundary,
-                        InputEvent::Key(event.clone()),
-                        ResizableLayoutChangeReason::Collapse,
-                        cx,
-                    ) {
+                    if part
+                        .instance
+                        .toggle(boundary, InputEvent::Key(event.clone()), cx)
+                    {
                         window.prevent_default();
                     }
                 } else if part.instance.step_handle(boundary, event, cx) {
@@ -1596,6 +1597,9 @@ impl ResizableHandle {
 }
 
 /// External operations for a mounted group.
+///
+/// To expose the layout to [`crate::agent::Agent::track`], put a clone of
+/// this controller in a GPUI entity and keep that entity while mounted.
 #[derive(Clone, Debug)]
 pub struct ResizableController(Controller<ResizableApi>);
 
