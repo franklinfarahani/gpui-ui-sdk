@@ -3489,6 +3489,154 @@ fn drag_demos_mount_pointer_preview_list_and_tree_views(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn drag_demo_book_changes_one_visible_bookmark_and_logs_only_changes(cx: &mut TestAppContext) {
+    let view = mount("behaviors/auto-scroll", cx);
+    let mods = Modifiers::none();
+    let drag = |view: &mut VisualTestContext, selector: &'static str, cancel: bool| {
+        let from = view.debug_bounds("preview-source-0").unwrap().center();
+        let to = view.debug_bounds(selector).unwrap().center();
+        view.simulate_mouse_move(from, None, mods);
+        view.simulate_mouse_down(from, gpui::MouseButton::Left, mods);
+        view.simulate_mouse_move(to, gpui::MouseButton::Left, mods);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        if cancel {
+            press("escape", view);
+        }
+        view.simulate_mouse_up(to, gpui::MouseButton::Left, mods);
+        view.run_until_parked();
+    };
+    drag(view, "preview-target-1", false);
+    assert_eq!(LOGGED.take(), ["Bookmarked Chapter 2"]);
+    assert_eq!(nodes("List", view)[0]["label"], "Chapters");
+    assert_eq!(nodes("ListItem", view).len(), 24);
+    drag(view, "preview-target-1", false);
+    drag(view, "preview-target-2", true);
+    drag(view, "preview-target-8", false);
+    assert!(LOGGED.take().is_empty());
+    drag(view, "preview-target-2", false);
+    assert_eq!(LOGGED.take(), ["Bookmarked Chapter 3"]);
+    let marked: Vec<_> = nodes("ListItem", view)
+        .into_iter()
+        .filter(|row| row["description"] == "Bookmarked")
+        .map(|row| row["label"].clone())
+        .collect();
+    assert_eq!(marked, ["Chapter 3"]);
+}
+
+#[gpui::test]
+fn drag_demo_day_moves_to_free_hours_and_retains_roving_focus(cx: &mut TestAppContext) {
+    let view = mount("behaviors/auto-scroll-day", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Morning run, 7 AM");
+    assert_eq!(focused(view)["role_description"], "event");
+    assert_eq!(
+        focused(view)["keyboard_shortcut"],
+        "Alt+ArrowUp Alt+ArrowDown"
+    );
+    assert_eq!(nodes("List", view)[0]["label"], "Thursday, by the hour");
+    assert_eq!(nodes("ListItem", view).len(), 14);
+    press("alt-up alt-down alt-down", view);
+    assert_eq!(focused(view)["label"], "Morning run, 11 AM");
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|n| n["label"] == "Morning run moved to 11 AM.")
+    );
+    press("up", view);
+    assert_eq!(focused(view)["label"], "Design review, 10 AM");
+    press("end", view);
+    assert_eq!(focused(view)["label"], "Dinner at home, 7 PM");
+    let viewport = view.debug_bounds("drag-movement").unwrap();
+    let event = view.debug_bounds("day-event-6").unwrap();
+    assert!(viewport.contains(&event.center()));
+    press("alt-down alt-down", view);
+    assert_eq!(focused(view)["label"], "Dinner at home, 8 PM");
+}
+
+#[gpui::test]
+fn drag_demo_book_rechecks_the_visible_chapter_on_each_scroll_tick(cx: &mut TestAppContext) {
+    let view = mount("behaviors/auto-scroll", cx);
+    let button = view.debug_bounds("preview-source-0").unwrap().center();
+    let list = view.debug_bounds("chapters").unwrap();
+    let end = gpui::point(list.center().x, list.bottom() - gpui::px(7.));
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(button, None, mods);
+    view.simulate_mouse_down(button, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    let mut last = 0;
+    for frame in 0..14 {
+        view.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        let first = view.debug_bounds("preview-target-0").unwrap();
+        let index = ((end.y - first.top()) / first.size.height).floor() as usize;
+        assert!(index >= last);
+        let over = view.debug_bounds("chapter-over").unwrap();
+        assert!(over.contains(&end), "frame {frame}: {end:?} vs {over:?}");
+        last = index;
+    }
+    assert!(last >= 9);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert!(view.debug_bounds("chapter-over").is_none());
+    assert_eq!(LOGGED.take(), [format!("Bookmarked Chapter {}", last + 1)]);
+}
+
+#[gpui::test]
+fn drag_demo_day_rejects_occupied_clipped_and_canceled_drops(cx: &mut TestAppContext) {
+    let view = mount("behaviors/auto-scroll-day", cx);
+    let mods = Modifiers::none();
+    for (row, cancel, label) in [
+        ("day-hour-2", false, "Morning run, 7 AM"),
+        ("day-hour-9", false, "Morning run, 7 AM"),
+        ("day-hour-4", true, "Morning run, 7 AM"),
+        ("day-hour-4", false, "Morning run, 11 AM"),
+    ] {
+        let from = view.debug_bounds("day-event-0").unwrap().center();
+        let to = view.debug_bounds(row).unwrap().center();
+        view.simulate_mouse_move(from, None, mods);
+        view.simulate_mouse_down(from, gpui::MouseButton::Left, mods);
+        view.simulate_mouse_move(to, gpui::MouseButton::Left, mods);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        if cancel {
+            press("escape", view);
+        }
+        view.simulate_mouse_up(to, gpui::MouseButton::Left, mods);
+        view.run_until_parked();
+        assert_eq!(focused(view)["label"], label, "{row}, cancel {cancel}");
+    }
+}
+
+#[gpui::test]
+fn drag_demo_day_drops_when_a_free_evening_hour_scrolls_under_the_pointer(cx: &mut TestAppContext) {
+    let view = mount("behaviors/auto-scroll-day", cx);
+    let start = view.debug_bounds("day-event-0").unwrap().center();
+    let list = view.debug_bounds("drag-movement").unwrap();
+    let end = gpui::point(start.x, list.bottom() - gpui::px(4.));
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    let evening = |view: &mut VisualTestContext| view.debug_bounds("day-hour-11").unwrap();
+    assert!(evening(view).top() > list.bottom());
+    for _ in 0..80 {
+        view.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        if evening(view).contains(&end) {
+            break;
+        }
+    }
+    assert!(evening(view).contains(&end));
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(focused(view)["label"], "Morning run, 6 PM");
+}
+
+#[gpui::test]
 fn drag_demo_compare_moves_immediately_then_tracks_the_current_width(cx: &mut TestAppContext) {
     let view = mount("behaviors/bind-drag-compare", cx);
     let handle = |view: &mut VisualTestContext| view.debug_bounds("drag-handle").unwrap();
@@ -3569,6 +3717,11 @@ fn drag_demo_queue_shows_a_keyboard_draft_then_cancels_or_drops(cx: &mut TestApp
     assert!(first(view) > second(view));
     assert_eq!(focused(view)["label"], "Track 01");
     assert_eq!(focused(view)["selected"], true);
+    wait(100, view);
+    assert_eq!(
+        nodes("Status", view)[0]["label"],
+        "Track 01, position 2 of 16."
+    );
     press("escape", view);
     assert!(first(view) < second(view));
     assert_eq!(focused(view)["selected"], false);
@@ -3779,6 +3932,11 @@ fn drag_demo_album_moves_two_selected_photos_to_favorites(cx: &mut TestAppContex
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
     });
     view.run_until_parked();
+    wait(100, view);
+    assert_eq!(
+        nodes("Status", view)[0]["label"],
+        "1 photo added to Favorites."
+    );
     assert_eq!(focused(view)["label"], "Favorites, 2 photos");
     assert!(
         !nodes("ListBoxOption", view)

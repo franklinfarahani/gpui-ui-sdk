@@ -83,3 +83,44 @@ test("the comparison moves five points per arrow and releases Tab", async ({ pag
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("the bookmark logs a visible chapter and ignores a drop below the list", async ({ page }) => {
+  const { canvas, root } = await launch(
+    page,
+    "/behaviors/create-auto-scroll/",
+    "behaviors/auto-scroll",
+  );
+  const output = root.getByRole("log", { name: "Console", includeHidden: true });
+  const box = (await canvas.boundingBox())!;
+  const center = box.x + box.width / 2;
+  const drag = async (y: number) => {
+    await page.mouse.move(center - 80, box.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(center, box.y + y, { steps: 4 });
+    await page.mouse.up();
+  };
+  await drag(118);
+  await expect(output.locator("> div")).toHaveText(["Bookmarked Chapter 2"]);
+  await drag(270);
+  await drag(150);
+  await expect(output.locator("> div")).toHaveText([
+    "Bookmarked Chapter 2",
+    "Bookmarked Chapter 3",
+  ]);
+});
+
+test("the day schedule moves an event back and leaves through one tab stop", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-auto-scroll/",
+    "behaviors/auto-scroll-day",
+  );
+  await page.keyboard.press("Tab");
+  const first = await canvas.screenshot();
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect.poll(async () => (await canvas.screenshot()).equals(first)).toBe(false);
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect.poll(async () => (await canvas.screenshot()).equals(first)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

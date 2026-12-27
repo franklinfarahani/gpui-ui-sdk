@@ -1,11 +1,10 @@
 use crate::shared::styles;
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Pixels, Point, Render, ScrollHandle, Subscription,
-    Window, canvas, div, prelude::*, px,
+    App, Bounds, Context, Entity, FocusHandle, Pixels, Point, Render, Subscription, Window, canvas,
+    div, prelude::*, px,
 };
 use gpui_ui_sdk::drag_and_drop::{
-    AutoScroll, AutoScrollOptions, BindDragOptions, DragBinding, DragEnd, DragPreview,
-    ScrollTarget, bind_drag_preview, create_auto_scroll,
+    BindDragOptions, DragBinding, DragEnd, DragPreview, bind_drag_preview,
 };
 use gpui_ui_sdk::platform::{AnnounceOptions, announce};
 use std::{cell::RefCell, rc::Rc};
@@ -67,7 +66,8 @@ pub(super) fn preview_label(
     let colors = styles::colors();
     let run = gpui::TextRun {
         len: text.len(),
-        font: window.text_style().font(),
+        // Deferred layers paint outside the Stage font scope.
+        font: gpui::font(crate::shared::SANS_FONT),
         color: colors.ink.into(),
         background_color: None,
         underline: None,
@@ -93,7 +93,6 @@ pub(crate) enum Example {
     Files,
     Cart,
     Album,
-    Book,
 }
 
 impl Example {
@@ -130,35 +129,6 @@ impl Example {
                 ],
                 &["Favorites", "Road trip", "Family"],
             ),
-            Self::Book => (
-                &["Bookmark"],
-                &[
-                    "Chapter 1",
-                    "Chapter 2",
-                    "Chapter 3",
-                    "Chapter 4",
-                    "Chapter 5",
-                    "Chapter 6",
-                    "Chapter 7",
-                    "Chapter 8",
-                    "Chapter 9",
-                    "Chapter 10",
-                    "Chapter 11",
-                    "Chapter 12",
-                    "Chapter 13",
-                    "Chapter 14",
-                    "Chapter 15",
-                    "Chapter 16",
-                    "Chapter 17",
-                    "Chapter 18",
-                    "Chapter 19",
-                    "Chapter 20",
-                    "Chapter 21",
-                    "Chapter 22",
-                    "Chapter 23",
-                    "Chapter 24",
-                ],
-            ),
         }
     }
 }
@@ -189,9 +159,6 @@ struct PreviewDemo {
     values: Vec<Vec<usize>>,
     focus: Vec<FocusHandle>,
     folders: Vec<FocusHandle>,
-    scroll: ScrollHandle,
-    auto: Option<AutoScroll>,
-    pointer: Point<Pixels>,
 }
 
 impl PreviewDemo {
@@ -203,7 +170,13 @@ impl PreviewDemo {
         }
     }
 
-    fn add_to_album(&mut self, target: usize, photos: &[usize], cx: &mut Context<Self>) {
+    fn add_to_album(
+        &mut self,
+        target: usize,
+        photos: &[usize],
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let message = if photos.is_empty() {
             "Select photos first.".to_owned()
         } else {
@@ -226,7 +199,14 @@ impl PreviewDemo {
                 )
             }
         };
-        announce(message, AnnounceOptions::default(), cx);
+        announce(
+            message,
+            AnnounceOptions {
+                window: Some(window.window_handle()),
+                ..Default::default()
+            },
+            cx,
+        );
     }
 
     fn destination(&self, point: Point<Pixels>) -> Option<usize> {
@@ -238,7 +218,7 @@ impl PreviewDemo {
     }
 
     fn submit(&mut self, source: usize, target: usize) {
-        if matches!(self.kind, Example::Files | Example::Book) {
+        if self.kind == Example::Files {
             for folder in &mut self.values {
                 folder.retain(|id| *id != source);
             }
@@ -280,7 +260,6 @@ impl Render for PreviewDemo {
                 Example::Tags => "Tags",
                 Example::Files => targets[self.folder],
                 Example::Cart => "Bakery",
-                Example::Book => "Reading list",
                 Example::Album => unreachable!(),
             });
         }
@@ -578,33 +557,28 @@ impl Render for PreviewDemo {
                         .top_0()
                         .size_full(),
                     )
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, window, cx| {
                         let _ = activate.update(cx, |this, cx| {
                             if kind == Example::Files {
                                 this.folder = index;
                                 cx.notify();
                             } else if kind == Example::Album {
-                                this.add_to_album(index, &this.selected.clone(), cx);
+                                this.add_to_album(index, &this.selected.clone(), window, cx);
                                 cx.notify();
                             }
                         });
                     })
             }));
-        let destinations = destinations
-            .id("preview-drop-targets")
-            .when(kind == Example::Album, |element| {
-                element
-                    .role(gpui::Role::Group)
-                    .aria_label("Albums")
-                    .gap_2()
-                    .when(!album_narrow, |albums| albums.w(px(176.)).flex_none())
-            })
-            .when(kind == Example::Book, |element| {
-                element
-                    .max_h(px(275.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-            });
+        let destinations =
+            destinations
+                .id("preview-drop-targets")
+                .when(kind == Example::Album, |element| {
+                    element
+                        .role(gpui::Role::Group)
+                        .aria_label("Albums")
+                        .gap_2()
+                        .when(!album_narrow, |albums| albums.w(px(176.)).flex_none())
+                });
         let content = styles::row()
             .items_start()
             .when(kind == Example::Album, |row| row.w_full())
@@ -657,23 +631,6 @@ impl Render for PreviewDemo {
 pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<impl Render> {
     window.use_state(cx, |window, cx| {
         let (sources, targets) = kind.labels();
-        let view: gpui::WeakEntity<PreviewDemo> = cx.weak_entity();
-        let auto = (kind == Example::Book).then(|| {
-            create_auto_scroll(AutoScrollOptions {
-                edge: px(48.),
-                speed: px(16.),
-                on_scroll: Some(Rc::new(move |_, window, _| {
-                    let view = view.clone();
-                    window.on_next_frame(move |_, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.over = this.destination(this.pointer);
-                            cx.notify();
-                        });
-                    });
-                })),
-                ..Default::default()
-            })
-        });
         let (binding, activation) = DragBinding::for_view(
             BindDragOptions {
                 threshold: px(5.),
@@ -683,7 +640,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             window,
             cx,
             |this: &mut PreviewDemo, _, _, _| this.source.is_some(),
-            |this, sample, window, cx| {
+            |this, sample, _, cx| {
                 if this.preview.is_none() {
                     let (bounds, count) = this.photo_pickup.as_ref().map_or_else(
                         || (this.geometry.borrow().sources[this.current], 1),
@@ -694,28 +651,13 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                     this.preview = Some(preview);
                 }
                 let point = sample.event.position;
-                this.pointer = point;
                 if let Some(preview) = &mut this.preview {
                     preview.r#move(point);
                 }
                 this.over = this.destination(point);
-                if let Some(auto) = &this.auto {
-                    auto.update(
-                        point,
-                        Some(vec![ScrollTarget {
-                            id: 0,
-                            handle: this.scroll.clone(),
-                            inset: Default::default(),
-                        }]),
-                        window,
-                    );
-                }
                 cx.notify();
             },
-            |this, end, _, cx| {
-                if let Some(auto) = &this.auto {
-                    auto.stop();
-                }
+            |this, end, window, cx| {
                 let is_drag = this.preview.take().is_some();
                 let photos = this.photo_pickup.take();
                 if let Some(source) = this.source.take()
@@ -724,7 +666,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                     && let Some(target) = this.destination(point)
                 {
                     if let Some(photos) = photos {
-                        this.add_to_album(target, &photos.keys, cx);
+                        this.add_to_album(target, &photos.keys, window, cx);
                     } else {
                         this.submit(source, target);
                     }
@@ -761,9 +703,6 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                 .iter()
                 .map(|_| cx.focus_handle().tab_stop(true))
                 .collect(),
-            scroll: ScrollHandle::new(),
-            auto,
-            pointer: Point::default(),
         }
     })
 }

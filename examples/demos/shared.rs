@@ -103,7 +103,8 @@ impl Render for Stage {
             "behaviors/keep-focus-todo" | "behaviors/keep-focus-priorities" => 448.,
             "behaviors/keep-focus-stages" => 640.,
             "behaviors/drag-preview-album" => 600.,
-            "behaviors/reorder-preview" => 240.,
+            "behaviors/reorder-preview" | "behaviors/auto-scroll" => 240.,
+            "behaviors/auto-scroll-day" => 352.,
             "behaviors/bind-drag-compare" => 400.,
             "behaviors/focus-recovery" => 256.,
             "behaviors/focus-recovery-recipients" | "behaviors/focus-recovery-notifications" => {
@@ -179,6 +180,15 @@ impl Render for Stage {
                     .w(px(content_width))
                     .max_w_full()
                     .child((self.example)(window, cx)),
+            )
+            .when(
+                matches!(
+                    self.id.as_str(),
+                    "behaviors/auto-scroll-day"
+                        | "behaviors/reorder-preview"
+                        | "behaviors/drag-preview-album"
+                ),
+                |stage| stage.child(gpui_ui_sdk::platform::prepare_announcements(window, cx)),
             )
             .children(Self::end(self.ends.as_ref().map(|(_, last)| last)))
     }
