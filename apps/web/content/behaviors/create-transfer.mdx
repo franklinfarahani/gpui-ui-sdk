@@ -5,6 +5,7 @@ description: Move a keyed item among native lists while respecting destination p
 
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-transfer.mdx">UI SDK’s createTransfer guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
@@ -17,23 +18,45 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-transf
 
 ## What It Does
 
-A transfer controller tracks a provisional list placement and commits it through the owning view.
+Transfer moves keyed items within a list or across connected lists. It projects their placement during pickup, checks the destination policy, and proposes the whole set of list contents on drop.
 
 ## Use It
 
-Create one controller across all connected lists.
+Create one controller for all the connected lists. The packing lists use the shared view in `transfer_examples.rs` for bindings, keyboard input, and the gesture listener.
 
 ### Keep the Lists in State
 
-Use stable list and item identities. For controlled lists, read the owner’s contents with `TransferOptions::key` and return `false` from `set` to veto a proposal. Call `lists()` on the mutable controller each render. An accepted drop stays visible until the owner replies or the wait expires. Schedule a redraw at `pending_deadline()` while waiting.
+A `TransferLists` value is a `Vec<(String, Vec<String>)>` of list keys and their ordered item keys. Give each item a unique key across all lists so its focus and identity can follow it. Keep item data separate from the list order.
+
+<Snippet file="examples/demos/behaviors/transfer.rs" item="fn example" />
 
 ### Add the Behavior
 
-Construct `Transfer` with the starting lists and configure destination and grouping policies.
+Call `create_transfer(initial, options)` and share the controller with the handlers. The demo stores it in an `Rc<RefCell<Transfer>>`. Call `lists()` on the mutable controller each render to reconcile with the owner and read the displayed lists.
+
+<Snippet
+  file="examples/demos/behaviors/transfer_examples.rs"
+  item="fn new"
+  line="let transfer = create_transfer(initial, options);"
+/>
 
 ### Connect the Lists and Items
 
-Register each list’s part handle with `bind_list` and each row’s handle with `bind_item`. Keep their subscriptions while those parts are mounted. Pass a press to `Transfer::pointerdown` and mount the returned binding’s listener for the gesture.
+Register full destination bounds, including empty lists, with `bind_list(list, part)` and each row with `bind_item(key, part)`. Keep the subscriptions while the parts are mounted. The shared demo uses these calls in the bind hooks of its keyed list and row parts.
+
+<Snippet
+  file="examples/demos/behaviors/transfer_examples.rs"
+  item="impl PartSpec for List"
+  line=".bind_list(key.to_string(), part.handle.clone())"
+/>
+
+On a primary press pass `&shared`, the event, and the item key to `Transfer::pointerdown`. Keep the returned binding so the view can mount its listener, install Escape handling with `keyboard(...)`, and paint `drag.preview()` through `layer(...)`. Apply the result of `keydown(event, item, rtl)`. Let roving focus handle `Unhandled`, and use `focus_left_from(key)` when the active row loses focus.
+
+<Snippet
+  file="examples/demos/behaviors/transfer_examples.rs"
+  item="fn render"
+  line="root = drag.keyboard(root.child(drag.listener()));"
+/>
 
 <Demo
   name="behaviors/transfer"
@@ -43,7 +66,7 @@ Register each list’s part handle with `bind_list` and each row’s handle with
 
 ## Choose Where Items Can Go
 
-Supply an accepts predicate when only certain lists can take an item.
+Use `accepts(item, list)` to filter moves into another list. Every incoming item in a moving group must pass. Items already in a list can reorder there. If a rule depends on capacity, read the same owner as `key` and validate the full proposal in `set`. The `order` option supplies the list sequence for cross-list keyboard placement.
 
 <Demo
   name="behaviors/transfer-board"
@@ -53,11 +76,11 @@ Supply an accepts predicate when only certain lists can take an item.
 
 ## Keep an Item in Place
 
-Return true from the disabled predicate for rows that should stay where they are.
+Return `true` from `disabled(key)` to reject pickup and exclude the key from a moving group. The row stays in its list and remains available for view-specific focus and selection.
 
 ## Move Several at Once
 
-Use the group callback to collect the selected items whenever a selected item is picked up.
+Return the additional keys from `group(picked_key)` when a selected item is picked up. The controller includes the picked-up item, filters out missing, disabled and duplicate keys, and keeps the block in source list order.
 
 ## Move from Code
 
@@ -65,19 +88,19 @@ Call `transfer.r#move(key, list, index, window, cx)` with the item key, destinat
 
 ## Respond to a Move
 
-Use the setter to accept and apply the proposed list contents as a single operation.
+For controlled lists, supply `key` to read the owner and `set(lists, change)` to approve or reject the entire proposal. `TransferChange` reports the moved items, source, destination, zero-based position and reason. Return `false` to reject it. An accepted drop stays visible while waiting for the owner to publish the proposed lists. Schedule a redraw at `pending_deadline()` and call `lists()` to reconcile an acknowledgement or restore the confirmed lists when the wait expires.
 
 ## Scroll While Dragging
 
-The drag binding tracks registered scroll containers and updates placement as they scroll. Use `TransferOptions::create_auto_scroll` to customize the edge region or speed.
+`create_auto_scroll` defaults to `DragScroll::Auto`, which follows registered SDK scrollports from the inner one outward. Use `Custom` to supply a hit path and edge scroll settings for plain GPUI containers, as in the horizontally scrolled Week Plan. Use `Disabled` when the lists fit on screen.
 
 ## Glide Items into Place
 
-Animate each affected list from its previous measured layout after movement.
+Use `step` to wrap a synchronous operation that updates the draft. Capture positions before it runs, invoke the operation once, and animate from those positions after the new layout is measured. Match rows by item key across lists so a row can animate into its new parent.
 
 ## What's Read Out
 
-Render the controller’s announcement in a status or live region.
+Pass pickup, movement, drop and cancel text from `announcement()` to `gpui_ui_sdk::platform::announce`. The `label` and `list_label` callbacks can replace the default key text. A custom `message` receives the phase, item key and label, group count, list label, one-based position and total. Use `transfer_message(message)` for default English feedback in phases you leave unchanged.
 
 ## Examples
 
@@ -85,7 +108,7 @@ Use transfer for a chooser or for scheduling items from a catalog.
 
 ### Column Chooser
 
-Allow enabled columns to move between visible and hidden lists. Protect any column required by the view.
+The chooser connects Hidden and Shown. Name can move within Shown, while the destination policy keeps it from going to Hidden. The arrow buttons use the same placement rules as pointer and keyboard movement.
 
 <Demo
   name="behaviors/transfer-columns"
@@ -95,7 +118,7 @@ Allow enabled columns to move between visible and hidden lists. Protect any colu
 
 ### Meal Planner
 
-Keep the available dishes and the current plan as distinct lists in the controller.
+The meal planner puts the dishes and days in separate lists and checks each day's capacity. Keep rendered availability and destination policy in sync so striped days also reject a keyboard move.
 
 <Demo
   name="behaviors/transfer-meals"
@@ -105,7 +128,16 @@ Keep the available dishes and the current plan as distinct lists in the controll
 
 ## Keyboard
 
-Pick up a focused item and use the arrows to propose a position. Escape restores the committed lists.
+| Key            | Action                                                                                                                  |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Enter or Space | Pick up the focused item or commit the draft.                                                                           |
+| Up / Down      | Move within the current list.                                                                                           |
+| Home / End     | Move to its first or last insertion point.                                                                              |
+| Left / Right   | Move to the next eligible list in that direction, keeping the insertion index where it fits. Direction reverses in RTL. |
+| Escape         | Cancel the draft.                                                                                                       |
+| Tab            | Cancel a keyboard pickup and continue normal focus traversal.                                                           |
+
+Alt, Ctrl and Meta combinations do not initiate a keyboard pickup.
 
 ## API Reference
 
@@ -113,8 +145,14 @@ The module is `gpui_ui_sdk::drag_and_drop`.
 
 ### Options
 
-`TransferOptions` includes destination policy, ordering, disabled and group callbacks and commit handling.
+`TransferOptions` defaults to admitting items into any list, using the supplied list order, moving one enabled item at a time, and using automatic edge scroll. Without owner callbacks, the controller owns the contents. Customize placement with `order`, `accepts`, `group` and `disabled`, and integrate owner state with `key`, `set` and `draft`.
 
 ### Methods
 
-Read `lists()` for the current order. Call `grab(key)`, then `move_to(list, index)` to move a draft. Use `drop()` to commit or `cancel()` to restore the lists. For pointer input, register destinations with `bind_list` and rows with `bind_item`. The binding returned by `Transfer::pointerdown` measures them as you drag.
+| Method                                                                             | Result                                                                                              |
+| ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `lists()`, `committed()`, `draft()`                                                | Read the displayed contents, confirmed contents, or the draft with its source and moving keys.      |
+| `moving(key)`, `dragging(key)`                                                     | Check pickup membership and whether it is a pointer drag.                                           |
+| `grab(key)`, `move_to(list, index)`, `drop()`, `cancel()`                          | Drive the draft explicitly. Count insertion indexes from zero among items outside the moving block. |
+| `r#move(key, list, index, window, cx)`                                             | Propose and commit a move from an application control.                                              |
+| `bind_list(list, part)`, `bind_item(key, part)`, `pointerdown(shared, event, key)` | Wire measured destinations and rows and start tracking pointer input.                               |

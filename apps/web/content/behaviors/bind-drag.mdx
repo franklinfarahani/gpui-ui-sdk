@@ -4,6 +4,7 @@ description: Track a native pointer gesture from press through movement, release
 ---
 
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
@@ -17,11 +18,11 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/bind-drag.mdx
 
 ## What It Does
 
-A drag binding distinguishes a press from a drag and delivers native movement samples.
+A drag binding tracks one pointer from a primary-button press or an accepted touch. After the gesture starts, it coalesces movement to one sample per frame and flushes pending movement before reporting release or cancellation.
 
 ## Use It
 
-Keep the binding active in the view owning the interactive surface.
+Create a `DragBinding` once in the owning view. `DragBinding::for_view` supplies callbacks that update the view and a subscription that cancels on window deactivation. Keep both in the view.
 
 ### Keep the Size in State
 
@@ -29,11 +30,19 @@ Keep the committed size separate from the drag preview. On release, save the pre
 
 ### Follow the Pointer
 
-For the Files and Editor panes, subtract the split view’s left edge from the pointer’s x coordinate. Divide by the current width, convert to a percentage, and clamp the result to 20–80%.
+For the Files and Editor panes, subtract the split view’s left edge from the pointer’s x coordinate. Divide by the current width, convert to a percentage, and clamp the result to 20–80%. Read the bounds from layout so the calculation still works if the window changes size mid-drag.
+
+<Snippet file="examples/demos/behaviors/bind_drag.rs" item="fn open" line="let offset =" />
 
 ### Connect the Divider
 
-Bind the candidate press on the divider and forward movement at the owning view.
+Attach the mouse handle with `binding.handle(divider)` and mount one `binding.listener()` alongside the handles. The demo also adds `binding.touch_handle` to focus and reserve an accepted touch at the divider. Wrap the view with `binding.keyboard` to route Escape from the focused control to the gesture.
+
+<Snippet
+  file="examples/demos/behaviors/bind_drag.rs"
+  item="fn render"
+  line="self.binding.keyboard(root.child(self.binding.listener()))"
+/>
 
 <Demo
   name="behaviors/bind-drag"
@@ -43,11 +52,11 @@ Bind the candidate press on the divider and forward movement at the owning view.
 
 ## Tell a Click from a Drag
 
-Use the movement threshold when the control has separate click and drag behavior.
+Use `threshold: DRAG_THRESHOLD` to wait for 3 logical pixels on either axis before starting movement. A mouse release before that threshold retains ordinary click behavior. For a gesture that should initially yield to another interaction, use `start_on_move` with a mouse-down event and a predicate that waits for direction before accepting or declining.
 
 ## Cancel a Drag
 
-Keep the initial size available for cancellation. A cancelled drag restores that size.
+Set `cancel_on_escape: true` and install the keyboard handler on the handle’s focus path. On `DragEnd::Canceled`, discard the draft or restore the captured value. The split commits its draft only for `DragEnd::Released`. The opacity scrub commits each accepted delta and keeps those changes when capture ends.
 
 ## Collapse Past a Threshold
 
@@ -61,11 +70,11 @@ Use `scrub_to` to ease the preview toward 0 or 160 pixels. On release, use the r
 
 ## Decide Whether a Drag Starts
 
-Return early from the press callback when a pointer gesture belongs to another interactive control.
+Return `false` from the start callback to decline the first qualifying move. Opacity uses the current Locked checkbox state for that decision, while the arrow keys can still change the value.
 
 ## Drag Without Limits
 
-If native pointer lock is available, feed relative motion through `PointerLockInput`. Keep a finite-pointer path for hosts that lack pointer lock.
+Set `lock: true` to request relative input. Once the threshold is reached, a supporting host takes `pointer_lock_input()`, grants it and delivers relative movement through `PointerLockInput`. Hosts without a grant continue with ordinary movement. Opacity uses half the sample’s horizontal delta for either input path and clamps the rounded result to 0–100.
 
 <Demo
   name="behaviors/bind-drag-scrub"
@@ -75,7 +84,7 @@ If native pointer lock is available, feed relative motion through `PointerLockIn
 
 ## Build a Bigger Drag
 
-Keep per-item sorting state in the reorder controller and feed it measurements sampled by the drag binding.
+Use `create_reorder`, `create_transfer` or `create_tree_reorder` when a gesture changes item placement. Bind measured parts to the controller so it can project a destination and commit or cancel the proposal.
 
 ## Examples
 
@@ -83,7 +92,7 @@ The same drag lifecycle can resize a split, reveal an image region or adjust a d
 
 ### Before and After Slider
 
-Apply the horizontal delta to the reveal boundary and retain an accessible value and keyboard controls.
+Sample the absolute pointer position relative to the photo’s current width. The demo uses a zero threshold so a press anywhere on the photo moves the boundary immediately. It exposes an accessible 0–100 value.
 
 <Demo
   name="behaviors/bind-drag-compare"
@@ -93,7 +102,9 @@ Apply the horizontal delta to the reveal boundary and retain an accessible value
 
 ### Volume Dial
 
-Map a vertical pointer delta to the dial’s numeric range. Expose the value independently of the pointer.
+Measure the angle from the dial’s current center. The shortest signed arc between samples keeps turning continuous across ±180°. The dial maps 270° of travel to 100 points and clears the previous angle within its 12px center dead zone to avoid a jump on exit.
+
+<Snippet file="examples/demos/behaviors/drag_pointer_examples.rs" item="fn moved" />
 
 <Demo
   name="behaviors/bind-drag-dial"
@@ -103,7 +114,7 @@ Map a vertical pointer delta to the dial’s numeric range. Expose the value ind
 
 ## Keyboard
 
-Provide native arrows and boundary shortcuts for any value manipulated by drag.
+Expose the separator or slider’s current value and range through accessibility. The split uses Left and Right. The comparison adds Home and End, and the dial also supports Page Up and Page Down for ten-point steps. Mount Escape handling where the focused element can route the event to the active binding.
 
 ## API Reference
 
@@ -111,12 +122,14 @@ The native API is in `gpui_ui_sdk::drag_and_drop`.
 
 ### Options
 
-Choose threshold, input handlers and mouse or touch attachment for the view.
+`BindDragOptions::default()` uses a zero threshold, no pointer lock, and no Escape cancellation. The three callback fields are optional when using `bind_drag`. Supply explicit options when the control needs to preserve a subthreshold click or roll back with Escape.
+
+<Snippet file="src/drag_and_drop/pointer.rs" item="struct BindDragOptions" />
 
 ### Sample
 
-Movement samples carry position and delta separately from release and cancellation.
+`PointerSample` reports the press origin, current window coordinates, and horizontal and vertical movement accumulated since the previous report. `locked` indicates whether the host granted relative movement. `DragEnd` separately reports a release or cancellation and its final position.
 
 ### Functions
 
-Use `bind_drag` to attach the native handlers and `is_drag` to test threshold movement.
+Use `bind_drag(options)` for direct callbacks or `DragBinding::for_view` for a view with its own state. Use `is_drag(displacement)` to test the shared 3px threshold. `cancel` flushes pending movement before it reports cancellation. `stop` clears capture and pending work without further callbacks.

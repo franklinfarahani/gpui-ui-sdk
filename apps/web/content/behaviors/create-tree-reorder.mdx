@@ -4,6 +4,7 @@ description: Move keyed subtrees and adjust nesting in a native outline.
 ---
 
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
@@ -17,19 +18,21 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-tree-r
 
 ## What It Does
 
-Tree reordering moves an outline row together with its descendants, preserving a valid contiguous subtree.
+Move a row and its descendants as one block. The controller projects each move into a draft, keeping the descendants in order at their relative depths. Render that draft to show where the block would land. A drop proposes the new order to the owner. Escape restores the committed outline.
 
 ## Use It
 
-Create one tree reorder controller for each independent outline.
+Keep one `TreeReorder` for the lifetime of each outline. The examples share the controller between the view and its input handlers using `Rc<RefCell<_>>`.
 
 ### Keep Rows in State
 
-Represent a tree as a depth-first list of stable keys and depths. Start root rows at zero.
+Store rows in depth-first order. Use unique, stable keys and start at depth zero. A row can descend at most one level from its predecessor, or return to any shallower level. `create_tree_reorder` returns `InvalidTreeRows` for duplicate keys, a nonzero first depth or a skipped level.
+
+<Snippet file="src/drag_and_drop/tree.rs" item="struct TreeReorderRow" />
 
 ### Add the Behavior
 
-Construct the controller with valid rows and a configured depth and movement policy.
+Pass initial rows and `TreeReorderOptions` to `create_tree_reorder`. In a controlled outline, `key` reads the current rows, `set` decides whether to commit a proposed change, and `draft` reports a provisional move or `None` when it ends. Keep the draft separate from the rows you save.
 
 ### Render the Rows
 
@@ -37,7 +40,11 @@ Read `tree.rows()` at render time and indent each row from its current depth. Th
 
 ### Connect the Row
 
-Bind each visible row to `TreeReorder` and `RovingFocus` using the same stable handle. Give the tree controller the first chance to handle a key. Forward unhandled keys to roving focus so the tree has one Tab stop. Set the row’s accessible level to its projected depth plus one.
+Bind each visible row to `TreeReorder` and `RovingFocus` using the same handle. Retain both subscriptions until the row leaves the view. The shared adapter also listens for focus in the Layers example, where focusing a layer selects it.
+
+<Snippet file="examples/demos/behaviors/drag_tree_examples.rs" item="fn bind" />
+
+Pass a primary press to `TreeReorder::pointerdown`. Keep the returned binding and attach its listener and keyboard handler to the host. On key down, apply the controller’s `MoveKeyResult` and forward only `Unhandled` keys to roving focus. This gives the tree one Tab stop. Expose each tree item’s projected depth plus one as its accessible level.
 
 <Demo
   name="behaviors/tree-reorder"
@@ -47,27 +54,33 @@ Bind each visible row to `TreeReorder` and `RovingFocus` using the same stable h
 
 ## Nest by Dragging Sideways
 
-Use the pointer’s vertical position to choose a slot and horizontal displacement to choose the nesting level. Set `indent` to the number of pixels each level adds to the row’s margin.
+The pointer’s vertical position chooses a gap between visible rows. Horizontal travel changes the requested depth, one level per `indent` pixels. Match the row margin to the same setting. The controller starts with 24 pixels per level and reverses the horizontal direction for right-to-left layouts.
 
 ## Limit the Depth
 
-Configure max_depth to cap the deepest node after a move, including descendants.
+Set `max_depth` to the greatest allowed zero-based depth. A value of `1` permits roots and their children. A root with a child already at that limit can move among roots, but indenting it would place the child too deep.
 
 ## Keep an Item in Place
 
-Use the disabled predicate to protect fixed rows from pickup.
+Return `true` from `disabled` to prevent a pointer or keyboard pickup. The row stays in the tree and can still receive focus. Apply the same policy to your own move buttons before calling `r#move`.
 
 ## Hide Closed Rows
 
-Filter rows beneath a collapsed branch from presentation while preserving them in the stored outline.
+Keep descendants in the stored outline and omit their bindings while their branch is closed. The folder sidebar keeps the grabbed row visible even when the draft puts it inside a closed folder. After an accepted drop it expands the new parent.
+
+<Snippet file="examples/demos/behaviors/drag_tree_examples.rs" item="fn visible" />
 
 ## Drag a Copy
 
-When using a preview, draw the current root of the moving subtree separately from the outline.
+Set `preview` to `true` and paint the [drag preview](/behaviors/bind-drag-preview/) in the binding’s layer. The preview carries the subtree count. Use `moving` for the rows in either kind of pickup and `dragging` for a pointer drag.
 
 ## Move from Code
 
-Call `tree.r#move(key, before, depth, window, cx)` with the row key, optional following row and requested depth. After an accepted move, a bound row [keeps focus](/behaviors/keep-focus/) on the moved control when possible.
+Call `tree.r#move(key, before, depth, window, cx)` with an optional following key. `None` places the block at the end. To change only the depth, find the first row after the entire subtree. This is how the arrow buttons in the next example avoid splitting a folder from its children.
+
+<Snippet file="examples/demos/behaviors/drag_tree_examples.rs" item="fn shift" />
+
+An accepted move tries to [keep focus](/behaviors/keep-focus/) on the same control if it was inside the moved row.
 
 <Demo
   name="behaviors/tree-reorder-limits"
@@ -77,11 +90,15 @@ Call `tree.r#move(key, before, depth, window, cx)` with the row key, optional fo
 
 ## Respond to a Move
 
-Use the setter to commit a proposed outline after verifying the current business rules.
+The setter receives the proposed rows and `TreeReordered`. Its `index` counts siblings from zero. `parent` is `None` at the root. Use `reason` to distinguish `Drag`, `MoveKey` and `Imperative`. Return `false` to reject the change.
+
+<Snippet file="src/drag_and_drop/tree.rs" item="struct TreeReordered" />
 
 ## What's Read Out
 
-Propagate the controller’s latest announcement through an accessible status element.
+Give `label` a human-readable name for each key. Publish `announcement()` through a live status region when the controller reports a change. A custom `message` can describe the final placement and defer to `tree_reorder_message` for pickup, movement and cancellation.
+
+<Snippet file="examples/demos/behaviors/tree_reorder_layers.rs" item="fn message" />
 
 ## Examples
 
@@ -89,7 +106,7 @@ A folder sidebar and a layers list share the same subtree movement rules.
 
 ### Folders in a Sidebar
 
-Keep disclosure controls while allowing sibling and subtree movement from each row.
+Enter opens the focused folder. Right opens a branch or visits its first child. Left closes it or returns to its parent. The file pane follows the last opened folder’s committed path while Space starts a move.
 
 <Demo
   name="behaviors/tree-reorder-folders"
@@ -99,7 +116,7 @@ Keep disclosure controls while allowing sibling and subtree movement from each r
 
 ### Layers Panel
 
-Apply a disabled policy to locked rows and keep their depth visible in the list.
+Focus a layer to select it. Move Up and Move Down use the selected layer’s siblings, skipping their descendants. The nested page preview follows the draft so you can see a change of parent before committing.
 
 <Demo
   name="behaviors/tree-reorder-layers"
@@ -109,7 +126,16 @@ Apply a disabled policy to locked rows and keep their depth visible in the list.
 
 ## Keyboard
 
-Use Space or Enter to pick up and commit. Use arrow keys to change placement and depth, and Escape to cancel.
+Space or Enter picks up a row without Alt, Control or the platform modifier. Folders reserves idle Enter for opening. During a keyboard move, the controller handles these keys.
+
+| Key            | Effect                                                                      |
+| -------------- | --------------------------------------------------------------------------- |
+| Up or Down     | Move past the next visible row, keeping the requested depth where possible. |
+| Right or Left  | Indent or outdent. The directions reverse in right-to-left layouts.         |
+| Home or End    | Move to the first or last gap.                                              |
+| Space or Enter | Drop the subtree.                                                           |
+| Escape         | Cancel a keyboard move or pointer drag.                                     |
+| Tab            | Cancel a keyboard move and continue focus traversal.                        |
 
 ## API Reference
 
@@ -117,12 +143,14 @@ The tree reorder controller belongs to `gpui_ui_sdk::drag_and_drop`.
 
 ### Options
 
-`TreeReorderOptions` configures depth, indentation, disabling, preview and acceptance.
+`TreeReorderOptions::default()` leaves depth unrestricted and the preview off. With a preview, `create_auto_scroll` controls [edge scrolling](/behaviors/create-auto-scroll/).
+
+<Snippet file="src/drag_and_drop/tree.rs" item="struct TreeReorderOptions" />
 
 ### Methods
 
-Use `rows`, `grab`, `place`, `drop` and `cancel` during an active move.
+Use `bind`, `pointerdown` and `keydown` for input. Read `rows`, `moving` and `dragging` to render. For a staged move, call `grab(key)`, then `place(slot, depth)` and `drop()` or `cancel()`. The slot counts visible, measured rows with the moving block removed. Use `r#move` for a single proposal.
 
 ### Helpers
 
-`subtree_end` finds the end of the contiguous descendant range after a row.
+`subtree_end` returns the index after the last descendant. `tree_reorder_message` formats an English announcement for a movement phase.

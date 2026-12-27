@@ -4,6 +4,7 @@ description: Scroll a native drag target when the pointer approaches an edge.
 ---
 
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
@@ -17,27 +18,31 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-auto-s
 
 ## What It Does
 
-Auto-scroll advances a scrollable target while the active pointer is near its edge.
+When the pointer reaches a scrollable edge, `create_auto_scroll` moves the content underneath it. Scrolling continues while the pointer rests there. It stops when the pointer leaves the edge band or no target can scroll farther.
 
 ## Use It
 
-Keep one helper for each retained drag and feed it the current pointer and target geometry.
+Keep one `AutoScroll` per active drag. GPUI gives the view access to its scroll handles, so the view supplies the path of candidate scroll areas under the pointer. Order those targets from the innermost area out.
 
 ### Start from a Drag
 
-Capture the starting target path with the drag data once the movement threshold is crossed.
+Use [a drag binding](/behaviors/bind-drag/) to distinguish a click from a drag. Start reporting the pointer when the drag activates. The bookmark example keeps the last pointer position so a scroll frame can update the target chapter even if the pointer stays still.
 
 ### Create It for the Drag
 
-Construct `AutoScrollOptions` for the drag and retain the controller while the gesture is active.
+Pass `AutoScrollOptions` to `create_auto_scroll`. Each target needs an ID that stays unique throughout the drag, the `ScrollHandle` that tracks its viewport and an inset for any covered edges.
+
+<Snippet file="src/drag_and_drop/scroll.rs" item="struct ScrollTarget" />
 
 ### Report Every Move
 
-Call `update` with the latest pointer and candidate targets, including refreshed viewport bounds.
+Call `update(point, targets, window)` with the latest window position and hit path. Pass `Some(vec![])` over a different area that cannot scroll. Pass `None` just beyond the last target’s edge to keep scrolling it at full speed.
 
 ### Stop on Every Exit
 
-Call `stop` whether the gesture ends normally or is cancelled, including an early unmount.
+Call `stop()` on release, cancellation and teardown. This clears the retained targets and starting offsets and invalidates pending frames. The bookmark example uses a single end handler for both release and cancellation. Only a release changes the bookmark.
+
+<Snippet file="examples/demos/behaviors/auto_scroll.rs" item="fn example" />
 
 <Demo
   name="behaviors/auto-scroll"
@@ -47,31 +52,35 @@ Call `stop` whether the gesture ends normally or is cancelled, including an earl
 
 ## Set the Edge and the Speed
 
-Choose an edge distance and speed appropriate for the size and density of the viewport.
+`edge` defaults to 48 pixels. The band on each side is capped at one third of the available span. Speed increases linearly toward the edge, up to `speed` pixels per animation frame. The default maximum is 18. A nonpositive edge or speed turns off scrolling.
 
 ## Find the Target Again
 
-Use `with_hit_path` to refresh the active target as layout moves under a stationary pointer.
+Use `with_hit_path` to resolve targets from current layout on each frame. For example, horizontal scrolling can bring a different day under the pointer while the pointer stays near the bottom of the board. Return the new day first and the board second.
 
 ## Keep the Item Under the Pointer
 
-Refresh measured item positions on each scroll notification and use them for the next placement proposal.
+`on_scroll` receives the cumulative displacement of each tracked target after a moving frame. Apply that total to the original coordinates, or measure again against the retained pointer. Adding the whole total to the last frame’s position would count earlier movement twice.
+
+<Snippet file="examples/demos/behaviors/auto_scroll.rs" item="fn update_target" />
 
 ## Leave Room for Sticky Headers
 
-Pass an inset to keep the active scrolling zone clear of persistent headers.
+Set `target.inset.top` to the height of a fixed header. Scrolling toward the top then starts near the bottom of the header. If the header changes size, supply an `inset` callback that returns the current insets for each target.
 
 ## Skip the Dragged Element
 
-Resolve the scrollable target from the host hit path, with the transient preview excluded from hit testing.
+When a draggable card is itself scrollable, have `ignore` return its target ID so the parent list can scroll underneath it. A painted [drag preview](/behaviors/bind-drag-preview/) has no hit target of its own.
 
 ## What Scrolls
 
-Scroll a measured GPUI target using its retained scroll handle.
+Each axis takes the first target in the path that can move in that direction. At a list boundary its parent gets a turn. A day column can scroll vertically in the same frame that the week scrolls horizontally. Include any enclosing GPUI scroll area you want to participate.
 
 ## Scroll the Built-In Drags
 
-Use the drag controller’s integration so scrolling refreshes placement as well as layout.
+Reorder, tree reorder and transfer use `create_auto_scroll` when a floating preview is enabled. `DragScroll::Auto` uses enclosing SDK scroll areas. Choose `Disabled` to opt out or `Custom` to include your own handles. The built-in drag uses the scroll callback to recalculate placement. Use a standalone `AutoScroll` when you need your own `on_scroll` handler.
+
+<Snippet file="src/drag_and_drop/binding.rs" item="enum DragScroll" />
 
 <Demo
   name="behaviors/reorder-preview"
@@ -85,7 +94,9 @@ Schedules use the same controller whether their available scroll range is horizo
 
 ### Week Planner
 
-Use a scrollable week with a placement target in each visible day column.
+The planner builds a custom path from the day under the pointer and the board that contains it. See how it retains the previous path past the edge.
+
+<Snippet file="examples/demos/behaviors/auto_scroll_board.rs" item="fn scrolling" />
 
 <Demo
   name="behaviors/auto-scroll-board"
@@ -95,7 +106,7 @@ Use a scrollable week with a placement target in each visible day column.
 
 ### Day Schedule
 
-Use a vertical scroller with time-based placement and adjust the candidate slot after movement.
+The schedule maps the pointer to a time slot after every scroll. This lets you reach a later hour without releasing the appointment.
 
 <Demo
   name="behaviors/auto-scroll-day"
@@ -105,7 +116,9 @@ Use a vertical scroller with time-based placement and adjust the candidate slot 
 
 ## Keyboard
 
-The key path scrolls focused handles into view when needed. Pointer edge scrolling is tied to an active drag.
+For a keyboard move, reveal the focused item after the new order renders. The planner scrolls both the destination column and the task into view. Edge scrolling itself needs a pointer.
+
+<Snippet file="examples/demos/behaviors/auto_scroll_board.rs" item="fn reveal" />
 
 ## API Reference
 
@@ -113,8 +126,10 @@ Use the `gpui_ui_sdk::drag_and_drop` module for auto-scroll options and methods.
 
 ### Options
 
-`AutoScrollOptions` configures threshold, movement speed and the scroll callback.
+Choose the band and speed, then supply callbacks for any dynamic geometry or placement work.
+
+<Snippet file="src/drag_and_drop/scroll.rs" item="struct AutoScrollOptions" />
 
 ### Methods
 
-`with_hit_path`, `update` and `stop` connect the active drag to updated scroll targets.
+`with_hit_path` installs a resolver and returns the controller. `update` records the latest pointer position and schedules a frame. `stop` ends the current drag’s scrolling.

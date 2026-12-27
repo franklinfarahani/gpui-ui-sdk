@@ -5,6 +5,7 @@ description: Reorder a native list or grid with the pointer, keyboard or applica
 
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-reorder.mdx">UI SDK’s createReorder guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
@@ -17,27 +18,49 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-reorde
 
 ## What It Does
 
-The reorder controller keeps an authoritative order and presents a temporary draft during pickup.
+Reorder moves keyed items within one list or grid. A pickup projects a new order as the pointer or keyboard moves. Dropping proposes that order. Canceling restores the order the owner confirmed.
 
 ## Use It
 
-Keep the controller for the view lifetime and bind stable item focus handles.
+The playlist examples share a row binding and renderer in `reorder_preview.rs`. Each mounted queue has its own controller.
 
 ### Keep the Order in State
 
-Use application keys that remain stable when the render order changes.
+Store an ordered `Vec<String>` of unique item keys and keep any editable item data keyed separately. Reuse the same keys for the owner value, row parts and input handlers so bindings and focus follow a row as its index changes.
 
 ### Add the Behavior
 
-Pass the initial keys and `ReorderOptions` to `create_reorder`. Set `slot` to the name of the part that represents a row.
+Pass the initial keys and `ReorderOptions` to `create_reorder`. Set `slot` to the name of the measured row part. Share the controller between render and input handlers. The demo uses `Rc<RefCell<Reorder>>` because pointer bindings retain a weak reference to the owner.
+
+<Snippet
+  file="examples/demos/behaviors/reorder_preview.rs"
+  item="fn open"
+  line="orientation: Some(Box::new(move || orientation))"
+/>
 
 ### Render the Order
 
-Call `order()` on the mutable controller each render to reconcile the latest owner value and display the draft. Read `committed()` afterward for the last order confirmed by the owner.
+Call `order()` each render to reconcile with the owner and obtain the displayed order. Build the rows in that order. Clone the keys before any code that needs to borrow the controller again. Read `committed()` for the last order confirmed by the owner.
+
+<Snippet
+  file="examples/demos/behaviors/reorder_preview.rs"
+  item="fn render"
+  line="let order = reorder.order().to_vec();"
+/>
 
 ### Connect the Items
 
-Register the row’s part handle with `bind` and keep the subscription while the row is mounted. Forward keyboard events to `keydown`. For a mouse press, call `Reorder::pointerdown` with the shared controller, event, key and layout direction. If it returns a binding, mount its listener so the controller can track the rows as they move.
+Bind each row's part handle to the reorder slot and keep the returned subscription while it is mounted. The same handle can join a [roving focus](/behaviors/create-roving-focus/) group for idle navigation. Forward keys to `keydown(event, key, rtl)` first, call `result.apply(window, cx)`, and fall through to roving focus on `MoveKeyResult::Unhandled`. Handle blur with `focus_left_from(key)` so a keyboard pickup clears when focus leaves the row.
+
+<Snippet file="examples/demos/behaviors/reorder_preview.rs" item="fn bind" />
+
+Pass a primary press to `Reorder::pointerdown(&shared, event, key, rtl)`. Keep the returned binding in the view, mount `listener()` on the rendered owner, and wrap the focused subtree with `keyboard(...)` for pointer Escape. The binding starts a drag after the shared 3-pixel threshold and uses the latest mounted bounds for placement.
+
+<Snippet
+  file="examples/demos/behaviors/reorder_preview.rs"
+  item="fn render"
+  line="view = drag.keyboard(view.child(drag.listener()));"
+/>
 
 <Demo
   name="behaviors/reorder"
@@ -47,7 +70,7 @@ Register the row’s part handle with `bind` and keep the subscription while the
 
 ### Keep the Item Under the Pointer
 
-Use the dragged item’s grab offset and its latest layout position when painting it in a draft.
+Keep the source row measured in its draft position, then offset the painting by the difference between the source’s new origin and the pointer minus the original grab offset. This keeps the same point of the row under the pointer even when the other rows move.
 
 ## Reorder a Grid
 
@@ -61,7 +84,7 @@ Set `ReorderOptions::orientation` to a callback that returns `ReorderOrientation
 
 ## Move Several at Once
 
-Supply a grouping callback to carry selected enabled items as one block.
+Use `group(picked_key)` to return keys that should accompany the picked-up row. Read the current selection in that callback. Return an empty group when the picked-up row is outside the selection. The controller includes the picked-up key, drops missing, disabled and duplicate keys, and keeps the block in list order.
 
 <Demo
   name="behaviors/reorder-group"
@@ -71,11 +94,11 @@ Supply a grouping callback to carry selected enabled items as one block.
 
 ## Drag by a Handle
 
-Start pointer tracking on the handle rather than interactive content inside the row.
+Start `pointerdown` from a grip or restrict the row handler to presses over the grip. Bind the full row for placement. In Up Next the row handler checks the grip width before starting the drag, so pressing the episode content still has its own meaning.
 
 ## Drag a Copy
 
-Paint an inert preview above the moving layout and keep the source available for measurement.
+Set `preview: true` and keep rendering the source's draft slot for measurement. Read `drag.preview()`, then paint the copy with `preview.layer(...)` in the view that owns the listener. The deferred layer paints over the list and its scroll clip. Configure `create_auto_scroll` with `DragScroll::Auto` for registered SDK scrollports, `Custom` for plain GPUI scroll handles, or `Disabled` for a fixed view.
 
 <Demo
   name="behaviors/reorder-preview"
@@ -85,11 +108,11 @@ Paint an inert preview above the moving layout and keep the source available for
 
 ## Glide Items into Place
 
-Animate remaining items between their old and new measured positions after the draft updates.
+Use `step` to wrap a synchronous draft update. Capture the positions keyed by item before the update, invoke the operation once, and animate the same keys from their previous positions after the new layout is measured. The controller batches the change through your callback. The view owns the animation.
 
 ## Keep an Item from Being Picked Up
 
-Use the disabled predicate to leave a fixed row in the order and keep it out of pickups.
+Return `true` from `disabled(key)` to exclude the row from pickup and moving groups. Keep rendering and binding it so the remaining rows can move past it.
 
 ## Move from Code
 
@@ -103,7 +126,7 @@ Pass the item key and destination index to `reorder.r#move(key, index, window, c
 
 ## Respond to a Move
 
-Handle accepted changes with the setter callback to keep application data synchronized.
+Set `set(order, reason)` to write the proposed keys back to the owner and return `true` on acceptance. `ReorderReason` distinguishes pointer, keyboard and programmatic moves. Return `false` to retain the previous order.
 
 ## Keep the Draft Until the Value Arrives
 
@@ -111,7 +134,7 @@ For a controlled list, supply `ReorderOptions::key` to read the owner’s order.
 
 ## What's Read Out
 
-Read the latest announcement for pickup, placement and commit feedback.
+The controller stores English feedback for pickup, movement, drop and cancellation. Set `label(key)` to supply display text for a key and `message` to format the announcement. The demo uses the `announce` callback to mark pending feedback, then forwards `announcement()` to the window through `gpui_ui_sdk::platform::announce`.
 
 <Demo
   name="behaviors/reorder-messages"
@@ -125,7 +148,7 @@ The same controller handles a grid of apps or an editable form builder.
 
 ### Home Screen
 
-Use grid orientation and render the items at consistent cell positions.
+The app grid uses `Grid` orientation and binds each app cell. The keyboard stride follows the number of cells actually measured in the first row, so it updates when the viewport wraps the grid.
 
 <Demo
   name="behaviors/reorder-apps"
@@ -135,7 +158,7 @@ Use grid orientation and render the items at consistent cell positions.
 
 ### Form Builder
 
-Keep field editing controls distinct from the pickup handle so both are keyboard accessible.
+The booking form uses a grip to start movement while Required switches stay interactive. Keep the row key stable across moves so switches remain associated with their fields.
 
 <Demo
   name="behaviors/reorder-form"
@@ -145,7 +168,16 @@ Keep field editing controls distinct from the pickup handle so both are keyboard
 
 ## Keyboard
 
-Use Enter or Space to pick up or commit, movement keys to place, and Escape to cancel.
+| Key            | Action                                                               |
+| -------------- | -------------------------------------------------------------------- |
+| Enter or Space | Pick up the focused row or drop the active block.                    |
+| Up / Down      | Move a step in a vertical list or one row in a grid.                 |
+| Left / Right   | Move a step in a horizontal list or grid. Direction reverses in RTL. |
+| Home / End     | Move to the first or last insertion point.                           |
+| Escape         | Cancel the draft.                                                    |
+| Tab            | Cancel a keyboard pickup and continue normal focus traversal.        |
+
+Alt, Ctrl and Meta combinations do not initiate a keyboard pickup.
 
 ## API Reference
 
@@ -153,20 +185,28 @@ The module is `gpui_ui_sdk::drag_and_drop`.
 
 ### Options
 
-Choose orientation, group and disabled policies, change callbacks and preview behavior in `ReorderOptions`.
+Default orientation is vertical, preview is off, and edge scrolling is automatic when a preview is enabled. With no owner callbacks, the controller owns the order. Without group or disabled callbacks, each item can move on its own. The full options are in `ReorderOptions`.
 
 ### Methods
 
-Call `grab(key)` to pick up an item from a control such as a toolbar. Use `move_to(index)` to update the draft, then `drop()` to commit or `cancel()` to restore the order. For a drag, register each item with `bind` and mount the listener returned by `Reorder::pointerdown`.
+| Method                                                     | Result                                                                                |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `order()`, `committed()`, `draft()`                        | Read the displayed order, owner order, or active draft.                               |
+| `moving(key)`, `dragging(key)`                             | Check pickup membership and whether it is a pointer drag.                             |
+| `grab(key)`, `move_to(index)`, `drop()`, `cancel()`        | Drive the draft explicitly. Insertion indexes start at zero among the remaining rows. |
+| `r#move(key, index, window, cx)`                           | Propose and commit a move from a toolbar or other control.                            |
+| `bind(slot, part)`, `pointerdown(shared, event, key, rtl)` | Register measured rows and start tracking pointer input.                              |
 
 ### The Draft
 
-`ReorderDraft` contains the picked-up key, moving keys, current order and input type.
+`ReorderDraft` exposes `key`, the moving `keys` in list order, the projected `order` and the `pointer` flag. Render the row in its projected slot even if a separate layer paints the floating copy.
 
 ### Messages
 
-Set the formatter to provide application-specific text for movement feedback.
+`message` receives `ReorderMessage` with the phase, item key, label, group count, one-based position and total. Call `reorder_message(message)` for the default sentence in phases you leave unchanged.
 
 ### settleDraft
 
-Schedule a redraw at `pending_deadline()` when a drop is waiting for the owner. Calling `order()` at that point reads the latest reply or restores the confirmed order. The `draft` callback receives empty moving keys while a drop is waiting.
+For a custom drag backed by a store, call `gpui_ui_sdk::kernel::settle_draft(store, value, before, clear, cx)` after committing. Pass a function that reads the value and its pre-commit snapshot. If the value already changed, the helper calls `clear` immediately. Otherwise it calls it once when the value changes or after one second. Invoke the returned function to stop waiting without clearing a newer draft.
+
+For the built-in controller, schedule a redraw at `pending_deadline()` when a drop is waiting for the owner. Calling `order()` at that point reads the latest reply or restores the confirmed order. The `draft` callback receives empty moving keys while a drop is waiting. Update the owner with the proposed order to acknowledge it before that deadline.

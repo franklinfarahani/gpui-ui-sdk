@@ -4,6 +4,7 @@ description: Attach a native preview to the pointer for the lifetime of a drag.
 ---
 
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
@@ -17,27 +18,31 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/bind-drag-pre
 
 ## What It Does
 
-A drag preview redraws the items being carried while their original elements stay available for measurement and accessibility.
+A preview draws a floating copy while the original remains in the view for layout, measurement, and accessibility. The pointer and the drop target can each have separate visual feedback.
 
 ## Use It
 
-Create the preview alongside the drag binding and update it from each pointer sample.
+Store an optional `DragPreview` alongside the owning `DragBinding`. Start and update the preview in the move callback after the movement threshold. On either release or cancellation, clear the preview and any target highlight.
 
 ### Keep the Result in State
 
-Keep the source data and committed drop result in application state.
+Track the carried item keys, the candidate destination and the committed result separately. A candidate change should repaint the destination but leave application data intact until the drop succeeds.
 
 ### Make the Copy When the Drag Starts
 
-Capture the selected keys on pointer down. Once the drag starts, call `bind_drag_preview` with the source bounds and original pointer position. Each `r#move` updates `preview.el` while preserving the grab offset. Use the captured keys for the badge and the drop even if selection changes during the drag.
+Capture the selected keys on pointer down. On the first accepted move, construct the preview from the measured source bounds and the press origin. Update it with the latest pointer on each move. The preview keeps the same offset from the pointer to its top-left corner.
+
+<Snippet file="src/drag_and_drop/pointer.rs" item="fn bind_drag_preview" />
 
 ### Decide on the Drop
 
-Use measured destination bounds to resolve a placement and update data after the drop is accepted.
+Measure destination bounds in window coordinates and hit-test them on each move. Commit only when a preview was active, the end is `DragEnd::Released`, and the destination accepts the item. Files excludes the open folder from its targets. Releasing elsewhere or pressing Escape leaves the items in place.
+
+<Snippet file="examples/demos/behaviors/drag_preview_examples.rs" item="fn destination" />
 
 ### Connect the Item
 
-Install the binding on the drag source and retain a keyed handle for keyboard access.
+Use a dedicated primary press to record the source key and focus its handle. Register the handle and one listener on the owning view. The binding handles the threshold and sends the final sample before it ends the drag.
 
 <Demo
   name="behaviors/drag-preview"
@@ -47,31 +52,37 @@ Install the binding on the drag source and retain a keyed handle for keyboard ac
 
 ## Style the Copy
 
-Paint the source text and colors in `preview.layer` at the window root. The paint callback receives the current bounds without adding a second focus target, accessibility node or interactive control. Call `remove` when the drag ends. This clears `preview.el` and stops painting the layer on the next render.
+Mount `preview.layer` at the window root to escape scroll clipping. The deferred paint callback receives the latest bounds and draws without a second focus target or accessibility node. To stop painting, drop the layer or call `remove` before the next render.
+
+<Snippet
+  file="examples/demos/behaviors/drag_preview_examples.rs"
+  item="fn render"
+  line="preview.layer("
+/>
 
 ## Show Where It Will Drop
 
-Derive a candidate target from the current pointer and render a placement marker in the target view.
+Use the same candidate for feedback and the eventual drop. Tags highlights both the floating chip and the Note when the pointer enters its bounds. The Cart preview shows the added quantity only over the cart.
 
 ## Mark the Original
 
-Set visual state on the original key during pickup and clear it at release or cancel.
+Dim the source only after the preview starts. Keep its bounds and row position stable throughout the drag, then clear the source highlight on release or cancellation.
 
 ## Copy Part of an Item
 
-Build the preview from only the attributes needed to identify the source.
+Measure the smallest identifying element. The Files demo previews only the icon and filename, using the label’s bounds and an offset that places the copy below and to the right of the pointer.
 
 ## Carry Several at Once
 
-Collect selected keys once at pickup so the preview, proposal and commit refer to the same group.
+Capture selected keys and the grabbed tile’s bounds at press. Set `preview.count` from those keys and paint the stack with that count. Use the captured keys when committing, even if selection changes during the gesture.
 
 ## Scroll While Dragging
 
-Combine preview updates with edge scrolling and remeasure the target when the scroll offset changes.
+Use `create_auto_scroll` to drive scrolling near measured edges. Recompute hit testing after the view scrolls so the destination reflects the rows under the pointer. Leave the floating copy in window coordinates.
 
 ## Drag a Copy in a Sortable List
 
-Use the reorder controller’s proposed placement while leaving the preview attached to the pointer.
+Bind measured rows to the reorder controller and enable its preview and edge scrolling. Render the playlist’s draft placement as a gap while the controller’s preview remains attached to the pointer.
 
 <Demo
   name="behaviors/reorder-preview"
@@ -85,7 +96,7 @@ The same drag lifecycle supports different application commitments.
 
 ### Add to a Cart
 
-Add the product to the cart only when the cart accepts the drop.
+A valid drop adds the product or increases its quantity. The keyboard Add to Cart action uses the same update, including the total and announcement.
 
 <Demo
   name="behaviors/drag-preview-cart"
@@ -95,7 +106,7 @@ Add the product to the cart only when the cart accepts the drop.
 
 ### Photos to an Album
 
-Move the captured set of photos when the destination album accepts the drop.
+Carry the selected photos as a group, or carry just the grabbed tile if it was outside the selection. Add only photos that are absent from the destination, clear the carried selection, and announce the result.
 
 <Demo
   name="behaviors/drag-preview-album"
@@ -105,7 +116,7 @@ Move the captured set of photos when the destination album accepts the drop.
 
 ## Keyboard
 
-Give keyboard users an operation that performs the same change and announces the result.
+Offer a keyboard route to the same operation. In Files, Enter or Space picks up the focused file, arrows cycle through other folders, Enter or Space drops, and Escape puts the file back. After a move, focus the nearest remaining file or the open folder when it becomes empty.
 
 ## API Reference
 
@@ -113,16 +124,16 @@ Use the native drag-and-drop API to display and update the current preview.
 
 ### Arguments
 
-Supply the preview renderer and the lifecycle callbacks.
+`bind_drag_preview(bounds, pointer)` takes the source bounds and the reference pointer position in window coordinates. It starts with a count of one. Supply the paint callback separately through `DragPreview::layer`.
 
 ### Returns
 
-Keep the returned binding alive for the interaction and release it with the view.
+The returned `DragPreview` stores its visible rectangle in `el`. Call `r#move(point)` to translate it without resizing or changing the original grab offset. `remove()` clears the rectangle.
 
 ### The Copy
 
-Render the copy with its own geometry and style.
+The layer paints a copy from application data. Pass in the visual state it needs, such as a label, the number of carried items, or whether the destination is currently active.
 
 ### Options on the Sorting Behaviors
 
-Pass the preview configuration as part of the controller options for sorting behaviors.
+Set `preview: true` on `ReorderOptions` or `TreeReorderOptions` to float a copy. Configure `create_auto_scroll` on those options when scrolling should follow the pointer, and use the controller’s preview geometry when painting the copy.
