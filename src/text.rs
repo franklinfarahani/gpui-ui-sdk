@@ -765,18 +765,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         let text = self.value();
         let caret = self.edit.caret;
         if word {
-            if backward {
-                return text
-                    .unicode_word_indices()
-                    .rev()
-                    .find_map(|(start, _)| (start < caret).then_some(start))
-                    .unwrap_or(0);
-            }
-            return text
-                .unicode_word_indices()
-                .map(|(start, word)| start + word.len())
-                .find(|&end| end > caret)
-                .unwrap_or(text.len());
+            return visual::word_boundary(text, caret, !backward);
         }
         if backward {
             text.grapheme_indices(true)
@@ -916,13 +905,14 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                 let line_edge = matches!(stroke.key.as_str(), "home" | "end") || modifiers.platform;
                 let at = if line_edge {
                     if backward { 0 } else { self.value().len() }
+                } else if word && !self.masked() {
+                    visual::word_arrow(self.value(), self.edit.caret, !backward)
                 } else if !modifiers.shift && !selection.is_empty() {
-                    let reversed = !word
-                        && self
-                            .geometry
-                            .as_ref()
-                            .and_then(|g| g.visual.as_ref())
-                            .is_some_and(|line| line.reversed(selection.clone()));
+                    let reversed = self
+                        .geometry
+                        .as_ref()
+                        .and_then(|g| g.visual.as_ref())
+                        .is_some_and(|line| line.reversed(selection.clone()));
                     if backward != reversed {
                         selection.start
                     } else {

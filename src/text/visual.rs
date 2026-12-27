@@ -6,6 +6,48 @@ use std::ops::Range;
 use unicode_bidi::ParagraphBidiInfo;
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Word movement follows the base direction of the paragraph containing
+/// the active caret, even inside an oppositely directed run.
+pub(crate) fn word_arrow(text: &str, caret: usize, right: bool) -> usize {
+    let start = text[..caret].rfind('\n').map_or(0, |i| i + 1);
+    let mut paragraphs = text[start..].split('\n');
+    let paragraph = paragraphs.next().unwrap();
+    let rtl = unicode_bidi::get_base_direction(paragraph) == unicode_bidi::Direction::Rtl;
+    let forward = right != rtl;
+    if forward && caret == start + paragraph.len() {
+        let Some(next) = paragraphs.next() else {
+            return caret;
+        };
+        // At a hard break, stop at the next word's start unless the
+        // next paragraph has leading space, which continues the step.
+        return caret
+            + 1
+            + if next.starts_with(char::is_whitespace) {
+                word_boundary(next, 0, true)
+            } else {
+                0
+            };
+    }
+    if !forward && paragraph.is_empty() {
+        return start.saturating_sub(1);
+    }
+    start + word_boundary(paragraph, caret - start, forward)
+}
+
+pub(crate) fn word_boundary(text: &str, caret: usize, forward: bool) -> usize {
+    let mut words = text.unicode_word_indices();
+    if forward {
+        words
+            .map(|(start, word)| start + word.len())
+            .find(|&end| end > caret)
+            .unwrap_or(text.len())
+    } else {
+        words
+            .rfind(|&(start, _)| start < caret)
+            .map_or(0, |(start, _)| start)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct VisualLine {
     // One primary insertion point per grapheme boundary, in paint order.

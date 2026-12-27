@@ -152,22 +152,6 @@ impl Document {
             boundaries.rfind(|&offset| offset < position).unwrap_or(0)
         }
     }
-
-    fn word(&self, position: usize, forward: bool) -> usize {
-        let mut words = self.text.unicode_word_indices();
-        if forward {
-            words
-                .find_map(|(start, word)| {
-                    let end = start + word.len();
-                    (end > position).then_some(end)
-                })
-                .unwrap_or(self.text.len())
-        } else {
-            words
-                .rfind(|&(start, _)| start < position)
-                .map_or(0, |(start, _)| start)
-        }
-    }
 }
 
 fn normalized(text: &str) -> String {
@@ -709,7 +693,7 @@ impl Textarea {
                     let range = if selection.is_empty() {
                         let forward = name == "delete";
                         let other = if word {
-                            self.document.word(caret, forward)
+                            crate::text::visual::word_boundary(self.value(), caret, forward)
                         } else {
                             self.document.grapheme(caret, forward)
                         };
@@ -774,7 +758,7 @@ impl Textarea {
                                 selection.start
                             }
                         } else if word {
-                            self.document.word(caret, forward)
+                            crate::text::visual::word_arrow(self.value(), caret, forward)
                         } else if let Some(layout) = self
                             .layout
                             .as_ref()

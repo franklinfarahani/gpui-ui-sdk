@@ -421,6 +421,93 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     #[gpui::test]
+    fn word_arrows_follow_the_active_paragraph_and_selection_endpoint(cx: &mut TestAppContext) {
+        use crate::input::editor::{Textarea, TextareaOptions};
+        use crate::platform::{ShortcutPlatform, set_platform};
+
+        fn exercise<T: TextFieldAdapterTarget + EntityInputHandler>(
+            field: Entity<T>,
+            cx: &mut gpui::VisualTestContext,
+        ) {
+            let adapter = text_field_adapter(&field);
+            cx.update(|window, cx| {
+                set_platform(cx, ShortcutPlatform::Other);
+                adapter.element(cx).unwrap().focus(window, cx);
+            });
+            // Input ranges use the platform's UTF-16 units. The public
+            // adapter reports the corresponding UTF-8 byte offsets.
+            for (range, key, expected) in [
+                (0..0, "ctrl-left", 4..4),
+                (0..0, "ctrl-right", 0..0),
+                (5..5, "ctrl-right", 5..5),
+                (1..4, "ctrl-left", 9..9),
+                (1..4, "ctrl-right", 5..5),
+                (1..4, "ctrl-shift-left", 2..9),
+                (1..4, "ctrl-shift-right", 2..5),
+            ] {
+                field.update_in(cx, |field, window, cx| {
+                    field.set_selected_text_range(range.clone(), window, cx);
+                });
+                cx.simulate_keystrokes(key);
+                cx.update(|window, cx| {
+                    assert_eq!(
+                        adapter.selection(window, cx),
+                        Some(expected.into()),
+                        "{key} {range:?}"
+                    );
+                });
+            }
+            field.update_in(cx, |field, window, cx| {
+                field.set_selected_text_range(5..5, window, cx);
+            });
+            cx.simulate_keystrokes("ctrl-backspace");
+            cx.update(|window, cx| {
+                assert_eq!(adapter.text_before(20, window, cx), Some(("אב ".into(), 0)));
+            });
+        }
+        let (input, view) = cx.add_window_view(|window, cx| {
+            TextInput::new("Name", window, cx).with_default_value("אב גד")
+        });
+        exercise(input, view);
+        let (area, view) = cx.add_window_view(|_, cx| {
+            Textarea::new(
+                TextareaOptions {
+                    default_value: "אב גד".into(),
+                    ..Default::default()
+                },
+                cx,
+            )
+        });
+        exercise(area.clone(), view);
+        for (text, caret, key, expected) in [
+            ("ab\nגד", 2, "ctrl-right", 3),
+            ("ab\nגד", 3, "ctrl-left", 7),
+            ("ab\nגד", 3, "ctrl-right", 3),
+            ("אב\ncd", 2, "ctrl-left", 5),
+            ("אב\ncd", 3, "ctrl-right", 7),
+            ("ab\n cd", 2, "ctrl-right", 6),
+            ("ab\n\ncd", 3, "ctrl-left", 2),
+            ("one אבג two", 5, "ctrl-left", 4),
+            ("one אבג two", 5, "ctrl-right", 10),
+            ("אב gd דה", 4, "ctrl-left", 7),
+            ("אב gd דה", 4, "ctrl-right", 5),
+        ] {
+            area.update_in(view, |area, window, cx| {
+                area.set_value(text, window, cx);
+                area.set_selected_text_range(caret..caret, window, cx);
+            });
+            view.simulate_keystrokes(key);
+            view.update(|window, cx| {
+                assert_eq!(
+                    text_field_adapter(&area).selection(window, cx),
+                    Some((expected..expected).into()),
+                    "{text:?} {key} {caret}"
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
     fn adapter_reports_one_input_for_a_committed_composition(cx: &mut TestAppContext) {
         use crate::input::editor::{Textarea, TextareaOptions};
 
