@@ -151,13 +151,18 @@ struct Rules {
     focusable: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Member {
+    rules: Rules,
+    button_label: Option<SharedString>,
+}
+
 /// Persistent toolbar state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolbarStore {
     root: ToolbarState,
     stop: Option<SharedString>,
-    members: HashMap<SharedString, Rules>,
-    button_labels: HashMap<SharedString, SharedString>,
+    members: Rc<HashMap<SharedString, Member>>,
 }
 
 /// Toolbar focus API.
@@ -279,17 +284,52 @@ pub(crate) fn update_segment(
     disabled: bool,
     focusable: bool,
 ) {
-    if toolbar.store().update(vec!["members"], false, |state| {
-        state.members.insert(
-            key,
-            Rules {
-                disabled,
-                focusable,
-            },
-        );
-    }) {
-        toolbar.roving.check();
+    set_member(
+        toolbar,
+        key,
+        Rules {
+            disabled,
+            focusable,
+        },
+        None,
+    );
+}
+
+fn set_member(
+    toolbar: &PrimitiveInstance<ToolbarApi>,
+    key: SharedString,
+    rules: Rules,
+    button_label: Option<SharedString>,
+) {
+    let member = Member {
+        rules,
+        button_label,
+    };
+    if toolbar.get().members.get(&key) == Some(&member) {
+        return;
     }
+    toolbar.store().update(vec!["members"], false, |state| {
+        Rc::make_mut(&mut state.members).insert(key, member);
+    });
+    toolbar.roving.check();
+}
+
+fn moved_members(
+    before: &ToolbarStore,
+    after: &ToolbarStore,
+    notify: &mut dyn FnMut(&str),
+) -> bool {
+    for (key, member) in before.members.iter() {
+        if after.members.get(key) != Some(member) {
+            notify(key);
+        }
+    }
+    for key in after.members.keys() {
+        if !before.members.contains_key(key) {
+            notify(key);
+        }
+    }
+    false
 }
 
 pub(crate) fn segment_tab_stop(
@@ -310,7 +350,7 @@ pub(crate) fn remember_segment(toolbar: &PrimitiveInstance<ToolbarApi>, key: Sha
         .get()
         .members
         .get(&key)
-        .is_some_and(|member| member.focusable)
+        .is_some_and(|member| member.rules.focusable)
     {
         toolbar.roving.remember(key);
     }
@@ -354,8 +394,7 @@ impl Primitive for ToolbarApi {
         ToolbarStore {
             root: toolbar_state(o),
             stop: None,
-            members: HashMap::new(),
-            button_labels: HashMap::new(),
+            members: Rc::default(),
         }
     }
     fn project(o: &ToolbarOptions, _: &ToolbarStore) -> StatePatch<ToolbarStore, Self::Key> {
@@ -389,14 +428,14 @@ impl Primitive for ToolbarApi {
                 .get()
                 .members
                 .get(&m.key)
-                .is_some_and(|rules| rules.disabled)
+                .is_some_and(|member| member.rules.disabled)
         }));
         roving.focusable = Some(Rc::new(move |m: &RovingFocusItem<ToolbarButtonProps>| {
             focusable
                 .get()
                 .members
                 .get(&m.key)
-                .is_none_or(|rules| rules.focusable)
+                .is_none_or(|member| member.rules.focusable)
         }));
         Self {
             roving: create_roving_focus(roving),
@@ -569,6 +608,18 @@ fn item_slot(
             .with("disabled", PropKind::Boolean)
             .with("focusableWhenDisabled", PropKind::Boolean),
     )
+    .selects(crate::kernel::Selects::reader(
+        "members",
+        "members",
+        |p| vec![p.handle.key().clone()],
+        moved_members,
+    ))
+    .selects(crate::kernel::selects(
+        "stop",
+        "stop",
+        |p| vec![p.handle.key().clone(), "null".into()],
+        |s| serde_json::json!(s.stop),
+    ))
     .attrs(move_attrs(role))
     .focusable(|s, p| {
         if !rules(s, p).focusable {
@@ -680,7 +731,7 @@ fn member_cleanup(
             .get()
             .members
             .get(&key)
-            .is_none_or(|rules| rules.focusable)
+            .is_none_or(|member| member.rules.focusable)
     {
         handle.focus().focus(window, cx);
     }
@@ -698,8 +749,7 @@ fn member_cleanup(
             owners.remove(&key);
             drop(owners);
             store.update(vec!["members"], false, |state| {
-                state.members.remove(&key);
-                state.button_labels.remove(&key);
+                Rc::make_mut(&mut state.members).remove(&key);
             });
         }
     })
@@ -770,16 +820,7 @@ macro_rules! member_part {
             ) {
                 let key = p.handle.key().clone();
                 let r = rules(&p.instance.get(), p);
-                if p.instance.store().update(vec!["members"], false, |s| {
-                    if $slot == "button" {
-                        s.button_labels.insert(key.clone(), text);
-                    } else {
-                        s.button_labels.remove(&key);
-                    }
-                    s.members.insert(key, r);
-                }) {
-                    p.instance.roving.check();
-                }
+                set_member(&p.instance, key, r, ($slot == "button").then_some(text));
                 if let Some(input) = &p.props.input {
                     bind_editor(p, input, r, window, cx);
                 }

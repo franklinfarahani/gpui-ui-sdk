@@ -108,20 +108,20 @@ fn toolbar_reports_roles_orientation_and_disabled_groups_follow_root(cx: &mut Te
     );
     let members = state(&controller).members;
     assert_eq!(
-        members.get("help"),
+        members.get("help").map(|m| &m.rules),
         Some(&Rules {
             disabled: true,
             focusable: true
         })
     );
     assert_eq!(
-        members.get("bold"),
+        members.get("bold").map(|m| &m.rules),
         Some(&Rules {
             disabled: true,
             focusable: false
         })
     );
-    assert!(!members["undo"].disabled);
+    assert!(!members["undo"].rules.disabled);
     cx.update(|window, _| {
         let tree = window.debug_a11y_tree_json().unwrap();
         let json: serde_json::Value = serde_json::from_str(&tree).unwrap();
@@ -146,8 +146,60 @@ fn toolbar_reports_roles_orientation_and_disabled_groups_follow_root(cx: &mut Te
         state(&controller)
             .members
             .values()
-            .all(|rules| rules.disabled)
+            .all(|member| member.rules.disabled)
     );
+}
+
+#[gpui::test]
+fn toolbar_bindings_notify_only_the_affected_member_at_every_size(cx: &mut TestAppContext) {
+    use crate::kernel::{BaseSlotProps, define_primitive, subscribe};
+
+    cx.add_empty_window().update(|window, cx| {
+        for n in [10, 500, 2000] {
+            let toolbar =
+                define_primitive::<ToolbarApi>().create("toolbar", ToolbarOptions::default());
+            let heard = Rc::new(RefCell::new(Vec::new()));
+            let buttons = (0..n)
+                .map(|i| {
+                    let key: SharedString = format!("b{i}").into();
+                    let props = Rc::new(ToolbarButtonProps {
+                        key: key.clone(),
+                        ..Default::default()
+                    });
+                    let part = toolbar
+                        .part::<_, ToolbarButtonState>(
+                            "button",
+                            BaseSlotProps::default(),
+                            props.clone(),
+                            cx,
+                        )
+                        .unwrap();
+                    let subscription = subscribe(&part, {
+                        let heard = heard.clone();
+                        move |_| heard.borrow_mut().push(i)
+                    });
+                    let button = PartContext {
+                        handle: toolbar.context().parts().ensure("button", &key, cx),
+                        props,
+                        instance: toolbar.clone(),
+                        around: Scope::default(),
+                    };
+                    (button, subscription)
+                })
+                .collect::<Vec<_>>();
+            for (i, (button, _)) in buttons.iter().enumerate() {
+                ToolbarButtonPart::bind(button, "Button".into(), window, cx);
+                assert_eq!(heard.take(), [i], "binding {i} of {n}");
+            }
+            ToolbarButtonPart::bind(&buttons[1].0, "Updated".into(), window, cx);
+            assert_eq!(heard.take(), [1]);
+            ToolbarButtonPart::bind(&buttons[1].0, "Updated".into(), window, cx);
+            assert!(heard.borrow().is_empty());
+            update_segment(&toolbar, "b1".into(), false, true);
+            assert_eq!(heard.take(), [1]);
+            assert!(toolbar.get().members["b1"].button_label.is_none());
+        }
+    });
 }
 
 #[gpui::test]
@@ -156,12 +208,40 @@ fn toolbar_moves_tab_stop_when_command_becomes_disabled(cx: &mut TestAppContext)
     let (view, cx) = cx.add_window_view(|_, _| Example::new(controller.clone()));
     cx.run_until_parked();
     assert_eq!(state(&controller).stop.as_deref(), Some("bold"));
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let _subscriptions = cx.update(|_, cx| {
+        let toolbar = controller.0.instance().unwrap();
+        [("button", "bold"), ("link", "help"), ("button", "undo")].map(|(slot, key)| {
+            let props = toolbar
+                .context()
+                .parts()
+                .get(slot, key)
+                .unwrap()
+                .props::<ToolbarButtonProps>()
+                .unwrap();
+            let part = toolbar
+                .part::<_, ToolbarState>(slot, Default::default(), props, cx)
+                .unwrap();
+            let heard = heard.clone();
+            crate::kernel::subscribe(&part, move |update| {
+                heard.borrow_mut().push((key, update.changed.clone()))
+            })
+        })
+    });
     view.update(cx, |view, cx| {
         view.unavailable = true;
         cx.notify();
     });
     cx.run_until_parked();
     assert_eq!(state(&controller).stop.as_deref(), Some("help"));
+    assert_eq!(
+        heard.take(),
+        [
+            ("bold", vec!["members"]),
+            ("bold", vec!["stop"]),
+            ("help", vec!["stop"]),
+        ]
+    );
     crate::testing::settle(cx);
     cx.update(|window, cx| window.focus_next(cx));
     cx.update(|window, _| {
@@ -177,6 +257,10 @@ fn toolbar_moves_tab_stop_when_command_becomes_disabled(cx: &mut TestAppContext)
             "first right"
         )
     });
+    assert_eq!(
+        heard.take(),
+        [("help", vec!["stop"]), ("undo", vec!["stop"])]
+    );
     cx.simulate_keystrokes("right");
     cx.update(|window, _| {
         assert!(
@@ -184,6 +268,10 @@ fn toolbar_moves_tab_stop_when_command_becomes_disabled(cx: &mut TestAppContext)
             "second right"
         )
     });
+    assert_eq!(
+        heard.take(),
+        [("undo", vec!["stop"]), ("help", vec!["stop"])]
+    );
 }
 
 #[gpui::test]
@@ -315,7 +403,7 @@ fn toolbar_keeps_the_stop_when_a_focused_key_changes_part(cx: &mut TestAppContex
         .expect("replacement toolbar link mounted with preserved key");
     assert!(view.read(|_, window, _| replacement.focus().is_focused(window)));
     assert!(state(&controller).members.contains_key("swap"));
-    assert!(!state(&controller).button_labels.contains_key("swap"));
+    assert!(state(&controller).members["swap"].button_label.is_none());
     assert_eq!(
         view.accessibility_tree().unwrap()["frame"]["tab_stop_count"],
         1

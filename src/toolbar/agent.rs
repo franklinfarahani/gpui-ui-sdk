@@ -47,8 +47,9 @@ impl ToolbarAgent {
             .into_iter()
             .filter(|part| {
                 store
-                    .button_labels
+                    .members
                     .get(part.key())
+                    .and_then(|member| member.button_label.as_ref())
                     .is_some_and(|name| crate::fold(name) == asked)
             });
         let button = buttons
@@ -60,7 +61,7 @@ impl ToolbarAgent {
         if store
             .members
             .get(button.key())
-            .is_some_and(|rules| rules.disabled)
+            .is_some_and(|member| member.rules.disabled)
         {
             return Err(format!("Toolbar button {label:?} is disabled"));
         }
@@ -98,8 +99,9 @@ impl Control for ToolbarAgent {
             .into_iter()
             .filter_map(|part| {
                 store
-                    .button_labels
+                    .members
                     .get(part.key())
+                    .and_then(|member| member.button_label.as_ref())
                     .filter(|name| !name.is_empty())
             })
             .collect::<Vec<_>>();
