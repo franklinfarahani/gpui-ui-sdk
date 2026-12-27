@@ -1263,6 +1263,9 @@ impl Element for TextSurface {
         let Some(layout) = prepaint.take() else {
             return;
         };
+        if !self.0.read(cx).disabled() {
+            crate::parts::paint_tab_stop(window, cx);
+        }
         let input = self.0.read(cx);
         let focused = input.focus.is_focused(window) && !input.disabled();
         if focused {

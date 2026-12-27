@@ -415,7 +415,7 @@ impl PartSpec for ViewportPart {
                     }
                 })
             })
-            .build(window, cx)
+            .build_with_tab_stop(window, cx)
     }
 }
 

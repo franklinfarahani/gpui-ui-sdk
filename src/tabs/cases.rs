@@ -885,3 +885,143 @@ fn tabs_subscriptions_only_hear_changed_selection_stop_exit_and_membership(
         assert_eq!(controller.focused_value(window).as_deref(), Some(KEYS[0]));
     });
 }
+
+#[gpui::test]
+fn selected_panel_takes_the_tab_stop_only_without_a_tabbable_child(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, Styled as _, px};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Content {
+        Text,
+        Enabled,
+        Disabled,
+        SingleLine,
+        Multiline,
+        Cached,
+    }
+
+    struct CachedAction(Rc<Cell<usize>>);
+    impl Render for CachedAction {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let calls = self.0.clone();
+            crate::button::Button::new()
+                .aria_label("Save")
+                .child("Save")
+                .on_click(move |_, _, _| calls.set(calls.get() + 1))
+        }
+    }
+
+    struct PanelTraversal(Content, Entity<CachedAction>);
+
+    impl Render for PanelTraversal {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let content = match self.0 {
+                Content::Cached => gpui::AnyView::from(self.1.clone())
+                    .cached(gpui::StyleRefinement::default().w(px(120.)).h(px(30.)))
+                    .into_any_element(),
+                Content::Text => "Panel information".into_any_element(),
+                Content::Enabled | Content::Disabled => crate::field::FieldSet::new()
+                    .disabled(matches!(self.0, Content::Disabled))
+                    .child(
+                        crate::button::Button::new()
+                            .aria_label("Edit details")
+                            .child("Edit details"),
+                    )
+                    .into_any_element(),
+                Content::SingleLine => crate::input::Input::new()
+                    .aria_label("Title")
+                    .into_any_element(),
+                Content::Multiline => crate::input::Textarea::new()
+                    .aria_label("Notes")
+                    .into_any_element(),
+            };
+            div()
+                .child(
+                    Tabs::with_options(TabsOptions {
+                        default_value: Some(Some("details".into())),
+                        ..Default::default()
+                    })
+                    .id("panel-traversal")
+                    .child(
+                        TabsList::with_props(()).child(
+                            TabsTab::with_props(TabsTabProps {
+                                value: "details".into(),
+                                ..Default::default()
+                            })
+                            .aria_label("Details")
+                            .child("Details"),
+                        ),
+                    )
+                    .child(
+                        TabsPanel::with_props(TabsPanelProps {
+                            value: "details".into(),
+                            ..Default::default()
+                        })
+                        .child(div().child(content)),
+                    ),
+                )
+                .child(
+                    crate::button::Button::new()
+                        .aria_label("After tabs")
+                        .child("After tabs"),
+                )
+        }
+    }
+
+    let saves = Rc::new(Cell::new(0));
+    let mut page = crate::testing::mount(cx, |_, cx| {
+        PanelTraversal(Content::Text, cx.new(|_| CachedAction(saves.clone())))
+    });
+    let view = page.root().clone();
+    let press = |keys: &str,
+                 role: &str,
+                 label: Option<&str>,
+                 page: &mut crate::testing::Mounted<PanelTraversal>| {
+        page.keys(keys);
+        // GPUI replays cached tab handles and handlers without rebuilding
+        // the debug accessibility node. Verify the actual focused action.
+        if label == Some("Save") {
+            let before = saves.get();
+            page.keys("enter");
+            assert_eq!(saves.get(), before + 1, "{keys}");
+            return;
+        }
+        let tree = page.accessibility_tree().unwrap();
+        let focus = tree["gpui_focus"].as_str().expect("keyboard focus");
+        assert_eq!(tree["nodes"][focus]["aria"]["role"], role, "{keys}");
+        if let Some(label) = label {
+            assert_eq!(tree["nodes"][focus]["aria"]["label"], label, "{keys}");
+        }
+    };
+
+    press("tab", "Tab", Some("Details"), &mut page);
+    for content in [
+        Content::Text,
+        Content::Disabled,
+        Content::Enabled,
+        Content::Disabled,
+        Content::SingleLine,
+        Content::Multiline,
+        Content::Cached,
+        Content::Cached,
+        Content::Text,
+    ] {
+        view.update(page.context(), |view, cx| {
+            view.0 = content;
+            cx.notify();
+        });
+        page.settle();
+        let (role, label) = match content {
+            Content::Enabled => ("Button", Some("Edit details")),
+            Content::SingleLine => ("TextInput", Some("Title")),
+            Content::Multiline => ("MultilineTextInput", Some("Notes")),
+            Content::Cached => ("Button", Some("Save")),
+            Content::Text | Content::Disabled => ("TabPanel", None),
+        };
+
+        press("tab", role, label, &mut page);
+        press("tab", "Button", Some("After tabs"), &mut page);
+        press("shift-tab", role, label, &mut page);
+        press("shift-tab", "Tab", Some("Details"), &mut page);
+    }
+}

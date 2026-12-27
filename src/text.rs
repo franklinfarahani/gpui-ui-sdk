@@ -1323,6 +1323,9 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
         cx: &mut App,
     ) {
         let geometry = state.take().expect("text was shaped during prepaint");
+        if self.0.read(cx).focus.tab_stop && !self.0.read(cx).disabled() {
+            crate::parts::paint_tab_stop(window, cx);
+        }
         let input = self.0.read(cx);
         let accent = geometry.ink;
         let focus = input.focus.clone();

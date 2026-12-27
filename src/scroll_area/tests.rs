@@ -280,6 +280,84 @@ fn thumb_geometry_accounts_for_visible_share_minimum_and_edges() {
 }
 
 #[gpui::test]
+fn overflowing_viewport_takes_one_tab_stop_only_without_an_enabled_button(cx: &mut TestAppContext) {
+    struct TabStops {
+        control: ScrollAreaController,
+        before: gpui::FocusHandle,
+        after: gpui::FocusHandle,
+        disabled: bool,
+    }
+
+    impl Render for TabStops {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            gpui::div()
+                .id("page")
+                .child(gpui::div().id("before").track_focus(&self.before))
+                .child(
+                    ScrollArea::new().controller(self.control.clone()).child(
+                        ScrollAreaViewport::new().w(px(200.)).h(px(180.)).child(
+                            ScrollAreaContent::new().flex_none().h(px(900.)).child(
+                                crate::button::Button::new()
+                                    .disabled(self.disabled)
+                                    .focusable_when_disabled(false)
+                                    .aria_label("Inside viewport")
+                                    .child("Inside viewport"),
+                            ),
+                        ),
+                    ),
+                )
+                .child(gpui::div().id("after").track_focus(&self.after))
+        }
+    }
+
+    let control = create_scroll_area_controller();
+    let mut view = crate::testing::mount(cx, |_, cx| TabStops {
+        control: control.clone(),
+        before: cx.focus_handle().tab_stop(true),
+        after: cx.focus_handle().tab_stop(true),
+        disabled: false,
+    });
+    let (before, after) = view.read(|view, _, _| (view.before.clone(), view.after.clone()));
+    assert!(handle(&control).max_offset().y > px(0.));
+
+    view.context().update(|window, cx| before.focus(window, cx));
+    view.keys("tab");
+    let tree = view.accessibility_tree().unwrap();
+    let focused = tree["gpui_focus"].as_str().unwrap();
+    assert_eq!(tree["nodes"][focused]["aria"]["role"], "Button", "{tree}");
+    assert_eq!(
+        tree["nodes"][focused]["aria"]["label"], "Inside viewport",
+        "{tree}"
+    );
+    view.keys("tab");
+    assert!(view.context().update(|window, _| after.is_focused(window)));
+
+    let root = view.root().clone();
+    root.update(view.context(), |view, cx| {
+        view.disabled = true;
+        cx.notify();
+    });
+    view.settle();
+    let viewport = control
+        .0
+        .instance()
+        .unwrap()
+        .context
+        .element("viewport", None)
+        .unwrap()
+        .focus()
+        .clone();
+    view.context().update(|window, cx| before.focus(window, cx));
+    view.keys("tab");
+    assert!(
+        view.context()
+            .update(|window, _| viewport.is_focused(window))
+    );
+    view.keys("tab");
+    assert!(view.context().update(|window, _| after.is_focused(window)));
+}
+
+#[gpui::test]
 fn non_overflowing_viewport_skips_keyboard_tab_order(cx: &mut TestAppContext) {
     let control = create_scroll_area_controller();
     let (_, cx) = cx.add_window_view(|_, _| Fixture {

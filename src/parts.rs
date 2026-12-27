@@ -60,6 +60,39 @@ impl Provide for Scope {
     }
 }
 
+// Native bindTabStop. GPUI's tab map is private and includes descendants
+// only when they paint. Count their painted lifetimes in the nearest region,
+// so a cached view keeps its stop but a hidden or clipped view loses it.
+#[derive(Default)]
+struct TabRegion {
+    stops: usize,
+}
+
+pub(crate) fn paint_tab_stop(window: &mut Window, cx: &mut App) {
+    let Some(region) = Scope::current().find::<gpui::Entity<TabRegion>>() else {
+        return;
+    };
+    window.use_keyed_state(("tab-member", region.entity_id()), cx, |_, cx| {
+        region.update(cx, |region, cx| {
+            region.stops += 1;
+            if region.stops == 1 {
+                let id = cx.entity_id();
+                cx.defer(move |cx| cx.notify(id));
+            }
+        });
+        let region = region.downgrade();
+        cx.on_release(move |_: &mut (), cx| {
+            let _ = region.update(cx, |region, cx| {
+                region.stops -= 1;
+                if region.stops == 0 {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    });
+}
+
 /// Wraps a root or a part. `handles` are measured, and stay mounted for as long
 /// as GPUI keeps the element's state, which needs an ID.
 pub(crate) fn wrap(
@@ -68,7 +101,7 @@ pub(crate) fn wrap(
     id: Option<ElementId>,
     handles: Vec<Rc<PartHandle>>,
 ) -> AnyElement {
-    wrap_at(scope, child, id, handles, (0., 0.))
+    wrap_at(scope, child, id, handles, (0., 0.), false)
 }
 
 fn wrap_at(
@@ -77,9 +110,11 @@ fn wrap_at(
     id: Option<ElementId>,
     handles: Vec<Rc<PartHandle>>,
     translation: (f32, f32),
+    tab_stop: bool,
 ) -> AnyElement {
     Scoped {
         translation,
+        tab_stop,
         scope,
         child: child.into_any_element(),
         id,
@@ -91,6 +126,7 @@ fn wrap_at(
 
 struct Scoped {
     translation: (f32, f32),
+    tab_stop: bool,
     scope: Scope,
     child: AnyElement,
     id: Option<ElementId>,
@@ -227,6 +263,9 @@ impl Element for Scoped {
         // All roots have been laid out by paint. GPUI can draw again in
         // the same input dispatch, before deferred app effects run.
         finish_draw();
+        if self.tab_stop {
+            paint_tab_stop(window, cx);
+        }
         self.scope.enter(|| child.paint(window, cx));
     }
 }
@@ -559,6 +598,15 @@ impl<S: PartSpec> Mount<S> {
 
     /// Makes the element from the state the part has now.
     pub fn build(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.build_inner(false, window, cx)
+    }
+
+    /// A region that contributes its own stop only without tabbable content.
+    pub(crate) fn build_with_tab_stop(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        self.build_inner(true, window, cx)
+    }
+
+    fn build_inner(self, fallback: bool, window: &mut Window, cx: &mut App) -> AnyElement {
         let Self {
             translation,
             mut element,
@@ -640,6 +688,12 @@ impl<S: PartSpec> Mount<S> {
             props.attrs_mut().description = element.attrs.description;
         }
         let id = props.id().clone();
+        let tab_stop = matches!(props.focus, Some((_, true)));
+        if fallback && let Some((_, stop @ true)) = &mut props.focus {
+            let region = window.use_keyed_state(id.clone(), cx, |_, _| TabRegion::default());
+            *stop = region.read(cx).stops == 0;
+            scope = scope.with(Rc::new(region));
+        }
         let built = match element.render {
             Some(render) => render(props, &state, window, cx),
             None => props
@@ -657,6 +711,7 @@ impl<S: PartSpec> Mount<S> {
             Some(id),
             vec![context.handle.clone()],
             translation,
+            tab_stop,
         )
     }
 

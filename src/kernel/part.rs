@@ -1537,7 +1537,7 @@ pub struct PartProps {
     id: ElementId,
     name: SharedString,
     attrs: Attrs,
-    focus: Option<(FocusHandle, bool)>,
+    pub(crate) focus: Option<(FocusHandle, bool)>,
     pub(crate) scroll: Option<ScrollHandle>,
     handlers: Handlers,
     children: Vec<AnyElement>,

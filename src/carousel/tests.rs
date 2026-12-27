@@ -1033,6 +1033,125 @@ fn keyboard_paging_skips_clipped_slides_and_hands_off_focus(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn carousel_viewport_yields_its_tab_stop_to_a_visible_enabled_button(cx: &mut TestAppContext) {
+    use crate::button::Button;
+    use gpui::{FocusHandle, InteractiveElement};
+
+    struct TabStops {
+        carousel: CarouselController,
+        before: FocusHandle,
+        after: FocusHandle,
+        button_disabled: Option<bool>,
+    }
+
+    impl Render for TabStops {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            div()
+                .child(
+                    div()
+                        .id("before-slides")
+                        .track_focus(&self.before)
+                        .size(px(10.)),
+                )
+                .child(
+                    Carousel::new(CarouselOptions {
+                        controller: Some(self.carousel.clone()),
+                        slides_per_page: CarouselSlidesPerPage::Fixed(1),
+                        ..Default::default()
+                    })
+                    .child(
+                        CarouselViewport::new().w(px(100.)).h(px(60.)).child(
+                            CarouselContent::new()
+                                .flex()
+                                .flex_none()
+                                .w(px(200.))
+                                .child(
+                                    CarouselItem::new("current")
+                                        .w(px(100.))
+                                        .flex_none()
+                                        .children(self.button_disabled.map(|disabled| {
+                                            Button::new()
+                                                .disabled(disabled)
+                                                .focusable_when_disabled(false)
+                                                .aria_label("Slide action")
+                                                .child("Slide action")
+                                        })),
+                                )
+                                .child(
+                                    CarouselItem::new("clipped").w(px(100.)).flex_none().child(
+                                        Button::new()
+                                            .aria_label("Clipped action")
+                                            .child("Clipped action"),
+                                    ),
+                                ),
+                        ),
+                    ),
+                )
+                .child(
+                    div()
+                        .id("after-slides")
+                        .track_focus(&self.after)
+                        .size(px(10.)),
+                )
+        }
+    }
+
+    let mut page = crate::testing::mount(cx, |_, cx| {
+        cx.set_reduce_motion(true);
+        TabStops {
+            carousel: create_carousel_controller(),
+            before: cx.focus_handle().tab_stop(true),
+            after: cx.focus_handle().tab_stop(true),
+            button_disabled: None,
+        }
+    });
+    let root = page.root().clone();
+    let before = page.read(|view, _, _| view.before.clone());
+    let stop = |page: &mut crate::testing::Mounted<TabStops>| {
+        let owned = page.read(|view, window, _| {
+            if view.after.is_focused(window) {
+                return Some("after");
+            }
+            let carousel = view.carousel.0.instance().unwrap();
+            let viewport = carousel.context.parts().get("viewport", "").unwrap();
+            viewport.focus().is_focused(window).then_some("viewport")
+        });
+        if let Some(owned) = owned {
+            return owned.to_owned();
+        }
+        let tree = page.accessibility_tree().unwrap();
+        let focused = tree["gpui_focus"]
+            .as_str()
+            .expect("Tab kept a native focus stop");
+        tree["nodes"][focused]["aria"]["label"]
+            .as_str()
+            .unwrap_or("unnamed stop")
+            .to_owned()
+    };
+
+    for (disabled, expected) in [
+        (None, "viewport"),
+        (Some(true), "viewport"),
+        (Some(false), "Slide action"),
+        (Some(true), "viewport"),
+        (None, "viewport"),
+    ] {
+        root.update(page.context(), |view, cx| {
+            view.button_disabled = disabled;
+            cx.notify();
+        });
+        page.settle();
+        page.context().update(|window, cx| before.focus(window, cx));
+        page.keys("tab");
+        assert_eq!(stop(&mut page), expected, "button disabled: {disabled:?}");
+        page.keys("tab");
+        assert_eq!(stop(&mut page), "after", "button disabled: {disabled:?}");
+        page.keys("shift-tab");
+        assert_eq!(stop(&mut page), expected, "button disabled: {disabled:?}");
+    }
+}
+
+#[gpui::test]
 fn pressing_a_peeking_slide_pages_without_activating_its_button(cx: &mut TestAppContext) {
     let carousel = create_carousel_controller();
     let clicks = Rc::new(Cell::new(0));

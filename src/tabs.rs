@@ -1006,7 +1006,7 @@ impl PartSpec for TabsPanelPart {
                 gpui::Empty.into_any_element()
             };
         }
-        mount.build(window, cx)
+        mount.build_with_tab_stop(window, cx)
     }
 
     fn slot() -> SlotDefinition<TabsApi, TabsPanelProps, TabsPanelState> {
@@ -1031,6 +1031,13 @@ impl PartSpec for TabsPanelPart {
                 .with("hiddenUntilFound", PropKind::Boolean),
         )
         .role(Role::TabPanel)
+        .focusable(|_, part| {
+            if part.instance.shows(&part.props.value) {
+                Focusable::Tab
+            } else {
+                Focusable::No
+            }
+        })
         .present(|state, part| {
             part.instance.keep_panel(&part.props)
                 || state.exiting.contains_key(&part.props.value)

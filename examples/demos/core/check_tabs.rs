@@ -60,14 +60,17 @@ fn check_tree(window: &mut Window) -> Result<(), String> {
             .filter(|node| node["aria"]["selected"] == true)
             .count()
             != 1
-        || has_role("TabPanel").next().is_none()
+        || has_role("TabPanel").count() != 1
     {
         return Err(
             "Expected three named tabs with one selected tab and a visible tab panel.".into(),
         );
     }
-    if tree["frame"]["tab_stop_count"].as_u64() != Some(3) {
-        return Err("Expected one tab stop in the tab set and two fixture controls.".into());
+    if tree["frame"]["tab_stop_count"].as_u64() != Some(4) {
+        return Err(
+            "Expected one stop among the tabs, one on the text panel and two fixture controls."
+                .into(),
+        );
     }
     Ok(())
 }
@@ -251,6 +254,15 @@ mod tests {
                 .is_some_and(|text| text.starts_with("Passes:"))),
             "{status:?}"
         );
+        assert_eq!(crate::tests::focused(view)["role"], "Tab");
+        view.update(|window, cx| window.focus_next(cx));
+        gpui_ui_sdk::testing::settle(view);
+        let panel = crate::tests::focused(view);
+        assert_eq!(panel["role"], "TabPanel");
+        assert_eq!(panel["label"], "Activity");
+        view.update(|window, cx| window.focus_prev(cx));
+        gpui_ui_sdk::testing::settle(view);
+        assert_eq!(crate::tests::focused(view)["role"], "Tab");
         crate::tests::click("unnamed-tab-list", view);
         crate::tests::click("check-tabs-pattern", view);
         let status = crate::tests::nodes("Status", view);
