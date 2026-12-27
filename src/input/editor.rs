@@ -757,7 +757,18 @@ impl Textarea {
                         if apple && command {
                             line_edge(forward)
                         } else if !extend && !selection.is_empty() && !word {
-                            if forward {
+                            let reversed = self
+                                .layout
+                                .as_ref()
+                                .filter(|layout| layout.value == self.value())
+                                .is_some_and(|layout| {
+                                    let row = &layout.rows[layout.row_for(selection.start)];
+                                    row.visual.as_ref().is_some_and(|line| {
+                                        let base = row.range.start;
+                                        line.reversed(selection.start - base..selection.end - base)
+                                    })
+                                });
+                            if forward != reversed {
                                 selection.end
                             } else {
                                 selection.start
@@ -2093,6 +2104,44 @@ mod tests {
         assert_eq!(rows(cx), 2.0);
         resize(false, cx);
         assert_eq!(rows(cx), 1.0);
+    }
+
+    #[gpui::test]
+    fn plain_arrows_collapse_multiline_selections_in_visual_order(cx: &mut TestAppContext) {
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            let area = Textarea::new(TextareaOptions::default(), cx);
+            area.focus.focus(window, cx);
+            area
+        });
+        for (text, selection, left, right) in [
+            ("אב", 0..2, 4, 0),
+            ("aאבגz", 2..3, 5, 3),
+            ("aאבגz", 1..4, 1, 7),
+            ("ab", 0..2, 0, 2),
+            ("אב\nגד", 0..5, 9, 0),
+            ("ab\nגד", 0..5, 0, 7),
+            ("אב\nab", 0..5, 7, 0),
+        ] {
+            for (key, expected) in [("left", left), ("right", right)] {
+                area.update_in(cx, |area, window, cx| {
+                    area.set_value(text, window, cx);
+                    area.set_selected_text_range(selection.clone(), window, cx);
+                });
+                crate::testing::settle(cx);
+                cx.simulate_keystrokes(key);
+                area.read_with(cx, |area, _| {
+                    assert_eq!(
+                        area.document.selection(),
+                        expected..expected,
+                        "{text} {key}"
+                    );
+                    if !text.contains('\n') {
+                        let layout = area.layout.as_ref().unwrap();
+                        assert!(layout.x_for(0, left) < layout.x_for(0, right));
+                    }
+                });
+            }
+        }
     }
 
     #[gpui::test]

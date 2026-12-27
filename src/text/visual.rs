@@ -12,6 +12,7 @@ pub(crate) struct VisualLine {
     stops: Vec<(usize, Pixels)>,
     // Logical bytes of the grapheme between each pair of visual stops.
     cells: Vec<Range<usize>>,
+    paragraph_rtl: bool,
 }
 
 /// Resolve embedding levels and index the shaped glyphs once per paragraph.
@@ -94,11 +95,27 @@ impl<'a> VisualParagraph<'a> {
             }
         }
         stops.push((offsets[visual[levels.len()]], width));
-        Some(VisualLine { stops, cells })
+        Some(VisualLine {
+            stops,
+            cells,
+            paragraph_rtl: bidi.paragraph_level.is_rtl(),
+        })
     }
 }
 
 impl VisualLine {
+    /// Compare the two insertion points in paint order. A selection that
+    /// continues on another line follows the starting paragraph's direction.
+    pub(crate) fn reversed(&self, selection: Range<usize>) -> bool {
+        let Some(start) = self.stops.iter().position(|&(at, _)| at == selection.start) else {
+            return self.paragraph_rtl;
+        };
+        self.stops
+            .iter()
+            .position(|&(at, _)| at == selection.end)
+            .map_or(self.paragraph_rtl, |end| end < start)
+    }
+
     pub(crate) fn x(&self, byte: usize) -> Pixels {
         self.stops
             .iter()

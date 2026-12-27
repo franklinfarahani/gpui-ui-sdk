@@ -917,7 +917,13 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
                 let at = if line_edge {
                     if backward { 0 } else { self.value().len() }
                 } else if !modifiers.shift && !selection.is_empty() {
-                    if backward {
+                    let reversed = !word
+                        && self
+                            .geometry
+                            .as_ref()
+                            .and_then(|g| g.visual.as_ref())
+                            .is_some_and(|line| line.reversed(selection.clone()));
+                    if backward != reversed {
                         selection.start
                     } else {
                         selection.end
@@ -1810,6 +1816,34 @@ mod tests {
     use gpui::{Modifiers, TestAppContext};
 
     use super::*;
+
+    #[gpui::test]
+    fn plain_arrows_collapse_single_line_selections_at_the_visual_edge(cx: &mut TestAppContext) {
+        for (text, selection, left, right) in [
+            ("אב", 0..2, 4, 0),
+            ("aאבגz", 2..3, 5, 3),
+            ("aאבגz", 1..4, 1, 7),
+            ("ab", 0..2, 0, 2),
+        ] {
+            let (field, cx) = cx.add_window_view(|window, cx| {
+                let input = TextInput::new("Title", window, cx).with_default_value(text);
+                input.focus.focus(window, cx);
+                input
+            });
+            for (key, expected) in [("left", left), ("right", right)] {
+                field.update_in(cx, |field, window, cx| {
+                    field.set_selected_text_range(selection.clone(), window, cx);
+                });
+                crate::testing::settle(cx);
+                cx.simulate_keystrokes(key);
+                field.read_with(cx, |field, _| {
+                    assert_eq!(field.edit.selection(), expected..expected, "{text} {key}");
+                    let geometry = field.geometry.as_ref().unwrap();
+                    assert!(geometry.x(left) < geometry.x(right));
+                });
+            }
+        }
+    }
 
     #[gpui::test]
     fn single_line_visual_movement_preserves_graphemes_in_both_directions(cx: &mut TestAppContext) {
