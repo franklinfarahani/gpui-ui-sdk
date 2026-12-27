@@ -3343,6 +3343,7 @@ impl Render for Combobox {
         let editor = self.editor_element(window, cx);
         let bounds = self.bounds.clone();
         let tracks_width = self.parts.chips_overflow.is_some();
+        let release = self.popup.clone();
         let measured = canvas(
             move |bounds_now, window, _| {
                 let old = bounds.replace(bounds_now);
@@ -3350,7 +3351,7 @@ impl Render for Combobox {
                     window.refresh();
                 }
             },
-            |_, _, _, _| {},
+            move |_, _, window, _| release.watch_release(window),
         )
         .absolute()
         .size_full();

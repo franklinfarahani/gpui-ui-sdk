@@ -39,6 +39,7 @@ impl Page {
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let beneath = self.beneath.clone();
+        let page_target = self.after.clone();
         let trigger = popup_trigger(
             &self.popup,
             "trigger".into(),
@@ -131,7 +132,16 @@ impl Render for Page {
                     vec![part.clone()],
                 ))
             }))
-            .child(div().id("after").track_focus(&self.after))
+            .child(
+                div()
+                    .id("after")
+                    .absolute()
+                    .left(px(300.))
+                    .top(px(200.))
+                    .size(px(40.))
+                    .track_focus(&self.after)
+                    .on_mouse_down(MouseButton::Left, move |_, w, cx| page_target.focus(w, cx)),
+            )
             .children(content)
     }
 }
@@ -219,6 +229,251 @@ fn a_popup_closed_before_deferred_focus_leaves_the_page_target_alone(cx: &mut Te
     });
     redraw(cx);
     cx.update(|w, cx| assert!(view.read(cx).after.is_focused(w)));
+}
+
+#[gpui::test]
+fn outside_mouse_press_waits_for_release_and_respects_page_focus(cx: &mut TestAppContext) {
+    for (modal, on_control) in [
+        (Modal::None, false),
+        (Modal::None, true),
+        (Modal::Full, true),
+        (Modal::Pointer, true),
+    ] {
+        let popup = create_popup(POPOVER_PRESET, None, None);
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            popup.configure(
+                PopupOptions {
+                    modal: Some(modal),
+                    ..Default::default()
+                },
+                w,
+                cx,
+            );
+            Page::new(popup.clone(), cx)
+        });
+        cx.update(|w, _| w.activate_window());
+        redraw(cx);
+        let (trigger, after) =
+            view.read_with(cx, |page, _| (page.trigger.clone(), page.after.clone()));
+        cx.update(|w, cx| trigger.focus(w, cx));
+        cx.simulate_keystrokes("enter");
+        redraw(cx);
+        cx.update(|w, cx| assert!(view.read(cx).content.contains_focused(w, cx)));
+        let outside = if on_control {
+            point(px(320.), px(220.))
+        } else {
+            point(px(380.), px(380.))
+        };
+        cx.simulate_mouse_down(outside, MouseButton::Left, Default::default());
+        assert!(!popup.is_open());
+        let reached = modal == Modal::None && on_control;
+        cx.update(|w, _| {
+            assert!(
+                !trigger.is_focused(w),
+                "early focus return for {modal:?}, control={on_control}"
+            );
+            assert_eq!(after.is_focused(w), reached, "press target for {modal:?}");
+        });
+        redraw(cx);
+        cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+        redraw(cx);
+        cx.update(|w, _| {
+            assert_eq!(trigger.is_focused(w), !reached, "release for {modal:?}");
+            assert_eq!(after.is_focused(w), reached);
+        });
+    }
+}
+
+#[gpui::test]
+fn outside_return_skips_a_target_removed_before_release(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut page = Page::new(popup.clone(), cx);
+        page.props.final_focus = Some(PopupFocusTarget::Handle(page.after.clone()));
+        page
+    });
+    cx.update(|w, _| w.activate_window());
+    redraw(cx);
+    let trigger = view.read_with(cx, |page, _| page.trigger.clone());
+    cx.update(|w, cx| trigger.focus(w, cx));
+    cx.simulate_keystrokes("enter");
+    redraw(cx);
+    assert!(popup.is_open());
+    let outside = point(px(380.), px(380.));
+    cx.simulate_mouse_down(outside, MouseButton::Left, Default::default());
+    assert!(!popup.is_open());
+    view.update(cx, |page, cx| {
+        page.after = cx.focus_handle();
+        cx.notify();
+    });
+    redraw(cx);
+    cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+    redraw(cx);
+    cx.update(|w, _| assert!(trigger.is_focused(w)));
+}
+
+#[gpui::test]
+fn controlled_outside_return_waits_for_both_owner_and_release(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| Page::new(popup.clone(), cx));
+    cx.update(|w, _| w.activate_window());
+    redraw(cx);
+    let trigger = view.read_with(cx, |page, _| page.trigger.clone());
+    let outside = point(px(380.), px(380.));
+    let set = |open, w: &mut Window, cx: &mut gpui::App| {
+        popup.configure(
+            PopupOptions {
+                open: Some(open),
+                ..Default::default()
+            },
+            w,
+            cx,
+        )
+    };
+    for owner_first in [true, false] {
+        cx.update(|w, cx| {
+            trigger.focus(w, cx);
+            set(true, w, cx);
+        });
+        redraw(cx);
+        cx.update(|w, cx| assert!(view.read(cx).content.contains_focused(w, cx)));
+        cx.simulate_mouse_down(outside, MouseButton::Left, Default::default());
+        assert!(popup.is_open());
+        if owner_first {
+            cx.update(|w, cx| set(false, w, cx));
+        } else {
+            cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+        }
+        redraw(cx);
+        cx.update(|w, _| assert!(!trigger.is_focused(w)));
+        if owner_first {
+            cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+        } else {
+            cx.update(|w, cx| set(false, w, cx));
+        }
+        redraw(cx);
+        assert!(!popup.is_open());
+        cx.update(|w, _| assert!(trigger.is_focused(w)));
+    }
+}
+
+#[gpui::test]
+fn missed_mouse_release_recovers_focus_unless_the_popup_reopened(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| Page::new(popup.clone(), cx));
+    cx.update(|w, _| w.activate_window());
+    redraw(cx);
+    let trigger = view.read_with(cx, |page, _| page.trigger.clone());
+    for reopen in [false, true] {
+        cx.update(|w, cx| trigger.focus(w, cx));
+        cx.simulate_keystrokes("enter");
+        redraw(cx);
+        assert!(popup.is_open());
+        cx.simulate_mouse_down(
+            point(px(380.), px(380.)),
+            MouseButton::Left,
+            Default::default(),
+        );
+        redraw(cx);
+        assert!(!popup.is_open());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(999));
+        redraw(cx);
+        cx.update(|w, _| assert!(!trigger.is_focused(w)));
+        if reopen {
+            cx.update(|w, cx| assert!(popup.set_open(true, Default::default(), w, cx)));
+            redraw(cx);
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1));
+        redraw(cx);
+        cx.update(|w, cx| {
+            assert_eq!(trigger.is_focused(w), !reopen);
+            assert_eq!(view.read(cx).content.contains_focused(w, cx), reopen);
+        });
+    }
+}
+
+#[gpui::test]
+fn controller_only_popup_returns_to_the_opener_after_a_redraw_during_the_press(
+    cx: &mut TestAppContext,
+) {
+    struct ControllerPage {
+        popup: PopupController,
+        opener: FocusHandle,
+        panel: FocusHandle,
+        keep_mounted: bool,
+    }
+    impl Render for ControllerPage {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let content = popup_content(
+                &self.popup,
+                self.panel.clone(),
+                PopupContentProps {
+                    keep_mounted: self.keep_mounted,
+                    initial_focus: PopupFocusTarget::Content,
+                    ..Default::default()
+                },
+                window,
+                cx,
+                |_| div().size(px(100.)),
+            );
+            div()
+                .size_full()
+                .child(div().id("opener").track_focus(&self.opener))
+                .children(content)
+        }
+    }
+
+    for keep_mounted in [false, true] {
+        let popup = create_popup(POPOVER_PRESET, None, None);
+        let (page, cx) = cx.add_window_view(|_, cx| ControllerPage {
+            popup: popup.clone(),
+            opener: cx.focus_handle().tab_stop(true),
+            panel: cx.focus_handle(),
+            keep_mounted,
+        });
+        cx.update(|w, _| w.activate_window());
+        redraw(cx);
+        let opener = page.read_with(cx, |page, _| page.opener.clone());
+        cx.update(|w, cx| {
+            opener.focus(w, cx);
+            assert!(popup.set_open(true, Default::default(), w, cx));
+        });
+        redraw(cx);
+        cx.update(|w, cx| assert!(page.read(cx).panel.is_focused(w)));
+        let outside = point(px(380.), px(380.));
+        cx.simulate_mouse_down(outside, MouseButton::Left, Default::default());
+        redraw(cx);
+        assert!(!popup.is_open() && !popup.state().mounted);
+        cx.update(|w, _| assert!(!opener.is_focused(w)));
+        cx.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+        redraw(cx);
+        cx.update(|w, _| assert!(opener.is_focused(w), "keep_mounted={keep_mounted}"));
+    }
+}
+
+#[gpui::test]
+fn outside_touch_tap_returns_focus_when_the_tap_is_delivered(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let (view, cx) = cx.add_window_view(|_, cx| Page::new(popup.clone(), cx));
+    cx.update(|w, _| w.activate_window());
+    redraw(cx);
+    let trigger = view.read_with(cx, |page, _| page.trigger.clone());
+    cx.update(|w, cx| trigger.focus(w, cx));
+    cx.simulate_keystrokes("enter");
+    redraw(cx);
+    for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Ended] {
+        assert!(popup.is_open());
+        cx.simulate_event(gpui::TouchEvent {
+            id: gpui::TouchId(1),
+            phase,
+            position: point(px(380.), px(380.)),
+            ..Default::default()
+        });
+    }
+    assert!(!popup.is_open());
+    cx.update(|w, _| assert!(trigger.is_focused(w)));
 }
 
 #[gpui::test]

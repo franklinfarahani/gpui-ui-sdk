@@ -512,11 +512,15 @@ where
     }
     let bounds = target.bounds.clone();
     let measure = bounds.clone();
+    let release = active.then(|| controller.clone());
     let watch_escape = preset.group && super::warm::has_escape_guard(window, cx);
     el = el.relative().child(
         canvas(
             move |bounds, _, _| measure.set(bounds),
             move |_, (), window, _| {
+                if let Some(controller) = release {
+                    controller.watch_release(window);
+                }
                 if watch_escape {
                     window.on_mouse_event(|event: &gpui::MouseMoveEvent, phase, window, cx| {
                         if phase.capture() {
@@ -990,6 +994,8 @@ pub(super) fn dialog_accessibility(node: &mut gpui::accesskit::Node, modal: Moda
 }
 
 /// Composes the app's content with popup placement and layer dismissal.
+/// After an outside press on a popup without a trigger, this slot can return
+/// a zero-size release listener while the content itself is unmounted.
 #[doc(alias = "popupContent")]
 pub fn popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     controller: &PopupController<P, R>,
@@ -1107,13 +1113,48 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             .mounted
             .then(|| popup.content_bounds.get())
             .flatten();
-        if exiting.is_none() && !props.keep_mounted {
+        let bind_panel = exiting.is_some() || props.keep_mounted;
+        let listen = popup
+            .outside_press
+            .as_ref()
+            .is_some_and(|press| press.restore.is_some())
+            && !popup
+                .triggers
+                .iter()
+                .any(|trigger| trigger.strong_count() != 0);
+        if bind_panel {
+            popup.title = None;
+            popup.description = None;
+        } else {
             popup.unbind_labels();
-            return None;
         }
-        popup.title = None;
-        popup.description = None;
         drop(popup);
+        // With no trigger, the content slot is the only place to listen
+        // between frames. Keep a zero-size listener, not a mounted panel.
+        let listener = listen.then(|| {
+            let key = SharedString::from(format!("popup-release-{}", controller.key()));
+            window.use_keyed_state(key, cx, |_, _| controller.mount());
+            let release = controller.clone();
+            canvas(
+                |_, _, _| {},
+                move |_, (), window, _| release.watch_release(window),
+            )
+            .absolute()
+            .size_0()
+            .into_any_element()
+        });
+        if !bind_panel {
+            return listener;
+        }
+        let with_listener = |panel: AnyElement| match listener {
+            Some(listener) => div()
+                .absolute()
+                .size_0()
+                .child(panel)
+                .child(listener)
+                .into_any_element(),
+            None => panel,
+        };
         let panel = render(state);
         // Retained and exiting panels still bind their authored children.
         // Read their labels together, after every child has had a chance to bind.
@@ -1154,14 +1195,14 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                     .child(panel)
                     .into_any_element()
             };
-            return Some(deferred(exit).into_any_element());
+            return Some(with_listener(deferred(exit).into_any_element()));
         }
         let hidden = panel.hidden();
-        return Some(if presentation == Presentation::Sheet {
+        return Some(with_listener(if presentation == Presentation::Sheet {
             deferred(popup_viewport(presentation, hidden)).into_any_element()
         } else {
             hidden.into_any_element()
-        });
+        }));
     }
     let preset = popup.preset;
     let trigger = popup.anchor.clone();
@@ -1220,12 +1261,13 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             popup.description = None;
         }
         let measured = content_bounds.clone();
+        let release = controller.clone();
         let mut el = render(state.clone())
             .relative()
             .child(
                 canvas(
                     move |bounds, _, _| measured.set(Some(bounds)),
-                    |_, (), _, _| {},
+                    move |_, (), window, _| release.watch_release(window),
                 )
                 .absolute()
                 .inset_0(),

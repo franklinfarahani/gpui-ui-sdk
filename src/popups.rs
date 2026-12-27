@@ -407,6 +407,15 @@ fn return_path(
     path
 }
 
+// Outside presses close a popover on down, but the page has until release
+// to focus the control under the pointer. The owner may acknowledge a
+// controlled close on either side of that release.
+struct OutsidePress {
+    button: gpui::MouseButton,
+    restore: Option<(FocusHandle, ReturnRoute)>,
+    _fallback: gpui::Task<()>,
+}
+
 struct Popup<P, R> {
     #[cfg(debug_assertions)]
     diagnostic: (&'static str, String),
@@ -417,6 +426,7 @@ struct Popup<P, R> {
     enter_duration: std::time::Duration,
     pending_enter: Option<std::time::Duration>,
     pending_change: Option<PopupResult<R>>,
+    outside_press: Option<OutsidePress>,
     preset: PopupPreset,
     anchor: Option<Anchor>,
     open_anchor: Option<Anchor>,
@@ -522,6 +532,7 @@ impl<P, R> Drop for PopupLease<P, R> {
                 popup.unbind_labels();
                 popup.exit.take();
                 popup.pending_change.take();
+                popup.outside_press.take();
                 popup.pending_enter = None;
                 popup.initial_focus_pending = None;
                 popup.content_bounds.set(None);
@@ -641,6 +652,7 @@ pub fn create_popup<P, R>(
         enter_duration: std::time::Duration::ZERO,
         pending_enter: None,
         pending_change: None,
+        outside_press: None,
         preset,
         anchor: None,
         open_anchor: None,
@@ -971,6 +983,64 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         }
     }
 
+    fn wait_for_release(&self, button: gpui::MouseButton, window: &mut Window, cx: &mut gpui::App) {
+        let owner = Rc::downgrade(&self.0);
+        let executor = cx.background_executor().clone();
+        // A release outside the window may never reach GPUI.
+        let fallback = window.spawn(cx, async move |cx| {
+            executor.timer(std::time::Duration::from_secs(1)).await;
+            if let Some(owner) = owner.upgrade() {
+                _ = cx.update(|w, cx| PopupController(owner).finish_press(button, w, cx));
+            }
+        });
+        self.0.borrow_mut().outside_press = Some(OutsidePress {
+            button,
+            restore: None,
+            _fallback: fallback,
+        });
+    }
+
+    fn finish_press(&self, button: gpui::MouseButton, window: &mut Window, cx: &mut gpui::App) {
+        let mut popup = self.0.borrow_mut();
+        let Some((previous, route)) = popup
+            .outside_press
+            .take_if(|press| press.button == button)
+            .and_then(|press| press.restore)
+        else {
+            return;
+        };
+        let session = popup.session;
+        let owner = Rc::downgrade(&self.0);
+        window.defer(cx, move |w, cx| {
+            if owner
+                .upgrade()
+                .is_some_and(|owner| owner.borrow().session == session)
+                && w.focused(cx)
+                    .is_none_or(|now| now == previous || !now.is_rendered(w))
+                && let Some(target) = first_return_target(route.targets, Some(&route.panel), w)
+            {
+                target.focus(w, cx);
+            }
+        });
+    }
+
+    // GPUI mouse listeners last one frame. Keep listening on the trigger
+    // after the pressed popup has disappeared, including across redraws.
+    pub(crate) fn watch_release(&self, window: &mut Window) {
+        let popup = self.0.borrow();
+        if !popup.state.open && popup.outside_press.is_none() {
+            return;
+        }
+        let owner = Rc::downgrade(&self.0);
+        window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, w, cx| {
+            if phase.capture()
+                && let Some(owner) = owner.upgrade()
+            {
+                PopupController(owner).finish_press(event.button, w, cx);
+            }
+        });
+    }
+
     fn change(
         &self,
         open: bool,
@@ -1004,6 +1074,13 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             return false;
         }
         let reason = options.reason.unwrap_or(ChangeReason::Imperative);
+        if !open
+            && reason == ChangeReason::OutsidePress
+            && let Some(InputEvent::MouseDown(event)) = &options.event
+            && !window.last_input_was_touch()
+        {
+            self.wait_for_release(event.button, window, cx);
+        }
         let outcome = result(reason, options.event.as_ref(), return_value);
         self.request(open, outcome, window, cx);
         true
@@ -1205,6 +1282,9 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         popup.session = popup.session.wrapping_add(1);
         popup.state.mounted = open || exiting;
         popup.closing_reason = (!open).then_some(outcome.reason);
+        if open || outcome.reason != ChangeReason::OutsidePress {
+            popup.outside_press.take();
+        }
         if open {
             popup.opener = window.focused(cx).filter(|focus| {
                 matches!(
@@ -1266,12 +1346,17 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             (rules.changed)(open, window, cx);
         }
         let mut popup = self.0.borrow_mut();
-        let restore = !open
-            && popup
-                .content_focus
-                .as_ref()
-                .is_some_and(|focus| focus.contains_focused(window, cx));
         let final_focus = popup.final_focus.clone();
+        let panel = popup.content_focus.clone();
+        let restore = !open
+            && !matches!(
+                final_focus,
+                PopupFocusTarget::None | PopupFocusTarget::Content
+            )
+            && panel
+                .as_ref()
+                .is_some_and(|panel| panel.contains_focused(window, cx));
+        let mut restore_now = restore;
         let opener = if !open {
             let requested = match &final_focus {
                 PopupFocusTarget::Handle(handle) => Some(handle.clone()),
@@ -1283,7 +1368,22 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
                 .chain(popup.opener.take())
                 .chain(popup.trigger_focus.clone())
                 .chain(std::mem::take(&mut popup.return_path));
-            first_return_target(candidates, popup.content_focus.as_ref(), window)
+            if restore
+                && let Some(press) = popup.outside_press.as_mut()
+                && let Some(previous) = window.focused(cx)
+                && let Some(panel) = panel
+            {
+                // The preferred target may leave between down and up.
+                let route = ReturnRoute {
+                    panel,
+                    targets: candidates.collect(),
+                };
+                press.restore = Some((previous, route));
+                restore_now = false;
+                None
+            } else {
+                first_return_target(candidates, panel.as_ref(), window)
+            }
         } else {
             None
         };
@@ -1299,28 +1399,21 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
             popup.restore_preview_focus = true;
         }
         drop(popup);
-        if restore {
-            match final_focus {
-                PopupFocusTarget::Auto
-                | PopupFocusTarget::Trigger
-                | PopupFocusTarget::Handle(_) => {
-                    if let Some(target) = opener {
-                        target.focus(window, cx);
-                    } else {
-                        self.focus(window, cx);
-                        if self.0.borrow().preset.behavior == PopupBehavior::Dialog
-                            && self
-                                .0
-                                .borrow()
-                                .content_focus
-                                .as_ref()
-                                .is_some_and(|panel| panel.contains_focused(window, cx))
-                        {
-                            window.blur(cx);
-                        }
-                    }
+        if restore_now {
+            if let Some(target) = opener {
+                target.focus(window, cx);
+            } else {
+                self.focus(window, cx);
+                if self.0.borrow().preset.behavior == PopupBehavior::Dialog
+                    && self
+                        .0
+                        .borrow()
+                        .content_focus
+                        .as_ref()
+                        .is_some_and(|panel| panel.contains_focused(window, cx))
+                {
+                    window.blur(cx);
                 }
-                PopupFocusTarget::Content | PopupFocusTarget::None => {}
             }
         }
         warm::change(self, open, reason, true, window, cx);
