@@ -28,6 +28,32 @@ thread_local! {
     pub(crate) static LAST_ARROW_HIDDEN: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "popups", sdk_focus = "dialog")))]
+thread_local! {
+    static HIDDEN_SURFACES: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "popups", sdk_focus = "dialog")))]
+pub(crate) fn hidden_surface_count(cx: &mut gpui::VisualTestContext) -> usize {
+    cx.update(|window, cx| {
+        HIDDEN_SURFACES.set(0);
+        window.draw(cx).clear(cx);
+        HIDDEN_SURFACES.take()
+    })
+}
+
+// GPUI runs synthetic children only for elements with an accessible role.
+// A hidden group also excludes the decorative or exiting subtree.
+pub(crate) fn hidden_surface(element: gpui::Stateful<Div>) -> gpui::Stateful<Div> {
+    element.role(Role::Group).a11y_synthetic_children(|tree| {
+        tree.parent_node().set_hidden();
+        #[cfg(all(test, any(not(sdk_focus), sdk_focus = "popups", sdk_focus = "dialog")))]
+        if tree.parent_node().is_hidden() {
+            HIDDEN_SURFACES.set(HIDDEN_SURFACES.get() + 1);
+        }
+    })
+}
+
 // The trigger already announces the keys. Suppress the visual hint and its children.
 pub(super) fn shortcut_accessibility(node: &mut gpui::accesskit::Node) {
     node.set_hidden();
@@ -1179,7 +1205,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 .w(bounds.size.width)
                 .h(bounds.size.height)
                 .id(id.clone())
-                .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
+                .map(hidden_surface)
                 .with_animation(id, Animation::new(duration), |panel, progress| {
                     panel.opacity(1. - progress)
                 });
@@ -1588,7 +1614,7 @@ pub fn popup_backdrop<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         .id(("popup-backdrop", controller.key()))
         .absolute()
         .inset_0()
-        .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
+        .map(hidden_surface)
         .when(!mounted, |element| element.hidden())
         .child(render(PopupPartState { open }));
     if mounted && !open {
@@ -1810,20 +1836,18 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
         let guard = popup.state.mounted
             && modal == Modal::Full
             && popup.closing_reason == Some(ChangeReason::OutsidePress);
-        let panel = panel
-            .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
-            .when(guard, |panel| {
-                panel.child(
-                    canvas(
-                        move |panel, window, _| {
-                            block_backdrop(window, panel, scope.persistent);
-                        },
-                        |_, (), _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
+        let panel = panel.map(hidden_surface).when(guard, |panel| {
+            panel.child(
+                canvas(
+                    move |panel, window, _| {
+                        block_backdrop(window, panel, scope.persistent);
+                    },
+                    |_, (), _, _| {},
                 )
-            });
+                .absolute()
+                .inset_0(),
+            )
+        });
         if let Some(model) = drawer {
             return crate::drawer::surface::place(id, &model, panel, window);
         }

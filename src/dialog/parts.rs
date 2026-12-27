@@ -261,7 +261,9 @@ impl DialogBackdrop {
         })
         .absolute()
         .inset_0()
-        .when(!popup.mounted, |el| el.hidden());
+        .when(!popup.mounted, |el| el.hidden())
+        .id(("dialog-backdrop", root.api.key()))
+        .map(popups::hidden_surface);
         Some(if root.local.inline.get() && !viewport.placed {
             backdrop.into_any_element()
         } else {

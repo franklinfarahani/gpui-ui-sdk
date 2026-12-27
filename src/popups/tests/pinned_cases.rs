@@ -720,6 +720,7 @@ fn shared_backdrop_tracks_content_presence_and_dismisses_as_outside(cx: &mut Tes
                 bounds: bounds.clone(),
             }
         });
+        cx.simulate_accessibility_activation();
         settle(cx);
         assert_eq!(bound.get(), None);
         assert!(bounds.get().is_none());
@@ -744,6 +745,11 @@ fn shared_backdrop_tracks_content_presence_and_dismisses_as_outside(cx: &mut Tes
         });
         settle(cx);
         let viewport = cx.update(|w, _| Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
+        assert_eq!(
+            hidden_surface_count(cx),
+            1,
+            "only the open backdrop is decorative"
+        );
         assert_eq!(bound.get(), Some(true));
         assert_eq!(bounds.get(), Some(viewport));
         let panel = cx.debug_bounds("small-panel").unwrap().center();
@@ -756,6 +762,11 @@ fn shared_backdrop_tracks_content_presence_and_dismisses_as_outside(cx: &mut Tes
             [ChangeReason::Imperative, ChangeReason::OutsidePress]
         );
         assert!(!popup.is_open() && popup.state().mounted);
+        assert_eq!(
+            hidden_surface_count(cx),
+            2,
+            "both surfaces are hidden on exit"
+        );
         assert_eq!(bound.get(), Some(false));
         assert_eq!(bounds.get(), Some(viewport));
         assert_eq!(clicks.get(), 0, "the modal must shield the page");

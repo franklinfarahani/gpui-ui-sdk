@@ -685,12 +685,18 @@ fn modal_retained_exit_blocks_only_backdrop_repeats_after_outside_release(cx: &m
             )
         });
         let api = view.read(|v, _, _| v.root.api().clone());
+        view.context().simulate_accessibility_activation();
         let trigger = view.part("open").unwrap();
         view.hover(trigger);
         assert!(!api.is_open());
         view.click(trigger, Default::default());
         view.settle();
         assert_eq!(api.state().presentation, Presentation::Dialog);
+        assert_eq!(
+            popups::hidden_surface_count(view.context()),
+            1,
+            "only the backdrop is hidden"
+        );
         let inside = view.part("sheet-content").unwrap();
         assert_eq!(
             inside,
@@ -713,6 +719,11 @@ fn modal_retained_exit_blocks_only_backdrop_repeats_after_outside_release(cx: &m
         }
         view.settle();
         assert!(!api.is_open() && api.state().mounted);
+        assert_eq!(
+            popups::hidden_surface_count(view.context()),
+            2,
+            "panel and backdrop are hidden on exit"
+        );
         assert_eq!(view.part("veil"), Some(inside));
         assert_eq!(view.part("sheet-content"), Some(inside));
         let clicks = view.read(|v, _, _| v.page.clone());
@@ -726,6 +737,7 @@ fn modal_retained_exit_blocks_only_backdrop_repeats_after_outside_release(cx: &m
             .advance_clock(Duration::from_secs(4));
         view.settle();
         assert!(view.part("veil").is_none() && view.part("sheet-content").is_none());
+        assert_eq!(popups::hidden_surface_count(view.context()), 0);
     }
 }
 
