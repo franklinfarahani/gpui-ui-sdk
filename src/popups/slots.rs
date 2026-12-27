@@ -1303,10 +1303,14 @@ pub fn popup_close<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     value: Option<R>,
     element: Div,
 ) -> AnyElement {
+    let button = element.id(id).role(Role::Button);
+    if !controller.is_open() {
+        return button.into_any_element();
+    }
     let controller = controller.clone();
-    element
-        .id(id)
-        .role(Role::Button)
+    button
+        .focusable()
+        .tab_stop(true)
         .on_click(move |event, window, cx| {
             controller.close(
                 PopupChangeOptions {

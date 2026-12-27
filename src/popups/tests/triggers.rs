@@ -7,6 +7,7 @@ struct Page {
     popup: PopupController,
     authored_link: bool,
     props: PopupContentProps,
+    close_value: Option<String>,
     before: FocusHandle,
     trigger: FocusHandle,
     content: FocusHandle,
@@ -23,6 +24,7 @@ impl Page {
             popup,
             authored_link,
             props: Default::default(),
+            close_value: None,
             before: cx.focus_handle().tab_index(0).tab_stop(true),
             trigger: cx.focus_handle().tab_index(1).tab_stop(true),
             content: cx.focus_handle(),
@@ -64,6 +66,10 @@ impl Render for Page {
         );
         let panel = self.panel.clone();
         let inside = self.inside.clone();
+        let close = self
+            .close_value
+            .clone()
+            .map(|value| (self.popup.clone(), value));
         let content = popup_content(
             &self.popup,
             self.content.clone(),
@@ -76,6 +82,17 @@ impl Render for Page {
                     .relative()
                     .size(px(100.))
                     .child(div().id("inside").track_focus(&inside).child("Inside"))
+                    .children(close.as_ref().map(|(controller, value)| {
+                        popup_close(
+                            controller,
+                            "close",
+                            Some(value.clone()),
+                            div()
+                                .debug_selector(|| "popup-close".into())
+                                .h(px(32.))
+                                .child("Close"),
+                        )
+                    }))
                     .child(
                         canvas(move |bounds, _, _| panel.set(bounds), |_, (), _, _| {})
                             .absolute()
@@ -531,6 +548,126 @@ fn hover_card_disabled_during_pointer_or_focus_delay_stays_closed(cx: &mut TestA
         visual.run_until_parked();
         assert!(!popup.is_open());
     }
+}
+
+#[gpui::test]
+fn shared_popup_reports_every_trigger_button_escape_outside_and_controller_change(
+    cx: &mut TestAppContext,
+) {
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let reasons = Rc::new(RefCell::new(Vec::new()));
+    let heard = reasons.clone();
+    let mut view = crate::testing::mount(cx, |window, cx| {
+        popup.configure(
+            PopupOptions {
+                on_open_change: Some(Rc::new(move |open, details| {
+                    heard.borrow_mut().push((open, details.reason));
+                })),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        let mut page = Page::new(popup.clone(), cx);
+        page.close_value = Some("saved".into());
+        page
+    });
+    let click = |view: &mut crate::testing::Mounted<Page>, name| {
+        let target = view.part(name).unwrap();
+        view.click(target, Default::default());
+        view.settle();
+    };
+    click(&mut view, "preview-project-trigger");
+    click(&mut view, "preview-project-trigger");
+    click(&mut view, "preview-project-trigger");
+    click(&mut view, "popup-close");
+    click(&mut view, "preview-project-trigger");
+    view.keys("escape");
+    click(&mut view, "preview-project-trigger");
+    view.click(point(px(350.), px(260.)), Default::default());
+    view.settle();
+    view.context().update(|w, cx| {
+        assert!(popup.set_open(true, Default::default(), w, cx));
+        assert!(popup.close(Default::default(), None, w, cx));
+    });
+    assert_eq!(
+        *reasons.borrow(),
+        [
+            (true, ChangeReason::TriggerPress),
+            (false, ChangeReason::TriggerPress),
+            (true, ChangeReason::TriggerPress),
+            (false, ChangeReason::ClosePress),
+            (true, ChangeReason::TriggerPress),
+            (false, ChangeReason::EscapeKey),
+            (true, ChangeReason::TriggerPress),
+            (false, ChangeReason::OutsidePress),
+            (true, ChangeReason::Imperative),
+            (false, ChangeReason::Imperative),
+        ]
+    );
+}
+
+#[gpui::test]
+async fn shared_close_is_tabbable_and_returns_its_value_from_enter_and_space(
+    cx: &mut TestAppContext,
+) {
+    for key in ["enter", "space"] {
+        let popup = create_popup(POPOVER_PRESET, None, None);
+        let mut view = crate::testing::mount(cx, |_, cx| {
+            let mut page = Page::new(popup.clone(), cx);
+            page.close_value = Some("saved".into());
+            page
+        });
+        let result = view
+            .context()
+            .update(|w, cx| popup.open(Default::default(), w, cx));
+        view.settle();
+        assert!(view.read(|page, w, _| page.inside.is_focused(w)));
+        view.keys("tab");
+        assert!(popup.is_open(), "Tab skipped the close button");
+        view.keys(key);
+        view.settle();
+        assert!(!popup.is_open());
+        let result = result.await;
+        assert_eq!(result.reason, ChangeReason::ClosePress);
+        assert_eq!(result.source, ChangeSource::Keyboard);
+        assert_eq!(result.return_value.as_deref(), Some("saved"));
+    }
+}
+
+#[gpui::test]
+fn retained_popup_close_leaves_the_tab_order_during_exit(cx: &mut TestAppContext) {
+    let popup = create_popup(POPOVER_PRESET, None, Some(true));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        popup.configure(
+            PopupOptions {
+                exit_duration: std::time::Duration::from_millis(200),
+                ..Default::default()
+            },
+            window,
+            cx,
+        );
+        let mut page = Page::new(popup.clone(), cx);
+        page.close_value = Some("saved".into());
+        page
+    });
+    crate::testing::settle(cx);
+    cx.simulate_keystrokes("escape");
+    crate::testing::settle(cx);
+    assert!(!popup.is_open() && popup.state().mounted);
+    assert!(cx.debug_bounds("popup-close").is_some());
+    cx.update(|window, cx| {
+        let inside = view.read(cx).inside.clone();
+        inside.focus(window, cx);
+        window.focus_next(cx);
+        let page = view.read(cx);
+        assert!(
+            [&page.before, &page.trigger, &page.after]
+                .iter()
+                .any(|handle| handle.is_focused(window)),
+            "Tab reached the exiting close button"
+        );
+    });
 }
 
 #[gpui::test]
