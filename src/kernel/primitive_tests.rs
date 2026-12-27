@@ -970,6 +970,106 @@ fn connected_elements_follow_current_tree_order(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn mounted_groups_and_their_parent_follow_layout_despite_reverse_binding(cx: &mut TestAppContext) {
+    use crate::parts::{PartElement, PartSpec, Provide};
+    use gpui::{ParentElement, div};
+
+    struct Row;
+    impl PartSpec for Row {
+        type Primitive = List;
+        type Props = Item;
+        type State = bool;
+
+        fn slot() -> SlotDefinition<List, Item, bool> {
+            SlotDefinition::new(
+                "item",
+                |state: &(u32, u32), part: &PartContext<List, Item>| state.0 == part.props.0,
+            )
+        }
+    }
+
+    struct Tree(Rc<PrimitiveInstance<List>>);
+    impl gpui::Render for Tree {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            self.0.context().parts().begin_frame();
+            let row = |key| PartElement::<Row>::with_props(Item(key, "Row"));
+            Scope::current().with(self.0.clone()).wrap(
+                row(0)
+                    .child(div().children((1..=20).map(row)))
+                    .child(div())
+                    .child(div().children((21..=40).map(row))),
+            )
+        }
+    }
+
+    let instance = define_primitive::<List>().create("groups", Options::default());
+    let keys = || {
+        elements(instance.context(), "item")
+            .iter()
+            .map(|handle| handle.props::<Item>().unwrap().0)
+            .collect::<Vec<_>>()
+    };
+    let _bindings = cx.update(|cx| {
+        (0..=40)
+            .rev()
+            .map(|key| bind(&item(&instance, key, "Row", cx)))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(keys(), (0..=40).rev().collect::<Vec<_>>());
+    let (_, cx) = cx.add_window_view(|_, _| Tree(instance.clone()));
+    crate::testing::settle(cx);
+    assert_eq!(keys(), (0..=40).collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn late_bindings_follow_kept_items_until_layout_supplies_their_order(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create("late", Options::default());
+    cx.update(|cx| {
+        let parts = instance.context().parts();
+        let _first = bind(&item(&instance, 1, "One", cx));
+        let _second = bind(&item(&instance, 2, "Two", cx));
+        parts.begin_frame();
+        let _third = bind(&item(&instance, 3, "Three", cx));
+        let _fourth = bind(&item(&instance, 4, "Four", cx));
+        let keys = elements(instance.context(), "item")
+            .iter()
+            .map(|handle| handle.props::<Item>().unwrap().0)
+            .collect::<Vec<_>>();
+        assert_eq!(keys, [1, 2, 3, 4]);
+        assert_eq!(parts.first("item").unwrap().key().as_ref(), "1");
+    });
+}
+
+#[gpui::test]
+fn removing_two_bindings_preserves_the_other_998_in_order(cx: &mut TestAppContext) {
+    let instance = define_primitive::<List>().create("leaves", Options::default());
+    let mut bindings = cx.update(|cx| {
+        (0..1000)
+            .map(|key| bind(&item(&instance, key, "Row", cx)))
+            .collect::<Vec<_>>()
+    });
+    let keys = || {
+        elements(instance.context(), "item")
+            .iter()
+            .map(|handle| handle.props::<Item>().unwrap().0)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(), (0..1000).collect::<Vec<_>>());
+    drop(bindings.remove(507));
+    drop(bindings.remove(3));
+    assert_eq!(
+        keys(),
+        (0..1000)
+            .filter(|&key| key != 3 && key != 507)
+            .collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn derivations_see_prior_fields_in_previews_delivery_and_local_writes() {
     let instance = define_primitive::<List>().create("derived", Options::default());

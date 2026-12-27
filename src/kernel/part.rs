@@ -28,7 +28,9 @@ pub struct Parts {
     // must publish to that record without retaining its props here.
     retired: RefCell<HashMap<(SlotName, SharedString), Weak<PartHandle>>>,
     frame: Cell<u64>,
-    joined: Cell<usize>,
+    // A binding can outlive several frames before its first layout. Keep its
+    // place relative to later bindings until the tree supplies an order.
+    joined: Cell<u64>,
     partial: Cell<bool>,
     refreshed: Cell<bool>,
 }
@@ -49,7 +51,7 @@ pub struct PartHandle {
     traversal: Cell<(u64, usize)>,
     made: Cell<u64>,
     frame: Cell<Option<u64>>,
-    order: Cell<usize>,
+    order: Cell<u64>,
     view: Cell<Option<EntityId>>,
     layout: Cell<Option<LayoutId>>,
     lease: RefCell<Weak<Lease>>,
@@ -298,7 +300,6 @@ impl Parts {
                 || part.registrations.get() > 0
         });
         self.frame.set(last + 1);
-        self.joined.set(0);
     }
 
     /// The views that parts rendered in.
