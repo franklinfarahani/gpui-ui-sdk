@@ -78,6 +78,97 @@ fn folder_drop_keeps_early_and_late_files_around_an_unreadable_path(cx: &mut Tes
 }
 
 #[test]
+fn a_dropped_folder_reads_all_250_files() {
+    let folder = drop_fixture_dir();
+    for index in 0..250 {
+        std::fs::File::create(folder.join(format!("{index}.jpg"))).unwrap();
+    }
+    let mut paths = crate::forms::collect_paths(vec![folder.clone()], true, true)
+        .into_iter()
+        .map(|file| file.unwrap().path)
+        .collect::<Vec<_>>();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let mut expected = (0..250)
+        .map(|index| folder.join(format!("{index}.jpg")))
+        .collect::<Vec<_>>();
+    paths.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(paths, expected);
+}
+
+#[gpui::test]
+fn a_nested_folder_drop_submits_the_relative_paths_in_selection_order(cx: &mut TestAppContext) {
+    use crate::form::{Form, FormController};
+    use crate::forms::FormValue;
+
+    struct Upload(
+        FormController,
+        FileInputController,
+        Rc<RefCell<Option<FormData>>>,
+    );
+    impl Render for Upload {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let data = self.2.clone();
+            Form::new()
+                .controller(&self.0)
+                .on_submit(move |submitted, _, _| *data.borrow_mut() = Some(submitted.clone()))
+                .child(
+                    FileInput::with_options(FileInputOptions {
+                        controller: Some(self.1.clone()),
+                        directory: true,
+                        name: Some("documents".into()),
+                        accept: Some(".md".into()),
+                        ..Default::default()
+                    })
+                    .child(FileInputDropzone::new().child("Drop folder"))
+                    .child(FileInputControl::new()),
+                )
+        }
+    }
+
+    let root = drop_fixture_dir();
+    let docs = root.join("docs");
+    std::fs::create_dir_all(docs.join("sub")).unwrap();
+    std::fs::write(docs.join("a.md"), "A").unwrap();
+    std::fs::write(docs.join("sub/b.md"), "BB").unwrap();
+    let form = FormController::new();
+    let files = create_file_input_controller();
+    let data = Rc::new(RefCell::new(None));
+    let mut view =
+        crate::testing::mount(cx, |_, _| Upload(form.clone(), files.clone(), data.clone()));
+    let position = view.part("file-input-dropzone").unwrap();
+    view.context().simulate_event(gpui::FileDropEvent::Entered {
+        position,
+        paths: gpui::ExternalPaths([docs].into_iter().collect()),
+    });
+    view.context()
+        .simulate_event(gpui::FileDropEvent::Submit { position });
+    view.settle();
+    view.context().update(|window, cx| form.submit(window, cx));
+    let selected = files.get_value().unwrap();
+    let submitted = data.take().expect("submitted the folder");
+    let entries = submitted.get_all("documents");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(selected.len(), 2);
+    let mut paths = Vec::new();
+    for (entry, file) in entries.into_iter().zip(selected) {
+        assert_eq!(entry, &FormValue::File(file.clone()));
+        assert_eq!(file.path, root.join(relative_path(&file)));
+        paths.push((relative_path(&file).to_owned(), file.size));
+    }
+    // The OS supplies the enumeration order.
+    paths.sort_unstable();
+    assert_eq!(
+        paths,
+        [
+            (PathBuf::from("docs/a.md"), 1),
+            (PathBuf::from("docs/sub/b.md"), 2)
+        ]
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn dropped_folder_caps_collected_files_without_counting_system_files() {
     let folder = drop_fixture_dir();
     for index in 0..1001 {
@@ -721,30 +812,35 @@ fn a_native_drag_checks_type_and_remaining_capacity(cx: &mut TestAppContext) {
         Fixture(FileInputOptions {
             controller: Some(controller.clone()),
             multiple: true,
-            max_files: Some(1),
+            max_files: Some(2),
             accept: Some("image/*".into()),
             ..FileInputOptions::default()
         })
     });
     let position = view.part("file-input-dropzone").expect("drop target");
     let instance = controller.0.instance().unwrap();
-    let drag = |view: &mut crate::testing::Mounted<Fixture>, path: &str| {
+    let drag = |view: &mut crate::testing::Mounted<Fixture>, paths: &[&str]| {
         view.context().simulate_event(gpui::FileDropEvent::Entered {
             position,
-            paths: gpui::ExternalPaths([PathBuf::from(path)].into_iter().collect()),
+            paths: gpui::ExternalPaths(paths.iter().map(PathBuf::from).collect()),
         });
         view.settle();
         let state = instance.get();
         assert_eq!(state.drags.len(), 1);
         state.drags.values().next().copied().unwrap()
     };
-    assert!(drag(&mut view, "photo.png"));
-    view.context().simulate_event(gpui::FileDropEvent::Exited);
-    view.settle();
-    assert!(!controller.is_dragging());
-    assert!(!drag(&mut view, "wrong.pdf"));
-    view.context().simulate_event(gpui::FileDropEvent::Exited);
-    view.settle();
+    for (paths, expected) in [
+        (&["photo.png"][..], true),
+        (&["wrong.pdf"], false),
+        (&["photo.png", "wrong.pdf"], false),
+        (&["photo.png", "other.png"], true),
+        (&["undetermined", "unknown.kind"], true),
+    ] {
+        assert_eq!(drag(&mut view, paths), expected, "{paths:?}");
+        view.context().simulate_event(gpui::FileDropEvent::Exited);
+        view.settle();
+        assert!(!controller.is_dragging());
+    }
     view.context().update(|_, cx| {
         assert!(controller.add_files(
             vec![file("existing.png", "image/png", 1)],
@@ -752,7 +848,33 @@ fn a_native_drag_checks_type_and_remaining_capacity(cx: &mut TestAppContext) {
             cx
         ));
     });
-    assert!(!drag(&mut view, "photo.png"));
+    assert!(!drag(&mut view, &["photo.png", "other.png"]));
+    view.context().simulate_event(gpui::FileDropEvent::Exited);
+    view.settle();
+    assert!(drag(&mut view, &["photo.png"]));
+    view.context().simulate_event(gpui::FileDropEvent::Exited);
+    view.settle();
+
+    let root = view.root().clone();
+    root.update(view.context(), |fixture, cx| {
+        fixture.0.max_files = Some(1);
+        cx.notify();
+    });
+    view.settle();
+    assert!(!drag(&mut view, &["photo.png"]));
+    view.context().simulate_event(gpui::FileDropEvent::Exited);
+    view.settle();
+
+    root.update(view.context(), |fixture, cx| {
+        fixture.0.max_files = Some(2);
+        fixture.0.multiple = false;
+        cx.notify();
+    });
+    view.settle();
+    assert!(drag(&mut view, &["photo.png"]));
+    view.context().simulate_event(gpui::FileDropEvent::Exited);
+    view.settle();
+    assert!(!drag(&mut view, &["photo.png", "other.png"]));
 }
 
 #[gpui::test]
