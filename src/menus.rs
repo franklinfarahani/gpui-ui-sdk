@@ -442,20 +442,6 @@ fn visual_only(mut element: gpui::Div) -> gpui::Div {
 
 type Geometry = Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>;
 
-fn reveal_scroll_row(scroll: &ScrollHandle, bounds: Bounds<Pixels>) {
-    let viewport = scroll.bounds();
-    let offset = scroll.offset();
-    let top = bounds.top() - viewport.top() - offset.y;
-    let target = crate::lists::reveal_in_list(
-        -offset.y,
-        viewport.size.height,
-        top..top + bounds.size.height,
-        px(0.),
-        scroll.max_offset().y,
-    );
-    scroll.set_offset(gpui::point(offset.x, -target));
-}
-
 fn build_panel(entries: Vec<MenuEntry>, rows: &mut Vec<Row>) -> Vec<PanelRow> {
     let mut result = Vec::new();
     for entry in entries {
@@ -2762,7 +2748,7 @@ impl Menu {
             if let Some(scroll) = self.scroll.get(&self.panel_anchor(depth))
                 && let Some(bounds) = self.geometry.borrow().get(&active)
             {
-                reveal_scroll_row(scroll, *bounds);
+                crate::lists::reveal_scroll_row(scroll, *bounds);
             }
         }
         cx.stop_propagation();

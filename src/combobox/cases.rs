@@ -1,3 +1,4 @@
+mod groups;
 mod restore;
 
 use super::*;

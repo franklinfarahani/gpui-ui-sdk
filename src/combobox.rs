@@ -793,6 +793,7 @@ pub struct ComboboxApi {
     select_all_bounds: SelectAllBounds,
     popup_epoch: Rc<Cell<u64>>,
     scroll: ScrollHandle,
+    reveal: Rc<Cell<Option<usize>>>,
     virtual_scroll: UniformListScrollHandle,
     chip_measurements: Rc<chips::ChipMeasurements>,
     chip_focus: RefCell<std::collections::HashMap<SharedString, FocusHandle>>,
@@ -922,8 +923,10 @@ impl ComboboxApi {
         );
         let content_focus = cx.focus_handle();
         let scroll = ScrollHandle::new();
+        let reveal = Rc::new(Cell::new(None));
         list.update(cx, |engine, _| {
-            engine.connect(content_focus.clone(), scroll.clone())
+            let reveal = reveal.clone();
+            engine.connect_with_reveal(content_focus.clone(), move |index| reveal.set(Some(index)));
         });
         let popup = create_popup(POPOVER_PRESET, options.open, Some(options.default_open));
         Self {
@@ -972,6 +975,7 @@ impl ComboboxApi {
             select_all_bounds: Rc::default(),
             popup_epoch: Rc::default(),
             scroll,
+            reveal,
             virtual_scroll: UniformListScrollHandle::new(),
             chip_measurements: Rc::default(),
             chip_focus: RefCell::default(),
@@ -1751,16 +1755,6 @@ impl ComboboxApi {
 
     fn dispatch_highlights(&self, cx: &App) {
         for (key, details) in self.highlights.take() {
-            if self.parts.virtualized_height.is_some()
-                && !matches!(
-                    details.event,
-                    Some(InputEvent::MouseMove(_) | InputEvent::Click(_))
-                )
-                && let Some(index) = details.index
-            {
-                self.virtual_scroll
-                    .scroll_to_item(index, ScrollStrategy::Nearest);
-            }
             if let Some(listener) = &self.options.on_highlight {
                 let value = key.and_then(|key| self.list.read(cx).value_of(&key));
                 listener(value.as_ref(), details);
@@ -2493,7 +2487,7 @@ impl ComboboxApi {
             self.list
                 .update(cx, |list, cx| list.highlight(None, None, window, cx));
             self.emit_highlights(cx);
-            self.scroll.scroll_to_item(self.list.read(cx).count());
+            self.scroll.scroll_to_bottom();
             cx.notify();
         }
     }
@@ -3056,13 +3050,6 @@ fn value_label(options: &ComboboxOptions, value: &Value) -> SharedString {
         .unwrap_or_else(|| options.control.fallback(value))
 }
 
-#[derive(Clone, Debug, Default)]
-struct Decorations {
-    group_label: Option<SharedString>,
-    group_start: Option<(SharedString, SharedString, usize)>,
-    separator: bool,
-}
-
 fn closed_list_step(event: &KeyDownEvent, cx: &App) -> Option<crate::lists::Step> {
     crate::lists::arrow_step(
         &event.keystroke.key,
@@ -3071,45 +3058,12 @@ fn closed_list_step(event: &KeyDownEvent, cx: &App) -> Option<crate::lists::Step
     )
 }
 
-fn result_decorations(data: &[crate::lists::ListEntry]) -> Vec<Decorations> {
-    use crate::lists::ListEntry;
-    let mut separator = false;
-    let mut rows = Vec::new();
-    for (entry_index, entry) in data.iter().enumerate() {
-        match entry {
-            ListEntry::Item(_) => rows.push(Decorations {
-                group_label: None,
-                group_start: None,
-                separator: std::mem::take(&mut separator),
-            }),
-            ListEntry::Group { label, items } => {
-                for index in 0..items.len() {
-                    rows.push(Decorations {
-                        group_label: (index == 0 && !label.is_empty()).then(|| label.clone()),
-                        group_start: (index == 0).then(|| {
-                            (
-                                format!("group-{entry_index}").into(),
-                                label.clone(),
-                                items.len(),
-                            )
-                        }),
-                        separator: std::mem::take(&mut separator),
-                    });
-                }
-            }
-            ListEntry::Separator => separator = true,
-        }
-    }
-    rows
-}
-
 #[derive(Clone, Debug)]
 struct ResultRow {
     key: SharedString,
     value: Value,
     state: ComboboxItemState,
-    decorations: Decorations,
-    group_select_all: Option<(SelectAllScope, SharedString, ComboboxSelectAllState)>,
+    group_select_all: Option<(SelectAllScope, ComboboxSelectAllState)>,
 }
 
 #[derive(Clone, Debug)]
@@ -3117,7 +3071,7 @@ struct DisplayedResults {
     rows: Rc<[ResultRow]>,
     items: ListData,
     query: SharedString,
-    virtualized: bool,
+    uniform: bool,
 }
 
 #[derive(Clone)]
@@ -3250,27 +3204,89 @@ impl RowRenderer {
         } else {
             item_visual.into_any_element()
         };
-        div()
-            .when(row.decorations.separator, |row| {
-                row.child(ComboboxSeparator::bind((self.separator)()))
+        div().child(item)
+    }
+
+    fn draw_list(
+        &self,
+        entries: &[ListEntry],
+        rows: &[ResultRow],
+        reveal: Option<usize>,
+        scroll: &ScrollHandle,
+    ) -> Vec<gpui::AnyElement> {
+        let mut children = Vec::with_capacity(entries.len());
+        let mut remaining = rows.iter().enumerate().peekable();
+        // Grouped options are not direct ScrollHandle children. Reveal the
+        // requested row at its position after filtering and heading layout.
+        let draw = |(index, row): (usize, &ResultRow)| {
+            let item = self.draw(row.clone());
+            if reveal != Some(index) {
+                return item;
+            }
+            let scroll = scroll.clone();
+            item.on_children_prepainted(move |children, window, cx| {
+                if let Some(bounds) = children.first() {
+                    let before = scroll.offset();
+                    crate::lists::reveal_scroll_row(&scroll, *bounds);
+                    if scroll.offset() != before {
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                }
             })
-            .when_some(row.decorations.group_label, |row, label| {
-                row.child(
-                    ComboboxGroupLabel::bind((self.group_label)(label.clone())).aria_label(label),
-                )
-            })
-            .when_some(row.group_select_all, |row, (scope, label, state)| {
-                let render = self.group_select_all.as_ref().expect("group renderer");
-                row.child(render_select_all(
-                    scope,
-                    state,
-                    render(label, state),
-                    self.owner.clone(),
-                    self.select_all_bounds.clone(),
-                    self.interactive,
-                ))
-            })
-            .child(item)
+        };
+        let mut separator = false;
+        for (index, entry) in entries.iter().enumerate() {
+            let content = match entry {
+                ListEntry::Separator => {
+                    separator = true;
+                    continue;
+                }
+                ListEntry::Item(_) => {
+                    draw(remaining.next().expect("one row per visible item")).into_any_element()
+                }
+                ListEntry::Group { label, items } => {
+                    if items.is_empty() {
+                        continue;
+                    }
+                    let mut body = div();
+                    if !label.is_empty() {
+                        body = body.child(
+                            ComboboxGroupLabel::bind((self.group_label)(label.clone()))
+                                .aria_label(label.clone()),
+                        );
+                    }
+                    if let Some((scope, state)) = remaining
+                        .peek()
+                        .and_then(|(_, row)| row.group_select_all.clone())
+                        && let Some(render) = &self.group_select_all
+                    {
+                        body = body.child(render_select_all(
+                            scope,
+                            state,
+                            render(label.clone(), state),
+                            self.owner.clone(),
+                            self.select_all_bounds.clone(),
+                            self.interactive,
+                        ));
+                    }
+                    let group = ComboboxGroup::bind(
+                        body.children(remaining.by_ref().take(items.len()).map(draw)),
+                    )
+                    .when(!label.is_empty(), |group| group.aria_label(label.clone()));
+                    div()
+                        .id(("combobox-section", index))
+                        .child(group)
+                        .into_any_element()
+                }
+            };
+            if std::mem::take(&mut separator) {
+                let section = div().child(ComboboxSeparator::bind((self.separator)()));
+                children.push(section.child(content).into_any_element());
+            } else {
+                children.push(content);
+            }
+        }
+        children
     }
 }
 
@@ -3278,39 +3294,40 @@ impl Combobox {
     fn capture_results(&self, cx: &App) -> DisplayedResults {
         let list = self.list.read(cx);
         let items = list.items();
-        let decorations = result_decorations(&items);
         let visible = list.visible_rows();
-        let rows = visible
+        let mut rows = visible
             .iter()
-            .enumerate()
-            .map(|(index, row)| ResultRow {
+            .map(|row| ResultRow {
                 key: row.key.clone(),
                 value: row.value.clone(),
                 state: self.item_state(row),
-                decorations: decorations[index].clone(),
-                group_select_all: decorations[index]
-                    .group_start
-                    .as_ref()
-                    .filter(|_| self.options.multiple && self.parts.group_select_all.is_some())
-                    .map(|(group, label, count)| {
-                        let scope = SelectAllScope::Group(group.clone());
-                        let state = ComboboxSelectAll::scoped_state(
-                            self,
-                            &scope,
-                            &visible[index..index + count],
-                        );
-                        (scope, label.clone(), state)
-                    }),
+                group_select_all: None,
             })
-            .collect::<Vec<_>>()
-            .into();
+            .collect::<Vec<_>>();
+        if self.options.multiple && self.parts.group_select_all.is_some() {
+            let mut start = 0;
+            for segment in visible.chunk_by(|left, right| left.group == right.group) {
+                if let Some(key) = &segment[0].group {
+                    let scope = SelectAllScope::Group(key.clone());
+                    let state = ComboboxSelectAll::scoped_state(self, &scope, segment);
+                    rows[start].group_select_all = Some((scope, state));
+                }
+                start += segment.len();
+            }
+        }
         DisplayedResults {
-            rows,
+            rows: rows.into(),
+            // Empty groups and trailing separators never draw a row.
+            uniform: items
+                .iter()
+                .rev()
+                .filter(
+                    |entry| !matches!(entry, ListEntry::Group { items, .. } if items.is_empty()),
+                )
+                .skip_while(|entry| matches!(entry, ListEntry::Separator))
+                .all(|entry| matches!(entry, ListEntry::Item(_))),
             items,
             query: self.get_query(),
-            virtualized: decorations
-                .iter()
-                .all(|row| !row.separator && row.group_start.is_none()),
         }
     }
 }
@@ -3419,6 +3436,19 @@ impl Render for Combobox {
                 self.displayed_results = Some(displayed.clone());
             }
             let states = displayed.rows;
+            let reveal = self.reveal.take().filter(|&index| {
+                open && states.get(index).is_some_and(|row| row.state.highlighted)
+            });
+            if displayed.uniform
+                && let Some(index) = reveal
+            {
+                if self.parts.virtualized_height.is_some() {
+                    self.virtual_scroll
+                        .scroll_to_item(index, ScrollStrategy::Nearest);
+                } else {
+                    self.scroll.scroll_to_item(index);
+                }
+            }
             let status = self.parts.status.clone();
             let select_all = self
                 .parts
@@ -3453,10 +3483,7 @@ impl Render for Combobox {
                 let scroll = self.scroll.clone();
                 let virtual_scroll = self.virtual_scroll.clone();
                 let request_on_scroll = open && (self.load_more.is_some() || self.source.is_some());
-                let virtual_height = self
-                    .parts
-                    .virtualized_height
-                    .filter(|_| displayed.virtualized);
+                let virtual_height = self.parts.virtualized_height.filter(|_| displayed.uniform);
                 move |content_state| {
                     let status_state = ComboboxStatusState {
                         count: states.len(),
@@ -3523,7 +3550,12 @@ impl Render for Combobox {
                                     },
                                 ))
                             })
-                            .children(states.iter().cloned().map(|row| draw_row.draw(row)))
+                            .children(draw_row.draw_list(
+                                &displayed.items,
+                                &states,
+                                reveal.filter(|_| !displayed.uniform),
+                                &scroll,
+                            ))
                             .into_any_element(),
                     };
                     div()
@@ -3672,10 +3704,17 @@ mod tests {
     fn virtualized_results_render_a_small_window_of_the_data(cx: &mut TestAppContext) {
         let mounted = Rc::new(Cell::new(0));
         let count = mounted.clone();
-        let (_, cx) = cx.add_window_view(move |_, cx| {
+        let (view, cx) = cx.add_window_view(move |_, cx| {
             let options = ComboboxOptions::default().default_open(true).items(
                 (0..10_000)
                     .map(|index| ListItem::new(index.to_string(), format!("Item {index}")).into())
+                    .chain([
+                        ListEntry::Group {
+                            label: "Empty".into(),
+                            items: Vec::new(),
+                        },
+                        ListEntry::Separator,
+                    ])
                     .collect::<Vec<_>>()
                     .into(),
             );
@@ -3685,7 +3724,12 @@ mod tests {
                     virtualized_height: Some(gpui::px(160.)),
                     item: Rc::new(move |state| {
                         count.set(count.get() + 1);
-                        div().h(gpui::px(32.)).child(state.label)
+                        div()
+                            .h(gpui::px(32.))
+                            .when(state.highlighted, |item| {
+                                item.debug_selector(|| "highlighted".into())
+                            })
+                            .child(state.label)
                     }),
                     ..Default::default()
                 },
@@ -3694,7 +3738,17 @@ mod tests {
             combo
         });
         cx.run_until_parked();
-        assert!((1..200).contains(&mounted.get()));
+        assert!(
+            (1..200).contains(&mounted.get()),
+            "rendered {} items",
+            mounted.get()
+        );
+        view.update_in(cx, |combo, window, cx| {
+            assert!(combo.highlight(Some(&"9999".into()), window, cx));
+        });
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("highlighted").is_some());
+        assert!(mounted.get() < 400);
     }
 
     #[gpui::test]

@@ -216,6 +216,11 @@ struct VisibleData {
     rows: Rc<[Row]>,
 }
 
+struct ListViewport {
+    focus: FocusHandle,
+    reveal: Box<dyn Fn(usize)>,
+}
+
 /// Navigation, filtering and focus shared by list controls.
 pub struct ListboxBehavior {
     id: SharedString,
@@ -227,7 +232,7 @@ pub struct ListboxBehavior {
     placed: Option<ListMove>,
     typeahead: Typeahead,
     started: web_time::Instant,
-    viewport: Option<(FocusHandle, ScrollHandle)>,
+    viewport: Option<ListViewport>,
     revealed_index: Option<usize>,
 }
 impl fmt::Debug for ListboxBehavior {
@@ -281,7 +286,18 @@ fn create_filtered_listbox(
 impl ListboxBehavior {
     /// Supply the list's focus fallback and scroll handle.
     pub fn connect(&mut self, focus: FocusHandle, scroll: ScrollHandle) {
-        self.viewport = Some((focus, scroll));
+        self.connect_with_reveal(focus, move |index| scroll.scroll_to_item(index));
+    }
+
+    pub(crate) fn connect_with_reveal(
+        &mut self,
+        focus: FocusHandle,
+        reveal: impl Fn(usize) + 'static,
+    ) {
+        self.viewport = Some(ListViewport {
+            focus,
+            reveal: Box::new(reveal),
+        });
         self.revealed_index = None;
     }
     /// Register a mounted option or update its props.
@@ -343,7 +359,7 @@ impl ListboxBehavior {
             .iter()
             .any(|b| b.option.key == key && b.focus.is_focused(window));
         self.bound.retain(|b| b.option.key != key);
-        if focused && let Some((list, _)) = &self.viewport {
+        if focused && let Some(ListViewport { focus: list, .. }) = &self.viewport {
             list.focus(window, cx);
         }
         self.refresh(window, cx);
@@ -519,11 +535,10 @@ impl ListboxBehavior {
                         | InputEvent::Click(_)
                 )
             )
-            && let (Some((_, scroll)), Some(index)) = (&self.viewport, index)
+            && let (Some(viewport), Some(index)) = (&self.viewport, index)
         {
             // The same highlighted key can move when filtering changes its index.
-            // ScrollHandle resolves the new index against the next layout.
-            scroll.scroll_to_item(index);
+            (viewport.reveal)(index);
             self.revealed_index = Some(index);
             if !changed {
                 cx.notify();

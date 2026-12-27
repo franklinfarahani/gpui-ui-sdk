@@ -2384,7 +2384,7 @@ impl TriggerMenu {
                         scroll.scroll_to_item(index, gpui::ScrollStrategy::Nearest);
                     } else if self.suggestion_groups().is_some() {
                         if let Some(bounds) = self.row_geometry.borrow().get(&self.visible[index]) {
-                            super::reveal_scroll_row(&self.scroll, *bounds);
+                            crate::lists::reveal_scroll_row(&self.scroll, *bounds);
                         }
                     } else {
                         self.scroll.scroll_to_item(index);

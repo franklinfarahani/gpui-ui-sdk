@@ -16,7 +16,7 @@ use crate::{
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, Orientation, Pixels, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Window, px,
+    Window,
 };
 use std::{cell::RefCell, collections::HashMap, fmt, rc::Rc};
 use web_time::Instant;
@@ -968,17 +968,7 @@ impl ListboxApi {
         else {
             return;
         };
-        let viewport = scroll.bounds();
-        let offset = scroll.offset();
-        let top = bounds.top() - viewport.top() - offset.y;
-        let target = crate::lists::reveal_in_list(
-            -offset.y,
-            viewport.size.height,
-            top..top + bounds.size.height,
-            px(0.),
-            scroll.max_offset().y,
-        );
-        scroll.set_offset(gpui::point(offset.x, -target));
+        crate::lists::reveal_scroll_row(scroll, bounds);
     }
 
     fn toggle_all(&self, rows: &[Row], event: Option<InputEvent>, cx: &mut App) {
@@ -2377,7 +2367,7 @@ mod group_tests;
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "listbox")))]
 mod tests {
     use super::*;
-    use gpui::{Context, Render, TestAppContext};
+    use gpui::{Context, Render, TestAppContext, px};
 
     #[derive(Debug, Clone)]
     struct Person(u32, &'static str);

@@ -485,6 +485,20 @@ pub(crate) fn typed(
     typeahead.search_enabled(&items, from, key, now)
 }
 
+pub(crate) fn reveal_scroll_row(scroll: &gpui::ScrollHandle, bounds: gpui::Bounds<Pixels>) {
+    let viewport = scroll.bounds();
+    let offset = scroll.offset();
+    let top = bounds.top() - viewport.top() - offset.y;
+    let target = reveal_in_list(
+        -offset.y,
+        viewport.size.height,
+        top..top + bounds.size.height,
+        px(0.),
+        scroll.max_offset().y,
+    );
+    scroll.set_offset(gpui::point(offset.x, -target));
+}
+
 /// Native scroll positions and layout bounds are both in logical pixels.
 /// Return a positive distance from the top, clamped to the list's ends.
 pub(crate) fn reveal_in_list(
