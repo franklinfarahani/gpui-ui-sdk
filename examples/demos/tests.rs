@@ -1965,6 +1965,119 @@ fn roving_toolbars_wrap_only_when_configured_and_leave_plain_actions_unpressed(
 }
 
 #[gpui::test]
+fn roving_tags_focus_inserted_and_reused_tags_without_activating_them(cx: &mut TestAppContext) {
+    fn next_frame(view: &mut VisualTestContext) {
+        view.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.simulate_next_frame(cx);
+        });
+        view.run_until_parked();
+    }
+    let view = mount("behaviors/roving-focus-items", cx);
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|node| node["label"] == "Tags")
+    );
+    assert_eq!(nodes("Button", view).len(), 2);
+    for tag in ["design", "docs"] {
+        assert!(
+            nodes("Button", view)
+                .iter()
+                .any(|node| node["label"] == tag)
+        );
+    }
+    next_frame(view);
+    assert_eq!(LOGGED.take(), ["2 tags"]);
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "New tag");
+    assert_eq!(focused(view)["placeholder"], "Type a tag and press Enter");
+    view.simulate_input("  release  ");
+    press("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "release");
+    assert_eq!(nodes("Button", view).len(), 3);
+    assert_eq!(LOGGED.take(), ["3 tags"]);
+
+    press("enter space", view);
+    assert_eq!(focused(view)["label"], "release");
+    assert!(focused(view)["toggled"].is_null());
+    assert_eq!(nodes("Button", view).len(), 3);
+    press("left", view);
+    assert_eq!(focused(view)["label"], "docs");
+    press("shift-tab", view);
+    assert_eq!(focused(view)["label"], "New tag");
+    assert!(
+        focused(view)["value"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
+
+    view.simulate_input("design");
+    press("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "design");
+    assert_eq!(nodes("Button", view).len(), 3);
+    assert!(LOGGED.take().is_empty());
+    press("shift-tab", view);
+    assert_eq!(focused(view)["label"], "New tag");
+    assert!(
+        focused(view)["value"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
+    view.simulate_input("   ");
+    press("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "New tag");
+    assert_eq!(focused(view)["value"], "   ");
+    assert!(LOGGED.take().is_empty());
+    click("docs", view);
+    assert_eq!(focused(view)["label"], "docs");
+    press("shift-tab tab", view);
+    assert_eq!(focused(view)["label"], "docs");
+    assert_eq!(nodes("Button", view).len(), 3);
+}
+
+#[gpui::test]
+fn roving_keypad_moves_by_index_and_leaves_unhandled_keys_alone(cx: &mut TestAppContext) {
+    let view = mount("behaviors/roving-focus-move", cx);
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|node| node["label"] == "Keypad")
+    );
+    assert_eq!(nodes("Button", view).len(), 9);
+    for (key, digit) in [
+        ("tab", "1"),
+        ("left", "1"),
+        ("up", "1"),
+        ("right", "2"),
+        ("right", "3"),
+        ("right", "4"),
+        ("down", "7"),
+        ("down", "7"),
+        ("up", "4"),
+        ("home", "4"),
+        ("end", "4"),
+        ("ctrl-right", "4"),
+        ("cmd-down", "4"),
+    ] {
+        press(key, view);
+        assert_eq!(focused(view)["label"], digit, "{key}");
+    }
+    click("9", view);
+    assert_eq!(focused(view)["label"], "9");
+    press("right enter space", view);
+    assert_eq!(focused(view)["label"], "9");
+    assert!(focused(view)["toggled"].is_null());
+    assert!(nodes("Status", view).is_empty());
+}
+
+#[gpui::test]
 fn focus_demos_mount_all_grids(cx: &mut TestAppContext) {
     for suffix in [
         "",

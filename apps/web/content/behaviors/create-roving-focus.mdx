@@ -114,10 +114,10 @@ Use `focusable` to exclude an item that stays mounted but must be skipped by bot
 
 Keep item keys stable across reordering. Ask for `focus(Some(key), window, cx)` when inserting an item that should get focus. A request can wait for an item to bind during the update, and cancels when focus moves elsewhere. `items()` returns the reachable items in traversal order with their keys, props, and handles. `on_items_change` runs after the group has finished processing joins and removals. When removing the focused item, use [focus recovery](/behaviors/create-focus-recovery/) to choose a fallback.
 
+<Snippet file="examples/demos/behaviors/roving_focus_items.rs" item="fn add" />
+
 <Demo
   name="behaviors/roving-focus-items"
-  file="examples/demos/behaviors/roving_examples.rs"
-  item="fn open"
   height={300}
   caption="Type a tag and press Enter. The new tag receives focus, and the console logs the count."
 />
@@ -146,10 +146,10 @@ Set `r#move` to replace the built-in movement rules. It receives the event, the 
 
 For virtual items, set `reveal` to bring the requested item into the rendered range. Focus follows when it binds, provided the user has stayed in the group. Use [spatial movement](/behaviors/spatial-move/) for physical positions or [grid focus](/behaviors/create-grid-focus/) for row and column coordinates.
 
+<Snippet file="examples/demos/behaviors/roving_focus_move.rs" item="fn destination" />
+
 <Demo
   name="behaviors/roving-focus-move"
-  file="examples/demos/behaviors/roving_examples.rs"
-  item="fn open"
   height={300}
   caption="Focus a number. Use Up and Down to move a row, or Left and Right to move one item."
 />

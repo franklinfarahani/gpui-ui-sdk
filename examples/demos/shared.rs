@@ -88,6 +88,8 @@ impl Render for Stage {
             | "behaviors/spatial-shelves"
             | "behaviors/spatial-tiles" => 584.,
             "behaviors/spatial-focus" => 384.,
+            "behaviors/roving-focus-items" => 288.,
+            "behaviors/roving-focus-move" => 122.,
             "behaviors/roving-focus-toolbar" => 448.,
             "behaviors/roving-focus-remember" => 320.,
             "behaviors/roving-focus-ring" => 240.,
