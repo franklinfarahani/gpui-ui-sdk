@@ -31,7 +31,7 @@ Use an item ID as the stable key and pass the current index as the props when th
 
 ### Add the Behavior
 
-Give `create_focus_recovery` a closure that receives the lost part, window and app and returns the fallback focus handle. The shared demo keeps a current list of handles for the resolver.
+Give `create_focus_recovery` a closure that receives the lost part, window and app and returns the fallback focus handle. The tasks and recipients demos read the surviving items from the roving group. When the last recipient leaves, the input’s focus handle provides the fallback.
 
 <Snippet file="examples/demos/behaviors/focus_recovery_examples.rs" item="fn open" />
 
@@ -86,7 +86,6 @@ Dismiss a notice to resolve the next surviving notice from the updated order. Af
 
 <Demo
   name="behaviors/focus-recovery-notifications"
-  file="examples/demos/behaviors/focus_recovery_examples.rs"
   height={440}
   caption="Click a Dismiss button, or Tab to one and press Enter. Focus lands on the next notification's button, so Enter dismisses that one too. Clear All removes them all at once."
 />
@@ -97,7 +96,6 @@ Close a tab to select and focus a surviving tab. When the collection is empty, r
 
 <Demo
   name="behaviors/focus-recovery-tabs"
-  file="examples/demos/behaviors/focus_recovery_examples.rs"
   height={440}
   caption="Click a tab's close button, or focus a tab and press Delete. Focus moves to the tab that becomes selected. Left and Right move between tabs, and New File adds one."
 />

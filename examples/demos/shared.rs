@@ -88,6 +88,11 @@ impl Render for Stage {
             | "behaviors/spatial-shelves"
             | "behaviors/spatial-tiles" => 584.,
             "behaviors/spatial-focus" => 384.,
+            "behaviors/focus-recovery" => 256.,
+            "behaviors/focus-recovery-recipients" | "behaviors/focus-recovery-notifications" => {
+                448.
+            }
+            "behaviors/focus-recovery-tabs" => 560.,
             "behaviors/roving-focus-items" => 288.,
             "behaviors/roving-focus-move" => 122.,
             "behaviors/roving-focus-toolbar"
@@ -159,6 +164,12 @@ impl Render for Stage {
             .children(Self::end(self.ends.as_ref().map(|(_, last)| last)))
     }
 }
+
+pub(crate) const MONO_FONT: &str = if cfg!(target_family = "wasm") {
+    "Geist Mono"
+} else {
+    "monospace"
+};
 
 const FONT: &str = if cfg!(target_family = "wasm") {
     "Geist"

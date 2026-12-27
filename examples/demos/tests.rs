@@ -54,6 +54,7 @@ pub(crate) fn nodes(role: &str, cx: &mut VisualTestContext) -> Vec<Value> {
         .collect()
 }
 
+#[track_caller]
 pub(crate) fn focused(cx: &mut VisualTestContext) -> Value {
     let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
     let tree: Value = serde_json::from_str(&tree).unwrap();
@@ -1747,20 +1748,20 @@ fn focus_demos_mount_keyed_lists_and_boards(cx: &mut TestAppContext) {
     }
 }
 
+// FocusRecovery waits until the removed element has left the rendered tree.
+fn settle_recovery(view: &mut VisualTestContext) {
+    next_frame(view);
+    next_frame(view);
+}
+
 #[gpui::test]
 fn focus_demo_recovers_to_the_next_task_when_a_row_is_removed(cx: &mut TestAppContext) {
     let view = mount("behaviors/focus-recovery", cx);
     press("tab", view);
-    assert_eq!(focused(view)["label"], "Done Write the intro");
+    assert_eq!(focused(view)["label"], "Write the intro");
     press("delete", view);
-    for _ in 0..2 {
-        view.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
-        });
-        view.run_until_parked();
-    }
-    assert_eq!(focused(view)["label"], "Done Add examples");
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Add examples");
 }
 
 #[gpui::test]
@@ -2222,6 +2223,172 @@ fn roving_reactions_add_remove_and_dismiss_from_the_same_focus_group(cx: &mut Te
     view.update(|window, cx| window.blur(cx));
     next_frame(view);
     assert!(!picker_is_open(view));
+}
+
+#[gpui::test]
+fn focus_recovery_recipients_returns_to_the_previous_chip_or_to_field(cx: &mut TestAppContext) {
+    let view = mount("behaviors/focus-recovery-recipients", cx);
+    assert!(
+        nodes("List", view)
+            .iter()
+            .any(|node| node["label"] == "Recipients")
+    );
+    assert_eq!(nodes("ListItem", view).len(), 5);
+    press("tab right", view);
+    assert_eq!(focused(view)["label"], "Ben");
+    press("delete", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Ana");
+    assert_eq!(nodes("ListItem", view).len(), 4);
+    click("Remove Chloe", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Ana");
+    for next in ["Deepa", "Emil", "To"] {
+        press("backspace", view);
+        settle_recovery(view);
+        assert_eq!(focused(view)["label"], next);
+    }
+    assert!(nodes("ListItem", view).is_empty());
+    assert_eq!(focused(view)["placeholder"], "Add a name");
+    for draft in ["  Noor  ", "noor"] {
+        view.simulate_input(draft);
+        press("enter", view);
+        settle_recovery(view);
+        let field = focused(view);
+        assert_eq!(field["label"], "To");
+        assert!(field["value"].as_str().unwrap_or_default().is_empty());
+        let recipients = nodes("ListItem", view);
+        assert_eq!(recipients.len(), 1);
+        assert_eq!(recipients[0]["label"], "Noor");
+    }
+    press("backspace", view);
+    assert_eq!(focused(view)["label"], "Noor");
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Subject");
+    assert_eq!(focused(view)["value"], "Picnic on Saturday");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Message");
+    assert_eq!(
+        focused(view)["value"],
+        "The picnic is on. Bring a blanket and something to share."
+    );
+}
+
+#[gpui::test]
+fn focus_recovery_tasks_prefers_the_next_then_previous_remaining_task(cx: &mut TestAppContext) {
+    let view = mount("behaviors/focus-recovery", cx);
+    assert!(
+        nodes("List", view)
+            .iter()
+            .any(|node| node["label"] == "Tasks")
+    );
+    press("tab down", view);
+    assert_eq!(focused(view)["label"], "Add examples");
+    press("delete", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Fix the links");
+    assert_eq!(nodes("ListItem", view).len(), 3);
+    press("end delete", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Fix the links");
+    click("Done Fix the links", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Write the intro");
+    press("delete", view);
+    settle_recovery(view);
+    assert!(nodes("ListItem", view).is_empty());
+    assert!(nodes("Button", view).is_empty());
+    assert!(view.debug_bounds("All done.").is_some());
+}
+
+#[gpui::test]
+fn focus_recovery_notifications_restores_focus_through_dismiss_and_clear(cx: &mut TestAppContext) {
+    let view = mount("behaviors/focus-recovery-notifications", cx);
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|node| node["label"] == "Notifications")
+    );
+    press("tab tab tab", view);
+    assert_eq!(focused(view)["label"], "Dismiss Build finished");
+    press("enter", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Dismiss Team lunch on Friday");
+    click("Dismiss Package delivered", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Dismiss Storage is almost full");
+    for target in [
+        "Dismiss Team lunch on Friday",
+        "Dismiss Maya asked for a review",
+        "You're all caught up.",
+    ] {
+        press("enter", view);
+        settle_recovery(view);
+        assert_eq!(focused(view)["label"], target);
+    }
+    assert_eq!(nodes("Button", view).len(), 1);
+
+    let view = mount("behaviors/focus-recovery-notifications", cx);
+    press("tab enter", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Clear All");
+    assert_eq!(nodes("Button", view).len(), 1);
+}
+
+#[gpui::test]
+fn focus_recovery_file_tabs_follows_the_active_file_and_restores_new_file(cx: &mut TestAppContext) {
+    let view = mount("behaviors/focus-recovery-tabs", cx);
+    assert!(
+        nodes("TabList", view)
+            .iter()
+            .any(|node| node["label"] == "Open files")
+    );
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "notes.md");
+    press("right", view);
+    assert_eq!(focused(view)["label"], "budget.csv");
+    next_frame(view);
+    assert_eq!(nodes("TabPanel", view)[0]["label"], "budget.csv");
+
+    press("delete", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "packing.txt");
+    click("Close notes.md", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "packing.txt");
+    assert_eq!(nodes("Tab", view).len(), 2);
+    for target in ["route.txt", "New File"] {
+        press("delete", view);
+        settle_recovery(view);
+        assert_eq!(focused(view)["label"], target);
+    }
+    assert!(nodes("Tab", view).is_empty());
+
+    click("New File", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "untitled-1.txt");
+    assert_eq!(nodes("TabPanel", view)[0]["label"], "untitled-1.txt");
+    press("tab tab", view);
+    assert_eq!(focused(view)["role"], "TabPanel");
+    assert_eq!(focused(view)["label"], "untitled-1.txt");
+    press("shift-tab", view);
+    assert_eq!(focused(view)["label"], "New File");
+    press("shift-tab", view);
+    assert_eq!(focused(view)["label"], "untitled-1.txt");
+    assert_eq!(focused(view)["role"], "Tab");
+    for _ in 0..5 {
+        press("tab", view);
+        assert_eq!(focused(view)["label"], "New File");
+        press("enter", view);
+        settle_recovery(view);
+    }
+    assert_eq!(focused(view)["label"], "untitled-6.txt");
+    let strip = view.debug_bounds("open-files").unwrap();
+    assert!(strip.contains(&view.debug_bounds("Close untitled-6.txt").unwrap().center()));
+    press("home", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "untitled-1.txt");
+    assert!(strip.contains(&view.debug_bounds("untitled-1.txt").unwrap().center()));
 }
 
 #[gpui::test]

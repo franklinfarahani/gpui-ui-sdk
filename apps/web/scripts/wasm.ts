@@ -26,6 +26,7 @@ await copyFile("../../NOTICE", `${out}/NOTICE.txt`);
 // GPUI shapes its own text. Reuse the site's WOFF2 subset as a TrueType font.
 for (const [name, pkg, file] of [
   ["Geist", "@fontsource-variable/geist", "geist-latin-wght-normal"],
+  ["GeistMono", "@fontsource-variable/geist-mono", "geist-mono-latin-wght-normal"],
   ["Symbols", "@fontsource/noto-sans-symbols-2", "noto-sans-symbols-2-symbols-400-normal"],
   ["Arabic", "@fontsource/noto-sans-arabic", "noto-sans-arabic-arabic-400-normal"],
 ] as const) {

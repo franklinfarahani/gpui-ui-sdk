@@ -93,3 +93,28 @@ test("the memo paints underline and alignment and restores the original text on 
     await expect.poll(async () => (await message()).equals(plain)).toBe(true);
   }
 });
+
+test("closing a file moves focus to its neighbor and New File opens a fresh tab", async ({
+  page,
+}) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-focus-recovery/",
+    "behaviors/focus-recovery-tabs",
+  );
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("ArrowRight");
+  const budget = await canvas.screenshot();
+  await page.keyboard.press("Delete");
+  await expect.poll(async () => (await canvas.screenshot()).equals(budget)).toBe(false);
+  await page.keyboard.press("End");
+  const last = await canvas.screenshot();
+  await page.keyboard.press("Tab");
+  const add = await canvas.screenshot();
+  expect(add.equals(last)).toBe(false);
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await canvas.screenshot()).equals(add)).toBe(false);
+  await page.keyboard.press("Delete");
+  await expect.poll(async () => (await canvas.screenshot()).equals(last)).toBe(true);
+  await expect(frame.locator("textarea")).toBeFocused();
+});
