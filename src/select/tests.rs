@@ -1991,6 +1991,125 @@ fn select_and_custom_layer_share_escape_and_outside_order(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn select_trigger_and_agent_follow_direct_and_inherited_disabling(app: &mut TestAppContext) {
+    use crate::{
+        agent::{Access, Agent, Step},
+        field::FieldSet,
+    };
+    use std::cell::Cell;
+
+    let controller = SelectController::new();
+    let disabled = Rc::new(Cell::new((false, false)));
+    let (cx, _, _, log) = mount_any(app, {
+        let controller = controller.clone();
+        let disabled = disabled.clone();
+        move |log| {
+            let (direct, inherited) = disabled.get();
+            let log = log.clone();
+            FieldSet::new().disabled(inherited).child(
+                Select::new()
+                    .disabled(direct)
+                    .controller(&controller)
+                    .items([
+                        ListItem::new("apple", "Apple"),
+                        ListItem::new("pear", "Pear"),
+                    ])
+                    .on_value_change(move |value, _, _, _| {
+                        log.borrow_mut()
+                            .push(value.as_deref().unwrap_or_default().into());
+                    })
+                    .child(SelectTrigger::new().aria_label("Fruit").render(
+                        move |mut props, state, _, _| {
+                            assert_eq!(state.disabled, direct || inherited);
+                            assert_eq!(props.attrs_mut().disabled, state.disabled);
+                            props.apply(div().w(px(120.)).h(px(24.)).child(SelectValue::new()))
+                        },
+                    ))
+                    .child(
+                        SelectContent::new()
+                            .child(item("apple", "Apple"))
+                            .child(item("pear", "Pear")),
+                    ),
+            )
+        }
+    });
+    let binding =
+        cx.update(|window, cx| cx.new(|cx| SelectBinding::new("Fruit", &controller, window, cx)));
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::new(8);
+        agent.track(&binding, Access::Interactive, cx);
+        agent
+    });
+
+    for (direct, inherited) in [
+        (false, false),
+        (true, false),
+        (false, false),
+        (false, true),
+        (false, false),
+    ] {
+        disabled.set((direct, inherited));
+        cx.update(|window, _| window.refresh());
+        crate::testing::settle(cx);
+        let unavailable = direct || inherited;
+        let before = controller.get_value();
+        let count = log.borrow().len();
+        let trigger = controller
+            .0
+            .instance()
+            .unwrap()
+            .context
+            .parts()
+            .first("trigger")
+            .unwrap();
+        cx.simulate_click(trigger.bounds().unwrap().center(), Modifiers::none());
+        crate::testing::settle(cx);
+        assert_eq!(controller.is_open(), !unavailable);
+        assert_eq!(controller.get_value(), before);
+        assert_eq!(log.borrow().len(), count);
+        if !unavailable {
+            cx.simulate_keystrokes("escape");
+            crate::testing::settle(cx);
+            assert!(!controller.is_open());
+        }
+
+        let next = if before.as_deref() == Some("apple") {
+            "pear"
+        } else {
+            "apple"
+        };
+        agent.update(cx, |agent, cx| {
+            let snapshot = agent.snapshot(cx);
+            assert_eq!(snapshot.len(), 1);
+            let state = &snapshot[0].state;
+            assert_eq!(state.properties["disabled"], unavailable);
+            let result = agent.act(
+                &[Step {
+                    target: "Fruit".into(),
+                    action: "setValue".into(),
+                    args: vec![next.into()],
+                }],
+                cx,
+            );
+            if unavailable {
+                assert!(state.actions.is_empty());
+                assert!(result.is_err());
+            } else {
+                assert!(state.actions.contains(&"setValue"));
+                result.unwrap();
+            }
+        });
+        if unavailable {
+            assert_eq!(controller.get_value(), before);
+            assert_eq!(log.borrow().len(), count);
+        } else {
+            assert_eq!(controller.get_value().as_deref(), Some(next));
+            assert_eq!(&log.borrow()[count..], [next]);
+        }
+    }
+}
+
+#[gpui::test]
 fn composed_select_accepts_agent_keys_but_rejects_disabled_items(cx: &mut TestAppContext) {
     use crate::agent::{Access, Agent, Step};
     use serde_json::json;

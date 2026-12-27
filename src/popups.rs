@@ -533,6 +533,12 @@ impl<P, R> Drop for PopupLease<P, R> {
 pub struct PopupController<P = (), R = String>(Rc<RefCell<Popup<P, R>>>);
 
 impl<P, R> PopupController<P, R> {
+    // A composite trigger can own its press handlers while still counting
+    // as inside the popup for dismissal.
+    pub(crate) fn set_trigger_anchor(&self, anchor: Anchor) {
+        self.0.borrow_mut().anchor = Some(anchor);
+    }
+
     pub(crate) fn detached_drawer(&self) -> bool {
         let popup = self.0.borrow();
         popup.drawer.is_some() && popup.mounts == 0

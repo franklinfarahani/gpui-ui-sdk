@@ -578,6 +578,9 @@ impl Render for Autocomplete {
 }
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "autocomplete")))]
+mod disabled;
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "autocomplete")))]
 mod tests {
     use super::*;
     use crate::lists::ListItem;

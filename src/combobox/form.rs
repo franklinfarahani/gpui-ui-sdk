@@ -194,7 +194,10 @@ impl RenderOnce for FormRoot {
 
             if combo.field != props {
                 combo.field = props;
-                cx.notify();
+                // During layout GPUI invalidates the view but skips observers.
+                // Autocomplete also needs the effective field state after this draw.
+                let id = cx.entity_id();
+                cx.defer(move |cx| cx.notify(id));
             }
             member.refresh(combo, &combo.field);
         });

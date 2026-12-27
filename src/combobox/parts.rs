@@ -68,6 +68,11 @@ impl ComboboxContent {
         let duration = props.enter_duration;
         let session = combo.popup.session();
         let anchor_bounds = combo.bounds.clone();
+        combo
+            .popup
+            .set_trigger_anchor(Anchor::Virtual(VirtualAnchor::Rect(Rc::new(move || {
+                anchor_bounds.get()
+            }))));
         let items = combo
             .displayed_results
             .as_ref()
@@ -82,11 +87,7 @@ impl ComboboxContent {
             &combo.popup,
             combo.content_focus.clone(),
             PopupContentProps {
-                anchor: props.anchor.or_else(|| {
-                    Some(Anchor::Virtual(VirtualAnchor::Rect(Rc::new(move || {
-                        anchor_bounds.get()
-                    }))))
-                }),
+                anchor: props.anchor,
                 side: props.side,
                 align: props.align.or(Some(Align::Start)),
                 side_offset: props.side_offset,

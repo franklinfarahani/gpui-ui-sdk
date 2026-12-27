@@ -80,6 +80,8 @@ pub struct ButtonInternalOptions {
     form: Option<SharedString>,
     action: Option<Action>,
     set_disabled: bool,
+    expanded: Option<bool>,
+    skip_tab: bool,
 }
 
 impl std::fmt::Debug for ButtonInternalOptions {
@@ -354,6 +356,8 @@ impl PartSpec for ButtonPart {
                 let options = part.instance.context.options();
                 if part.instance.is_disabled() && !options.options.focusable_when_disabled {
                     Focusable::No
+                } else if options.skip_tab {
+                    Focusable::Programmatic
                 } else {
                     Focusable::Tab
                 }
@@ -361,6 +365,7 @@ impl PartSpec for ButtonPart {
             .attrs(|store, part| Attrs {
                 disabled: part.instance.is_disabled() || store.pending,
                 busy: store.pending,
+                expanded: part.instance.context.options().expanded,
                 ..Attrs::default()
             })
             .press(|part, press, window, cx| {
@@ -428,6 +433,13 @@ impl Button {
         Self::make(ButtonInternalOptions {
             options,
             ..Default::default()
+        })
+    }
+
+    pub(crate) fn popup_trigger(self, expanded: bool, skip_tab: bool) -> Self {
+        self.set(|options| {
+            options.expanded = Some(expanded);
+            options.skip_tab = skip_tab;
         })
     }
 

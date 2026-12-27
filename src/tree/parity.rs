@@ -616,6 +616,123 @@ fn tree_view_field_disable_preserves_owner_state(cx: &mut TestAppContext) {
     assert_eq!(controller.get_value(), keys(&["docs"]));
 }
 
+#[gpui::test]
+fn tree_root_and_fieldset_disable_pointer_and_agent_actions(app: &mut TestAppContext) {
+    use crate::agent::{Access, Agent, Step};
+    use crate::field::FieldSet;
+    use gpui::{Styled, div, px};
+    use std::cell::Cell;
+
+    struct Availability {
+        options: TreeOptions,
+        fieldset_disabled: bool,
+    }
+
+    impl gpui::Render for Availability {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let disabled = self.options.disabled || self.fieldset_disabled;
+            FieldSet::new().disabled(self.fieldset_disabled).child(
+                Tree::with_options(self.options.clone())
+                    .aria_label("Files")
+                    .render(move |mut props, state, _, _| {
+                        assert_eq!(state.disabled, disabled);
+                        assert_eq!(props.attrs_mut().disabled, disabled);
+                        props.apply(div().w(px(100.)).h(px(32.)))
+                    })
+                    .child(
+                        TreeItem::with_props(TreeItemProps {
+                            value: "a".into(),
+                            ..Default::default()
+                        })
+                        .render(move |mut props, state, _, _| {
+                            assert_eq!(state.disabled, disabled);
+                            assert_eq!(props.attrs_mut().disabled, disabled);
+                            props.apply(div().w(px(100.)).h(px(32.)))
+                        })
+                        .child(
+                            TreeLabel::with_props(())
+                                .with_state(move |label, state| {
+                                    assert_eq!(state.disabled, disabled);
+                                    label
+                                })
+                                .child("Docs"),
+                        ),
+                    ),
+            )
+        }
+    }
+
+    let controller = create_tree_controller();
+    let changes = Rc::new(Cell::new(0));
+    let (view, cx) = app.add_window_view(|_, _| Availability {
+        options: TreeOptions {
+            controller: Some(controller.clone()),
+            on_value_change: Some(Rc::new({
+                let changes = changes.clone();
+                move |_, _, _, _| changes.set(changes.get() + 1)
+            })),
+            ..Default::default()
+        },
+        fieldset_disabled: false,
+    });
+    cx.update(|window, _| window.activate_window());
+    let binding = cx.new(|_| TreeAgentBinding::new("Files", controller.clone()));
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::default();
+        agent.track(&binding, Access::Interactive, cx);
+        agent
+    });
+    let select = |value| Step {
+        target: "Files".into(),
+        action: "setValue".into(),
+        args: vec![value],
+    };
+
+    for (root_disabled, fieldset_disabled) in [
+        (false, false),
+        (true, false),
+        (false, false),
+        (false, true),
+        (false, false),
+    ] {
+        let disabled = root_disabled || fieldset_disabled;
+        view.update(cx, |view, cx| {
+            view.options.disabled = root_disabled;
+            view.fieldset_disabled = fieldset_disabled;
+            cx.notify();
+        });
+        settle(cx);
+        let before = changes.get();
+        let api = controller.0.instance().unwrap();
+        let item = api.context.element("item", Some("a")).unwrap();
+        cx.simulate_click(item.bounds().unwrap().center(), Modifiers::none());
+        settle(cx);
+        assert_eq!(
+            controller.get_value(),
+            if disabled { vec![] } else { keys(&["a"]) }
+        );
+        agent.update(cx, |agent, cx| {
+            let snapshot = agent.snapshot(cx);
+            assert_eq!(snapshot.len(), 1);
+            let state = &snapshot[0].state;
+            assert_eq!(state.properties["disabled"], disabled);
+            if disabled {
+                assert!(state.actions.is_empty());
+                assert!(agent.act(&[select(json!("a"))], cx).is_err());
+            } else {
+                assert!(state.actions.contains(&"setValue"));
+                agent.act(&[select(json!(null))], cx).unwrap();
+                assert!(controller.get_value().is_empty());
+                agent.act(&[select(json!("a"))], cx).unwrap();
+                assert_eq!(controller.get_value(), keys(&["a"]));
+                agent.act(&[select(json!(null))], cx).unwrap();
+            }
+        });
+        assert!(controller.get_value().is_empty());
+        assert_eq!(changes.get(), before + if disabled { 0 } else { 4 });
+    }
+}
+
 type ReorderModel = Rc<RefCell<crate::drag_and_drop::TreeReorder<SharedString>>>;
 
 fn outline(values: &[(&str, usize)]) -> Vec<crate::drag_and_drop::TreeReorderRow<SharedString>> {

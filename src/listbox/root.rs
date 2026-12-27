@@ -2506,6 +2506,140 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn mounted_listbox_disabling_guards_root_items_and_agent(app: &mut TestAppContext) {
+        use crate::{
+            agent::{Access, Agent, Step},
+            field::FieldSet,
+        };
+        use gpui::Modifiers;
+        use serde_json::json;
+        use std::cell::Cell;
+
+        struct Fruit {
+            controller: ListboxController,
+            direct: bool,
+            inherited: bool,
+            changes: Rc<Cell<usize>>,
+        }
+        impl Render for Fruit {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let disabled = self.direct || self.inherited;
+                let changes = self.changes.clone();
+                FieldSet::new().disabled(self.inherited).child(
+                    Listbox::with_options(
+                        ListboxOptions::default()
+                            .on_value_change(move |_, _| changes.set(changes.get() + 1)),
+                    )
+                    .controller(self.controller.clone())
+                    .disabled(self.direct)
+                    .aria_label("Fruit")
+                    .render(move |mut props, state, _, _| {
+                        assert_eq!(state.disabled, disabled);
+                        assert_eq!(props.attrs_mut().disabled, disabled);
+                        props.apply(gpui::div().w(px(96.)).h(px(80.)))
+                    })
+                    .children([("apple", "Apple"), ("pear", "Pear")].map(|(key, label)| {
+                        ListboxItem::new(key)
+                            .child(label)
+                            .render(move |mut props, state, _, _| {
+                                assert_eq!(state.disabled, disabled, "{key}");
+                                assert_eq!(props.attrs_mut().disabled, disabled, "{key}");
+                                props.apply(gpui::div().h(px(24.)))
+                            })
+                    })),
+                )
+            }
+        }
+
+        let controller = create_listbox_controller();
+        let changes = Rc::new(Cell::new(0));
+        let (view, cx) = app.add_window_view(|_, _| Fruit {
+            controller: controller.clone(),
+            direct: false,
+            inherited: false,
+            changes: changes.clone(),
+        });
+        cx.update(|window, _| window.activate_window());
+        crate::testing::settle(cx);
+        let (binding, agent) = cx.update(|_, cx| {
+            let binding = cx.new(|_| ListboxAgentBinding::new("Fruit", controller.clone()));
+            let agent = cx.new(|cx| {
+                let mut agent = Agent::default();
+                agent.track(&binding, Access::Interactive, cx);
+                agent
+            });
+            (binding, agent)
+        });
+        let select = |value| Step {
+            target: "Fruit".into(),
+            action: "setValue".into(),
+            args: vec![value],
+        };
+        let current = || {
+            let Some(ListboxValue::Single(value)) = controller.get_value() else {
+                panic!("expected a mounted single-selection listbox");
+            };
+            value.map(|value| value.get::<SharedString>().unwrap().clone())
+        };
+
+        for (direct, inherited) in [
+            (false, false),
+            (true, false),
+            (false, false),
+            (false, true),
+            (false, false),
+        ] {
+            let disabled = direct || inherited;
+            view.update(cx, |view, cx| {
+                view.direct = direct;
+                view.inherited = inherited;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            let before = changes.get();
+            let api = controller.0.instance().unwrap();
+            let root = api.context.element("root", None).unwrap().bounds().unwrap();
+            cx.simulate_click(
+                root.origin + gpui::point(px(4.), px(70.)),
+                Modifiers::none(),
+            );
+            assert_eq!(changes.get(), before);
+            assert_eq!(current(), None);
+            for key in ["apple", "pear"] {
+                let item = api.context.parts().get("item", key).unwrap();
+                cx.simulate_click(item.bounds().unwrap().center(), Modifiers::none());
+                crate::testing::settle(cx);
+                assert_eq!(current().as_deref(), (!disabled).then_some(key));
+            }
+            assert_eq!(changes.get(), before + 2 * usize::from(!disabled));
+
+            agent.update(cx, |agent, cx| {
+                let snapshot = agent.snapshot(cx);
+                assert_eq!(snapshot.len(), 1);
+                let state = &snapshot[0].state;
+                assert_eq!(state.properties["disabled"], disabled);
+                assert_eq!(
+                    state.value,
+                    if disabled { json!(null) } else { json!("pear") }
+                );
+                if disabled {
+                    assert!(state.actions.is_empty());
+                    assert!(agent.act(&[select(json!("apple"))], cx).is_err());
+                    assert_eq!(current(), None);
+                } else {
+                    assert!(state.actions.contains(&"setValue"));
+                    agent.act(&[select(json!("apple"))], cx).unwrap();
+                    assert_eq!(current().as_deref(), Some("apple"));
+                    agent.act(&[select(json!(null))], cx).unwrap();
+                    assert_eq!(current(), None);
+                }
+            });
+            assert_eq!(changes.get(), before + 4 * usize::from(!disabled));
+        }
+        drop(binding);
+    }
+
     struct Multiple(ListboxController, bool);
 
     impl Render for Multiple {

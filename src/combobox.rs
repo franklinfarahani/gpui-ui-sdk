@@ -612,7 +612,8 @@ type TriggerRender = dyn Fn(ComboboxTriggerState, crate::button::Button) -> Div;
 pub struct ComboboxParts {
     /// Whether the native editor lives in the anchor or the popup header.
     pub input_placement: ComboboxInputPlacement,
-    /// Draws the collapsed anchor when the editor is in the popup.
+    /// Draws the button beside an inline editor, or the anchor when the editor
+    /// is in the popup. With sheet-only placement it is used only on the sheet.
     pub trigger: Option<Rc<TriggerRender>>,
     /// Overrides the accessible name of the popup anchor and its sheet.
     pub trigger_label: Option<SharedString>,
@@ -2025,7 +2026,9 @@ impl ComboboxApi {
             .flatten();
         let trigger_focus = self.trigger_focus.clone();
         let control = self.trigger_control.clone();
+        let inline = !self.popup_editor();
         let button = crate::button::Button::new()
+            .popup_trigger(state.open, inline)
             .aria_label(label)
             .disabled(state.disabled)
             .with_state(move |button, _| {
@@ -2041,6 +2044,9 @@ impl ComboboxApi {
             })
             .on_click(move |_, window, cx| {
                 _ = owner.update(cx, |combo, cx| {
+                    if inline {
+                        combo.focus(window, cx);
+                    }
                     combo.toggle(
                         ComboboxChangeOptions {
                             reason: Some(ChangeReason::TriggerPress),
@@ -3384,6 +3390,12 @@ impl Render for Combobox {
             .aria_expanded(open)
             .child(measured)
             .child(field)
+            .when(
+                !popup_editor
+                    && self.parts.input_placement == ComboboxInputPlacement::Anchor
+                    && self.parts.trigger.is_some(),
+                |root| root.child(self.trigger_element(cx)),
+            )
             .capture_key_down(
                 cx.listener(|this, event, window, cx| this.keydown(event, window, cx)),
             );

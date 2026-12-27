@@ -1691,6 +1691,10 @@ impl PartSpec for TreePart {
             }
         })
         .role(Role::Tree)
+        .attrs(|_, part| Attrs {
+            disabled: part.instance.context.options().disabled,
+            ..Default::default()
+        })
         // TreeItemPart handles keydown on the focused item.
         .keys(&[])
     }
