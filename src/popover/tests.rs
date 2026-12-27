@@ -787,12 +787,14 @@ mod delayed_hover {
     struct HoverFixture {
         popup: Popover,
         disabled: bool,
+        cancel_hover: bool,
         trigger: FocusHandle,
         content: FocusHandle,
     }
 
     impl Render for HoverFixture {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let cancel = self.cancel_hover;
             let trigger = PopoverTrigger::bind(
                 Some(&self.popup),
                 "share".into(),
@@ -809,7 +811,16 @@ mod delayed_hover {
                         .debug_selector(|| "hover-share".into())
                         .w(px(80.))
                         .h(px(32.))
-                        .child("Share")
+                        .child(
+                            div()
+                                .size_full()
+                                .on_mouse_move(move |_, window, _| {
+                                    if cancel {
+                                        window.prevent_default();
+                                    }
+                                })
+                                .child("Share"),
+                        )
                 },
             );
             let panel = PopoverContent::bind(
@@ -839,6 +850,7 @@ mod delayed_hover {
         let (view, cx) = cx.add_window_view(|window, cx| HoverFixture {
             popup: Popover::new(options(true), window, cx),
             disabled: false,
+            cancel_hover: false,
             trigger: cx.focus_handle(),
             content: cx.focus_handle(),
         });
@@ -874,11 +886,43 @@ mod delayed_hover {
     }
 
     #[gpui::test]
+    fn canceled_pointer_entry_does_not_start_the_popover_hover_timer(cx: &mut TestAppContext) {
+        let clock = cx.background_executor.clone();
+        let (view, cx) = cx.add_window_view(|window, cx| HoverFixture {
+            popup: Popover::new(options(true), window, cx),
+            disabled: false,
+            cancel_hover: true,
+            trigger: cx.focus_handle(),
+            content: cx.focus_handle(),
+        });
+        let controller = view.read_with(cx, |view, _| view.popup.api().clone());
+        // Leave the initial pointer position before exercising a real entry.
+        cx.simulate_mouse_move(point(px(350.), px(120.)), None, Modifiers::default());
+        crate::testing::settle(cx);
+        let trigger = cx.debug_bounds("hover-share").unwrap().center();
+        cx.simulate_mouse_move(trigger, None, Modifiers::default());
+        clock.advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(!controller.is_open());
+        cx.simulate_mouse_move(point(px(350.), px(120.)), None, Modifiers::default());
+        view.update(cx, |view, cx| {
+            view.cancel_hover = false;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        cx.simulate_mouse_move(trigger, None, Modifiers::default());
+        clock.advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+        assert!(controller.is_open());
+    }
+
+    #[gpui::test]
     fn popover_checks_live_hover_policy_and_trigger_disable_during_delay(cx: &mut TestAppContext) {
         let clock = cx.background_executor.clone();
         let (view, cx) = cx.add_window_view(|window, cx| HoverFixture {
             popup: Popover::new(options(false), window, cx),
             disabled: false,
+            cancel_hover: false,
             trigger: cx.focus_handle(),
             content: cx.focus_handle(),
         });

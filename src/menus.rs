@@ -2765,6 +2765,7 @@ impl Menu {
         inert: bool,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
+        let hover = (!inert).then(crate::popups::HoverMove::default);
         let mut groups = vec![(0, None, Vec::new())];
         for (index, row) in rows.iter().enumerate() {
             match row {
@@ -2803,10 +2804,19 @@ impl Menu {
                     .last_mut()
                     .expect("menu row parent")
                     .2
-                    .push(self.render_row(row, index, depth, inert, cx)),
+                    .push(self.render_row(row, index, depth, hover.as_ref(), cx)),
             }
         }
-        groups.pop().expect("menu rows").2
+        let mut content = groups.pop().expect("menu rows").2;
+        if let Some(hover) = hover {
+            content.push(
+                gpui::canvas(|_, _, _| (), move |_, (), w, _| hover.watch(w))
+                    .absolute()
+                    .size_0()
+                    .into_any_element(),
+            );
+        }
+        content
     }
 
     fn render_row(
@@ -2814,9 +2824,10 @@ impl Menu {
         entry: &PanelRow,
         index: usize,
         depth: usize,
-        inert: bool,
+        hover: Option<&crate::popups::HoverMove>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let inert = hover.is_none();
         let id = match entry {
             PanelRow::GroupStart(_) | PanelRow::GroupEnd => {
                 unreachable!("groups render in render_rows")
@@ -2897,10 +2908,12 @@ impl Menu {
                         })
                     })
                     .when(item.disabled, |d| d.aria_description("Unavailable"))
-                    .when(!inert, |d| {
+                    .when_some(hover.cloned(), |d, hover| {
                         d.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                             if *hovered {
-                                this.hover_row(depth, id, window, cx);
+                                if !hover.canceled(window) {
+                                    this.hover_row(depth, id, window, cx);
+                                }
                             } else {
                                 this.leave_submenu_trigger(depth, id, window.mouse_position());
                                 if this
@@ -2914,7 +2927,7 @@ impl Menu {
                         }))
                         .on_mouse_move(cx.listener(
                             move |this, _: &gpui::MouseMoveEvent, window, cx| {
-                                if this.submenu_aim.is_some() {
+                                if !window.default_prevented() && this.submenu_aim.is_some() {
                                     this.hover_row(depth, id, window, cx);
                                 }
                             },
@@ -5071,6 +5084,115 @@ mod tests {
             assert!(menu.trail.is_empty());
             assert_eq!(menu.active, Some(2));
         });
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn canceled_submenu_mouse_move_preserves_highlight_and_never_opens(cx: &mut TestAppContext) {
+        struct Host {
+            menu: Entity<Menu>,
+            cancel_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+            canceled: Rc<Cell<usize>>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let cancel_at = self.cancel_at.clone();
+                let canceled = self.canceled.clone();
+                div().child(self.menu.clone()).child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |_, (), window, _| {
+                            window.on_mouse_event(
+                                move |event: &gpui::MouseMoveEvent, phase, window, _| {
+                                    if phase.capture()
+                                        && cancel_at
+                                            .get()
+                                            .is_some_and(|bounds| bounds.contains(&event.position))
+                                    {
+                                        canceled.set(canceled.get() + 1);
+                                        window.prevent_default();
+                                    }
+                                },
+                            );
+                        },
+                    )
+                    .absolute()
+                    .size(px(0.)),
+                )
+            }
+        }
+
+        let clock = cx.executor();
+        let cancel_at = Rc::new(Cell::new(None));
+        let canceled = Rc::new(Cell::new(0));
+        let delay = Duration::from_millis(200);
+        let (host, cx) = cx.add_window_view(|window, cx| Host {
+            menu: cx.new(|cx| {
+                Menu::from_options(
+                    "Actions",
+                    crate::menu::MenuOptions {
+                        items: vec![
+                            MenuItem::action("copy", "Copy").into(),
+                            MenuItem::submenu(
+                                "share",
+                                "Share",
+                                vec![MenuItem::action("mail", "Mail").into()],
+                            )
+                            .into(),
+                        ],
+                        delay,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                )
+            }),
+            cancel_at: cancel_at.clone(),
+            canceled: canceled.clone(),
+        });
+        let menu = host.read_with(cx, |host, _| host.menu.clone());
+        let trigger = cx.debug_bounds("menu-trigger-0").unwrap().center();
+        cx.simulate_click(trigger, Modifiers::default());
+        let row = |cx: &mut gpui::VisualTestContext, value: &str| {
+            menu.read_with(cx, |menu, _| {
+                let id = menu
+                    .rows
+                    .iter()
+                    .position(|row| row.item.value.as_ref() == value)
+                    .unwrap();
+                menu.geometry.borrow().get(&id).copied()
+            })
+        };
+        let copy = row(cx, "copy").unwrap();
+        let share = row(cx, "share").unwrap();
+        cx.simulate_mouse_move(copy.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        let highlighted = |cx: &mut gpui::VisualTestContext| {
+            menu.read_with(cx, |menu, _| {
+                menu.highlighted().map(|item| item.value.clone())
+            })
+        };
+        assert_eq!(highlighted(cx).as_deref(), Some("copy"));
+
+        cancel_at.set(Some(share));
+        cx.simulate_mouse_move(share.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        assert!(canceled.get() > 0);
+        assert_eq!(highlighted(cx).as_deref(), Some("copy"));
+        clock.advance_clock(delay);
+        cx.run_until_parked();
+        assert_eq!(highlighted(cx).as_deref(), Some("copy"));
+        assert!(row(cx, "mail").is_none());
+
+        cancel_at.set(None);
+        cx.simulate_mouse_move(copy.center(), None, Modifiers::default());
+        cx.simulate_mouse_move(share.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(highlighted(cx).as_deref(), Some("share"));
+        clock.advance_clock(delay);
+        cx.run_until_parked();
+        assert!(row(cx, "mail").is_some());
     }
 
     #[cfg(debug_assertions)]

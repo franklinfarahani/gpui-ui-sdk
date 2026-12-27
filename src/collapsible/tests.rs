@@ -4,6 +4,90 @@ use gpui::{Context, IntoElement, Render, TestAppContext, prelude::*};
 use std::cell::Cell;
 
 #[gpui::test]
+fn closed_disclosure_binds_its_panel_on_press_or_when_retained(cx: &mut TestAppContext) {
+    struct Disclosure {
+        controller: CollapsibleController,
+        keep: bool,
+    }
+
+    impl Render for Disclosure {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Collapsible::new()
+                .controller(self.controller.clone())
+                .child(CollapsibleTrigger::new().child("Details"))
+                .child(
+                    CollapsiblePanel::new()
+                        .keep_mounted(self.keep)
+                        .child(gpui::div().id("details-body").child("More information")),
+                )
+        }
+    }
+
+    fn expanded(cx: &mut gpui::VisualTestContext) -> bool {
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["role"] == "Button")
+            .expect("mounted Details trigger")["aria"]["expanded"]
+            .as_bool()
+            .unwrap()
+    }
+
+    for keep_after_bind in [false, true] {
+        let controller = create_collapsible_controller();
+        let (view, cx) = cx.add_window_view(|_, _| Disclosure {
+            controller: controller.clone(),
+            keep: false,
+        });
+        cx.simulate_accessibility_activation();
+        crate::testing::settle(cx);
+        assert!(!controller.is_open());
+        assert!(!expanded(cx));
+
+        let root = controller.0.instance().unwrap();
+        assert!(root.panels.borrow().is_none());
+        assert!(root.context.element("panel", None).is_none());
+        if keep_after_bind {
+            view.update(cx, |host, cx| {
+                host.keep = true;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            let binding = root
+                .panels
+                .borrow()
+                .clone()
+                .expect("retained panel binds while closed");
+            cx.update(|_, cx| {
+                assert_eq!(
+                    binding.read(cx).phase(cx),
+                    crate::motion::PresencePhase::Hidden
+                );
+            });
+            assert!(!controller.is_open());
+            assert!(!expanded(cx));
+        } else {
+            let trigger = root.context.element("trigger", None).unwrap();
+            cx.simulate_click(trigger.bounds().unwrap().center(), gpui::Modifiers::none());
+            crate::testing::settle(cx);
+            assert!(controller.is_open());
+            assert!(expanded(cx));
+            assert!(root.panels.borrow().is_some());
+            assert!(
+                root.context
+                    .element("panel", None)
+                    .unwrap()
+                    .bounds()
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[gpui::test]
 fn canceled_key_capture_prevents_both_disclosure_activations(cx: &mut TestAppContext) {
     struct Capture(CollapsibleController);
     impl Render for Capture {

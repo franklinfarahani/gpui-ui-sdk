@@ -11,7 +11,7 @@ use crate::{
     motion::{PanelBinding, PanelOpening, PanelOptions},
     parts::{Mount, PartElement, PartSpec, Root, RootPart},
 };
-use gpui::{AnyElement, App, Entity, Role, SharedString, Window};
+use gpui::{AnyElement, App, Entity, IntoElement, Role, SharedString, Window};
 use std::{cell::RefCell, rc::Rc};
 
 /// Why a disclosure changed.
@@ -640,32 +640,36 @@ impl PartSpec for PanelPart {
             });
         let retain = part.props.keep_mounted || part.props.hidden_until_found;
         let mut panels = api.panels.borrow_mut();
-        let mut panel = panels.as_ref().cloned();
-        if panel.is_none() {
-            let target = Rc::downgrade(api);
-            let made = bind_panel(
-                open,
-                PanelOptions {
-                    motion,
-                    trigger: api
-                        .context
-                        .element("trigger", None)
-                        .map(|handle| handle.focus().clone()),
-                    on_settled: Some(Rc::new(move |open, _, _| {
-                        if let Some(instance) = target.upgrade()
-                            && let Some(callback) =
-                                instance.options().on_open_change_complete.clone()
-                        {
-                            callback(open);
-                        }
-                    })),
-                    ..Default::default()
-                },
-                cx,
-            );
-            *panels = Some(made.clone());
-            panel = Some(made);
+        if !open && !retain && panels.is_none() {
+            return gpui::Empty.into_any_element();
         }
+        let panel = panels
+            .get_or_insert_with(|| {
+                let target = Rc::downgrade(api);
+                // A first press binds the panel during the opening. Only an
+                // initially visible panel should skip its completion callback.
+                bind_panel(
+                    open && api.opened.get() == PanelOpening::Mount,
+                    PanelOptions {
+                        motion,
+                        trigger: api
+                            .context
+                            .element("trigger", None)
+                            .map(|handle| handle.focus().clone()),
+                        on_settled: Some(Rc::new(move |open, _, _| {
+                            if let Some(instance) = target.upgrade()
+                                && let Some(callback) =
+                                    instance.options().on_open_change_complete.clone()
+                            {
+                                callback(open);
+                            }
+                        })),
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            })
+            .clone();
         drop(panels);
         if !open
             && part.handle.focus().contains_focused(window, cx)
@@ -673,23 +677,18 @@ impl PartSpec for PanelPart {
         {
             trigger.focus().focus(window, cx);
         }
-        if let Some(panel) = &panel {
-            panel.update(cx, |panel, cx| {
-                panel.set_motion(motion);
-                if panel.is_open(cx) != open {
-                    let mode = if open {
-                        api.opened.get()
-                    } else {
-                        PanelOpening::Animate
-                    };
-                    panel.set_open(open, mode, window, cx);
-                }
-            });
-        }
-        if let Some(panel) = panel {
-            return crate::disclosure::render_panel(mount, &panel, retain, animated, window, cx);
-        }
-        mount.build(window, cx)
+        panel.update(cx, |panel, cx| {
+            panel.set_motion(motion);
+            if panel.is_open(cx) != open {
+                let mode = if open {
+                    api.opened.get()
+                } else {
+                    PanelOpening::Animate
+                };
+                panel.set_open(open, mode, window, cx);
+            }
+        });
+        crate::disclosure::render_panel(mount, &panel, retain, animated, window, cx)
     }
     fn slot() -> SlotDefinition<CollapsibleApi, CollapsiblePanelProps, CollapsiblePanelState> {
         SlotDefinition::<CollapsibleApi, CollapsiblePanelProps, _>::new("panel", |s, _| *s)

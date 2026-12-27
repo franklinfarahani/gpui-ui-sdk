@@ -179,6 +179,26 @@ pub fn popup_slots() -> [&'static str; 8] {
     ]
 }
 
+// GPUI also calls on_hover after layout, before any input or following
+// another event. Its default_prevented flag then belongs to no mouse move.
+// Share one marker across the listeners installed by this paint.
+#[derive(Clone, Default)]
+pub(crate) struct HoverMove(Rc<Cell<bool>>);
+
+impl HoverMove {
+    pub(crate) fn watch(self, window: &mut Window) {
+        window.on_mouse_event(move |_: &gpui::MouseMoveEvent, phase, _, _| {
+            if phase.capture() {
+                self.0.set(true);
+            }
+        });
+    }
+
+    pub(crate) fn canceled(&self, window: &Window) -> bool {
+        self.0.get() && window.default_prevented()
+    }
+}
+
 type FocusAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Default)]
@@ -549,6 +569,8 @@ where
     let bounds = target.bounds.clone();
     let measure = bounds.clone();
     let release = active.then(|| controller.clone());
+    let hover_move = (hover_enabled && !disabled).then(HoverMove::default);
+    let watch_move = hover_move.clone();
     let watch_escape = preset.group && super::warm::has_escape_guard(window, cx);
     el = el.relative().child(
         canvas(
@@ -556,6 +578,9 @@ where
             move |_, (), window, _| {
                 if let Some(controller) = release {
                     controller.watch_release(window);
+                }
+                if let Some(watch) = watch_move {
+                    watch.watch(window);
                 }
                 if watch_escape {
                     window.on_mouse_event(|event: &gpui::MouseMoveEvent, phase, window, cx| {
@@ -821,12 +846,13 @@ where
                 }
             })));
     }
-    if hover_enabled {
+    if let Some(hover_move) = hover_move {
         let controller = controller.clone();
         el = el.on_hover(move |hovered, window, cx| {
             let activate = activate.clone();
             if *hovered {
-                if window.last_input_was_touch()
+                if hover_move.canceled(window)
+                    || window.last_input_was_touch()
                     || (preset.group && super::warm::hover_blocked(&controller, window, cx))
                 {
                     return;

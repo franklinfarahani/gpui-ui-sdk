@@ -6,6 +6,7 @@ struct Fixture {
     trigger: FocusHandle,
     content: FocusHandle,
     mode: Option<TooltipType>,
+    shortcut: Option<SharedString>,
     name: Option<&'static str>,
     toggleable: bool,
     close_on_press: bool,
@@ -16,7 +17,7 @@ impl Render for Fixture {
         self.tooltip.configure(
             TooltipOptions {
                 r#type: self.mode,
-                shortcut: Some("ctrl+h".into()),
+                shortcut: self.shortcut.clone(),
                 toggleable: self.toggleable,
                 close_on_press: self.close_on_press,
                 ..Default::default()
@@ -64,6 +65,7 @@ fn a_toggleable_tooltip_opens_and_closes_on_press(cx: &mut TestAppContext) {
         trigger: cx.focus_handle().tab_stop(true),
         content: cx.focus_handle(),
         mode: None,
+        shortcut: Some("ctrl+h".into()),
         name: Some("Open support"),
         toggleable: true,
         close_on_press: true,
@@ -88,6 +90,7 @@ fn a_closed_tooltip_exposes_its_text_without_owning_expansion(cx: &mut TestAppCo
             trigger: cx.focus_handle().tab_stop(true),
             content: cx.focus_handle(),
             mode,
+            shortcut: Some("ctrl+h".into()),
             name,
             toggleable: false,
             close_on_press: true,
@@ -115,6 +118,58 @@ fn a_closed_tooltip_exposes_its_text_without_owning_expansion(cx: &mut TestAppCo
             }
         });
     }
+}
+
+#[gpui::test]
+fn closed_tooltip_formats_a_late_shortcut_for_apple(cx: &mut TestAppContext) {
+    use crate::platform::{ShortcutPlatform, set_platform};
+
+    cx.update(|cx| set_platform(cx, ShortcutPlatform::Apple));
+    let mut shortcuts = Vec::new();
+    for initial in [None, Some("mod+s")] {
+        let (view, cx) = cx.add_window_view(|window, cx| Fixture {
+            tooltip: Tooltip::new(Default::default(), window, cx),
+            trigger: cx.focus_handle().tab_stop(true),
+            content: cx.focus_handle(),
+            mode: None,
+            shortcut: initial.map(Into::into),
+            name: Some("Save"),
+            toggleable: false,
+            close_on_press: true,
+        });
+        cx.simulate_accessibility_activation();
+        let read = |cx: &mut gpui::VisualTestContext| {
+            crate::testing::settle(cx);
+            view.read_with(cx, |view, _| {
+                let api = view.tooltip.api();
+                assert!(!api.is_open());
+                assert!(!api.state().mounted);
+            });
+            cx.update(|window, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+                let trigger = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|node| {
+                        node["aria"]["role"] == "Button" && node["aria"]["label"] == "Save"
+                    })
+                    .unwrap();
+                trigger["aria"]["keyboard_shortcut"].clone()
+            })
+        };
+        if initial.is_none() {
+            assert!(read(cx).is_null());
+            view.update(cx, |view, cx| {
+                view.shortcut = Some("mod+s".into());
+                cx.notify();
+            });
+        }
+        shortcuts.push(read(cx));
+    }
+    assert_eq!(shortcuts[0], shortcuts[1]);
+    assert_eq!(shortcuts[0], "Meta+S");
 }
 
 struct TooltipPair {
