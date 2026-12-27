@@ -8,7 +8,6 @@ pub(crate) enum Example {
     Split,
     Collapse,
     Scrub,
-    Compare,
     Dial,
 }
 
@@ -18,7 +17,6 @@ impl Example {
             Self::Divider => "Resize panes",
             Self::Split | Self::Collapse => "Resize sidebar",
             Self::Scrub => "Opacity",
-            Self::Compare => "Original shown",
             Self::Dial => "Volume",
         }
     }
@@ -29,7 +27,6 @@ impl Example {
             Self::Split => 192.,
             Self::Collapse => 200.,
             Self::Scrub => 80.,
-            Self::Compare => 50.,
             Self::Dial => 65.,
         }
     }
@@ -70,7 +67,6 @@ impl ResizeDemo {
                 self.raw += f32::from(sample.movement_x);
                 self.raw
             }
-            Example::Compare => f32::from(sample.x - sample.origin.x) / 3.2,
             _ => f32::from(sample.x - sample.origin.x),
         };
         let value = self.original + delta;
@@ -86,7 +82,6 @@ impl Render for ResizeDemo {
             self.example,
             Example::Divider | Example::Split | Example::Collapse
         );
-        let compare = self.example == Example::Compare;
         let label = self.example.label();
         let text = if self.collapsed {
             "Collapsed".to_owned()
@@ -169,19 +164,6 @@ impl Render for ResizeDemo {
                         .p_2()
                         .child("Project notes"),
                 )
-        } else if compare {
-            styles::row()
-                .child(
-                    div().w(px(320.)).h(px(142.)).bg(colors.surface_2).child(
-                        div()
-                            .w(px(self.value * 3.2))
-                            .h_full()
-                            .bg(colors.line)
-                            .p_2()
-                            .child("Original"),
-                    ),
-                )
-                .child(handle)
         } else {
             styles::row().child(handle).child(
                 div()

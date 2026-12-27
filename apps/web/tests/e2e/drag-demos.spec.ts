@@ -44,3 +44,42 @@ test("the playlist cancels a draft and keeps a dropped track in its new place", 
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("the comparison moves five points per arrow and releases Tab", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/bind-drag/",
+    "behaviors/bind-drag-compare",
+  );
+  const unfocused = await canvas.screenshot();
+  await page.keyboard.press("Tab");
+  const half = await canvas.screenshot();
+  expect(half.equals(unfocused)).toBe(false);
+  // The grip can move even when a focus style obscures both images.
+  const skies = async (shot: Buffer) =>
+    page.evaluate(async (png) => {
+      const image = await createImageBitmap(
+        await (await fetch("data:image/png;base64," + png)).blob(),
+      );
+      const copy = document.createElement("canvas");
+      copy.width = image.width;
+      copy.height = image.height;
+      const context = copy.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(0, 0, copy.width, copy.height);
+      const colors = new Set<number>();
+      for (let i = 0; i < data.length; i += 4) {
+        colors.add((data[i] << 16) | (data[i + 1] << 8) | data[i + 2]);
+      }
+      return [colors.has(0xc3c8cf), colors.has(0xfbc98e)];
+    }, shot.toString("base64"));
+  expect(await skies(half)).toEqual([true, true]);
+  await page.keyboard.press("Home");
+  await expect.poll(async () => skies(await canvas.screenshot())).toEqual([false, true]);
+  for (let i = 0; i < 10; ++i) await page.keyboard.press("ArrowRight");
+  await expect.poll(async () => (await canvas.screenshot()).equals(half)).toBe(true);
+  await page.keyboard.press("End");
+  await expect.poll(async () => skies(await canvas.screenshot())).toEqual([true, false]);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

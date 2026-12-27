@@ -3489,6 +3489,77 @@ fn drag_demos_mount_pointer_preview_list_and_tree_views(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn drag_demo_compare_moves_immediately_then_tracks_the_current_width(cx: &mut TestAppContext) {
+    let view = mount("behaviors/bind-drag-compare", cx);
+    let handle = |view: &mut VisualTestContext| view.debug_bounds("drag-handle").unwrap();
+    let mods = Modifiers::none();
+    let bounds = handle(view);
+    let at = |bounds: gpui::Bounds<gpui::Pixels>, x: f32| {
+        gpui::point(bounds.left() + bounds.size.width * x, bounds.center().y)
+    };
+    let start = at(bounds, 0.256);
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(nodes("Slider", view)[0]["value"], "26%");
+    // A new primary press replaces capture even if the prior release was lost.
+    view.simulate_mouse_down(at(bounds, 0.4), gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(nodes("Slider", view)[0]["value"], "40%");
+    view.simulate_resize(gpui::size(gpui::px(290.), gpui::px(300.)));
+    gpui_ui_sdk::testing::settle(view);
+    let narrow = handle(view);
+    assert!(narrow.size.width < bounds.size.width);
+    for (x, value) in [(-0.1, 0.), (1.1, 100.)] {
+        view.simulate_mouse_move(at(narrow, x), gpui::MouseButton::Left, mods);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        view.run_until_parked();
+        assert_eq!(focused(view)["numeric_value"], value);
+    }
+    let end = at(narrow, 0.75);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(focused(view)["numeric_value"], 75.);
+    view.simulate_mouse_down(at(narrow, 0.3), gpui::MouseButton::Right, mods);
+    view.simulate_mouse_up(at(narrow, 0.3), gpui::MouseButton::Right, mods);
+    view.run_until_parked();
+    assert_eq!(nodes("Slider", view)[0]["value"], "75%");
+}
+
+#[gpui::test]
+fn drag_demo_compare_exposes_both_looks_and_five_point_keyboard_steps(cx: &mut TestAppContext) {
+    let view = mount("behaviors/bind-drag-compare", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Original shown");
+    assert_eq!(focused(view)["min_numeric_value"], 0.);
+    assert_eq!(focused(view)["max_numeric_value"], 100.);
+    for (key, value) in [
+        ("left", 45),
+        ("down", 40),
+        ("right", 45),
+        ("up", 50),
+        ("home", 0),
+        ("left", 0),
+        ("end", 100),
+        ("up", 100),
+    ] {
+        press(key, view);
+        assert_eq!(focused(view)["numeric_value"], value as f64);
+        assert_eq!(focused(view)["value"], format!("{value}%"));
+    }
+    let images = nodes("Image", view);
+    assert!(
+        images.iter().any(|image| image["label"]
+            == "Original photo: a sailboat below two hills on a gray morning")
+    );
+    assert!(images.iter().any(
+        |image| image["label"] == "Edited photo: the same sailboat and hills in a warm sunrise"
+    ));
+}
+
+#[gpui::test]
 fn drag_demo_queue_shows_a_keyboard_draft_then_cancels_or_drops(cx: &mut TestAppContext) {
     let view = mount("behaviors/reorder-preview", cx);
     let first = |view: &mut VisualTestContext| view.debug_bounds("Track 01").unwrap().top();

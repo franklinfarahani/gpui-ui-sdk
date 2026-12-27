@@ -104,6 +104,7 @@ impl Render for Stage {
             "behaviors/keep-focus-stages" => 640.,
             "behaviors/drag-preview-album" => 600.,
             "behaviors/reorder-preview" => 240.,
+            "behaviors/bind-drag-compare" => 400.,
             "behaviors/focus-recovery" => 256.,
             "behaviors/focus-recovery-recipients" | "behaviors/focus-recovery-notifications" => {
                 448.
