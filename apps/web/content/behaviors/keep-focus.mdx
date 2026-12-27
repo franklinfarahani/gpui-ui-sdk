@@ -4,6 +4,7 @@ description: Restore focus after updating or moving the control that held it.
 ---
 
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
@@ -11,88 +12,103 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/keep-focus.md
 
 <Demo
   name="behaviors/keep-focus-todo"
+  file="examples/demos/behaviors/keep_focus_examples.rs"
   height={560}
   caption="Click a task to check it off, or Tab to one and press Space. Focus goes with it to Done, so pressing Space again brings it straight back."
 />
 
 ## What It Does
 
-Keep focus on the equivalent control when a rendered item moves or is replaced. The helper checks focus after the current update and after the next frame.
+Keep focus attached to a logical control when an update moves or replaces its rendered element. For example, a task can move from To Do to Done and still respond to the next Space press.
 
 ## Use It
 
-Associate each logical item with a stable key and give its controls native focus handles.
+Retain the logical identity of the item and action, then resolve the equivalent focus handle after the update. Use [createFocusRecovery](/behaviors/create-focus-recovery/) when the item itself disappears and a neighbor should receive focus.
 
 ### Keep Each Item's Place in State
 
-Keep keyed item data independently of the section or rank where it appears, so a move retains its identity.
+Separate each item’s identity from its current position. The demos store handles by item and keep the stage or sort order separately.
+
+<Snippet file="examples/demos/behaviors/keep_focus_examples.rs" item="fn open" />
 
 ### Call It After the Change
 
-Call `keep_focus` with a deferred lookup for the target. Resolve the handle that belongs to the item after the change.
+Update the collection and call `keep_focus` from the same interaction. Pass a closure that resolves the handle to restore when GPUI processes the update. If the handle already exists, the closure can capture a clone.
 
 ### Give Each Part a Key
 
-Use the item identity together with the intended control to distinguish several controls in a row.
+Use the item ID and the specific action to distinguish several controls in a row. GPUI receives a `FocusHandle` from your resolver, so the state that maps IDs to handles stays in your view.
 
 <Demo
   name="behaviors/keep-focus"
+  file="examples/demos/behaviors/keep_focus_examples.rs"
   height={560}
   caption="Focus a task and press Enter. Focus follows it between lists. Turn off Keep focus on the task to compare."
 />
 
 ## Choose Where Focus Lands
 
-Return the equivalent control when possible. At an edge of a reorder list, use the remaining enabled control.
+Return the equivalent control when it can still operate. In a reorder list, resolve the other enabled arrow at a boundary. Return `None` when there is no suitable destination.
 
 ## Items with Several Controls
 
-Keep separate handles for each action. Resolving focus by item and action makes the change predictable.
+Keep a separate handle for each action and resolve the previous action’s equivalent after the move. Give any substitute an explicit handle, such as the remaining reorder arrow.
 
 ## When Focus Counts as Lost
 
-The helper restores focus when the old target left the rendered tree or focus is on an ancestor of the target. A later focus choice elsewhere is preserved.
+| Focus at the time of the check                              | Result                              |
+| ----------------------------------------------------------- | ----------------------------------- |
+| No active focus, or the active handle is no longer rendered | Focus the resolved rendered target. |
+| An ancestor of the target is focused                        | Move focus to the resolved target.  |
+| The target itself is already focused                        | Keep focus in place.                |
+| Another rendered control is focused                         | Keep focus on that control.         |
+
+The native check is based on GPUI’s rendered focus handles. If a disabled action remains rendered, choose an enabled destination in the resolver and account for whether the old action can still hold focus.
 
 ## Time to Render
 
-The helper retries after layout because a target may be mounted as part of the next frame.
+The helper tries at the end of the current update and again after a redraw. Both attempts resolve the handle afresh and require it to be rendered. The helper has no delay or scrolling option.
 
 ## Outside a Primitive
 
-The only inputs are a native window, app and a callback for the target handle.
+Call the helper from a custom native view or an SDK interaction handler wherever you have a window and app. The resolver can capture a retained handle or look up one when it is called.
 
 ## Behaviors That Already Keep Focus
 
-Native SDK parts with panel and popup dismissal manage focus according to their own contracts. Use the helper for custom moves and removals.
+A behavior can preserve focus as part of its native interaction or leave the destination to its adapter. The TreeReorder mounted fixture shows an adapter resolving a replacement action handle after changing the tree order. In a custom tree, supply the handle that represents the action after rendering the updated state.
 
 ## Examples
 
-These examples use the same helper with different destinations.
+The following examples resolve different destinations from the state after an update.
 
 ### Priority List
 
-Move an item up and down. If the old action becomes disabled, focus can follow the opposite action.
+Focus follows the project when its priority changes. At a boundary where the old arrow becomes disabled, the resolver chooses the other arrow.
 
 <Demo
   name="behaviors/keep-focus-priorities"
+  file="examples/demos/behaviors/keep_focus_examples.rs"
   height={560}
   caption="Click an arrow, or Tab to one and press Enter a few times. Focus travels with the project. At the top or bottom, it steps to the arrow that still works."
 />
 
 ### Hiring Pipeline
 
-Advance an applicant to the next stage. The corresponding card keeps its identity across sections.
+The focus handles belong to each applicant, so changes in stage leave the action with the same applicant. At the final stage the resolver chooses the remaining control on that card.
 
 <Demo
   name="behaviors/keep-focus-stages"
+  file="examples/demos/behaviors/keep_focus_examples.rs"
   height={560}
   caption="Click the arrow on a card, or Tab to it and press Enter twice. Focus goes with the card from stage to stage and rests on the card in Offer. Start Over puts everyone back."
 />
 
 ## API Reference
 
-The helper lives in `gpui_ui_sdk::focus`.
+Import `keep_focus` from `gpui_ui_sdk::focus`.
 
 ### keepFocus
 
-`keep_focus(target, window, cx)` accepts a callback returning an optional native `FocusHandle`. It considers a target only when it is currently rendered.
+`keep_focus(target, window, cx)` takes a closure that receives `&Window` and `&App` and returns `Option<FocusHandle>`. It schedules both attempts and returns `()`. There is no default target.
+
+<Snippet file="src/focus/recovery.rs" item="fn keep_focus" />

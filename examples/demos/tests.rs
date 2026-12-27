@@ -1848,9 +1848,31 @@ fn focus_demo_grid_budget_commits_and_cancels_inline_edits(cx: &mut TestAppConte
 #[gpui::test]
 fn focus_demo_spatial_notes_follow_their_physical_positions(cx: &mut TestAppContext) {
     let view = mount("behaviors/spatial-focus", cx);
+    let call = view.debug_bounds("Call Hollis").unwrap();
+    let gym = view.debug_bounds("Gym").unwrap();
+    assert!(
+        call.size.width > gym.size.width,
+        "note text must size each card"
+    );
     press("tab", view);
     assert_eq!(focused(view)["label"], "Call Hollis");
+    // System and web fonts put these two candidates within a few pixels
+    // of a tie. Both are in the cone, and Ship docs wins an exact tie.
+    let mut score = |name| {
+        let delta = view.debug_bounds(name).unwrap().center() - call.center();
+        assert!(delta.x >= delta.y.abs());
+        delta.x + delta.y.abs() * 2.
+    };
+    let nearest = if score("Lunch") < score("Ship docs") {
+        "Lunch"
+    } else {
+        "Ship docs"
+    };
     press("right", view);
+    assert_eq!(focused(view)["label"], nearest);
+    view.simulate_resize(gpui::size(gpui::px(260.), gpui::px(410.)));
+    view.run_until_parked();
+    press("home right", view);
     assert_eq!(focused(view)["label"], "Ship docs");
     press("end", view);
     assert_eq!(focused(view)["label"], "Gym");

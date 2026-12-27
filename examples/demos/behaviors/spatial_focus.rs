@@ -52,6 +52,7 @@ impl Render for Pinboard {
                     .debug_selector(move || name.to_owned())
                     .role(Role::Button)
                     .aria_label(name)
+                    .child(name)
                     .track_focus(&handle.clone().tab_stop(tab))
                     .tab_stop(tab)
                     .absolute()

@@ -5,84 +5,113 @@ description: Give a two-dimensional group one tab stop and move between cells fr
 
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-grid-focus.mdx">UI SDK's createGridFocus guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
 
 <Demo
   name="behaviors/grid-focus-budget"
+  file="examples/demos/behaviors/grid_focus_examples.rs"
+  item="fn budget_key"
   height={410}
   caption="Click an amount, then move with the arrow keys. Press Enter or type a number to change it, or double-click the cell. Enter saves and moves down, Tab saves and moves right, and Escape puts the amount back."
 />
 
 ## What It Does
 
-A grid keeps row and column coordinates in state and gives the active cell the group’s tab stop.
+A grid gives a two-dimensional group one tab stop. Arrow keys move focus within the group. Use the active coordinate to keep the last cell marked when the user Tabs away and to return to that cell on re-entry. Editing, selection, and activation belong to the application.
 
 ## Use It
 
-Build a grid with a stable focus controller for the lifetime of its view.
+Give the grid a stable controller, a place to store its active cell, and one native focus handle for each mounted cell.
 
 ### Keep the Active Cell in State
 
-Use a `GridCell` with zero-based row and column coordinates.
+Store an `Option<GridCell>` with zero-based row and column coordinates. Start with `None` to give the first enabled cell the initial tab stop, or seed an enabled cell to set the initial entry point. In the examples, a shared `Cell` backs the controller's `GridFocusKey` read and write closures.
 
 ### Add the Behavior
 
-Supply dimensions with `GridFocusOptions`. The dimensions may follow application state.
+Call `create_grid_focus` once for the lifetime of the view. Supply dimension readers and a `GridFocusKey` through `GridFocusOptions`. Read changing dimensions through those closures. Include header coordinates when the headers can take focus.
+
+<Snippet
+  file="examples/demos/behaviors/grid_focus_examples.rs"
+  item="fn open"
+  line="let focus = create_grid_focus(GridFocusOptions"
+/>
 
 ### Connect the Cell
 
-Bind each mounted native handle and retain the returned lease. Read `tab_stop()` once per render and compare each cell with that coordinate. This keeps the initial search for an enabled cell to one pass. Use `tab_index(cell)` for a single cell and `focus` for pointer activation.
+Use native `Grid`, `Row`, and `Cell` accessibility roles. Bind each mounted cell's `FocusHandle` to its coordinate and keep the resulting subscription for as long as the cell is mounted. Read `tab_stop()` once per render to avoid repeating the initial search for an enabled cell. Apply the result to the cell's focus handle and element tab stop. On a pointer activation, call `focus` with `GridFocusReason::ItemPress`.
+
+<Snippet
+  file="examples/demos/behaviors/grid_focus_examples.rs"
+  item="fn render"
+  line="let lease = self.focus.bind"
+/>
 
 <Demo
   name="behaviors/grid-focus"
+  file="examples/demos/behaviors/grid_focus_examples.rs"
+  item="fn open"
   height={410}
   caption="Focus a seat and use the arrows to move. Home and End reach the row's ends; with Control, or Command on a Mac, they reach the grid's corners."
 />
 
 ## Skip Cells That Can't Take Focus
 
-Return true from the disabled callback for coordinates that should be skipped.
+Return `true` from `disabled` for unavailable cells or gaps in a ragged grid. Navigation searches for an enabled cell along the same row or column. Render unavailable cells with the appropriate accessibility state and guard their activation. A cell that should remain reachable while activation is locked belongs in the tab navigation model as an enabled coordinate.
 
 <Demo
   name="behaviors/grid-focus-disabled"
+  file="examples/demos/behaviors/grid_focus_examples.rs"
+  item="fn disabled"
   height={410}
   caption="Use the arrows to move past taken seats. Press Tab to leave the grid; the active seat stays marked."
 />
 
 ## Keep the Active Cell Marked
 
-Render from the active coordinate so the marker persists after Tab takes focus elsewhere.
+Render the marker with `is_active(cell)` or compare the coordinate with a single `active()` read. The marker follows application state after Tab moves native focus elsewhere. Keep a visible focus indicator so a marked position and current keyboard focus are distinguishable.
 
 ## Move Focus from Code
 
-Call `focus` with the destination and reason. Callers can inspect whether the move was accepted.
+Call `focus(cell, details, window, cx)` to move from app code. `GridFocusMove::default()` supplies the imperative reason. Pass the event and Shift state when the move comes from input. `focus` returns `false` for an unavailable or out-of-bounds destination. An accepted destination may receive native focus on a later frame if it has to mount first.
 
 ## Share the Keys
 
-Give application-specific controls first chance to use a key. Forward movement keys to `keydown` and stop propagation when handled.
+Give application-specific controls first chance to use a key. In the budget, the editor owns arrows while it is open and the grid intercepts Enter, Tab, and Escape to commit or cancel. Outside editing, forward navigation keys to `keydown` with the current text direction and stop propagation when it returns `true`. Let Tab reach normal window traversal.
+
+<Snippet
+  file="examples/demos/behaviors/grid_focus_examples.rs"
+  item="fn render"
+  line="this.focus.keydown(key, false, window, cx)"
+/>
 
 ## Respond to a Move
 
-Use the move callback for state associated with the destination, such as a selection anchor.
+Use `on_move` to synchronize state when the active coordinate changes. The callback receives the destination and a `GridFocusMove` with the previous coordinate, reason, optional native event, and Shift state. A move that stays on the active coordinate does not call this callback.
 
 ## Select a Range
 
-Preserve the anchor when the move carries Shift and reset it after a plain move.
+Build a rectangle from the active cell and a separate selection anchor. Reset the anchor after an unmodified move and preserve it with Shift. If the first extending move has no anchor, use the previous coordinate. The range demo forwards Shift from pointer clicks as well as navigation keys.
 
 <Demo
   name="behaviors/grid-focus-range"
+  file="examples/demos/behaviors/grid_focus_examples.rs"
+  item="fn open"
   height={410}
   caption="Click a cell, then hold Shift and use the arrows or click another cell to extend the range. Move without Shift to start again."
 />
 
 ## Move to Rows That Aren't Rendered
 
-Provide a reveal callback to adjust the visible window when the destination is outside the current rows.
+Set `rows` to the full logical row count and render only the current window of rows. The reveal callback moves that window when the destination falls outside it. Keep the active coordinate separate from the visible range. Bind the newly mounted cell so GPUI can complete the deferred focus move. The example shows six rows and uses the same six-row increment for Page Up and Page Down.
 
 <Demo
   name="behaviors/grid-focus-reveal"
+  file="examples/demos/behaviors/grid_focus_examples.rs"
+  item="fn open"
   height={410}
   caption="Focus a cell and press Down past the last visible row, or Page Down, to bring the next rows into view."
 />
@@ -93,40 +122,71 @@ Use the same controller for a calendar or a permissions matrix.
 
 ### Month Calendar
 
-Move by row and column. Month commands update the visible calendar while day activation records a selection.
+Give each visible day a coordinate and use arrows to move by day and week. The month example handles Page Up and Page Down before the grid sees them, changing the displayed month. Enter and Space pick the active day, and pointer activation focuses and picks it.
 
 <Demo
   name="behaviors/grid-focus-month"
+  file="examples/demos/behaviors/grid_focus_examples.rs"
+  item="fn activate"
   height={410}
   caption="Click a day to pick it. From the keyboard, the arrows move by day and by week, Page Up and Page Down change the month, and Enter or Space picks the focused day."
 />
 
 ### Roles and Permissions
 
-Keep keyboard movement available for locked cells and independently guard activation.
+Keep the Owner column reachable so users can inspect it. Use the column to guard changes in the activation handler. The other columns can be toggled with Space or Enter.
 
 <Demo
   name="behaviors/grid-focus-access"
+  file="examples/demos/behaviors/grid_focus_examples.rs"
+  item="fn activate"
   height={410}
   caption="Tab to the table, then use the arrow keys to move between checkboxes and Space to change one. The Owner column is locked, and you can still move through it."
 />
 
 ## Keyboard
 
-Arrow keys take one step. Home and End reach a row boundary, Control or Command makes the boundary grid-wide, and Page Up and Page Down follow the configured page size.
+| Key                                 | Movement                                                                                                                   |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Arrow keys                          | Move along the current row or column, skipping unavailable cells. Left and Right follow the direction passed to `keydown`. |
+| Home, End                           | Go to the first or last enabled cell in the row.                                                                           |
+| Control or Command with Home or End | Go to the first or last enabled cell in the grid.                                                                          |
+| Page Up, Page Down                  | Move by the configured number of rows in the current column.                                                               |
+| Shift with a navigation key         | Make the same move and report Shift to the move callback.                                                                  |
+| Tab, Shift+Tab                      | Leave the grid in the current traversal direction.                                                                         |
+
+Enter, Space, and character keys are available to your application.
 
 ## API Reference
 
-The behavior entry point is `create_grid_focus`.
+`gpui_ui_sdk::focus::create_grid_focus` creates a `GridFocus` controller.
 
 ### Options
 
-Set dimensions, disabled cells, movement callbacks, page size and reveal behavior in `GridFocusOptions`.
+| `GridFocusOptions` field | Role                                                                                    |
+| ------------------------ | --------------------------------------------------------------------------------------- |
+| `key`                    | `GridFocusKey` with a getter and setter for the active coordinate.                      |
+| `rows`, `cols`           | Readers for the current dimensions.                                                     |
+| `disabled`               | Optional predicate for cells to skip. When absent, every in-bounds coordinate is valid. |
+| `on_move`                | Optional callback for a changed active coordinate.                                      |
+| `page_size`              | Optional page-size reader. Defaults to ten rows.                                        |
+| `reveal`                 | Optional callback that makes a destination available to render.                         |
 
 ### Methods
 
-Use `bind`, `focus`, `tab_index`, `active` and `keydown` for native elements.
+| Method                             | Role                                                                       |
+| ---------------------------------- | -------------------------------------------------------------------------- |
+| `bind(handle, cell, window)`       | Registers a native focus handle. Dropping the subscription unregisters it. |
+| `tab_stop()`                       | Computes the group's tab stop for a render pass.                           |
+| `tab_index(cell)`                  | Returns `0` for the tab stop and `-1` for other cells.                     |
+| `keydown(event, rtl, window, cx)`  | Handles navigation and returns whether it consumed the key.                |
+| `focus(cell, details, window, cx)` | Requests a move and returns whether the destination is permitted.          |
+| `active()`, `is_active(cell)`      | Read or compare the active coordinate.                                     |
+| `place_of(handle)`                 | Looks up the coordinate registered for a mounted handle.                   |
+| `pointer_down(window, cx)`         | Cancels a pending deferred move when a pointer press supersedes it.        |
 
 ### byCell
 
-Use coordinate equality to derive per-cell styling and accessibility state.
+Use `BY_CELL` to index subscriptions by coordinate when your cells are primitive slots. `BY_CELL.values(cell)` provides the slot's projection key. Call `BY_CELL.moved(previous, next, notify)` to notify the two indexed cells when both stops are known. A return of `true` asks the caller to refresh all cells because a stop was unknown.
+
+<Snippet file="src/focus/grid.rs" item="fn moved" />

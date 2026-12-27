@@ -4,6 +4,7 @@ description: Move focus to a surviving control when its previous part leaves.
 ---
 
 import Demo from "@/components/Demo";
+import Snippet from "@/components/Snippet";
 import Revision from "@/components/Revision";
 import Upstream from "@/components/Upstream";
 
@@ -11,100 +12,117 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-focus-
 
 <Demo
   name="behaviors/focus-recovery-recipients"
+  file="examples/demos/behaviors/focus_recovery_examples.rs"
   height={440}
   caption="Click the remove button on a name, or Tab to a name and press Backspace or Delete. Focus moves to the name before it, and to the text field once every name is gone."
 />
 
 ## What It Does
 
-Remembers which bound part contains focus and resolves a fallback when that part is removed.
+A recovery group remembers the innermost bound part containing focus. When a focused part unbinds, the group gives your fallback the part’s stable key and last bound props. The fallback can look up a surviving part using the current state.
 
 ## Use It
 
-Create one recovery group for the parts that share a focus fallback policy.
+Store one `FocusRecovery<P>` on the view or controller that owns the related parts. Give each rendered part a focus handle and decide what information the resolver needs about a part that disappears.
 
 ### Tell Each Part Where It Sits
 
-Bind with a stable key and the last position or other props your fallback needs.
+Use an item ID as the stable key and pass the current index as the props when the fallback follows visual order. If the parts are sorted or filtered, refresh that index when the part renders again.
 
 ### Add the Behavior
 
-Call `create_focus_recovery` with a resolver returning the surviving native focus handle.
+Give `create_focus_recovery` a closure that receives the lost part, window and app and returns the fallback focus handle. The shared demo keeps a current list of handles for the resolver.
+
+<Snippet file="examples/demos/behaviors/focus_recovery_examples.rs" item="fn open" />
 
 ### Bind the Parts
 
-Bind each live part with its handle and props. When removing it, call `unbind` so recovery can run after the new view has rendered.
+Call `bind(key, props, handle, window, cx)` with each rendered part. On removal, update your surviving handles and call `unbind(&handle, window, cx)`. Recovery runs after a redraw, when the fallback handle can be checked against the new layout.
+
+<Snippet file="examples/demos/behaviors/focus_recovery_examples.rs" item="fn remove" />
 
 <Demo
   name="behaviors/focus-recovery"
+  file="examples/demos/behaviors/focus_recovery_examples.rs"
   height={440}
   caption="Focus a task and press Delete, or click Done. Focus moves to a remaining task."
 />
 
 ## Pick a Neighbor
 
-Use the removed index to select the next entry when it exists. Use the final preceding entry when removing the last item.
+In the Tasks demo, a survivor at the removed index is the next task. If the removed index was at the end, the last survivor is the previous task. To prefer the previous task, check the preceding index first and use the new first task when the removed task was at index zero.
 
 ## When Nothing Is Left
 
-Return a stable fallback such as a heading or a new-item control if the list becomes empty.
+Return the handle of a persistent control such as an Add button, text field or focusable empty state. Return `None` to leave focus alone. The fallback handle must be rendered when recovery runs.
 
 ## Focus Inside a Part
 
-Selecting a wrapper handle allows the behavior to recognize focus within a child control of the part.
+Bind a focus handle to a wrapper that contains the focused controls. Focus inside a row, including on its dismiss button, counts as focus within that bound part. With nested bound wrappers, recovery uses the innermost bound part containing focus.
 
 ## Follow Your State
 
-Update the group with the latest props for a stable key when its position or value changes.
+Resolve the fallback from the updated collection or current selection. For tabs, have the same closing action update the selected tab and choose the corresponding fallback so selection and focus agree.
 
 ## A Part That Hides Itself
 
-Treat leaving layout as removal when its handle can no longer receive focus. Keep its last props until it unbinds.
+If conditional rendering removes a bound handle, call `unbind` as part of the state change. The group retains the last bound props for the resolver. GPUI uses explicit handle registration and removal for this behavior.
 
 ## Let Focus Be
 
-A later valid focus target takes precedence. Recovery checks whether a new owner has already been focused.
+If focus moves to an unrelated rendered control before recovery runs, that control keeps focus. This lets a remove action intentionally focus a different control.
 
 ## Follow an Item That Moves
 
-If a stable handle renders at a new location, keep its current focus. A different key is a different part.
+Keep a part’s handle attached to the same logical item as it moves. If it reappears with that handle before the redraw check, recovery leaves its focus in place. For moves that replace the control, see [keepFocus](/behaviors/keep-focus/).
 
 ## Examples
 
-The fallback may follow list order, surrounding controls or app state.
+Choose a destination that fits the operation, such as the next notice to dismiss or the newly selected tab.
 
 ### Notifications
 
-Removing a focused notice moves to the next surviving notice or the empty state.
+Dismiss a notice to resolve the next surviving notice from the updated order. After clearing the list, the fallback can be a persistent empty-state handle.
 
 <Demo
   name="behaviors/focus-recovery-notifications"
+  file="examples/demos/behaviors/focus_recovery_examples.rs"
   height={440}
   caption="Click a Dismiss button, or Tab to one and press Enter. Focus lands on the next notification's button, so Enter dismisses that one too. Clear All removes them all at once."
 />
 
 ### Editor Tabs
 
-Close a tab and recover to a neighboring document. Closing the final document leaves a stable empty state.
+Close a tab to select and focus a surviving tab. When the collection is empty, resolve focus to a rendered control in the empty state.
 
 <Demo
   name="behaviors/focus-recovery-tabs"
+  file="examples/demos/behaviors/focus_recovery_examples.rs"
   height={440}
   caption="Click a tab's close button, or focus a tab and press Delete. Focus moves to the tab that becomes selected. Left and Right move between tabs, and New File adds one."
 />
 
 ## API Reference
 
-The behavior lives in `gpui_ui_sdk::focus`.
+Import `create_focus_recovery`, `FocusRecovery` and `LostFocus` from `gpui_ui_sdk::focus`.
 
 ### Options
 
-The constructor receives a fallback closure taking the lost part, window and app.
+The fallback closure is required. It receives `&LostFocus<P>`, `&Window` and `&App`, and returns `Option<FocusHandle>`. It runs only when a bound focus owner was removed and focus still needs recovery.
+
+<Snippet file="src/focus/recovery.rs" item="fn create_focus_recovery" />
 
 ### The Lost Part
 
-`LostFocus` contains the stable key, last bound props and focus handle.
+| Field   | Value                                    |
+| ------- | ---------------------------------------- |
+| `key`   | The stable part key as a `String`.       |
+| `props` | The last bound value of type `P`.        |
+| `el`    | The removed part’s native `FocusHandle`. |
 
 ### Methods
 
-Use `bind`, `record_focus` and `unbind` to track mounted parts and recover after a removal.
+| Method                                 | Behavior                                                                              |
+| -------------------------------------- | ------------------------------------------------------------------------------------- |
+| `bind(key, props, handle, window, cx)` | Register a handle or update its key and props. The group subscribes to focus changes. |
+| `unbind(handle, window, cx)`           | Remove the handle’s registration and schedule recovery if it owned focus.             |

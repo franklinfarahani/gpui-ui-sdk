@@ -96,6 +96,7 @@ impl Render for CityMap {
             .aria_label(format!("Map, {} chosen", CITIES[self.chosen].name))
             .track_focus(&self.focus)
             .tab_stop(true)
+            .focus_visible(move |s| s.border_2().border_color(colors.ink))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = event.keystroke.key.as_str();
                 if let Some((_, _, direction)) = DIRECTIONS.iter().find(|(_, name, _)| *name == key)

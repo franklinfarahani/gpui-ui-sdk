@@ -5,6 +5,7 @@ description: Find a nearby item in the physical direction of an arrow key.
 
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/spatial-move.mdx">UI SDK's spatialMove guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
@@ -17,23 +18,35 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/spatial-move.
 
 ## What It Does
 
-Spatial navigation ranks the visible candidates ahead of the current item using forward and sideways distance.
+The shelves have different numbers of posters and can scroll independently. Try End on the first shelf, then Down. The next poster depends on which one lines up with the current poster on screen.
+
+`spatial_move` reads the item rectangles when an arrow is pressed. It compares their centers and ignores items level with or behind the starting point along that axis. A candidate within 45 degrees of the direction wins over any candidate outside that cone. Within each set, the lowest **forward distance + twice the sideways distance** wins. Ties keep the first candidate in traversal order.
+
+The search works in physical coordinates. Left always goes left, even in right-to-left text. For a map or a canvas with its own selection, use the same search through `nearest_in_direction` and decide what to do with the key it returns.
 
 ## Use It
 
-Use spatial movement for a pinboard or any layout where physical directions matter.
+Use [roving focus](/behaviors/create-roving-focus/) to give the group one tab stop. Supply `gpui_ui_sdk::focus::spatial_move` as its movement rule when the items can wrap, scroll or change position. A [grid](/behaviors/create-grid-focus/) is a better fit when row and column numbers determine every move.
 
 ### Keep the Focused Item in State
 
-Store the current key with the roving group state.
+Keep a stable key for the focused item. A note called “Lunch” can move across the board without changing its key. In a primitive, connect `RovingFocusKey::get` and `set` to the store. These examples keep the same pair of callbacks in the view.
+
+<Snippet file="examples/demos/behaviors/spatial_examples.rs" item="fn options" />
 
 ### Add the Behavior
 
-Pass `spatial_move(None)` as the roving behavior’s custom move callback to use measured part bounds.
+Set `options.r#move = Some(Rc::new(spatial_move(None)))` before calling `create_roving_focus`. The default reader uses the bounds recorded by the SDK part renderer. For plain GPUI elements, supply a reader that can look up the latest layout.
+
+The pinboard records its child bounds in `on_children_prepainted`. Each note carries its position in that array. A resize or a change in text width updates the measurements without rebuilding the group.
+
+<Snippet file="examples/demos/behaviors/spatial_focus.rs" item="fn example" />
 
 ### Connect the Item
 
-Bind each part to its native focus handle and forward movement keys to the group.
+Keep the subscription from `bind` alive while the item is mounted. Track the part's focus handle and set the tab stop on both the handle and the element when `tab_index` returns zero. Pass the key event and handle to `keydown`. When it reports a move, redraw the group so that Tab will return to the new stop.
+
+<Snippet file="examples/demos/behaviors/spatial_focus.rs" item="fn render" line="let tab =" />
 
 <Demo
   name="behaviors/spatial-focus"
@@ -43,27 +56,51 @@ Bind each part to its native focus handle and forward movement keys to the group
 
 ## Supply Your Own Positions
 
-Pass a rectangle reader to `spatial_move` when layout and navigation use different coordinates.
+Pass a `SpatialRectReader` when the best route differs from the visual layout. The seat map draws curved rows. For navigation, it gives each seat a point whose horizontal coordinate is its angle in degrees. Its vertical coordinate is the row number times 20. Down from A1 therefore reaches B1 even though B2 sits closer to the same vertical line on screen.
+
+A reader can use `part.key()` or typed props. Return `None` for a missing measurement. A missing destination drops out of the search. A missing starting rectangle leaves the arrow unhandled.
 
 ## Add a Rule of Your Own
 
-Compose a custom rule with `spatial_move` to give some routes explicit destinations.
+Wrap the movement callback to choose its candidates. The shelves keep `context.from` as the origin. Left, Right, Home and End see only the current shelf. Up and Down see only the adjacent shelf, so the original poster does not need to appear among the destinations.
+
+<Snippet
+  file="examples/demos/behaviors/spatial_shelves.rs"
+  item="fn example"
+  line="ctx.items.retain"
+/>
+
+A row's layout bounds describe its children before scrolling. Add that row's offset to compare the positions the viewer sees. Once the group moves, scroll the winning poster into view.
+
+<Snippet file="examples/demos/behaviors/spatial_shelves.rs" item="fn reveal" />
 
 ## Stay Put at an Edge
 
-Keep the current item when the target search returns no candidate.
+When no item lies ahead, `spatial_move` returns `None`. A parent can then handle the key, for example by scrolling. To consume that arrow at the boundary, return the starting key instead. The shelves and auditorium use this fallback only for unmodified navigation arrows or Shift with an arrow.
+
+<Snippet file="examples/demos/behaviors/spatial_examples.rs" item="fn arrow_fallback" />
 
 ## Leave Items Out
 
-Filter unavailable candidates before searching if they should never receive focus.
+Use the roving group's `focusable` rule to skip an item entirely. Set `disabled` when people should still be able to reach the item and learn why it is unavailable. Taken seats remain in the arrow sequence. Their label includes “taken”, and the press handler leaves the selection unchanged.
+
+<Snippet
+  file="examples/demos/behaviors/spatial_seats.rs"
+  item="fn example"
+  line="options.disabled ="
+/>
 
 ## Share the Arrow Keys
 
-Allow other handlers to process inputs the movement callback leaves unhandled.
+Let a shortcut handler try the key first. A board can use Alt with an arrow to nudge a note, then offer any unhandled event to roving focus. Roving focus skips Alt before invoking the custom rule. The spatial rule also leaves Control and Command combinations available.
+
+Shift with an arrow still moves. Use the returned `RovingFocusMove` fields `from`, `key` and `shift` to extend a selection from the previous item.
 
 ## Choose a Target Without Moving Focus
 
-Use `nearest_in_direction` to update a selected city while preserving focus on its parent.
+Give the map a single focus handle and store the chosen city separately. Both the direction buttons and the map's arrow handler call `go`. Its input is a direction vector. The search uses percentages on the map, so it gives the same result at any display size.
+
+<Snippet file="examples/demos/behaviors/nearest_city.rs" item="fn go" />
 
 <Demo
   name="behaviors/nearest-city"
@@ -73,7 +110,11 @@ Use `nearest_in_direction` to update a selected city while preserving focus on i
 
 ## Items of Different Sizes
 
-Pass complete bounds for each item. The default ranking uses their centers.
+A wide tile can overlap two narrower ones. Comparing centers can send Up past the tile directly above. Instead, measure the signed gap between the two horizontal spans and the two vertical spans.
+
+<Snippet file="examples/demos/behaviors/spatial_tiles.rs" item="fn gap" />
+
+Use those two gaps as a point for each candidate and search from the origin `(0, 0)`. Overlapping spans have a zero gap. A tile to the left has a negative horizontal gap, and a tile below has a positive vertical gap. In the two-column dashboard, Up from Speaker reaches Living Room.
 
 ## Examples
 
@@ -81,7 +122,7 @@ Use the same search for a seat map or a set of differently sized dashboard contr
 
 ### Seat Map
 
-Give each seat bounds following the curve of its row.
+Use Left or Right to cross the aisle. Up and Down compare angles in neighboring rows. A press on a free seat updates the list in selection order and recalculates its price.
 
 <Demo
   name="behaviors/spatial-seats"
@@ -91,7 +132,7 @@ Give each seat bounds following the curve of its row.
 
 ### Home Dashboard
 
-Position tiles at the size used for navigation and guard their independent activation.
+At 400 pixels the dashboard changes from two columns to four. Focus stays on the same device, and the next arrow reads the new tile bounds.
 
 <Demo
   name="behaviors/spatial-tiles"
@@ -101,7 +142,15 @@ Position tiles at the size used for navigation and guard their independent activ
 
 ## Keyboard
 
-Arrow keys search along a single axis. Home and End use traversal order.
+| Key                                   | Behavior                                                                          |
+| ------------------------------------- | --------------------------------------------------------------------------------- |
+| Arrow keys                            | Search in the physical direction of the key.                                      |
+| Shift with an arrow                   | Move and report that Shift was held.                                              |
+| Home or End                           | Choose the first or last candidate in traversal order, even without measurements. |
+| Alt, Control or Command with an arrow | Leave the combination available to other handlers.                                |
+| Tab or Shift+Tab                      | Leave the group. By default, returning to the group restores its last stop.       |
+
+The map uses only the directional search. It keeps focus on the map while the selected city changes.
 
 ## API Reference
 
@@ -109,12 +158,16 @@ The helpers support both roving groups and selection with a stationary focus han
 
 ### spatialMove
 
-`spatial_move` returns a custom roving movement callback.
+`spatial_move::<P>(rect)` returns a function that takes a borrowed `KeyDownEvent` and a `RovingFocusMoveContext<P>`. The context contains `from`, the candidate `items` and `rtl`. It returns `Some(key)` to handle the press or `None` to leave it available.
+
+`rect` accepts `None` for the default bounds or `Some(reader)` for an `Rc` callback that takes a `&PartHandle` and returns an `Option<SpatialRect>`.
 
 ### nearestInDirection
 
-`nearest_in_direction` returns the key of the closest eligible candidate in the supplied direction.
+`nearest_in_direction(from, candidates, direction)` returns `Option<K>`. Pass a starting rectangle, an iterator of `(K, SpatialRect)` pairs and a two-element direction vector. Use `[-1., 0.]` for left, `[1., 0.]` for right, `[0., -1.]` for up and `[0., 1.]` for down. The function does not change focus or state.
 
 ### SpatialRect
 
-`SpatialRect` contains the left, top, right and bottom edges in the same coordinate space.
+Use the same coordinate system for all four edges of every rectangle. A point has equal left and right edges and equal top and bottom edges. A GPUI `Bounds<Pixels>` converts with `SpatialRect::from`.
+
+<Snippet file="src/focus/spatial.rs" item="struct SpatialRect" />
