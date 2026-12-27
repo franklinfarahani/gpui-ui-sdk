@@ -59,6 +59,8 @@ pub fn start(
             .add_fonts(vec![
                 std::borrow::Cow::Borrowed(geist),
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/GeistMono.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/NotoSerif.ttf")),
+                std::borrow::Cow::Borrowed(include_bytes!("../fonts/Caveat.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Symbols.ttf")),
                 std::borrow::Cow::Borrowed(include_bytes!("../fonts/Arabic.ttf")),
             ])

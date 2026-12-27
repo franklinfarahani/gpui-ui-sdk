@@ -19,7 +19,12 @@ impl Render for CopyCommand {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         styles::stack()
-            .child(div().font_family("monospace").text_sm().child(COMMAND))
+            .child(
+                div()
+                    .font_family(crate::shared::MONO_FONT)
+                    .text_sm()
+                    .child(COMMAND),
+            )
             .child(
                 styles::button(Button::new(), false)
                     .aria_label("Copy command")

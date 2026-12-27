@@ -136,7 +136,7 @@ impl Render for Stage {
         stage
             .id("stage")
             .track_focus(&self.focus)
-            .font_family(FONT)
+            .font_family(SANS_FONT)
             .size_full()
             .overflow_hidden()
             .bg(colors.paper)
@@ -165,13 +165,26 @@ impl Render for Stage {
     }
 }
 
+// The WASM text system can only resolve families loaded by the preview host.
+pub(crate) const SERIF_FONT: &str = if cfg!(target_family = "wasm") {
+    "Noto Serif"
+} else {
+    "serif"
+};
+
+pub(crate) const SCRIPT_FONT: &str = if cfg!(target_family = "wasm") {
+    "Caveat"
+} else {
+    "Comic Sans MS"
+};
+
 pub(crate) const MONO_FONT: &str = if cfg!(target_family = "wasm") {
     "Geist Mono"
 } else {
     "monospace"
 };
 
-const FONT: &str = if cfg!(target_family = "wasm") {
+pub(crate) const SANS_FONT: &str = if cfg!(target_family = "wasm") {
     "Geist"
 } else {
     ".SystemUIFont"

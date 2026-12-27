@@ -72,7 +72,12 @@ impl Render for Preview {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().font_family("monospace").text_sm().child(COMMAND))
+            .child(
+                div()
+                    .font_family(crate::shared::MONO_FONT)
+                    .text_sm()
+                    .child(COMMAND),
+            )
             .child(trigger)
             .children(content)
     }

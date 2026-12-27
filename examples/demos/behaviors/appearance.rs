@@ -163,7 +163,7 @@ impl Render for Appearance {
                     Textarea::new()
                         .aria_label("Code")
                         .default_value(SNIPPET)
-                        .font_family("monospace")
+                        .font_family(crate::shared::MONO_FONT)
                         .bg(paper)
                         .text_color(ink)
                         .text_xs()

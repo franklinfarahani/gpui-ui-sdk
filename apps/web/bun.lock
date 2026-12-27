@@ -21,7 +21,9 @@
       "devDependencies": {
         "@astrojs/check": "0.9.12",
         "@axe-core/playwright": "4.14.1",
+        "@fontsource/caveat": "6.0.0",
         "@fontsource/noto-sans-symbols-2": "5.3.1",
+        "@fontsource/noto-serif": "6.0.0",
         "@playwright/test": "1.66.0",
         "@types/bun": "1.4.5",
         "@types/mdx": "2.0.14",
@@ -234,9 +236,13 @@
 
     "@fontsource-variable/geist-mono": ["@fontsource-variable/geist-mono@5.3.1", "", {}, "sha512-v56FPkAweNYp/9XlfU2pTs+8nDAKDuP8VGyXty/95BDJjEuGftAY7sWQ58C7iQF2MXM4rL2zGlpzPDIEGJWebw=="],
 
+    "@fontsource/caveat": ["@fontsource/caveat@6.0.0", "", {}, "sha512-F2+7r93mjaowUUAqIDzuvBhBnp58Tfu1HXWZVerpLK+f5qehEAUOVgeZuIqDxPvfQw2gVgDRUFsu016P8G/0zQ=="],
+
     "@fontsource/noto-sans-arabic": ["@fontsource/noto-sans-arabic@6.0.0", "", {}, "sha512-1o+7NXKsptntoqyLh6PJMirHBP34XoANYh5jA+kQyCRcX6BWHymXDnethsLy9NpE1maVvp9kPN7cjZHqGuYoKw=="],
 
     "@fontsource/noto-sans-symbols-2": ["@fontsource/noto-sans-symbols-2@5.3.1", "", {}, "sha512-KoVuzgu5nrWo1wE/iSZF7UNABx9V9TNZnkvHc90xGnE++n65VMYQyCrW9VKjv14hMu13JnyCie9lNhT+c7vsmg=="],
+
+    "@fontsource/noto-serif": ["@fontsource/noto-serif@6.0.0", "", {}, "sha512-7b9nA5IdAuyaeTFzv/n4ZkXPze35G+04dhbkx4bCJTgDmo+fK3Ne28kIIeiu0NUj1/ATylW0ICRfwfZyfATX4g=="],
 
     "@fuma-translate/react": ["@fuma-translate/react@1.0.2", "", { "peerDependencies": { "@types/react": "*", "react": "^19.2.0", "react-dom": "^19.2.0" }, "optionalPeers": ["@types/react"] }, "sha512-uOiOtBx3nRXR8Nu1GzBf1tApgF1FErDBTHxRIAQeyQdyOoZbrNRN6H4kDCWObY4qyGeGbHydG0DHzgeUgFDMIw=="],
 

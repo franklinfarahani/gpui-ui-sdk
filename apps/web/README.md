@@ -69,8 +69,11 @@ supports lossless WebP. Supplying a lossy WebP quality returns an error.
 
 Set interface colors in the [SDK palette](../../src/theme.rs). The docs pass
 their resolved light or dark theme and primary color tokens to the running
-preview. The build converts the local Geist and Noto Symbols subsets for
-GPUI and includes their licenses next to the generated module. Keep
+preview. GPUI’s WebAssembly text system resolves only the fonts loaded by
+the preview. The build converts local subsets of Geist, Geist Mono, Noto Serif,
+Caveat, Noto Sans Arabic and Noto Sans Symbols 2 and includes their licenses
+next to the generated module. Use the family constants in the shared demo
+module for sans, serif, monospace and handwriting samples. Keep
 `public/wasm/` and `examples/fonts/` out of Git.
 
 ## Check a change

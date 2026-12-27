@@ -27,6 +27,8 @@ await copyFile("../../NOTICE", `${out}/NOTICE.txt`);
 for (const [name, pkg, file] of [
   ["Geist", "@fontsource-variable/geist", "geist-latin-wght-normal"],
   ["GeistMono", "@fontsource-variable/geist-mono", "geist-mono-latin-wght-normal"],
+  ["NotoSerif", "@fontsource/noto-serif", "noto-serif-latin-400-normal"],
+  ["Caveat", "@fontsource/caveat", "caveat-latin-400-normal"],
   ["Symbols", "@fontsource/noto-sans-symbols-2", "noto-sans-symbols-2-symbols-400-normal"],
   ["Arabic", "@fontsource/noto-sans-arabic", "noto-sans-arabic-arabic-400-normal"],
 ] as const) {

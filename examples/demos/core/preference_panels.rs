@@ -238,9 +238,9 @@ impl Render for PreferencesPanel {
                 let text_size = SIZES.iter().position(|size| *size == main).unwrap();
                 let face = self.secondary.as_ref().unwrap();
                 let font = match face.read(cx).get().as_str() {
-                    "sans" => "sans-serif",
-                    "mono" => "monospace",
-                    _ => "serif",
+                    "sans" => crate::shared::SANS_FONT,
+                    "mono" => crate::shared::MONO_FONT,
+                    _ => crate::shared::SERIF_FONT,
                 };
                 let change = |label: &'static str, index: usize, disabled: bool| {
                     let prefs = self.main.clone();

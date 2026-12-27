@@ -208,10 +208,10 @@ impl Options {
         match self.example {
             Example::Fonts | Example::FontScrub => {
                 let family = match active {
-                    "Classic" | "Serif" => "Georgia",
-                    "Typewriter" | "Mono" => "Courier New",
-                    "Handwritten" => "Comic Sans MS",
-                    _ => "Arial",
+                    "Classic" | "Serif" => crate::shared::SERIF_FONT,
+                    "Typewriter" | "Mono" => crate::shared::MONO_FONT,
+                    "Handwritten" => crate::shared::SCRIPT_FONT,
+                    _ => crate::shared::SANS_FONT,
                 };
                 panel
                     .font_family(family)
