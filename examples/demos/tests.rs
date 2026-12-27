@@ -1249,6 +1249,138 @@ fn text_demo_typeahead_moves_roving_focus_and_virtual_selection(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn city_demo_distinguishes_typeahead_from_picking_and_updates_the_timeout(cx: &mut TestAppContext) {
+    let view = mount("core/city-picker", cx);
+    let selected = |view: &mut VisualTestContext, city: &str| {
+        let selection: Vec<_> = nodes("ListBoxOption", view)
+            .into_iter()
+            .filter(|option| option["selected"] == true)
+            .map(|option| option["label"].clone())
+            .collect();
+        assert_eq!(selection, [Value::from(city)]);
+    };
+    let picked = |view: &mut VisualTestContext, city: Option<&str>| {
+        let status = nodes("Status", view);
+        let label = status
+            .iter()
+            .filter_map(|node| node["label"].as_str())
+            .find(|label| label.starts_with("Picked "));
+        assert_eq!(
+            label.map(str::to_owned),
+            city.map(|city| format!("Picked {city}"))
+        );
+    };
+    let pick_log = |city: Option<&str>| {
+        let picks: Vec<_> = LOGGED
+            .take()
+            .into_iter()
+            .filter(|line| line.starts_with("Picked "))
+            .collect();
+        assert_eq!(
+            picks,
+            city.into_iter()
+                .map(|city| format!("Picked {city}"))
+                .collect::<Vec<_>>()
+        );
+    };
+    selected(view, "Nairobi");
+    picked(view, None);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Wait 1.5 seconds between keys");
+    assert_eq!(focused(view)["toggled"], "False");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "City");
+    press("shift-tab", view);
+    click("city-list", view);
+    assert_eq!(focused(view)["label"], "City");
+    picked(view, None);
+
+    press("n e w space", view);
+    selected(view, "New Delhi");
+    picked(view, None);
+    pick_log(None);
+    press("y enter", view);
+    selected(view, "New York");
+    picked(view, Some("New York"));
+    pick_log(Some("New York"));
+    press("escape n i", view);
+    selected(view, "Nice");
+    picked(view, Some("New York"));
+    pick_log(None);
+    press("escape space", view);
+    picked(view, Some("Nice"));
+    pick_log(Some("Nice"));
+
+    press("n", view);
+    selected(view, "Nairobi");
+    wait(900, view);
+    press("e", view);
+    selected(view, "Nairobi");
+
+    press("escape n", view);
+    selected(view, "Naples");
+    press("shift-tab space", view);
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    view.run_until_parked();
+    assert_eq!(focused(view)["toggled"], "True");
+    press("tab e", view);
+    selected(view, "Naples");
+    press("escape n", view);
+    selected(view, "New Delhi");
+    wait(900, view);
+    press("e w space y", view);
+    selected(view, "New York");
+    picked(view, Some("Nice"));
+    pick_log(None);
+    assert_eq!(focused(view)["label"], "City");
+}
+
+#[gpui::test]
+fn country_demo_keyboard_navigation_keeps_selection_and_shipping_in_sync(cx: &mut TestAppContext) {
+    let view = mount("behaviors/typeahead-countries", cx);
+    let check = |view: &mut VisualTestContext, country: &str, estimate: &str| {
+        let selection: Vec<_> = nodes("ListBoxOption", view)
+            .into_iter()
+            .filter(|option| option["selected"] == true)
+            .map(|option| option["label"].clone())
+            .collect();
+        assert_eq!(selection, [Value::from(country)]);
+        assert!(
+            nodes("Status", view)
+                .iter()
+                .any(|node| node["label"] == estimate),
+            "{country}: {estimate}"
+        );
+    };
+    check(view, "Australia", "Delivery 8 to 11 days, Shipping $22.00");
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Australia");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Austria");
+    check(view, "Austria", "Delivery 4 to 6 days, Shipping $12.00");
+    click("Argentina", view);
+    assert_eq!(focused(view)["label"], "Argentina");
+    check(view, "Argentina", "Delivery 9 to 12 days, Shipping $24.00");
+    press("c h", view);
+    assert_eq!(focused(view)["label"], "Chile");
+    check(view, "Chile", "Delivery 9 to 12 days, Shipping $24.00");
+    wait(600, view);
+    press("n e w space z", view);
+    assert_eq!(focused(view)["label"], "New Zealand");
+    check(
+        view,
+        "New Zealand",
+        "Delivery 9 to 12 days, Shipping $24.00",
+    );
+    wait(600, view);
+    press("s s s", view);
+    assert_eq!(focused(view)["label"], "Spain");
+    check(view, "Spain", "Delivery 4 to 6 days, Shipping $12.00");
+}
+
+#[gpui::test]
 fn text_demo_search_reports_native_edits(cx: &mut TestAppContext) {
     let view = mount("core/search-as-you-type", cx);
     press("tab tab", view);

@@ -219,10 +219,11 @@ mod tests {
 
     #[test]
     fn typeahead_matches_decomposed_and_precomposed_accents() {
-        let list = items(&["Éditer", "E\u{301}toile"], &[]);
+        assert_eq!(Folder::user().fold("Éditer"), "editer");
+        let list = items(&["Fichier", "Éditer", "E\u{301}toile"], &[]);
         let mut search = Typeahead::default();
-        assert_eq!(search.search(&list, None, 'e', Duration::ZERO), Some(0));
-        assert_eq!(search.search(&list, Some(0), 'é', Duration::ZERO), Some(1));
+        assert_eq!(search.search(&list, None, 'e', Duration::ZERO), Some(1));
+        assert_eq!(search.search(&list, Some(1), 'é', Duration::ZERO), Some(2));
     }
 
     #[test]
@@ -239,6 +240,17 @@ mod tests {
         assert_eq!(search.search(&list, Some(0), 'b', at(700)), Some(1));
         search.reset();
         assert!(!search.active(at(700)));
+
+        let labels = ["Lamp", "Lock", "Loop", "Note"];
+        let mut current = None;
+        for expected in [0, 1, 2, 0] {
+            current = search.search(&labels, current, 'l', at(700));
+            assert_eq!(current, Some(expected));
+        }
+
+        search.reset();
+        assert_eq!(search.search(&["Open file"], None, ' ', at(700)), None);
+        assert!(!search.active(at(700)));
     }
 
     #[test]
@@ -253,6 +265,36 @@ mod tests {
         assert_eq!(search.search(&list, Some(1), 'l', now), Some(2));
         for key in "ong ".chars() {
             assert_eq!(search.search(&list, Some(2), key, now), Some(2));
+        }
+
+        for (labels, expected) in [
+            (["Lamp", "llama", "Lock"], 1),
+            (["Lamp", "Lock", "llama"], 2),
+        ] {
+            search.reset();
+            assert_eq!(search.search(&labels, None, 'l', now), Some(0));
+            assert_eq!(search.search(&labels, Some(0), 'l', now), Some(expected));
+        }
+
+        search.reset();
+        assert_eq!(
+            search.search(&["Date", "Delete"], Some(0), 'd', now),
+            Some(1)
+        );
+
+        search.reset();
+        let labels = ["Share", "Show sidebar"];
+        assert_eq!(search.search(&labels, Some(0), 's', now), Some(1));
+        assert_eq!(search.search(&labels, Some(1), 'h', now), Some(1));
+        assert_eq!(search.search(&labels, Some(1), 'a', now), Some(0));
+
+        search.reset();
+        let labels = ["Share", "Shade", "Show sidebar"];
+        for key in "sha".chars() {
+            // The initial letter wraps from the last item. Both remaining
+            // prefixes match the current item and the one after it.
+            let current = if key == 's' { 2 } else { 0 };
+            assert_eq!(search.search(&labels, Some(current), key, now), Some(0));
         }
     }
 
@@ -291,7 +333,7 @@ mod tests {
 
     #[test]
     fn typeahead_matches_non_latin_and_collapses_visible_whitespace() {
-        let list = items(&["Каталог", "Журнал"], &[]);
+        let list = items(&["Файл", "Журнал"], &[]);
         let mut search = Typeahead::default();
         assert_eq!(search.search(&list, None, 'ж', Duration::ZERO), Some(1));
 

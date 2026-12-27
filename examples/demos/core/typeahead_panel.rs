@@ -1,21 +1,15 @@
 use super::typeahead_data::*;
 use crate::shared::styles;
 use gpui::{App, Context, Entity, FocusHandle, Render, ScrollHandle, Window, div, prelude::*, px};
-use gpui_ui_sdk::{
-    field::{Field, FieldLabel},
-    input::Input,
-    text::{Typeahead, create_typeahead, is_typeahead_key},
-};
+use gpui_ui_sdk::text::{Typeahead, create_typeahead, is_typeahead_key};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Example {
     Contact,
-    Country,
     Files,
     FruitRoving,
     FruitVirtual,
-    City,
     Edit,
 }
 
@@ -23,10 +17,8 @@ impl Example {
     fn rows(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Contact => CONTACTS,
-            Self::Country => COUNTRIES,
             Self::Files => FILES,
             Self::FruitRoving | Self::FruitVirtual => FRUIT,
-            Self::City => CITIES,
             Self::Edit => COMMANDS,
         }
     }
@@ -34,16 +26,14 @@ impl Example {
     fn label(self) -> &'static str {
         match self {
             Self::Contact => "Invite people",
-            Self::Country => "Country",
             Self::Files => "Documents",
             Self::FruitRoving | Self::FruitVirtual => "Fruit",
-            Self::City => "City",
             Self::Edit => "Edit",
         }
     }
 
     fn roving(self) -> bool {
-        matches!(self, Self::Contact | Self::Country | Self::FruitRoving)
+        matches!(self, Self::Contact | Self::FruitRoving)
     }
 }
 
@@ -67,8 +57,6 @@ impl Picker {
             } else {
                 self.chosen.push(index);
             }
-        } else if self.example == Example::Country {
-            self.chosen = vec![index];
         }
     }
 }
@@ -82,21 +70,7 @@ impl Render for Picker {
         let list_focus = self.list.clone();
         let selection = self.chosen.as_slice();
         let mut host = styles::stack();
-        if kind == Example::Country {
-            host = host
-                .child(
-                    Field::new()
-                        .child(FieldLabel::new().child("Full name"))
-                        .child(
-                            Input::new()
-                                .default_value("Sam Rivera")
-                                .border_1()
-                                .border_color(colors.line)
-                                .p_1(),
-                        ),
-                )
-                .child("Country");
-        } else if kind == Example::Files {
+        if kind == Example::Files {
             host = host
                 .child("Documents")
                 .child(format!("{} items", rows.len()))
@@ -164,7 +138,7 @@ impl Render for Picker {
             let view = cx.weak_entity();
             let handle = self.handles[index].clone();
             let current = index == self.current;
-            let chosen = if matches!(kind, Example::Country | Example::Contact) {
+            let chosen = if kind == Example::Contact {
                 selection.contains(&index)
             } else {
                 current
@@ -198,24 +172,12 @@ impl Render for Picker {
                     });
                 })
         });
-        let mut host = host.child(list.children(elements));
-        if kind == Example::Country {
-            let chosen = rows[selection[0]];
-            host = host.child(
-                div()
-                    .id("delivery-estimate")
-                    .role(gpui::Role::Status)
-                    .aria_label(chosen.1)
-                    .child(chosen.1),
-            );
-        }
-        host
+        host.child(list.children(elements))
     }
 }
 
 pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entity<impl Render> {
     window.use_state(cx, |_, cx| {
-        let index = usize::from(example == Example::Country);
         let timeout = match example {
             Example::Contact | Example::Files => Some(Duration::from_millis(1000)),
             _ => None,
@@ -226,12 +188,8 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
             example,
             search: create_typeahead(timeout),
             elapsed: Box::new(move || executor.now().duration_since(start)),
-            current: index,
-            chosen: if example == Example::Contact {
-                Vec::new()
-            } else {
-                vec![index]
-            },
+            current: 0,
+            chosen: Vec::new(),
             handles: example.rows().iter().map(|_| cx.focus_handle()).collect(),
             list: cx.focus_handle(),
             scroll: ScrollHandle::new(),
