@@ -39,6 +39,9 @@ futures-channel = "0.3"
 futures-util = { version = "0.3", features = ["io"] }
 
 [dev-dependencies]
+icu_collator = "2.4"
+icu_list = { version = "2.4", features = ["alloc"] }
+icu_locale_core = "2.4"
 gpui = { version = "0.3", features = ["test-support"] }
 gpui_platform = { version = "0.3", features = ["x11", "wayland"] }
 

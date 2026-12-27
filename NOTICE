@@ -24,6 +24,12 @@ https://github.com/longbridge/gpui-kit/tree/9c586e3a6ee147841a75aed97a33dcc8f47a
 
 The bundled date lexicon and display patterns derive from Unicode CLDR data through Intl.DateTimeFormat and Intl.NumberFormat.
 
+The price list example uses ICU4X collation and list formatting with compiled data.
+Copyright © 2020-2024 Unicode, Inc.
+Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
+ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
+https://github.com/unicode-org/icu4x
+
 UNICODE LICENSE V3
 
 COPYRIGHT AND PERMISSION NOTICE

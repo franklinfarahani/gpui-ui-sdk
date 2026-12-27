@@ -1571,7 +1571,7 @@ fn motion_demos_mount_all_native_examples(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn text_demos_mount_language_and_matching_fixtures(cx: &mut TestAppContext) {
+fn text_demos_mount_matching_fixtures(cx: &mut TestAppContext) {
     for id in ["core/command-search", "core/command-highlights"] {
         let view = mount(id, cx);
         let matches = nodes("ListItem", view);
@@ -1582,14 +1582,63 @@ fn text_demos_mount_language_and_matching_fixtures(cx: &mut TestAppContext) {
                 .any(|item| item["label"] == "Résumé template")
         );
     }
+}
+
+#[gpui::test]
+fn language_tag_edits_reformat_the_example_date(cx: &mut TestAppContext) {
     let view = mount("core/language-tag", cx);
-    assert_eq!(nodes("Status", view)[0]["label"], "Intl reads en-US");
+    let status = |view: &mut VisualTestContext| nodes("Status", view)[0].clone();
+    assert_eq!(status(view)["label"], "Resolved language tag en-US");
+    assert_eq!(status(view)["description"], "October 21, 2026");
+    press("tab end shift-home", view);
+    view.simulate_input("de_DE");
+    view.run_until_parked();
+    assert_eq!(status(view)["label"], "Resolved language tag de-DE");
+    assert_eq!(status(view)["description"], "21. Oktober 2026");
+    view.simulate_input("!");
+    view.run_until_parked();
+    assert_eq!(status(view)["label"], "Not a language tag");
+}
+
+#[gpui::test]
+fn price_list_formats_currency_and_names_in_the_page_language(cx: &mut TestAppContext) {
     let view = mount("core/price-list", cx);
-    assert!(
-        nodes("Status", view)[0]["label"]
-            .as_str()
-            .is_some_and(|label| label.contains('€'))
-    );
+    press("tab", view);
+    for (keys, language, amount, names) in [
+        (None, "English", "€1,234.50", "Anna, Åsa, Örjan, and Zoë"),
+        (
+            Some("down down enter"),
+            "Deutsch",
+            "1.234,50\u{a0}€",
+            "Anna, Åsa, Örjan und Zoë",
+        ),
+        (
+            Some("down down enter"),
+            "Svenska",
+            "1\u{a0}234,50\u{a0}€",
+            "Anna, Zoë, Åsa och Örjan",
+        ),
+        (
+            Some("down end enter"),
+            "العربية",
+            "\u{200f}١٬٢٣٤٫٥٠\u{a0}€",
+            "Anna وÅsa وÖrjan وZoë",
+        ),
+        (
+            Some("down home enter"),
+            "English",
+            "€1,234.50",
+            "Anna, Åsa, Örjan, and Zoë",
+        ),
+    ] {
+        if let Some(keys) = keys {
+            press(keys, view);
+        }
+        assert_eq!(value(view), language);
+        let status = &nodes("Status", view)[0];
+        assert_eq!(status["label"], amount);
+        assert_eq!(status["description"], names);
+    }
 }
 
 #[gpui::test]

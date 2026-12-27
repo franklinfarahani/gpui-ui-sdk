@@ -11,6 +11,9 @@ crate-type = ["cdylib"]
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", default-features = false }
 gpui-ui-sdk = { path = "../../.." }
+icu_collator = "2.4"
+icu_list = { version = "2.4", features = ["alloc"] }
+icu_locale_core = "2.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 time = "0.3.55"

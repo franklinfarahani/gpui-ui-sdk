@@ -15,7 +15,7 @@ impl Render for Tag {
         let locale = to_locale(&self.0);
         let label = locale.as_ref().map_or_else(
             || "Not a language tag".into(),
-            |locale| format!("Intl reads {locale}"),
+            |locale| format!("Resolved language tag {locale}"),
         );
         let date = format_date(
             "2026-10-21",
@@ -50,6 +50,7 @@ impl Render for Tag {
                     .id("locale-tag")
                     .role(gpui::Role::Status)
                     .aria_label(label.clone())
+                    .aria_description(date.clone())
                     .child(label),
             )
             .child(date)

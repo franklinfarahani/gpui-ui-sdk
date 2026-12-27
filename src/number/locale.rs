@@ -341,17 +341,29 @@ impl NumberFormatOptions {
         };
 
         let mut parts = Vec::new();
+        let arabic_currency = language == "ar" && matches!(self.style, NumberStyle::Currency(_));
+        let arabic_digits = symbols.zero == '٠';
+        let latin_accounting = arabic_currency && !arabic_digits && self.accounting;
         let accounting = value.is_sign_negative()
             && self.accounting
+            && !(arabic_currency && arabic_digits)
             && matches!(
                 self.style,
                 NumberStyle::Currency(_) | NumberStyle::CurrencyName(_)
             );
-        if accounting {
+        // The Arabic currency patterns place the direction mark on different
+        // sides of the sign for the arab and latn numbering systems.
+        if latin_accounting {
+            parts.push(NumberPart::new(
+                Literal,
+                if accounting { "(\u{061c}" } else { "\u{061c}" },
+            ));
+        } else if accounting {
             parts.push(NumberPart::new(Literal, "("));
         } else if value.is_sign_negative() {
             let direction = match language {
-                "ar" if symbols.zero == '٠' => "\u{061c}",
+                "ar" if arabic_digits => "\u{061c}",
+                "ar" if arabic_currency => "\u{200f}\u{200e}",
                 "ar" | "fa" | "he" => "\u{200e}",
                 _ => "",
             };
@@ -360,11 +372,17 @@ impl NumberFormatOptions {
             }
             parts.push(NumberPart::new(MinusSign, symbols.minus));
         }
+        if arabic_currency && !latin_accounting && (arabic_digits || !value.is_sign_negative()) {
+            parts.push(NumberPart::new(Literal, "\u{200f}"));
+        }
 
         let mut currency_suffix = None;
         if let NumberStyle::Currency(code) = &self.style {
             let symbol = self.currency_symbol(code);
-            if symbols.spaced || matches!(language, "es" | "it" | "pt" | "nl" | "da") {
+            if arabic_currency
+                || symbols.spaced
+                || matches!(language, "es" | "it" | "pt" | "nl" | "da")
+            {
                 currency_suffix = Some(symbol);
             } else {
                 let needs_space = symbol == *code;
@@ -437,7 +455,9 @@ impl NumberFormatOptions {
             }
             NumberStyle::Currency(_) => {
                 if let Some(symbol) = currency_suffix {
-                    parts.push(NumberPart::new(Literal, "\u{a0}"));
+                    if !latin_accounting || symbol.starts_with(char::is_alphabetic) {
+                        parts.push(NumberPart::new(Literal, "\u{a0}"));
+                    }
                     parts.push(NumberPart::new(Currency, symbol));
                 }
             }
@@ -501,10 +521,28 @@ impl NumberFormatOptions {
                     .count();
                 if left[left_affix] == right[right_affix] && left_affix > space {
                     left.truncate(left_affix - space);
+                    if left.first() == right.first()
+                        && right
+                            .first()
+                            .is_some_and(|part| part.kind == NumberPartKind::Literal)
+                    {
+                        right.remove(0);
+                    }
                 }
             }
         }
-        let separator = if both_negative { " – " } else { "–" };
+        let mixed_arabic_currency = start.is_sign_negative() != end.is_sign_negative()
+            && matches!(self.style, NumberStyle::Currency(_))
+            && self
+                .locale
+                .split('-')
+                .next()
+                .is_some_and(|tag| tag.eq_ignore_ascii_case("ar"));
+        let separator = if both_negative || mixed_arabic_currency {
+            " – "
+        } else {
+            "–"
+        };
         left.into_iter()
             .map(|part| part.value)
             .chain(std::iter::once(separator.to_owned()))
@@ -1097,6 +1135,78 @@ mod tests {
         let hanidec = NumberFormatOptions::new("zh-u-nu-hanidec");
         assert_eq!(hanidec.format(Some(-2.0)), "-二");
         assert_eq!(hanidec.parse("-二"), Some(-2.0));
+    }
+
+    #[test]
+    fn arabic_currency_preserves_direction_sign_and_suffix_in_display_and_edits() {
+        use NumberPartKind::*;
+
+        for (locale, code, accounting, amount, text) in [
+            ("ar-EG", "EUR", false, 1234.5, "\u{200f}١٬٢٣٤٫٥٠\u{a0}€"),
+            (
+                "ar-EG",
+                "EUR",
+                true,
+                -1234.5,
+                "\u{061c}-\u{200f}١٬٢٣٤٫٥٠\u{a0}€",
+            ),
+            (
+                "ar-SA",
+                "USD",
+                false,
+                -12.,
+                "\u{061c}-\u{200f}١٢٫٠٠\u{a0}US$",
+            ),
+            (
+                "ar-EG-u-nu-latn",
+                "EUR",
+                false,
+                -12.,
+                "\u{200f}\u{200e}-12.00\u{a0}€",
+            ),
+            ("ar", "EUR", true, -12., "(\u{061c}12.00€)"),
+            ("ar", "USD", true, 12., "\u{061c}12.00\u{a0}US$"),
+        ] {
+            let format = NumberFormatOptions {
+                style: NumberStyle::Currency(code.into()),
+                accounting,
+                ..NumberFormatOptions::new(locale)
+            };
+            assert_eq!(format.format(Some(amount)), text, "{locale} {code}");
+            assert_eq!(format.parse(text), Some(amount), "{locale} {code}");
+            assert!(format.is_partial(text));
+        }
+
+        let format = NumberFormatOptions {
+            style: NumberStyle::Currency("EUR".into()),
+            ..NumberFormatOptions::new("ar-EG")
+        };
+        let parts = format.format_to_parts(Some(-12.));
+        assert_eq!(format.format_range(5., 10.), "\u{200f}٥٫٠٠–١٠٫٠٠\u{a0}€");
+        assert_eq!(
+            format.format_range(-10., 10.),
+            "\u{061c}-\u{200f}١٠٫٠٠\u{a0}€ – \u{200f}١٠٫٠٠\u{a0}€"
+        );
+        assert_eq!(
+            format.format_range(-10., -5.),
+            "\u{061c}-\u{200f}١٠٫٠٠\u{a0}€ – \u{061c}-\u{200f}٥٫٠٠\u{a0}€"
+        );
+        assert_eq!(
+            parts
+                .iter()
+                .map(|part| (part.kind, part.value.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (Literal, "\u{061c}"),
+                (MinusSign, "-"),
+                (Literal, "\u{200f}"),
+                (Integer, "١٢"),
+                (Decimal, "٫"),
+                (Fraction, "٠٠"),
+                (Literal, "\u{a0}"),
+                (Currency, "€")
+            ]
+        );
     }
 
     #[test]

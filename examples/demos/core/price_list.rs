@@ -6,6 +6,9 @@ use gpui_ui_sdk::{
     select::{Select, SelectContent, SelectItem, SelectTrigger, SelectValue},
     text::{page_locale, user_locale},
 };
+use icu_collator::Collator;
+use icu_list::ListFormatter;
+use icu_locale_core::Locale;
 
 const LANGUAGES: [(&str, &str); 4] = [
     ("en-US", "English"),
@@ -30,24 +33,14 @@ impl Render for Prices {
                 ..Default::default()
             })),
         );
-        // This fixture uses the same four names in every locale. Preserve
-        // Swedish's ordering of Å and Ö beyond Z when sorting them.
+        let language: Locale = locale.parse().expect("valid page language");
+        let collator = Collator::try_new(language.clone().into(), Default::default())
+            .expect("compiled collation data");
+        let formatter = ListFormatter::try_new_and(language.into(), Default::default())
+            .expect("compiled list patterns");
         let mut names = ["Örjan", "Zoë", "Åsa", "Anna"];
-        names.sort_by_key(|name| {
-            let name = name.to_lowercase();
-            if self.locale == "sv-SE" {
-                name.replace('å', "{a").replace('ö', "{o")
-            } else {
-                name.replace('å', "a").replace('ö', "o").replace('ë', "e")
-            }
-        });
-        let (middle, end) = match self.locale {
-            "sv-SE" => (", ", " och "),
-            "de-DE" => (", ", " und "),
-            "ar-EG" => (" و", " و"),
-            _ => (", ", ", and "),
-        };
-        let names = format!("{}{end}{}", names[..3].join(middle), names[3]);
+        names.sort_by(|a, b| collator.compare(a, b));
+        let names = formatter.format_to_string(names.into_iter());
         styles::stack()
             .child(
                 Select::new()
@@ -82,6 +75,7 @@ impl Render for Prices {
                     .id("localized-price")
                     .role(gpui::Role::Status)
                     .aria_label(amount.clone())
+                    .aria_description(names.clone())
                     .child(amount),
             )
             .child(names)
