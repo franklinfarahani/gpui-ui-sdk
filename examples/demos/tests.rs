@@ -3707,6 +3707,102 @@ fn drag_demo_compare_exposes_both_looks_and_five_point_keyboard_steps(cx: &mut T
     ));
 }
 
+fn board_card_is_in(
+    view: &mut VisualTestContext,
+    card: &'static str,
+    column: &'static str,
+) -> bool {
+    let card = view.debug_bounds(card).unwrap();
+    view.debug_bounds(column).unwrap().contains(&card.center())
+}
+
+#[gpui::test]
+fn drag_demo_board_keyboard_moves_respect_capacity_and_cancel(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-board", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Search");
+    assert!(board_card_is_in(view, "Search", "To do"));
+    press("space right", view);
+    assert!(board_card_is_in(view, "Search", "Doing"));
+    assert_eq!(focused(view)["selected"], true);
+    press("escape", view);
+    assert!(board_card_is_in(view, "Search", "To do"));
+    assert_eq!(focused(view)["selected"], false);
+    press("space right space", view);
+    assert!(board_card_is_in(view, "Search", "Doing"));
+    assert_eq!(focused(view)["label"], "Search");
+    assert_eq!(focused(view)["selected"], false);
+
+    click("Login", view);
+    assert_eq!(focused(view)["label"], "Login");
+    press("space right space", view);
+    assert!(board_card_is_in(view, "Login", "Done"));
+    assert!(board_card_is_in(view, "Docs", "Doing"));
+    assert!(board_card_is_in(view, "Search", "Doing"));
+}
+
+#[gpui::test]
+fn drag_demo_board_billing_can_receive_focus_but_cannot_move(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-board", cx);
+    press("tab down", view);
+    assert_eq!(focused(view)["label"], "Billing");
+    press("space", view);
+    assert_eq!(focused(view)["label"], "Billing");
+    assert_eq!(focused(view)["selected"], false);
+    assert!(board_card_is_in(view, "Billing", "To do"));
+    assert!(view.debug_bounds("Move Billing to Done").is_none());
+}
+
+#[gpui::test]
+fn drag_demo_board_pointer_uses_live_columns_and_ignores_locked_cards(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-board", cx);
+    let mods = Modifiers::none();
+    for (card, cancel, expected) in [
+        ("Billing", false, "To do"),
+        ("Search", true, "To do"),
+        ("Search", false, "Doing"),
+        ("Login", false, "To do"),
+    ] {
+        let start = view.debug_bounds(card).unwrap().center();
+        let target = view.debug_bounds("Doing").unwrap().center();
+        view.simulate_mouse_move(start, None, mods);
+        view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+        view.simulate_mouse_move(target, gpui::MouseButton::Left, mods);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        view.run_until_parked();
+        if card == "Search" {
+            assert!(board_card_is_in(view, card, "Doing"));
+            assert_eq!(focused(view)["selected"], true);
+        }
+        if cancel {
+            press("escape", view);
+        }
+        view.simulate_mouse_up(target, gpui::MouseButton::Left, mods);
+        view.run_until_parked();
+        assert!(
+            board_card_is_in(view, card, expected),
+            "{card} should be in {expected}"
+        );
+    }
+}
+
+#[gpui::test]
+fn drag_demo_board_finish_button_moves_the_card_and_announces_its_column(cx: &mut TestAppContext) {
+    let view = mount("behaviors/transfer-board", cx);
+    press("tab", view);
+    click("Move Search to Done", view);
+    assert!(board_card_is_in(view, "Search", "Done"));
+    assert!(view.debug_bounds("Move Search to Done").is_none());
+    assert!(view.debug_bounds("Search").unwrap().top() < view.debug_bounds("Icons").unwrap().top());
+    assert_eq!(focused(view)["label"], "Search");
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Search is in Done now.")
+    );
+}
+
 #[gpui::test]
 fn drag_demo_queue_shows_a_keyboard_draft_then_cancels_or_drops(cx: &mut TestAppContext) {
     let view = mount("behaviors/reorder-preview", cx);

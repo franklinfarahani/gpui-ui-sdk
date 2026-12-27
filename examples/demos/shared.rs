@@ -105,6 +105,7 @@ impl Render for Stage {
             "behaviors/drag-preview-album" => 600.,
             "behaviors/reorder-preview" | "behaviors/auto-scroll" => 240.,
             "behaviors/auto-scroll-day" => 352.,
+            "behaviors/transfer-board" => 416.,
             "behaviors/bind-drag-compare" => 400.,
             "behaviors/focus-recovery" => 256.,
             "behaviors/focus-recovery-recipients" | "behaviors/focus-recovery-notifications" => {
@@ -185,6 +186,7 @@ impl Render for Stage {
                 matches!(
                     self.id.as_str(),
                     "behaviors/auto-scroll-day"
+                        | "behaviors/transfer-board"
                         | "behaviors/reorder-preview"
                         | "behaviors/drag-preview-album"
                 ),

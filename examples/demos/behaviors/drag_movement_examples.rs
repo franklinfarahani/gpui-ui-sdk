@@ -24,7 +24,6 @@ pub(crate) enum Example {
     Apps,
     Form,
     Packing,
-    Board,
     Columns,
     Meals,
     Teams,
@@ -92,11 +91,6 @@ impl Example {
             Self::Packing => &[
                 ("Closet", &["Jacket", "Boots", "Scarf"]),
                 ("Bag", &["Passport", "Charger"]),
-            ],
-            Self::Board => &[
-                ("To do", &["Search", "Billing", "Login"]),
-                ("Doing", &["Docs"]),
-                ("Done", &["Icons"]),
             ],
             Self::Columns => &[
                 ("Shown", &["Name", "Role", "Team", "Status"]),
@@ -547,9 +541,6 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                     lists,
                     TransferOptions {
                         group,
-                        disabled: (kind == Example::Board).then(|| {
-                            Box::new(|item: &str| item == "Billing") as Box<dyn Fn(&str) -> bool>
-                        }),
                         ..Default::default()
                     },
                 )
@@ -557,7 +548,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                     if kind == Example::Columns {
                         return item != "Name" || target == "Shown";
                     }
-                    if kind == Example::Meals || (kind == Example::Board && target == "Doing") {
+                    if kind == Example::Meals {
                         return lists.iter().any(|(name, items)| {
                             name == target
                                 && items.iter().filter(|key| key.as_str() != item).count() < 2
