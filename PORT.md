@@ -28,6 +28,16 @@ live replacements in `set_items` and results from `with_loader`. Wrap each
 `with_data` and build each group with `TriggerMenuGroup::entry`. The native
 loader drops a superseded future to cancel the request.
 
+For controlled reorder and transfer lists, replace the `controlled` flag
+and calls to `replace_order` or `replace_lists` with a `key` callback that
+reads the owner’s current value. Return `false` from `set` to veto a move.
+An accepted drop stays visible while the owner responds. Call `order()`
+or `lists()` on a mutable controller each render to reconcile replies and
+removals. Schedule a redraw at `pending_deadline()` to handle an unanswered
+drop. This replaces manual `expire_pending` and `reject_pending` calls.
+GPUI needs the mutable borrow to refresh the controller and return a
+borrowed slice without cloning it again for the view.
+
 Pass the focused item and its key event to `Transfer::keydown`. It handles
 the former `ReorderKey`, `key` and `across` commands, including right-to-left
 navigation. A handled key can leave the list unchanged at a boundary.

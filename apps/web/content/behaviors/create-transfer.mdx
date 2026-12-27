@@ -25,7 +25,7 @@ Create one controller across all connected lists.
 
 ### Keep the Lists in State
 
-Use stable list identities and stable item identities, and store committed contents for each list.
+Use stable list and item identities. For controlled lists, read the owner’s contents with `TransferOptions::key` and return `false` from `set` to veto a proposal. Call `lists()` on the mutable controller each render. An accepted drop stays visible until the owner replies or the wait expires. Schedule a redraw at `pending_deadline()` while waiting.
 
 ### Add the Behavior
 

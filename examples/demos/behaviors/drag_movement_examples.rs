@@ -168,7 +168,7 @@ enum Movement {
 }
 
 impl Movement {
-    fn lists(&self, kind: Example) -> TransferLists {
+    fn lists(&mut self, kind: Example) -> TransferLists {
         match self {
             Self::Reorder(controller) => {
                 vec![(kind.entries()[0].0.into(), controller.order().to_vec())]

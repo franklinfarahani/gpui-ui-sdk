@@ -2694,28 +2694,8 @@
       "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
     },
     {
-      "path": "drag_and_drop::Transfer::expire_pending",
-      "kind": "method",
-      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
-    },
-    {
       "path": "drag_and_drop::Transfer::pending_deadline",
       "kind": "method",
-      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
-    },
-    {
-      "path": "drag_and_drop::Transfer::reject_pending",
-      "kind": "method",
-      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
-    },
-    {
-      "path": "drag_and_drop::Transfer::replace_lists",
-      "kind": "method",
-      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
-    },
-    {
-      "path": "drag_and_drop::TransferOptions::controlled",
-      "kind": "field",
       "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
     },
     {
@@ -2749,28 +2729,8 @@
       "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
     },
     {
-      "path": "drag_and_drop::Reorder::expire_pending",
-      "kind": "method",
-      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
-    },
-    {
       "path": "drag_and_drop::Reorder::pending_deadline",
       "kind": "method",
-      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
-    },
-    {
-      "path": "drag_and_drop::Reorder::reject_pending",
-      "kind": "method",
-      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
-    },
-    {
-      "path": "drag_and_drop::Reorder::replace_order",
-      "kind": "method",
-      "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
-    },
-    {
-      "path": "drag_and_drop::ReorderOptions::controlled",
-      "kind": "field",
       "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."
     },
     {

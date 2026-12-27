@@ -33,7 +33,7 @@ Construct a `Reorder` with the initial keys, a pointer layout and the options fo
 
 ### Render the Order
 
-Render `Reorder::order` while interacting. Read `committed` for the last accepted order.
+Call `order()` on the mutable controller each render to reconcile the latest owner value and display the draft. Read `committed()` afterward for the last order confirmed by the owner.
 
 ### Connect the Items
 
@@ -107,7 +107,7 @@ Handle accepted changes with the setter callback to keep application data synchr
 
 ## Keep the Draft Until the Value Arrives
 
-For a controlled list, acknowledge the proposal by replacing the order. Pending drafts retain the displayed arrangement until the controller confirms or rolls back.
+For a controlled list, supply `ReorderOptions::key` to read the owner’s order. Return `false` from `set` to reject a proposal. When you accept a drop and the owner updates later, the draft stays visible. A second pickup starts from the displayed order.
 
 ## What's Read Out
 
@@ -169,4 +169,4 @@ Set the formatter to provide application-specific text for movement feedback.
 
 ### settleDraft
 
-Use `replace_order`, `reject_pending` or `expire_pending` to reconcile a controlled proposal.
+Schedule a redraw at `pending_deadline()` when a drop is waiting for the owner. Calling `order()` at that point reads the latest reply or restores the confirmed order. The `draft` callback receives empty moving keys while a drop is waiting.

@@ -1915,7 +1915,7 @@ mod tests {
                 moving
                     .borrow_mut()
                     .pointer_position(sample.event.position, false, rows);
-                assert_eq!(moving.borrow().order(), ["b", "c", "a", "d"]);
+                assert_eq!(moving.borrow_mut().order(), ["b", "c", "a", "d"]);
                 assert_eq!(
                     ghost.el.unwrap().origin - row(2.).origin,
                     point(px(5.), px(10.))
@@ -1945,7 +1945,7 @@ mod tests {
         cx.simulate_mouse_up(to, MouseButton::Left, mods);
         assert_eq!(
             *changes.borrow(),
-            [(reorder.borrow().order().to_vec(), ReorderReason::Drag)]
+            [(reorder.borrow_mut().order().to_vec(), ReorderReason::Drag)]
         );
         assert_eq!(reorder.borrow().committed(), ["b", "c", "a", "d"]);
         assert!(reorder.borrow().draft().is_none());

@@ -181,7 +181,7 @@ type ReorderSet = dyn FnMut(&[String], ReorderReason) -> bool;
 pub struct TransferOptions {
     /// Reads authoritative lists from the owning store.
     pub key: Option<Box<dyn Fn() -> TransferLists>>,
-    /// Publishes live drafts to the owning store.
+    /// Publishes live drafts. An empty key group represents a drop awaiting its owner.
     pub draft: Option<Box<TransferWriter>>,
     /// Navigation order for cross-list moves.
     pub order: Option<Box<dyn Fn() -> Vec<String>>>,
@@ -192,8 +192,6 @@ pub struct TransferOptions {
     pub create_auto_scroll: super::DragScroll,
     /// Synchronous update batch around each draft operation.
     pub step: Option<Box<MoveStep>>,
-    /// Wait for the owner to confirm drop proposals via `Transfer::replace_lists`.
-    pub controlled: bool,
     /// Items to gather with the pickup, in addition to the picked-up item.
     pub group: Option<Box<Group>>,
     /// Rejects pickup and group membership for disabled items.
@@ -214,12 +212,12 @@ pub struct TransferOptions {
 impl std::fmt::Debug for TransferOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TransferOptions")
-            .field("controlled", &self.controlled)
+            .field("has_owner", &self.key.is_some())
             .finish_non_exhaustive()
     }
 }
 
-/// What the lists display during an active pickup.
+/// What the lists display during pickup or while waiting for a drop reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransferDraft {
     /// Picked-up item.
@@ -242,7 +240,7 @@ pub struct Transfer {
     announcement: Option<String>,
     lists: TransferLists,
     draft: Option<TransferDraft>,
-    pending: VecDeque<TransferLists>,
+    pending: VecDeque<TransferDraft>,
     deadline: Option<Instant>,
     draft_moved: bool,
     keyboard_pickup: bool,
@@ -345,43 +343,27 @@ impl Transfer {
         self.draft.as_ref()
     }
 
-    /// Lists to render, including an active draft.
+    /// Refreshes the owner value and returns the lists to render, including a pickup.
     #[must_use]
-    pub fn lists(&self) -> &TransferLists {
+    pub fn lists(&mut self) -> &TransferLists {
+        self.follow();
+        self.displayed()
+    }
+
+    fn displayed(&self) -> &TransferLists {
         self.draft
             .as_ref()
             .map_or_else(|| self.latest(), |draft| &draft.lists)
     }
 
     fn latest(&self) -> &TransferLists {
-        if self.deadline.is_some_and(|at| at <= Instant::now()) {
-            return &self.lists;
-        }
-        self.pending.back().unwrap_or(&self.lists)
+        self.pending.back().map_or(&self.lists, |drop| &drop.lists)
     }
 
-    /// Schedule a refresh for this instant if the owner has not acknowledged the drop.
+    /// Schedule a redraw at this deadline to refresh a still-unconfirmed drop.
     #[must_use]
     pub fn pending_deadline(&self) -> Option<Instant> {
         self.deadline
-    }
-
-    /// Discard timed-out proposals and rebase any pickup on the authoritative order.
-    pub fn expire_pending(&mut self, now: Instant) -> bool {
-        if self.deadline.is_some_and(|at| at <= now) {
-            self.reject_pending();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Rolls back drop proposals that the owner has not confirmed.
-    pub fn reject_pending(&mut self) {
-        if !self.pending.is_empty() {
-            let committed = self.lists.clone();
-            self.apply_lists(committed, true);
-        }
     }
 
     /// Whether the item is in the moving block.
@@ -403,18 +385,30 @@ impl Transfer {
     pub fn announcement(&self) -> Option<&str> {
         self.announcement.as_deref()
     }
+    fn published(&self) -> Option<&TransferDraft> {
+        self.draft.as_ref().or_else(|| self.pending.back())
+    }
+
     fn publish(&self) {
         if let Some(write) = &self.options.draft {
-            write(self.draft.as_ref());
+            write(self.published());
         }
     }
     fn follow(&mut self) {
-        self.expire_pending(Instant::now());
-        if let Some(read) = &self.options.key {
-            let current = read();
-            if current != self.lists || self.pending.contains(&current) {
-                self.replace_lists(current);
-            }
+        self.follow_at(Instant::now());
+    }
+
+    fn follow_at(&mut self, now: Instant) {
+        let Some(read) = &self.options.key else {
+            return;
+        };
+        let current = read();
+        // An owner reply is authoritative even if it arrived between frames
+        // and the next render occurs after the previous drop's deadline.
+        if current != self.lists {
+            self.receive(current, false);
+        } else if self.deadline.is_some_and(|at| at <= now) {
+            self.receive(current, true);
         }
     }
     fn disabled(&self, key: &str) -> bool {
@@ -449,7 +443,7 @@ impl Transfer {
         count: usize,
         order: Option<TransferLists>,
     ) {
-        let lists = order.as_ref().unwrap_or_else(|| self.lists());
+        let lists = order.as_ref().unwrap_or_else(|| self.displayed());
         let Some((list, index)) = locate(lists, key) else {
             return;
         };
@@ -533,37 +527,34 @@ impl Transfer {
         true
     }
 
-    /// Replaces authoritative lists, preserving the active draft's insertion
-    /// relative to surviving items. The pickup ends if its target is removed.
-    pub fn replace_lists(&mut self, lists: TransferLists) {
-        self.expire_pending(Instant::now());
-        let active = self.draft.is_some();
-        self.apply_lists(lists, false);
-        if active {
+    fn receive(&mut self, lists: TransferLists, timed_out: bool) {
+        // A reply to an earlier drop need not disturb the current pickup.
+        let before = self
+            .options
+            .draft
+            .as_ref()
+            .and_then(|_| self.published().cloned());
+        self.apply_lists(lists, timed_out);
+        if self.options.draft.is_some() && before.as_ref() != self.published() {
             self.publish();
         }
     }
 
     fn apply_lists(&mut self, lists: TransferLists, reject_pending: bool) {
-        let old = self.pending.back().unwrap_or(&self.lists).clone();
-        if reject_pending {
-            self.pending.clear();
-        } else if let Some(acknowledged) = self.pending.iter().position(|pending| *pending == lists)
+        if !reject_pending
+            && let Some(acknowledged) = self.pending.iter().position(|drop| drop.lists == lists)
         {
             self.pending.drain(..=acknowledged);
-            if !self.pending.is_empty() {
-                self.deadline = Some(Instant::now() + Duration::from_secs(1));
-            }
-        } else if self.lists != lists {
-            self.pending.clear();
-        }
-        if self.pending.is_empty() {
-            self.deadline = None;
-        }
-        self.lists = lists;
-        if *self.latest() == old {
+            self.deadline =
+                (!self.pending.is_empty()).then(|| Instant::now() + Duration::from_secs(1));
+            // A later proposal remains visible, or the reply matches the last
+            // proposal. Neither changes the base of an active pickup.
+            self.lists = lists;
             return;
         }
+        self.pending.clear();
+        self.deadline = None;
+        self.lists = lists;
         let Some(mut draft) = self.draft.take() else {
             return;
         };
@@ -696,8 +687,9 @@ impl Transfer {
             } else {
                 ReorderReason::MoveKey
             };
+            let changed = this.commit(draft.lists, &draft.key, &draft.keys, reason);
             this.publish();
-            this.commit(draft.lists, &draft.key, &draft.keys, reason)
+            changed
         })
     }
 
@@ -708,6 +700,7 @@ impl Transfer {
     /// Only on a broken internal invariant: the draft stays active until it
     /// cancels.
     pub fn cancel(&mut self) -> bool {
+        self.follow();
         if self.draft.is_none() {
             return false;
         }
@@ -802,21 +795,34 @@ impl Transfer {
             }
             return false;
         }
-        if self.options.controlled {
-            if reason == ReorderReason::Imperative {
-                self.announce_in(MovePhase::Drop, key, keys.len(), Some(next));
+        if let Some(read) = &self.options.key {
+            let owner = read();
+            if owner != self.lists {
+                if reason == ReorderReason::Imperative {
+                    self.receive(owner, false);
+                } else {
+                    self.apply_lists(owner, false);
+                }
+            } else if reason != ReorderReason::Imperative {
+                self.pending.push_back(TransferDraft {
+                    key: change.key,
+                    keys: Vec::new(),
+                    from: change.from,
+                    lists: next,
+                    pointer: reason == ReorderReason::Drag,
+                });
+                self.deadline = Some(Instant::now() + Duration::from_secs(1));
+                self.announce(MovePhase::Drop, key, keys.len());
                 return true;
             }
-            self.pending.push_back(next);
-            self.deadline = Some(Instant::now() + Duration::from_secs(1));
-        } else if reason == ReorderReason::Imperative && self.draft.is_some() {
-            self.replace_lists(next.clone());
             self.announce_in(MovePhase::Drop, key, keys.len(), Some(next));
-            return true;
+        } else if self.draft.is_some() {
+            self.receive(next.clone(), false);
+            self.announce_in(MovePhase::Drop, key, keys.len(), Some(next));
         } else {
-            self.replace_lists(next);
+            self.lists = next;
+            self.announce(MovePhase::Drop, key, keys.len());
         }
-        self.announce(MovePhase::Drop, key, keys.len());
         true
     }
 }
@@ -869,6 +875,9 @@ impl Transfer {
         let key = stroke.key.as_str();
         let modified =
             stroke.modifiers.alt || stroke.modifiers.control || stroke.modifiers.platform;
+        if self.draft.is_some() {
+            self.follow();
+        }
         if self.draft.is_none() {
             return if !modified
                 && matches!(key, "space" | "enter")
@@ -911,7 +920,6 @@ impl Transfer {
         if modified && (order.is_some() || matches!(key, "left" | "right")) {
             return;
         }
-        self.follow();
         let Some(draft) = &self.draft else {
             return;
         };
@@ -1007,7 +1015,7 @@ pub struct ReorderOptions {
     pub slot: crate::kernel::SlotName,
     /// Reads the authoritative order from the owning store.
     pub key: Option<Box<dyn Fn() -> Vec<String>>>,
-    /// Publishes the current draft to the owning store.
+    /// Publishes live drafts. An empty key group represents a drop awaiting its owner.
     pub draft: Option<Box<ReorderWriter>>,
     /// Float a preview instead of drawing the source in place.
     pub preview: bool,
@@ -1018,8 +1026,6 @@ pub struct ReorderOptions {
     pub message: Option<Box<ReorderFormatter>>,
     /// Synchronous update batch around draft operations.
     pub step: Option<Box<MoveStep>>,
-    /// Wait for the owner to confirm drop proposals via `Reorder::replace_order`.
-    pub controlled: bool,
     /// Layout controls arrows and pointer hit testing.
     pub orientation: ReorderOrientation,
     /// Keys that should move with the picked-up item.
@@ -1037,7 +1043,7 @@ pub struct ReorderOptions {
 impl std::fmt::Debug for ReorderOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReorderOptions")
-            .field("controlled", &self.controlled)
+            .field("has_owner", &self.key.is_some())
             .field("orientation", &self.orientation)
             .finish_non_exhaustive()
     }
@@ -1077,7 +1083,6 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
         create_auto_scroll,
         step,
         message,
-        controlled,
         orientation,
         group,
         disabled,
@@ -1112,7 +1117,6 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
                         .as_ref()
                         .map_or_else(|| reorder_message(&m.item()), |format| format(&m.item()))
                 })),
-                controlled,
                 group,
                 disabled,
                 label,
@@ -1145,20 +1149,15 @@ impl Reorder {
         self.transfer.pending_deadline()
     }
 
-    /// Roll back any unacknowledged drop that has reached its deadline.
-    pub fn expire_pending(&mut self, now: Instant) -> bool {
-        self.transfer.expire_pending(now)
-    }
-
     /// The authoritative order.
     #[must_use]
     pub fn committed(&self) -> &[String] {
         &self.transfer.committed()[0].1
     }
 
-    /// The order to render.
+    /// Refreshes the owner value and returns the order to render.
     #[must_use]
-    pub fn order(&self) -> &[String] {
+    pub fn order(&mut self) -> &[String] {
         &self.transfer.lists()[0].1
     }
 
@@ -1184,16 +1183,6 @@ impl Reorder {
     #[must_use]
     pub fn dragging(&self, key: &str) -> bool {
         self.transfer.dragging(key)
-    }
-
-    /// Reconciles an externally updated order with the active draft.
-    pub fn replace_order(&mut self, order: Vec<String>) {
-        self.transfer.replace_lists(vec![(String::new(), order)]);
-    }
-
-    /// Rolls back drop proposals that the owner has not confirmed.
-    pub fn reject_pending(&mut self) {
-        self.transfer.reject_pending();
     }
 
     /// Picks up and gathers the enabled members of the item's group.
@@ -1300,6 +1289,7 @@ mod parity;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "drag_and_drop")))]
 mod tests {
+    use super::parity::controlled_owner;
     use super::*;
     use std::{cell::RefCell, rc::Rc};
 
@@ -1479,18 +1469,21 @@ mod tests {
         cx.update(|window, app| assert!(fixture.read(app).rows[1].1.is_focused(window)));
         cx.simulate_keystrokes("enter up right ctrl-down");
         cx.update(|window, app| {
-            let view = fixture.read(app);
-            assert!(view.rows[1].1.is_focused(window));
-            assert_eq!(view.reorder.order(), ["b", "a"]);
-            assert!(view.reorder.moving("b"));
-            view.outside.clone().focus(window, app);
+            let outside = fixture.update(app, |view, _| {
+                assert!(view.rows[1].1.is_focused(window));
+                assert_eq!(view.reorder.order(), ["b", "a"]);
+                assert!(view.reorder.moving("b"));
+                view.outside.clone()
+            });
+            outside.focus(window, app);
             window.draw(app).clear(app);
         });
         cx.update(|window, app| {
-            let view = fixture.read(app);
-            assert!(view.outside.is_focused(window));
-            assert_eq!(view.reorder.order(), ["a", "b"]);
-            assert!(view.reorder.draft().is_none());
+            fixture.update(app, |view, _| {
+                assert!(view.outside.is_focused(window));
+                assert_eq!(view.reorder.order(), ["a", "b"]);
+                assert!(view.reorder.draft().is_none());
+            });
         });
     }
 
@@ -1631,10 +1624,11 @@ mod tests {
 
     #[test]
     fn blur_cancels_keyboard_pickup_but_ignores_programmatic_pickup_after_removal() {
+        let (state, read) = controlled_owner(keys(&["a", "b", "c", "d"]));
         let mut reorder = create_reorder(
-            keys(&["a", "b", "c", "d"]),
+            vec![],
             ReorderOptions {
-                controlled: true,
+                key: Some(read),
                 set: Some(Box::new(|_, _| panic!("cancel must not propose a change"))),
                 ..Default::default()
             },
@@ -1646,7 +1640,8 @@ mod tests {
         assert_eq!(reorder.order(), ["a", "b", "c", "d"]);
         assert!(reorder.draft().is_none());
         press(&mut reorder, "a", "space", false, 1);
-        reorder.replace_order(keys(&["b", "c", "d"]));
+        *state.borrow_mut() = keys(&["b", "c", "d"]);
+        assert_eq!(reorder.order(), ["b", "c", "d"]);
         assert!(reorder.draft().is_none());
         assert!(reorder.grab("b", ReorderInput::Keyboard));
         assert!(!reorder.focus_left_from("b"));
@@ -1723,9 +1718,16 @@ mod tests {
         ];
         for &(group, index, owner, expected, changed) in cases {
             let group = keys(group);
+            let (state, read) = controlled_owner(keys(&["a", "b", "c", "d"]));
+            let write = state.clone();
             let mut reorder = create_reorder(
-                keys(&["a", "b", "c", "d"]),
+                vec![],
                 ReorderOptions {
+                    key: Some(read),
+                    set: Some(Box::new(move |order, _| {
+                        *write.borrow_mut() = order.to_vec();
+                        true
+                    })),
                     group: Some(Box::new(move |_| group.clone())),
                     ..Default::default()
                 },
@@ -1734,7 +1736,7 @@ mod tests {
             if let Some(index) = index {
                 assert!(reorder.move_to(index));
             }
-            reorder.replace_order(keys(owner));
+            *state.borrow_mut() = keys(owner);
             assert_eq!(reorder.order(), expected);
             assert_eq!(reorder.drop(), changed);
             assert_eq!(reorder.committed(), expected);
@@ -1742,13 +1744,98 @@ mod tests {
     }
 
     #[test]
+    fn reading_the_order_reconciles_an_owner_reply_without_another_gesture() {
+        let owner = Rc::new(RefCell::new(keys(&["a", "b", "c"])));
+        let read = owner.clone();
+        let mut reorder = create_reorder(
+            vec![],
+            ReorderOptions {
+                key: Some(Box::new(move || read.borrow().clone())),
+                set: Some(Box::new(|_, _| true)),
+                ..Default::default()
+            },
+        );
+        assert!(reorder.grab("a", ReorderInput::Keyboard));
+        assert!(reorder.move_to(2));
+        assert!(reorder.drop());
+        assert_eq!(reorder.order(), ["b", "c", "a"]);
+        *owner.borrow_mut() = keys(&["b", "c"]);
+        assert_eq!(reorder.order(), ["b", "c"]);
+        assert_eq!(reorder.committed(), ["b", "c"]);
+        assert!(reorder.pending_deadline().is_none());
+    }
+
+    #[test]
+    fn waiting_drop_publishes_empty_keys_and_restores_them_after_a_cancel() {
+        let (owner, read) = controlled_owner(keys(&["a", "b", "c"]));
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let capture = log.clone();
+        let mut reorder = create_reorder(
+            vec![],
+            ReorderOptions {
+                key: Some(read),
+                draft: Some(Box::new(move |draft| {
+                    capture
+                        .borrow_mut()
+                        .push(draft.map(|d| (d.keys.to_vec(), d.order.to_vec())));
+                })),
+                ..Default::default()
+            },
+        );
+        assert!(reorder.grab("a", ReorderInput::Keyboard));
+        assert!(reorder.move_to(2));
+        assert!(reorder.drop());
+        let shown = keys(&["b", "c", "a"]);
+        let resting = Some((Vec::new(), shown.clone()));
+        assert_eq!(log.borrow().last(), Some(&resting));
+        assert!(!reorder.moving("a"));
+        assert!(reorder.grab("b", ReorderInput::Keyboard));
+        assert_eq!(
+            log.borrow().last(),
+            Some(&Some((keys(&["b"]), shown.clone())))
+        );
+        assert!(reorder.cancel());
+        assert_eq!(log.borrow().last(), Some(&resting));
+        *owner.borrow_mut() = shown.clone();
+        reorder.transfer.deadline = Some(Instant::now());
+        assert_eq!(reorder.order(), shown);
+        assert_eq!(reorder.committed(), shown);
+        assert!(reorder.pending_deadline().is_none());
+        assert_eq!(log.borrow().last(), Some(&None));
+        let count = log.borrow().len();
+        assert_eq!(reorder.order(), shown);
+        assert_eq!(log.borrow().len(), count);
+    }
+
+    #[test]
+    fn removed_pickup_does_not_claim_the_next_items_activation() {
+        let (owner, read) = controlled_owner(keys(&["a", "b", "c"]));
+        let mut reorder = create_reorder(
+            vec![],
+            ReorderOptions {
+                key: Some(read),
+                ..Default::default()
+            },
+        );
+        press(&mut reorder, "a", "space", false, 1);
+        *owner.borrow_mut() = keys(&["b", "c"]);
+        assert_eq!(
+            press(&mut reorder, "b", "space", false, 1),
+            MoveKeyResult::Handled
+        );
+        assert!(reorder.moving("b"));
+        assert_eq!(reorder.order(), ["b", "c"]);
+    }
+
+    #[test]
     fn controlled_acknowledgment_releases_draft_without_an_extra_step() {
         let steps = Rc::new(std::cell::Cell::new(0));
         let count = steps.clone();
+        let (state, read) = controlled_owner(keys(&["a", "b", "c", "d"]));
         let mut reorder = create_reorder(
-            keys(&["a", "b", "c", "d"]),
+            vec![],
             ReorderOptions {
-                controlled: true,
+                key: Some(read),
                 step: Some(Box::new(move |run| {
                     count.set(count.get() + 1);
                     run();
@@ -1763,16 +1850,16 @@ mod tests {
         assert_eq!(reorder.order(), ["b", "a", "c", "d"]);
         assert_eq!(steps.get(), 3);
 
-        reorder.replace_order(keys(&["b", "a", "c", "d"]));
-        assert_eq!(reorder.committed(), ["b", "a", "c", "d"]);
+        *state.borrow_mut() = keys(&["b", "a", "c", "d"]);
         assert_eq!(reorder.order(), ["b", "a", "c", "d"]);
+        assert_eq!(reorder.committed(), ["b", "a", "c", "d"]);
         assert!(reorder.pending_deadline().is_none());
         assert_eq!(steps.get(), 3);
 
         press(&mut reorder, "a", "space", false, 1);
         press(&mut reorder, "a", "up", false, 1);
         press(&mut reorder, "a", "space", false, 1);
-        reorder.replace_order(keys(&["a", "b", "c"]));
+        *state.borrow_mut() = keys(&["a", "b", "c"]);
         assert_eq!(reorder.order(), ["a", "b", "c"]);
         assert!(reorder.draft().is_none());
         assert_eq!(steps.get(), 6);
@@ -1808,13 +1895,61 @@ mod tests {
     }
 
     #[test]
+    fn picking_up_the_dropped_item_again_starts_from_the_visible_order() {
+        for wait in [false, true] {
+            let (_, read) = controlled_owner(keys(&["a", "b", "c", "d"]));
+            let proposals = Rc::new(RefCell::new(Vec::new()));
+            let writes = proposals.clone();
+            let mut reorder = create_reorder(
+                vec![],
+                ReorderOptions {
+                    key: Some(read),
+                    set: Some(Box::new(move |next, _| {
+                        writes.borrow_mut().push(next.to_vec());
+                        true
+                    })),
+                    ..Default::default()
+                },
+            );
+            for key in ["space", "down", "space"] {
+                press(&mut reorder, "a", key, false, 1);
+            }
+            assert!(!reorder.moving("a") && !reorder.dragging("a"));
+            for key in ["down", "escape"] {
+                assert_eq!(
+                    press(&mut reorder, "a", key, false, 1),
+                    MoveKeyResult::Unhandled
+                );
+            }
+            assert_eq!(reorder.order(), ["b", "a", "c", "d"]);
+            press(&mut reorder, "a", "space", false, 1);
+            assert!(reorder.moving("a"));
+            if wait {
+                reorder
+                    .transfer
+                    .follow_at(reorder.pending_deadline().unwrap());
+                assert!(reorder.moving("a"));
+                assert_eq!(reorder.order(), ["a", "b", "c", "d"]);
+            } else {
+                press(&mut reorder, "a", "down", false, 1);
+                press(&mut reorder, "a", "space", false, 1);
+                assert_eq!(proposals.borrow()[1], ["b", "c", "a", "d"]);
+            }
+        }
+    }
+
+    #[test]
     fn controlled_reorder_keeps_active_pickups_across_acknowledgment_and_timeout() {
         let steps = Rc::new(std::cell::Cell::new(0));
         let count = steps.clone();
+        let writes = Rc::new(std::cell::Cell::new(0));
+        let published = writes.clone();
+        let (state, read) = controlled_owner(keys(&["a", "b", "c", "d"]));
         let mut reorder = create_reorder(
-            keys(&["a", "b", "c", "d"]),
+            vec![],
             ReorderOptions {
-                controlled: true,
+                key: Some(read),
+                draft: Some(Box::new(move |_| published.set(published.get() + 1))),
                 step: Some(Box::new(move |run| {
                     count.set(count.get() + 1);
                     run();
@@ -1829,18 +1964,21 @@ mod tests {
             assert!(!reorder.moving(item));
         }
         press(&mut reorder, "d", "space", false, 1);
-        let before = steps.get();
-        reorder.replace_order(keys(&["b", "a", "c", "d"]));
-        assert_eq!(steps.get(), before);
-        assert!(reorder.moving("d"));
+        let before = (steps.get(), writes.get());
+        *state.borrow_mut() = keys(&["b", "a", "c", "d"]);
         assert_eq!(reorder.order(), ["b", "c", "a", "d"]);
+        assert_eq!((steps.get(), writes.get()), before);
+        assert!(reorder.moving("d"));
         press(&mut reorder, "d", "up", false, 1);
         press(&mut reorder, "d", "space", false, 1);
         assert_eq!(reorder.order(), ["b", "c", "d", "a"]);
         press(&mut reorder, "a", "space", false, 1);
-        assert!(reorder.expire_pending(reorder.pending_deadline().unwrap()));
+        reorder
+            .transfer
+            .follow_at(reorder.pending_deadline().unwrap());
+        assert!(reorder.pending_deadline().is_none());
         assert!(reorder.moving("a"));
-        reorder.replace_order(keys(&["b", "a", "c"]));
+        *state.borrow_mut() = keys(&["b", "a", "c"]);
         assert_eq!(reorder.order(), ["b", "a", "c"]);
     }
 
@@ -1885,13 +2023,14 @@ mod tests {
     fn transfer_acknowledgment_renews_wait_and_keeps_committed_origins() {
         let changes = Rc::new(RefCell::new(Vec::new()));
         let proposals = changes.clone();
+        let (state, read) = controlled_owner(vec![
+            ("left".into(), keys(&["a"])),
+            ("right".into(), keys(&["b", "c"])),
+        ]);
         let mut transfer = create_transfer(
-            vec![
-                ("left".into(), keys(&["a"])),
-                ("right".into(), keys(&["b", "c"])),
-            ],
+            vec![],
             TransferOptions {
-                controlled: true,
+                key: Some(read),
                 group: Some(Box::new(
                     |key| if key == "c" { keys(&["a"]) } else { vec![] },
                 )),
@@ -1930,9 +2069,11 @@ mod tests {
             ]
         );
         let before = transfer.pending_deadline().unwrap();
-        transfer.replace_lists(proposals[0].0.clone());
+        *state.borrow_mut() = proposals[0].0.clone();
+        assert_eq!(transfer.lists(), &proposals[1].0);
         assert!(transfer.pending_deadline().unwrap() > before);
-        assert!(!transfer.expire_pending(before));
+        transfer.follow_at(before);
+        assert!(transfer.pending_deadline().is_some());
         assert_eq!(transfer.lists(), &proposals[1].0);
     }
 
@@ -1940,9 +2081,16 @@ mod tests {
     fn group_gathers_in_list_order_announces_and_rebases() {
         let messages = Rc::new(RefCell::new(Vec::new()));
         let capture = messages.clone();
+        let (state, read) = controlled_owner(keys(&["a", "b", "c", "d", "e"]));
+        let write = state.clone();
         let mut reorder = create_reorder(
-            keys(&["a", "b", "c", "d", "e"]),
+            vec![],
             ReorderOptions {
+                key: Some(read),
+                set: Some(Box::new(move |order, _| {
+                    *write.borrow_mut() = order.to_vec();
+                    true
+                })),
                 group: Some(Box::new(|_| keys(&["e", "c", "a", "missing"]))),
                 disabled: Some(Box::new(|key| key == "e")),
                 announce: Some(Box::new(move |message| {
@@ -1955,7 +2103,7 @@ mod tests {
         assert_eq!(reorder.draft().unwrap().keys, ["a", "c"]);
         assert_eq!(reorder.order(), ["b", "a", "c", "d", "e"]);
         assert!(reorder.move_to(2));
-        reorder.replace_order(keys(&["x", "a", "b", "c", "d", "e"]));
+        *state.borrow_mut() = keys(&["x", "a", "b", "c", "d", "e"]);
         assert_eq!(reorder.order(), ["x", "b", "a", "c", "d", "e"]);
         assert!(reorder.drop());
         assert_eq!(reorder.committed(), ["x", "b", "a", "c", "d", "e"]);
@@ -1971,10 +2119,11 @@ mod tests {
 
     #[test]
     fn a_second_keyboard_drop_stays_visible_until_the_final_owner_reply() {
+        let (state, read) = controlled_owner(keys(&["a", "b", "c", "d"]));
         let mut reorder = create_reorder(
-            keys(&["a", "b", "c", "d"]),
+            vec![],
             ReorderOptions {
-                controlled: true,
+                key: Some(read),
                 ..Default::default()
             },
         );
@@ -1985,23 +2134,25 @@ mod tests {
         }
         let second = ["b", "c", "a", "d"];
         assert_eq!(reorder.order(), second);
-        reorder.replace_order(keys(&["b", "a", "c", "d"]));
+        *state.borrow_mut() = keys(&["b", "a", "c", "d"]);
         assert_eq!(reorder.order(), second);
         let deadline = reorder.pending_deadline().unwrap();
-        reorder.replace_order(keys(&second));
-        assert_eq!(reorder.committed(), second);
+        *state.borrow_mut() = keys(&second);
         assert_eq!(reorder.order(), second);
+        assert_eq!(reorder.committed(), second);
         assert!(reorder.draft().is_none());
         assert!(reorder.pending_deadline().is_none());
-        assert!(!reorder.expire_pending(deadline));
+        reorder.transfer.follow_at(deadline);
+        assert_eq!(reorder.order(), second);
     }
 
     #[test]
     fn repeating_a_controlled_target_does_not_replay_an_old_drop() {
+        let (state, read) = controlled_owner(keys(&["a", "b", "c"]));
         let mut reorder = create_reorder(
-            keys(&["a", "b", "c"]),
+            vec![],
             ReorderOptions {
-                controlled: true,
+                key: Some(read),
                 ..Default::default()
             },
         );
@@ -2011,7 +2162,7 @@ mod tests {
             assert!(reorder.drop());
         }
         for reply in [["b", "a", "c"], ["b", "c", "a"], ["b", "a", "c"]] {
-            reorder.replace_order(keys(&reply));
+            *state.borrow_mut() = keys(&reply);
             assert_eq!(reorder.order(), ["b", "a", "c"]);
             assert!(reorder.draft().is_none());
         }
@@ -2020,10 +2171,11 @@ mod tests {
 
     #[test]
     fn controlled_drops_remain_visible_while_acknowledgments_arrive() {
+        let (state, read) = controlled_owner(keys(&["a", "b", "c"]));
         let mut reorder = create_reorder(
-            keys(&["a", "b", "c"]),
+            vec![],
             ReorderOptions {
-                controlled: true,
+                key: Some(read),
                 ..Default::default()
             },
         );
@@ -2036,11 +2188,15 @@ mod tests {
         assert!(reorder.grab("c", ReorderInput::Pointer));
         assert!(reorder.move_to(0));
         assert!(reorder.drop());
-        reorder.replace_order(keys(&["b", "c", "a"]));
+        *state.borrow_mut() = keys(&["b", "c", "a"]);
         assert_eq!(reorder.order(), ["c", "b", "a"]);
         let deadline = reorder.pending_deadline().unwrap();
-        assert!(!reorder.expire_pending(deadline - Duration::from_millis(1)));
-        assert!(reorder.expire_pending(deadline));
+        reorder
+            .transfer
+            .follow_at(deadline - Duration::from_millis(1));
+        assert_eq!(reorder.order(), ["c", "b", "a"]);
+        reorder.transfer.follow_at(deadline);
+        assert!(reorder.pending_deadline().is_none());
         assert_eq!(reorder.order(), ["b", "c", "a"]);
     }
 

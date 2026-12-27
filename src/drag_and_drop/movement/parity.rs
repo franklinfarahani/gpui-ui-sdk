@@ -16,6 +16,14 @@ fn board(lists: &[(&str, &[&str])]) -> TransferLists {
         .collect()
 }
 
+type ControlledOwner<T> = (Rc<RefCell<T>>, Box<dyn Fn() -> T>);
+
+pub(super) fn controlled_owner<T: Clone + 'static>(initial: T) -> ControlledOwner<T> {
+    let owner = Rc::new(RefCell::new(initial));
+    let read = owner.clone();
+    (owner, Box::new(move || read.borrow().clone()))
+}
+
 type Proposals = Rc<RefCell<Vec<(TransferLists, TransferChange)>>>;
 
 fn record_proposals(options: &mut TransferOptions) -> Proposals {
@@ -166,10 +174,11 @@ fn reorder_moves_group_as_one_block_in_list_order() {
 fn reorder_pointer_drop_keeps_owner_removal() {
     let proposals = Rc::new(RefCell::new(Vec::new()));
     let capture = proposals.clone();
+    let (owner, read) = controlled_owner(keys(&["a", "b", "c", "d"]));
     let mut reorder = create_reorder(
-        keys(&["a", "b", "c", "d"]),
+        vec![],
         ReorderOptions {
-            controlled: true,
+            key: Some(read),
             set: Some(Box::new(move |order, reason| {
                 capture.borrow_mut().push((order.to_vec(), reason));
                 true
@@ -189,7 +198,7 @@ fn reorder_pointer_drop_keeps_owner_removal() {
         ]
     ));
     assert!(reorder.dragging("a"));
-    reorder.replace_order(keys(&["a", "b", "c"]));
+    *owner.borrow_mut() = keys(&["a", "b", "c"]);
     assert!(reorder.drop());
     assert_eq!(
         *proposals.borrow(),
@@ -201,11 +210,11 @@ fn reorder_pointer_drop_keeps_owner_removal() {
 fn dropping_reorder_controller_leaves_unacknowledged_owner_value_alone() {
     let proposals = Rc::new(RefCell::new(Vec::new()));
     let capture = proposals.clone();
-    let owner = keys(&["a", "b", "c"]);
+    let (owner, read) = controlled_owner(keys(&["a", "b", "c"]));
     let mut reorder = create_reorder(
-        owner.clone(),
+        vec![],
         ReorderOptions {
-            controlled: true,
+            key: Some(read),
             set: Some(Box::new(move |order, _| {
                 capture.borrow_mut().push(order.to_vec());
                 true
@@ -217,11 +226,11 @@ fn dropping_reorder_controller_leaves_unacknowledged_owner_value_alone() {
     assert!(reorder.move_to(2));
     assert!(reorder.drop());
     assert_eq!(reorder.order(), ["b", "c", "a"]);
-    assert_eq!(reorder.committed(), owner);
+    assert_eq!(reorder.committed(), owner.borrow().as_slice());
     assert!(reorder.pending_deadline().is_some());
     drop(reorder);
     assert_eq!(*proposals.borrow(), [keys(&["b", "c", "a"])]);
-    assert_eq!(owner, ["a", "b", "c"]);
+    assert_eq!(*owner.borrow(), ["a", "b", "c"]);
 }
 
 #[gpui::test]
@@ -280,13 +289,14 @@ fn transfer_keyboard_moves_within_and_across_lists_and_commits_once(cx: &mut gpu
 
 #[test]
 fn transfer_capacity_uses_current_lists_for_navigation_and_owner_rebase() {
-    let mut options = TransferOptions::default();
+    let (owner, read) =
+        controlled_owner(board(&[("todo", &["a"]), ("doing", &["c"]), ("done", &[])]));
+    let mut options = TransferOptions {
+        key: Some(read),
+        ..Default::default()
+    };
     let changes = record_proposals(&mut options);
-    let mut transfer = create_transfer(
-        board(&[("todo", &["a"]), ("doing", &["c"]), ("done", &[])]),
-        options,
-    )
-    .with_accepts_in(|lists, _, name| {
+    let mut transfer = create_transfer(vec![], options).with_accepts_in(|lists, _, name| {
         lists
             .iter()
             .any(|(list, items)| list == name && items.is_empty())
@@ -301,29 +311,28 @@ fn transfer_capacity_uses_current_lists_for_navigation_and_owner_rebase() {
 
     assert!(transfer.grab("a", ReorderInput::Keyboard));
     assert!(transfer.move_to("done", 0));
-    transfer.replace_lists(board(&[
-        ("todo", &["a"]),
-        ("doing", &["c"]),
-        ("done", &["z"]),
-    ]));
+    *owner.borrow_mut() = board(&[("todo", &["a"]), ("doing", &["c"]), ("done", &["z"])]);
+    assert_eq!(transfer.lists()[2].1, ["z"]);
     assert!(transfer.draft().is_none());
     assert!(!transfer.drop());
-    assert_eq!(transfer.lists()[2].1, ["z"]);
     assert!(changes.borrow().is_empty());
 }
 
 #[test]
 fn transfer_owner_changes_rebase_the_block_and_delete_its_pickup() {
     for group in [false, true] {
+        let (owner, read) = controlled_owner(board(&[
+            ("todo", &["a", "b"]),
+            ("doing", &["c"]),
+            ("done", &[]),
+        ]));
         let mut options = TransferOptions {
+            key: Some(read),
             group: group.then(|| Box::new(|_: &str| keys(&["a", "c"])) as Box<Group>),
             ..Default::default()
         };
         let changes = record_proposals(&mut options);
-        let mut transfer = create_transfer(
-            board(&[("todo", &["a", "b"]), ("doing", &["c"]), ("done", &[])]),
-            options,
-        );
+        let mut transfer = create_transfer(vec![], options);
         assert!(transfer.grab("a", ReorderInput::Keyboard));
         assert!(transfer.move_to("done", 0));
         let latest = board(&[
@@ -331,7 +340,8 @@ fn transfer_owner_changes_rebase_the_block_and_delete_its_pickup() {
             ("doing", &["c"]),
             ("done", &["y"]),
         ]);
-        transfer.replace_lists(latest.clone());
+        *owner.borrow_mut() = latest.clone();
+        assert!(transfer.lists()[2].1.iter().any(|key| key == "y"));
         assert_eq!(*transfer.committed(), latest);
         assert!(transfer.drop());
         let expected = if group {
@@ -352,10 +362,10 @@ fn transfer_owner_changes_rebase_the_block_and_delete_its_pickup() {
         assert!(transfer.move_to("todo", 0));
         let mut removed = expected;
         removed[2].1.retain(|key| key != "a");
-        transfer.replace_lists(removed.clone());
+        *owner.borrow_mut() = removed.clone();
+        assert_eq!(*transfer.lists(), removed);
         assert!(transfer.draft().is_none());
         assert!(!transfer.drop());
-        assert_eq!(*transfer.lists(), removed);
         assert_eq!(changes.borrow().len(), 1);
     }
 }
@@ -363,12 +373,13 @@ fn transfer_owner_changes_rebase_the_block_and_delete_its_pickup() {
 #[gpui::test]
 fn transfer_pending_drops_start_the_next_pickup_and_imperative_move(cx: &mut gpui::TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+    let (_, read) = controlled_owner(board(&[("todo", &["a", "b"]), ("done", &[])]));
     let mut options = TransferOptions {
-        controlled: true,
+        key: Some(read),
         ..Default::default()
     };
     let changes = record_proposals(&mut options);
-    let mut transfer = create_transfer(board(&[("todo", &["a", "b"]), ("done", &[])]), options);
+    let mut transfer = create_transfer(vec![], options);
     press(&mut transfer, "a", "space");
     press(&mut transfer, "a", "right");
     press(&mut transfer, "a", "space");
@@ -840,10 +851,10 @@ fn native_reorder_drag_escape_restores_order_and_consumes_only_its_release(
     cx.simulate_mouse_move(destination, MouseButton::Left, mods);
     cx.update(|window, app| window.simulate_next_frame(app));
     assert!(reorder.borrow().dragging("a"));
-    assert_eq!(reorder.borrow().order(), ["b", "c", "a", "d"]);
+    assert_eq!(reorder.borrow_mut().order(), ["b", "c", "a", "d"]);
     cx.simulate_keystrokes("escape");
     assert!(reorder.borrow().draft().is_none());
-    assert_eq!(reorder.borrow().order(), names);
+    assert_eq!(reorder.borrow_mut().order(), names);
     let independent = cx
         .debug_bounds("independent-reorder-click")
         .unwrap()
@@ -860,7 +871,7 @@ fn native_reorder_drag_escape_restores_order_and_consumes_only_its_release(
     assert_eq!(clicks.get(), 0);
     cx.simulate_mouse_move(destination, MouseButton::Left, mods);
     cx.simulate_mouse_up(origin, MouseButton::Left, mods);
-    assert_eq!(reorder.borrow().order(), names);
+    assert_eq!(reorder.borrow_mut().order(), names);
     assert_eq!(writes.get(), 0);
     assert_eq!(clicks.get(), 0);
     assert_eq!(independent_clicks.get(), 1);
@@ -970,7 +981,7 @@ fn native_transfer_pointer_carries_a_group_and_clears_its_preview(cx: &mut gpui:
         point(px(120.), px(40.))
     );
     let expected = board(&[("todo", &["b"]), ("doing", &["d", "a", "c"])]);
-    assert_eq!(*transfer.borrow().lists(), expected);
+    assert_eq!(*transfer.borrow_mut().lists(), expected);
     assert!(changes.borrow().is_empty());
     cx.simulate_mouse_up(target, MouseButton::Left, mods);
     assert!(preview.borrow().is_none());
@@ -1002,10 +1013,11 @@ fn native_transfer_pointer_carries_a_group_and_clears_its_preview(cx: &mut gpui:
 
 #[test]
 fn transfer_pointer_measures_rows_after_pending_drop_expires() {
+    let (_, read) = controlled_owner(board(&[("todo", &["a", "b"]), ("doing", &["c"])]));
     let mut transfer = create_transfer(
-        board(&[("todo", &["a", "b"]), ("doing", &["c"])]),
+        vec![],
         TransferOptions {
-            controlled: true,
+            key: Some(read),
             ..Default::default()
         },
     );
@@ -1177,7 +1189,7 @@ fn bound_reorder_tracks_the_pointer_and_releases_preview(cx: &mut gpui::TestAppC
     let destination = point(px(15.), px(87.));
     cx.simulate_mouse_move(destination, MouseButton::Left, Modifiers::default());
     cx.update(|window, app| window.simulate_next_frame(app));
-    assert_eq!(owner.borrow().order(), ["c", "a", "b"]);
+    assert_eq!(owner.borrow_mut().order(), ["c", "a", "b"]);
     assert_eq!(binding.preview().unwrap().count, 2);
     assert_eq!(binding.preview().unwrap().el.unwrap().top(), px(72.));
     assert_eq!(owner.borrow().announcement(), Some("a at 2"));
@@ -1233,7 +1245,7 @@ fn reorder_pointerdown_replaces_a_stale_primary_press_without_committing(
             })
         },
         || {
-            let model = model.borrow();
+            let mut model = model.borrow_mut();
             if writes.borrow().is_empty() {
                 assert_eq!(model.committed(), initial);
             }
@@ -1277,7 +1289,7 @@ fn transfer_recovers_a_missed_release_before_testing_its_draft(cx: &mut gpui::Te
             })
         },
         || {
-            let model = model.borrow();
+            let mut model = model.borrow_mut();
             if writes.borrow().is_empty() {
                 assert_eq!(model.committed()[0].1, initial);
             }
