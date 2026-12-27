@@ -6,7 +6,7 @@ use std::cell::Cell;
 struct Page {
     popup: PopupController,
     authored_link: bool,
-    content_anchor: Option<Rc<crate::kernel::PartHandle>>,
+    props: PopupContentProps,
     before: FocusHandle,
     trigger: FocusHandle,
     content: FocusHandle,
@@ -22,7 +22,7 @@ impl Page {
         Self {
             popup,
             authored_link,
-            content_anchor: None,
+            props: Default::default(),
             before: cx.focus_handle().tab_index(0).tab_stop(true),
             trigger: cx.focus_handle().tab_index(1).tab_stop(true),
             content: cx.focus_handle(),
@@ -67,10 +67,7 @@ impl Render for Page {
         let content = popup_content(
             &self.popup,
             self.content.clone(),
-            PopupContentProps {
-                anchor: self.content_anchor.clone().map(Anchor::Element),
-                ..Default::default()
-            },
+            self.props.clone(),
             window,
             cx,
             move |_| {
@@ -106,13 +103,16 @@ impl Render for Page {
                     }),
             )
             .child(trigger)
-            .children(self.content_anchor.as_ref().map(|part| {
-                crate::parts::wrap(
+            .children(self.props.anchor.as_ref().and_then(|anchor| {
+                let Anchor::Element(part) = anchor else {
+                    return None;
+                };
+                Some(crate::parts::wrap(
                     crate::kernel::Scope::default(),
                     div().w(px(125.)).h(px(36.)),
                     Some("alternate".into()),
                     vec![part.clone()],
-                )
+                ))
             }))
             .child(div().id("after").track_focus(&self.after))
             .children(content)
@@ -172,7 +172,7 @@ fn dialog_dismissal_requires_an_outside_release_and_shields_lower_layers(cx: &mu
 }
 
 fn open_at(popup: &PopupController, cx: &mut gpui::VisualTestContext) -> Bounds<Pixels> {
-    let rect = Bounds::new(point(px(280.), px(126.)), gpui::size(px(45.), px(28.)));
+    let rect = Bounds::new(point(px(280.), px(126.)), gpui::size(px(46.), px(28.)));
     cx.update(|window, cx| {
         let anchor = crate::platform::VirtualAnchor::Rect(Rc::new(move || rect));
         drop(popup.open(
@@ -193,8 +193,11 @@ fn controller_anchor_precedes_content_anchor_only_for_its_open(cx: &mut TestAppC
     let popup = create_popup(POPOVER_PRESET, None, None);
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut page = Page::new(popup.clone(), cx);
-        page.content_anchor =
-            Some(crate::kernel::Parts::default().ensure("anchor", &"alternate".into(), cx));
+        page.props.anchor = Some(Anchor::Element(crate::kernel::Parts::default().ensure(
+            "anchor",
+            &"alternate".into(),
+            cx,
+        )));
         page
     });
     let rect = open_at(&popup, cx);
@@ -210,11 +213,75 @@ fn controller_anchor_precedes_content_anchor_only_for_its_open(cx: &mut TestAppC
         gpui::size(px(125.), px(36.))
     );
     view.update(cx, |page, cx| {
-        page.content_anchor = None;
+        page.props.anchor = None;
         cx.notify();
     });
     crate::testing::settle(cx);
     assert_eq!(popup.geometry().unwrap().anchor, trigger.size);
+}
+
+#[gpui::test]
+fn popup_placement_tracks_live_props_and_returns_to_preset_defaults(cx: &mut TestAppContext) {
+    use crate::platform::{Align, PhysicalSide};
+
+    for fresh in [false, true] {
+        let popup = create_popup(
+            PopupPreset {
+                side: Some(Side::Right),
+                ..POPOVER_PRESET
+            },
+            None,
+            None,
+        );
+        let above = PopupContentProps {
+            side: Some(Side::Top),
+            side_offset: Some(px(8.)),
+            ..Default::default()
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut page = Page::new(popup.clone(), cx);
+            if fresh {
+                page.props = above.clone();
+            }
+            page
+        });
+        let rect = open_at(&popup, cx);
+        let panel =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |page, _| page.panel.get());
+        let update = |cx: &mut gpui::VisualTestContext, props| {
+            view.update(cx, |page, cx| {
+                page.props = props;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+        };
+        if !fresh {
+            assert_eq!(popup.geometry().unwrap().side, PhysicalSide::Right);
+            update(cx, above);
+        }
+        let geometry = popup.geometry().unwrap();
+        assert_eq!(geometry.side, PhysicalSide::Top);
+        assert_eq!(geometry.align, Align::Center);
+        assert_eq!(panel(cx).center().x, rect.center().x);
+        assert_eq!(panel(cx).bottom(), rect.top() - px(8.));
+
+        update(
+            cx,
+            PopupContentProps {
+                side: Some(Side::Bottom),
+                align: Some(Align::End),
+                align_offset: Some(px(3.)),
+                ..Default::default()
+            },
+        );
+        assert_eq!(panel(cx).right(), rect.right() - px(3.));
+        assert_eq!(panel(cx).top(), rect.bottom() + px(4.));
+
+        update(cx, Default::default());
+        assert_eq!(popup.geometry().unwrap().side, PhysicalSide::Right);
+        assert_eq!(panel(cx).left(), rect.right() + px(4.));
+        assert_eq!(panel(cx).center().y, rect.center().y);
+    }
 }
 
 #[gpui::test]

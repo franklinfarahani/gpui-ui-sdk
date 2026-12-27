@@ -9,6 +9,30 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
 }
 
+#[test]
+fn placement_props_override_only_the_supplied_component_defaults() {
+    let options = PositionProps::default().options(PositionOptions::default());
+    assert_eq!((options.side, options.align), (Side::Bottom, Align::Start));
+    assert_eq!(
+        (options.side_offset, options.align_offset),
+        (px(4.), px(0.))
+    );
+
+    let options = PositionProps {
+        side: Some(Side::Top),
+        side_offset: Some(px(8.)),
+        ..Default::default()
+    }
+    .options(PositionOptions {
+        side: Side::Right,
+        align: Align::Center,
+        side_offset: px(0.),
+        ..Default::default()
+    });
+    assert_eq!((options.side, options.align), (Side::Top, Align::Center));
+    assert_eq!(options.side_offset, px(8.));
+}
+
 // Upstream `test/position.test.ts`.
 
 fn viewport() -> Bounds<Pixels> {

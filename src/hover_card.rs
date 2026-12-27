@@ -420,8 +420,8 @@ impl HoverCardContent {
             focus,
             PopupContentProps {
                 side: Some(props.side.unwrap_or(Side::Bottom)),
-                align: Some(props.align.unwrap_or(Align::Center)),
-                side_offset: Some(props.side_offset.unwrap_or(gpui::px(4.))),
+                align: props.align,
+                side_offset: props.side_offset,
                 align_offset: props.align_offset,
                 collision_padding: props.collision_padding,
                 arrow_padding: props.arrow_padding,

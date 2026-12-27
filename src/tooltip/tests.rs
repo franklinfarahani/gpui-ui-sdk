@@ -441,7 +441,10 @@ fn tooltip_trigger_takes_over_a_controller_anchor(cx: &mut TestAppContext) {
         ));
     });
     crate::testing::settle(cx);
-    assert_eq!(api.geometry().unwrap().anchor, gpui::size(px(0.), px(0.)));
+    let geometry = api.geometry().unwrap();
+    assert_eq!(geometry.anchor, gpui::size(px(0.), px(0.)));
+    assert_eq!(geometry.side, crate::platform::PhysicalSide::Top);
+    assert_eq!(geometry.align, crate::platform::Align::Center);
     let first = cx.debug_bounds("tooltip-mon").unwrap();
     assert_eq!(api.state().trigger.as_deref(), Some("tooltip-mon"));
     cx.simulate_mouse_move(first.center(), None, Modifiers::default());

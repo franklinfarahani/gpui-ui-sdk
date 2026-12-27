@@ -4,7 +4,8 @@ use super::{
 };
 use crate::kernel::{ChangeReason, ChangeSource, InputEvent};
 use crate::platform::{
-    Align, Anchor, Contains, PositionOptions, Side, VirtualAnchor, bind_popup_layer, position,
+    Align, Anchor, Contains, PositionOptions, PositionProps, Side, VirtualAnchor, bind_popup_layer,
+    position,
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, Div, FocusHandle, Pixels, Role,
@@ -75,9 +76,9 @@ pub struct PopupContentProps {
     pub label: Option<SharedString>,
     /// Placement side.
     pub side: Option<Side>,
-    /// Alignment on that side.
+    /// Alignment on that side. Defaults to center.
     pub align: Option<Align>,
-    /// Space from the anchor.
+    /// Space from the anchor. Defaults to four pixels.
     #[doc(alias = "sideOffset")]
     pub side_offset: Option<Pixels>,
     /// Shift along the anchor.
@@ -1224,18 +1225,20 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         return Some(build(None, window, cx));
     }
     if let Some(anchor) = anchor.filter(|_| preset.placement && place_by_anchor) {
-        let defaults = PositionOptions::default();
-        let options = PositionOptions {
-            side: props.side.or(preset.side).unwrap_or(defaults.side),
-            align: props.align.unwrap_or(defaults.align),
-            side_offset: props.side_offset.unwrap_or(defaults.side_offset),
-            align_offset: props.align_offset.unwrap_or(defaults.align_offset),
-            collision_padding: props
-                .collision_padding
-                .unwrap_or(defaults.collision_padding),
-            arrow_padding: props.arrow_padding.unwrap_or(defaults.arrow_padding),
-            ..defaults
-        };
+        let options = PositionProps {
+            side: props.side,
+            align: props.align,
+            side_offset: props.side_offset,
+            align_offset: props.align_offset,
+            collision_padding: props.collision_padding,
+            arrow_padding: props.arrow_padding,
+            ..Default::default()
+        }
+        .options(PositionOptions {
+            side: preset.side.unwrap_or_default(),
+            align: Align::Center,
+            ..Default::default()
+        });
         return Some(
             div()
                 .id(layer_id)
