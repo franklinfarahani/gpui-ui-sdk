@@ -4,8 +4,6 @@ mod command_search_panel;
 pub(crate) mod kernel_recipes;
 pub(crate) mod preference_panels;
 mod rating_recipes;
-mod typeahead_data;
-pub(crate) mod typeahead_panel;
 
 demos!(
     month_grid,

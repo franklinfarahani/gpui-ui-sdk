@@ -1231,6 +1231,102 @@ fn preferences_demos_mount_their_native_choice_and_preview(cx: &mut TestAppConte
     }
 }
 
+fn selected_options(cx: &mut VisualTestContext) -> Vec<String> {
+    let mut labels: Vec<_> = nodes("ListBoxOption", cx)
+        .into_iter()
+        .filter(|option| option["selected"] == true)
+        .map(|option| option["label"].as_str().unwrap().to_owned())
+        .collect();
+    labels.sort();
+    labels
+}
+
+#[gpui::test]
+fn text_demo_contacts_keep_invitations_separate_from_roving_focus(cx: &mut TestAppContext) {
+    let view = mount("behaviors/typeahead-contacts", cx);
+    assert_eq!(selected_options(view), ["Ana Flores", "Jon Reyes"]);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "2 invited")
+    );
+    click("Ada Brooks", view);
+    assert_eq!(
+        selected_options(view),
+        ["Ada Brooks", "Ana Flores", "Jon Reyes"]
+    );
+    press("j o n", view);
+    assert_eq!(focused(view)["label"], "Jon Reyes");
+    press("a", view);
+    assert_eq!(focused(view)["label"], "Jonas Weber");
+    press("space", view);
+    assert_eq!(selected_options(view).len(), 3);
+    wait(600, view);
+    press("space", view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "4 invited")
+    );
+    assert_eq!(
+        selected_options(view),
+        ["Ada Brooks", "Ana Flores", "Jon Reyes", "Jonas Weber"]
+    );
+    press("enter", view);
+    assert_eq!(
+        selected_options(view),
+        ["Ada Brooks", "Ana Flores", "Jon Reyes"]
+    );
+}
+
+#[gpui::test]
+fn text_demo_files_keep_a_longer_query_and_escape_resets_it(cx: &mut TestAppContext) {
+    let view = mount("behaviors/typeahead-files", cx);
+    assert_eq!(selected_options(view), ["Invoices"]);
+    click("New Folder", view);
+    assert_eq!(selected_options(view), ["New Folder"]);
+    press("home n", view);
+    assert_eq!(selected_options(view), ["New Folder"]);
+    wait(750, view);
+    press("e w space l", view);
+    assert_eq!(selected_options(view), ["New Logo.png"]);
+    for (keys, name) in [
+        ("escape p", "Photos"),
+        ("p", "Plan.pdf"),
+        ("p", "Poster.png"),
+        ("end", "Report.pdf"),
+        ("home", "Invoices"),
+    ] {
+        press(keys, view);
+        assert_eq!(focused(view)["label"], "Documents");
+        assert_eq!(selected_options(view), [name]);
+    }
+}
+
+#[gpui::test]
+fn text_demo_commands_match_the_icon_name_and_skip_shortcuts(cx: &mut TestAppContext) {
+    let view = mount("core/command-list", cx);
+    click("command-list", view);
+    assert_eq!(focused(view)["label"], "Edit");
+    let mut labels: Vec<_> = nodes("ListBoxOption", view)
+        .into_iter()
+        .map(|option| option["label"].as_str().unwrap().to_owned())
+        .collect();
+    labels.sort();
+    assert_eq!(labels, ["Copy", "Cut", "Delete", "Paste"]);
+    assert_eq!(selected_options(view), ["Copy"]);
+    press("c", view);
+    assert_eq!(selected_options(view), ["Cut"]);
+    press("c", view);
+    assert_eq!(selected_options(view), ["Copy"]);
+    wait(600, view);
+    press("d", view);
+    assert_eq!(selected_options(view), ["Delete"]);
+    press("up", view);
+    assert_eq!(selected_options(view), ["Delete"]);
+    assert_eq!(focused(view)["label"], "Edit");
+}
+
 #[gpui::test]
 fn text_demo_typeahead_moves_roving_focus_and_virtual_selection(cx: &mut TestAppContext) {
     let roving = mount("behaviors/typeahead", cx);
@@ -1238,14 +1334,26 @@ fn text_demo_typeahead_moves_roving_focus_and_virtual_selection(cx: &mut TestApp
     assert_eq!(focused(roving)["label"], "Peach");
     press("p", roving);
     assert_eq!(focused(roving)["label"], "Pear");
+    assert!(selected_options(roving).is_empty());
+    wait(600, roving);
+    press("p l", roving);
+    assert_eq!(focused(roving)["label"], "Plum");
+    press("home down", roving);
+    assert_eq!(focused(roving)["label"], "Banana");
     let virtual_list = mount("core/fruit-picker", cx);
-    press("tab p p", virtual_list);
+    click("fruit-picker", virtual_list);
+    assert_eq!(selected_options(virtual_list), ["Apple"]);
+    press("p p", virtual_list);
     assert_eq!(focused(virtual_list)["label"], "Fruit");
-    assert!(
-        nodes("ListBoxOption", virtual_list)
-            .iter()
-            .any(|node| { node["label"] == "Pear" && node["selected"] == true })
-    );
+    assert_eq!(selected_options(virtual_list), ["Pear"]);
+    wait(600, virtual_list);
+    press("p l", virtual_list);
+    assert_eq!(selected_options(virtual_list), ["Plum"]);
+    press("down down", virtual_list);
+    assert_eq!(selected_options(virtual_list), ["Quince"]);
+    press("up", virtual_list);
+    assert_eq!(selected_options(virtual_list), ["Plum"]);
+    assert_eq!(focused(virtual_list)["label"], "Fruit");
 }
 
 #[gpui::test]
