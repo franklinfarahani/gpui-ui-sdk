@@ -224,6 +224,80 @@ fn mounted_input_write_results_and_slot_states_follow_live_fieldset(cx: &mut Tes
 }
 
 #[gpui::test]
+fn history_yields_arrows_to_read_only_email_and_open_popup_inputs(cx: &mut TestAppContext) {
+    #[derive(Default)]
+    struct Host {
+        controller: InputController,
+        kind: InputType,
+        read_only: bool,
+        bubbled: Vec<String>,
+    }
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .on_key_down(cx.listener(|host, event: &gpui::KeyDownEvent, _, _| {
+                    host.bubbled.push(event.keystroke.key.clone());
+                }))
+                .child(
+                    Input::new()
+                        .controller(&self.controller)
+                        .r#type(self.kind)
+                        .read_only(self.read_only)
+                        .default_value("draft"),
+                )
+        }
+    }
+
+    for (kind, read_only, popup, key) in [
+        (InputType::Text, false, false, "shift-up"),
+        (InputType::Text, false, false, "alt-up"),
+        (InputType::Text, true, false, "up"),
+        (InputType::Search, false, true, "up"),
+        (InputType::Email, false, false, "up"),
+    ] {
+        let mut page = crate::testing::mount(cx, |_, _| Host {
+            kind,
+            read_only,
+            ..Default::default()
+        });
+        let controller = page.read(|host, _, _| host.controller.clone());
+        let editor = controller.editor().unwrap();
+        editor.update(page.context(), |editor, _| {
+            editor.set_history(["one", "two"]);
+            editor.set_popup_expanded(popup);
+        });
+        page.context()
+            .update(|window, cx| controller.focus(window, cx));
+        page.keys(key);
+        assert_eq!(
+            controller.get_value().as_ref(),
+            "draft",
+            "{kind:?} {key} popup={popup}"
+        );
+        page.read(|host, _, _| assert_eq!(host.bubbled, ["up"]));
+
+        let root = page.root().clone();
+        root.update(page.context(), |host, cx| {
+            host.read_only = false;
+            host.kind = InputType::Url;
+            cx.notify();
+        });
+        editor.update(page.context(), |editor, _| editor.set_popup_expanded(false));
+        page.settle();
+        assert_eq!(controller.editor(), Some(editor.clone()));
+        page.keys("up");
+        assert_eq!(controller.get_value().as_ref(), "two");
+        editor.update(page.context(), |editor, _| editor.set_popup_expanded(true));
+        page.keys("down");
+        assert_eq!(controller.get_value().as_ref(), "two");
+        page.read(|host, _, _| assert_eq!(host.bubbled, ["up", "down"]));
+        editor.update(page.context(), |editor, _| editor.set_popup_expanded(false));
+        page.keys("down");
+        assert_eq!(controller.get_value().as_ref(), "draft");
+    }
+}
+
+#[gpui::test]
 fn input_controller_clear_and_veto_preserve_the_published_value(cx: &mut TestAppContext) {
     #[derive(Default)]
     struct Writer {

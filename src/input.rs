@@ -462,6 +462,10 @@ impl InputApi {
             input.set_disabled(disabled, cx);
             input.set_read_only(!editable && !disabled, cx);
             input.set_required(options.props.required, cx);
+            input.set_history_enabled(matches!(
+                options.r#type,
+                InputType::Text | InputType::Search | InputType::Url | InputType::Tel
+            ));
             input.set_label(label, cx);
             input.set_described(described, cx);
         });

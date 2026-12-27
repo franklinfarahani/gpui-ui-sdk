@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2438
+  "extra": 2436
  },
  "present": [
   "accordion",
@@ -9692,10 +9692,8 @@
   "text::TextField::new<PASSWORD> [method]",
   "text::TextField::on_value_change<PASSWORD> [method]",
   "text::TextField::set_controlled_value<PASSWORD> [method]",
-  "text::TextField::set_disabled<PASSWORD> [method]",
   "text::TextField::set_history<PASSWORD> [method]",
   "text::TextField::set_placeholder<PASSWORD> [method]",
-  "text::TextField::set_read_only<PASSWORD> [method]",
   "text::TextField::set_value<PASSWORD> [method]",
   "text::TextField::value<PASSWORD> [method]",
   "text::TextField::with_default_value<PASSWORD> [method]",

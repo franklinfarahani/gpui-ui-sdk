@@ -243,14 +243,14 @@ mod tests {
 
         let labels = ["Lamp", "Lock", "Loop", "Note"];
         let mut current = None;
-        for expected in [0, 1, 2, 0] {
-            current = search.search(&labels, current, 'l', at(700));
+        for (time, expected) in [(800, 0), (900, 1), (1000, 2), (1100, 0)] {
+            current = search.search(&labels, current, 'l', at(time));
             assert_eq!(current, Some(expected));
         }
 
         search.reset();
-        assert_eq!(search.search(&["Open file"], None, ' ', at(700)), None);
-        assert!(!search.active(at(700)));
+        assert_eq!(search.search(&["Open file"], None, ' ', at(1100)), None);
+        assert!(!search.active(at(1100)));
     }
 
     #[test]
@@ -289,12 +289,13 @@ mod tests {
         assert_eq!(search.search(&labels, Some(1), 'a', now), Some(0));
 
         search.reset();
-        let labels = ["Share", "Shade", "Show sidebar"];
+        let labels = ["Shade", "Share", "Show sidebar"];
+        let mut current = Some(0);
         for key in "sha".chars() {
-            // The initial letter wraps from the last item. Both remaining
-            // prefixes match the current item and the one after it.
-            let current = if key == 's' { 2 } else { 0 };
-            assert_eq!(search.search(&labels, Some(current), key, now), Some(0));
+            // The first letter moves off Shade. Both names match the longer
+            // prefixes, so restarting from the first item would lose Share.
+            current = search.search(&labels, current, key, now);
+            assert_eq!(current, Some(1));
         }
     }
 

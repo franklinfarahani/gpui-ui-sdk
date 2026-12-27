@@ -467,7 +467,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     }
 
     /// Prevents focus and editing while disabled.
-    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         if self.disabled == disabled {
             return;
         }
@@ -478,7 +478,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
     }
 
     /// Prevents editing while allowing selection.
-    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         if self.read_only == read_only {
             return;
         }
@@ -696,6 +696,10 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         );
     }
 
+    pub(crate) fn set_history_enabled(&mut self, enabled: bool) {
+        self.recall.suspend(!enabled);
+    }
+
     pub(crate) fn reset_recall(&mut self) {
         self.recall.reset();
     }
@@ -729,7 +733,7 @@ impl<const PASSWORD: bool> TextField<PASSWORD> {
         let selection = self.edit.selection();
 
         match (stroke.key.as_str(), command && !modifiers.alt) {
-            ("up" | "down", _) if !PASSWORD && self.editable() => {
+            ("up" | "down", _) if !PASSWORD && !self.popup_expanded && self.editable() => {
                 let Some(direction) = FieldRecall::direction(stroke) else {
                     return;
                 };
