@@ -2776,6 +2776,11 @@ scroll-area.test.ts	189	custom_scrollbar_parts_leave_the_native_accessibility_tr
 scroll-area.test.ts	196	always_shows_a_bar_when_content_fits
 scroll-area.test.ts	217	focused_viewport_keys_release_following_while_a_nested_input_does_not
 scroll-area.test.ts	227	scroll_area_uses_measured_child_extent
+scroll-lock-tap.test.ts	38	modal_button_and_icon_wobbling_taps_activate_once
+scroll-lock-tap.test.ts	45	modal_button_drag_neither_activates_nor_scrolls_the_page
+scroll-lock-tap.test.ts	59	top_modal_owns_the_wobbling_tap_with_two_modals_open
+scroll-lock-tap.test.ts	68	modal_button_and_icon_wobbling_taps_activate_once
+scroll-lock-tap.test.ts	77	modal_touch_scroll_leaves_the_next_wobbling_tap_intact
 scroll-picker.test.ts	17	picker_geometry_rounds_and_clamps
 scroll-picker.test.ts	23	picker_geometry_rounds_and_clamps
 scroll-picker.test.ts	28	picker_geometry_rounds_and_clamps

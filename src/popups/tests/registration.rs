@@ -25,7 +25,6 @@ impl Render for RegisteredPanel {
                             div().size(px(120.)).child(
                                 div()
                                     .id("registered-popup-field")
-                                    .debug_selector(|| "registered-popup-field".into())
                                     .track_focus(&child)
                                     .child("Field"),
                             )
@@ -50,7 +49,7 @@ fn focused_descendant_belongs_to_popup_only_while_content_is_registered(cx: &mut
     crate::testing::settle(cx);
 
     let (panel, child) = host.read_with(cx, |host, _| (host.panel.clone(), host.child.clone()));
-    assert!(cx.debug_bounds("registered-popup-field").is_some());
+    assert!(cx.update(|window, _| child.is_rendered(window)));
     cx.update(|window, cx| child.focus(window, cx));
     crate::testing::settle(cx);
     cx.update(|window, cx| {
@@ -65,7 +64,6 @@ fn focused_descendant_belongs_to_popup_only_while_content_is_registered(cx: &mut
         cx.notify();
     });
     crate::testing::settle(cx);
-    assert!(cx.debug_bounds("registered-popup-field").is_none());
     cx.update(|window, cx| {
         assert!(!child.is_rendered(window));
         assert!(!panel.contains_focused(window, cx));
