@@ -85,13 +85,14 @@ impl Render for Stage {
         let content_width = match self.id.as_str() {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
             "behaviors/spatial-shelves" | "behaviors/spatial-tiles" => 584.,
+            "behaviors/spatial-focus" => 384.,
             "behaviors/spatial-seats" => 448.,
             "behaviors/typeahead-files" | "behaviors/typeahead-contacts" => 448.,
             "core/city-picker" => 248.,
             "core/command-search" | "core/command-highlights" | "behaviors/typeahead-countries" => {
                 320.
             }
-            "dialog/inline" => 320.,
+            "behaviors/nearest-city" | "dialog/inline" => 320.,
             "dialog/payload" => 310.,
             "alert-dialog/confirm" | "toast/overlay-host" => 240.,
             id if id.starts_with("otp-input/")

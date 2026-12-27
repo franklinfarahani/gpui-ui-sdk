@@ -1852,12 +1852,41 @@ fn focus_demo_spatial_notes_follow_their_physical_positions(cx: &mut TestAppCont
     assert_eq!(focused(view)["label"], "Call Hollis");
     press("right", view);
     assert_eq!(focused(view)["label"], "Ship docs");
+    press("end", view);
+    assert_eq!(focused(view)["label"], "Gym");
+    click("Lunch", view);
+    assert_eq!(focused(view)["label"], "Lunch");
+    press("home", view);
+    assert_eq!(focused(view)["label"], "Call Hollis");
+    assert!(focused(view)["selected"].is_null());
+}
+
+#[gpui::test]
+fn spatial_city_buttons_and_focused_map_use_the_same_coordinates(cx: &mut TestAppContext) {
+    let view = mount("behaviors/nearest-city", cx);
+    let map = |view: &mut VisualTestContext| nodes("Image", view)[0]["label"].clone();
+    assert_eq!(map(view), "Map, Paris chosen");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "North");
+    press("enter", view);
+    assert_eq!(map(view), "Map, London chosen");
+    click("South", view);
+    assert_eq!(focused(view)["label"], "South");
+    assert_eq!(map(view), "Map, Paris chosen");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Map, Paris chosen");
+    press("down", view);
+    assert_eq!(focused(view)["label"], "Map, Lisbon chosen");
+    press("up right", view);
+    assert_eq!(focused(view)["label"], "Map, Vienna chosen");
+    press("home end", view);
+    assert_eq!(focused(view)["label"], "Map, Vienna chosen");
 }
 
 #[gpui::test]
 fn focus_demos_mount_spatial_fixtures(cx: &mut TestAppContext) {
     for (name, count) in [
-        ("nearest-city", 6),
+        ("nearest-city", 4),
         ("spatial-seats", 40),
         ("spatial-shelves", 24),
         ("spatial-tiles", 7),
