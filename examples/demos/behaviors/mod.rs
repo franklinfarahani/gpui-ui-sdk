@@ -7,7 +7,6 @@ mod canvas_connect_examples;
 mod canvas_viewport_examples;
 mod color_examples;
 pub(crate) mod date_examples;
-mod drag_movement_examples;
 mod drag_pointer_examples;
 mod drag_preview_examples;
 mod drag_tree_examples;

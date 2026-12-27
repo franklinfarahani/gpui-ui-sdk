@@ -3973,6 +3973,98 @@ fn recipe_reorder_controls_pick_up_move_cancel_drop_and_send_to_top(cx: &mut Tes
     );
 }
 
+const FORM_REORDER_FIELDS: [&str; 5] = ["Full name", "Email", "Phone", "Preferred date", "Notes"];
+const FORM_REORDER_MOVED: [&str; 5] = ["Email", "Phone", "Full name", "Preferred date", "Notes"];
+
+fn assert_form_reorder_required(required: [&str; 2], view: &mut VisualTestContext) {
+    let switches = nodes("Switch", view);
+    assert_eq!(switches.len(), FORM_REORDER_FIELDS.len());
+    for field in FORM_REORDER_FIELDS {
+        let label = format!("{field} is required");
+        let switch = switches
+            .iter()
+            .find(|switch| switch["label"] == label)
+            .unwrap();
+        assert_eq!(
+            switch["toggled"],
+            if required.contains(&field) {
+                "True"
+            } else {
+                "False"
+            },
+            "{label}"
+        );
+    }
+}
+
+#[gpui::test]
+fn form_reorder_keyboard_preserves_required_state_through_cancel_and_drop(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-form", cx);
+    let lists = nodes("List", view);
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0]["label"], "Fields");
+    assert_eq!(nodes("Heading", view)[0]["label"], "Booking Request");
+    assert_eq!(nodes("ListItem", view).len(), FORM_REORDER_FIELDS.len());
+    assert_vertical_reorder_order(&FORM_REORDER_FIELDS, view);
+    assert_form_reorder_required(["Full name", "Email"], view);
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Reorder Full name");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Full name is required");
+    press("space", view);
+    assert_eq!(focused(view)["toggled"], "True");
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    view.run_until_parked();
+    assert_eq!(focused(view)["toggled"], "False");
+    assert_vertical_reorder_order(&FORM_REORDER_FIELDS, view);
+    click("Phone is required", view);
+    assert_form_reorder_required(["Email", "Phone"], view);
+
+    click("Reorder Full name", view);
+    assert_eq!(focused(view)["label"], "Reorder Full name");
+    press("space down down", view);
+    assert_vertical_reorder_order(&FORM_REORDER_MOVED, view);
+    assert_eq!(focused(view)["label"], "Reorder Full name");
+    assert_form_reorder_required(["Email", "Phone"], view);
+    press("escape", view);
+    assert_vertical_reorder_order(&FORM_REORDER_FIELDS, view);
+    assert_eq!(focused(view)["label"], "Reorder Full name");
+    assert_form_reorder_required(["Email", "Phone"], view);
+
+    press("space down down space", view);
+    assert_vertical_reorder_order(&FORM_REORDER_MOVED, view);
+    assert_eq!(focused(view)["label"], "Reorder Full name");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Full name is required");
+    assert_form_reorder_required(["Email", "Phone"], view);
+}
+
+#[gpui::test]
+fn form_reorder_pointer_uses_the_grip_and_measures_the_destination_field(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-form", cx);
+    let end =
+        view.debug_bounds("Phone").unwrap().center() + gpui::point(gpui::px(0.), gpui::px(6.));
+    let drag = |selector: &'static str, order: &[&'static str], view: &mut VisualTestContext| {
+        let start = view.debug_bounds(selector).unwrap().center();
+        let mods = Modifiers::none();
+        view.simulate_mouse_move(start, None, mods);
+        view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+        view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        gpui_ui_sdk::testing::settle(view);
+        view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+        view.run_until_parked();
+        assert_vertical_reorder_order(order, view);
+    };
+    drag("Full name", &FORM_REORDER_FIELDS, view);
+    drag("Reorder Full name", &FORM_REORDER_MOVED, view);
+    assert_eq!(focused(view)["label"], "Reorder Full name");
+    assert_form_reorder_required(["Full name", "Email"], view);
+}
+
 #[gpui::test]
 fn drag_demos_mount_pointer_preview_list_and_tree_views(cx: &mut TestAppContext) {
     for (name, selector) in [

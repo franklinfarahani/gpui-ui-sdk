@@ -288,3 +288,26 @@ for (const name of [
     await expect(frame.locator("textarea")).not.toBeFocused();
   });
 }
+
+test("the booking grip reorders a field independently of its Required switch", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-reorder/",
+    "behaviors/reorder-form",
+  );
+  await page.keyboard.press("Tab");
+  const initial = await canvas.screenshot();
+  for (const key of ["Space", "ArrowDown"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+  for (const key of ["Tab", "Space", "Shift+Tab"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  const changed = await canvas.screenshot();
+  for (const key of ["Space", "ArrowDown", "Space"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(changed)).toBe(false);
+  for (const key of ["Space", "ArrowUp", "Space"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(changed)).toBe(true);
+  await page.keyboard.press("Shift+Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

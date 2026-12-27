@@ -91,7 +91,7 @@ example_list!(
         .into_any_element()),
 );
 
-fn track(root: Switch, width: f32, rtl: bool, glyph: Option<&'static str>) -> Switch {
+pub(crate) fn track(root: Switch, width: f32, rtl: bool, glyph: Option<&'static str>) -> Switch {
     let colors = styles::colors();
     let thumb = width * 0.42;
     root.w(px(width))
