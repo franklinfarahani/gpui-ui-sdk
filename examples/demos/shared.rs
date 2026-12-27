@@ -126,7 +126,9 @@ impl Render for Stage {
             "behaviors/transfer-columns" => 448.,
             "behaviors/transfer-meals" => 352.,
             "behaviors/bind-drag" | "behaviors/bind-drag-collapse" => 448.,
-            "behaviors/bind-drag-split" | "behaviors/bind-drag-dial" => 600.,
+            "behaviors/bind-drag-split"
+            | "behaviors/bind-drag-dial"
+            | "behaviors/tree-reorder-outline" => 600.,
             "behaviors/bind-drag-scrub" => 192.,
             "behaviors/bind-drag-compare" => 400.,
             "behaviors/focus-recovery" => 256.,

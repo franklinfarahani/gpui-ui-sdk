@@ -548,3 +548,23 @@ test("Pages tree restores depth on Escape and leaves through one Tab stop", asyn
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("depth limits protect Inbox and the entire Work subtree", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-tree-reorder/",
+    "behaviors/tree-reorder-limits",
+  );
+  await page.keyboard.press("Tab");
+  const inbox = await canvas.screenshot();
+  await page.keyboard.press("Space");
+  expect((await canvas.screenshot()).equals(inbox)).toBe(true);
+  for (const key of ["ArrowDown", "Space"]) await page.keyboard.press(key);
+  const picked = await canvas.screenshot();
+  await page.keyboard.press("ArrowRight");
+  expect((await canvas.screenshot()).equals(picked)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await canvas.screenshot()).equals(picked)).toBe(false);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

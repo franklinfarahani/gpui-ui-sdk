@@ -5941,6 +5941,112 @@ fn drag_demo_pages_pointer_uses_twenty_pixel_indent_and_cancels(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn drag_demo_handbook_renumbers_whole_sections_during_draft_and_drop(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder-outline", cx);
+    assert_eq!(nodes("Tree", view)[0]["label"], "Team Handbook outline");
+    let sections = |view: &mut VisualTestContext| {
+        let rows = nodes("TreeItem", view);
+        ["Meetings", "Weekly Planning", "Working Hours"].map(|title| {
+            rows.iter()
+                .find_map(|row| row["label"].as_str().filter(|label| label.contains(title)))
+                .unwrap()
+                .to_owned()
+        })
+    };
+    let initial = [
+        "2.2 Meetings, 5 min",
+        "2.2.1 Weekly Planning, 2 min",
+        "2.1 Working Hours, 4 min",
+    ];
+    let moved = [
+        "2.1 Meetings, 5 min",
+        "2.1.1 Weekly Planning, 2 min",
+        "2.2 Working Hours, 4 min",
+    ];
+    assert_eq!(sections(view), initial);
+    click("Meetings", view);
+    press("space up", view);
+    assert_eq!(sections(view), moved);
+    press("escape", view);
+    assert_eq!(sections(view), initial);
+    press("space up space", view);
+    assert_eq!(sections(view), moved);
+    assert_eq!(focused(view)["label"], moved[0]);
+    press("down", view);
+    assert_eq!(focused(view)["label"], moved[1]);
+}
+
+#[gpui::test]
+fn drag_demo_handbook_hides_minutes_at_narrow_width_and_preserves_focus(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder-outline", cx);
+    click("Meetings", view);
+    for (width, expected) in [
+        (352., "2.2 Meetings, 5 min"),
+        (351., "2.2 Meetings"),
+        (320., "2.2 Meetings"),
+        (400., "2.2 Meetings, 5 min"),
+    ] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(480.)));
+        gpui_ui_sdk::testing::settle(view);
+        assert_eq!(focused(view)["label"], expected);
+        assert!(view.debug_bounds("Meetings").unwrap().right() <= gpui::px(width));
+    }
+}
+
+#[gpui::test]
+fn drag_demo_limits_vetoes_inbox_pickup_and_preserves_subtree_depth(cx: &mut TestAppContext) {
+    let view = mount("behaviors/tree-reorder-limits", cx);
+    assert_eq!(nodes("Tree", view)[0]["label"], "Folders");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Inbox");
+    assert_eq!(focused(view)["value"], "12");
+    press("space down", view);
+    assert_eq!(focused(view)["label"], "Work");
+    assert!(view.debug_bounds("Inbox").unwrap().top() < view.debug_bounds("Work").unwrap().top());
+
+    press("space right", view);
+    assert_eq!(focused(view)["level"], 1);
+    let level = |name, view: &mut VisualTestContext| {
+        nodes("TreeItem", view)
+            .into_iter()
+            .find(|row| row["label"] == name)
+            .unwrap()["level"]
+            .clone()
+    };
+    assert_eq!(level("Reports", view), 2);
+    assert_eq!(level("Drafts", view), 2);
+    press("escape", view);
+    click("Indent Work", view);
+    assert_eq!(focused(view)["label"], "Work");
+    assert_eq!(focused(view)["level"], 1);
+    assert_eq!(level("Drafts", view), 2);
+}
+
+#[gpui::test]
+fn drag_demo_limits_buttons_preserve_row_focus_and_keyboard_drop_announces_level(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/tree-reorder-limits", cx);
+    click("Drafts", view);
+    assert_eq!(focused(view)["level"], 2);
+    click("Indent Drafts", view);
+    assert_eq!(focused(view)["label"], "Drafts");
+    assert_eq!(focused(view)["level"], 2);
+    click("Outdent Drafts", view);
+    assert_eq!(focused(view)["label"], "Drafts");
+    assert_eq!(focused(view)["level"], 1);
+    press("space right space", view);
+    assert_eq!(focused(view)["label"], "Drafts");
+    assert_eq!(focused(view)["level"], 2);
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Drafts moved, level 2.")
+    );
+}
+
+#[gpui::test]
 fn drag_demo_tree_moves_an_entire_section(cx: &mut TestAppContext) {
     let view = mount("behaviors/tree-reorder", cx);
     let row_order = |view: &mut VisualTestContext| {
