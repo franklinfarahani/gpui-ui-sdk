@@ -638,6 +638,7 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
         card: Rc<Popover>,
         focus: FocusHandle,
         seen: Rc<RefCell<Option<PopupGeometry>>>,
+        graphic: Option<gpui::Size<gpui::Pixels>>,
         side: Side,
         anchor: gpui::Point<gpui::Pixels>,
     }
@@ -645,6 +646,7 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let card = self.card.clone();
             let seen = self.seen.clone();
+            let graphic = self.graphic;
             let content = PopoverContent::bind(
                 &self.card,
                 self.focus.clone(),
@@ -658,41 +660,122 @@ fn popover_arrow_tracks_the_resolved_side_and_offset(cx: &mut TestAppContext) {
                 cx,
                 move |_| {
                     div()
+                        .debug_selector(|| "arrow-panel".into())
                         .w(px(100.))
                         .h(px(60.))
-                        .child(PopoverArrow::bind(&card, |arrow| {
-                            seen.replace(arrow.geometry);
-                            div().into_any_element()
+                        .children(graphic.map(|size| {
+                            PopoverArrow::bind(&card, |arrow| {
+                                seen.replace(arrow.geometry);
+                                div()
+                                    .debug_selector(|| "arrow-graphic".into())
+                                    .w(size.width)
+                                    .h(size.height)
+                                    .into_any_element()
+                            })
                         }))
                 },
             );
             div().children(content)
         }
     }
-    for (side, x, y, placed, arrow_offset) in [
-        (Side::Top, 120., 2., PhysicalSide::Bottom, 50.),
-        (Side::Bottom, 2., 90., PhysicalSide::Bottom, 12.),
-        (Side::Right, 120., 90., PhysicalSide::Right, 30.),
+    for (side, x, y, placed, arrow_offset, clamped) in [
+        (Side::Top, 120., 2., PhysicalSide::Bottom, 50., false),
+        (Side::Top, 120., 120., PhysicalSide::Top, 50., false),
+        (Side::Bottom, 2., 90., PhysicalSide::Bottom, 12., true),
+        (Side::Right, 120., 90., PhysicalSide::Right, 30., false),
+        (Side::Left, 220., 90., PhysicalSide::Left, 30., false),
     ] {
         let seen = Rc::new(RefCell::new(None));
-        let (_, cx) = cx.add_window_view(|w, cx| Example {
+        let (view, cx) = cx.add_window_view(|w, cx| Example {
             card: Rc::new(Popover::new(
                 PopoverOptions {
                     default_open: true,
+                    exit_duration: std::time::Duration::from_millis(200),
                     ..Default::default()
                 },
                 w,
                 cx,
             )),
             focus: cx.focus_handle(),
+            graphic: None,
             seen: seen.clone(),
             side,
             anchor: gpui::point(px(x), px(y)),
         });
+        cx.simulate_accessibility_activation();
         crate::testing::settle(cx);
-        let geometry = seen.borrow().expect("positioned arrow");
-        assert_eq!(geometry.side, placed);
-        assert_eq!(geometry.arrow_offset, px(arrow_offset));
+        assert!(seen.borrow().is_none());
+        for (width, height) in [(12., 6.), (18., 10.)] {
+            crate::popups::LAST_ARROW_HIDDEN.set(None);
+            view.update(cx, |v, cx| {
+                v.graphic = Some(gpui::size(px(width), px(height)));
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            assert_eq!(crate::popups::LAST_ARROW_HIDDEN.take(), Some(true));
+            let geometry = seen.borrow().expect("positioned arrow");
+            assert_eq!(geometry.side, placed);
+            assert_eq!(geometry.arrow_offset, px(arrow_offset));
+            let expected = match placed {
+                PhysicalSide::Right | PhysicalSide::Left => 30. - height / 2.,
+                _ if clamped => 12.,
+                _ => 50. - width / 2.,
+            };
+            #[cfg(debug_assertions)]
+            {
+                let panel = cx.debug_bounds("arrow-panel").unwrap();
+                let graphic = cx.debug_bounds("arrow-graphic").unwrap();
+                if matches!(placed, PhysicalSide::Right | PhysicalSide::Left) {
+                    assert_eq!(
+                        graphic.center().x,
+                        if placed == PhysicalSide::Right {
+                            panel.left()
+                        } else {
+                            panel.right()
+                        }
+                    );
+                    assert_eq!(graphic.top() - panel.top(), px(expected));
+                } else {
+                    assert_eq!(
+                        graphic.center().y,
+                        if placed == PhysicalSide::Bottom {
+                            panel.top()
+                        } else {
+                            panel.bottom()
+                        }
+                    );
+                    assert_eq!(graphic.left() - panel.left(), px(expected));
+                }
+            }
+            let placement =
+                view.read_with(cx, |v, _| v.card.api().geometry().unwrap().arrow.unwrap());
+            assert_eq!(placement.offset, px(expected));
+            assert_eq!(placement.clamped, clamped);
+            cx.update(|w, cx| {
+                w.simulate_next_frame(cx);
+            });
+            crate::testing::settle(cx);
+            assert_eq!(seen.borrow().unwrap().arrow, Some(placement));
+        }
+        #[cfg(debug_assertions)]
+        {
+            let graphic = cx.debug_bounds("arrow-graphic").unwrap();
+            let popup = view.read_with(cx, |v, _| v.card.api().clone());
+            cx.update(|w, cx| assert!(popup.close(Default::default(), None, w, cx)));
+            crate::testing::settle(cx);
+            assert!(popup.state().mounted);
+            assert_eq!(cx.debug_bounds("arrow-graphic"), Some(graphic));
+            cx.update(|w, cx| assert!(popup.set_open(true, Default::default(), w, cx)));
+            crate::testing::settle(cx);
+        }
+        view.update(cx, |v, cx| {
+            v.graphic = None;
+            cx.notify();
+        });
+        crate::testing::settle(cx);
+        view.read_with(cx, |v, _| {
+            assert!(v.card.api().geometry().unwrap().arrow.is_none())
+        });
     }
 }
 

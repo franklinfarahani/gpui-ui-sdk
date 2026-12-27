@@ -62,7 +62,6 @@ impl Render for Preview {
         let rtl = matches!(self.example, Example::Rtl);
         let arrow = !matches!(self.example, Example::Basic);
         let card = self.card.clone();
-        let side = self.side;
         let content = HoverCardContent::bind(
             &self.card,
             self.content.clone(),
@@ -78,18 +77,8 @@ impl Render for Preview {
                 profile(person, rtl, arrow)
                     .relative()
                     .children(arrow.then(|| {
-                        HoverCardArrow::bind(&card, |state| {
-                            div()
-                                .absolute()
-                                .size(px(8.))
-                                .bg(colors.paper)
-                                .when(state.open, |arrow| match side {
-                                    Side::Top => arrow.bottom(px(-4.)).left(px(20.)),
-                                    Side::Left => arrow.right(px(-4.)).top(px(20.)),
-                                    Side::Right => arrow.left(px(-4.)).top(px(20.)),
-                                    _ => arrow.top(px(-4.)).left(px(20.)),
-                                })
-                                .into_any_element()
+                        HoverCardArrow::bind(&card, |_| {
+                            div().size(px(8.)).bg(colors.paper).into_any_element()
                         })
                     }))
             },

@@ -997,7 +997,6 @@ impl gpui::Element for PlacedMenuPanel {
                 crate::platform::compute_placement(anchor, measured, viewport, &self.options);
             self.element.prepaint_at(placement.origin, window, cx);
             self.rendered_arrow = self.arrow.as_ref().map(|arrow| {
-                use crate::platform::PhysicalSide;
                 let mut element = (arrow.0)(MenuArrowState {
                     open: true,
                     side: placement.side,
@@ -1011,21 +1010,7 @@ impl gpui::Element for PlacedMenuPanel {
                     placement.side,
                     self.options.arrow_padding,
                 );
-                let origin = match placement.side {
-                    PhysicalSide::Top => gpui::point(
-                        popup.left() + arrow.offset,
-                        popup.bottom() - size.height / 2.,
-                    ),
-                    PhysicalSide::Bottom => {
-                        gpui::point(popup.left() + arrow.offset, popup.top() - size.height / 2.)
-                    }
-                    PhysicalSide::Left => {
-                        gpui::point(popup.right() - size.width / 2., popup.top() + arrow.offset)
-                    }
-                    PhysicalSide::Right => {
-                        gpui::point(popup.left() - size.width / 2., popup.top() + arrow.offset)
-                    }
-                };
+                let origin = arrow.origin(popup, size, placement.side);
                 element.prepaint_at(origin, window, cx);
                 element
             });

@@ -5,7 +5,7 @@ use super::{
 use crate::kernel::{ChangeReason, ChangeSource, InputEvent};
 use crate::platform::{
     Align, Anchor, Contains, PositionOptions, PositionProps, Side, VirtualAnchor, bind_popup_layer,
-    position,
+    position_with_anchor,
 };
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, Bounds, Div, FocusHandle, Pixels, Role,
@@ -21,6 +21,11 @@ use std::{
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "shortcuts")))]
 thread_local! {
     pub(crate) static LAST_HINT_HIDDEN: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "popover")))]
+thread_local! {
+    pub(crate) static LAST_ARROW_HIDDEN: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 // The trigger already announces the keys. Suppress the visual hint and its children.
@@ -1173,7 +1178,6 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             let panel = panel
                 .w(bounds.size.width)
                 .h(bounds.size.height)
-                .overflow_hidden()
                 .id(id.clone())
                 .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
                 .with_animation(id, Animation::new(duration), |panel, progress| {
@@ -1227,6 +1231,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     popup.final_focus = props.final_focus.unwrap_or(PopupFocusTarget::Auto);
     let focus_pending = std::mem::take(&mut popup.initial_focus_pending);
     let content_bounds = popup.content_bounds.clone();
+    let arrow = popup.arrow.clone();
     drop(popup);
     super::warm::change(
         controller,
@@ -1253,10 +1258,11 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     let layer_id = SharedString::from(format!("popup-layer-{:p}", Rc::as_ptr(&controller.0)));
     let controller = controller.clone();
     let modal = state.modal;
-    let build = move |geometry, window: &mut Window, cx: &mut App| {
+    let build = move |geometry, arrow_anchor, window: &mut Window, cx: &mut App| {
         {
             let mut popup = controller.0.borrow_mut();
             popup.geometry = geometry;
+            popup.arrow_anchor = arrow_anchor;
             popup.title = None;
             popup.description = None;
         }
@@ -1276,6 +1282,12 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             .track_focus(&focus);
         {
             let mut popup = controller.0.borrow_mut();
+            if popup.arrow_anchor.take().is_some() || geometry.is_none() {
+                popup.arrow = None;
+                if let Some(geometry) = popup.geometry.as_mut() {
+                    geometry.arrow = None;
+                }
+            }
             let name = props
                 .label
                 .clone()
@@ -1376,7 +1388,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         popup_viewport(presentation, layer)
     };
     if inline && !is_sheet {
-        return Some(build(None, window, cx));
+        return Some(build(None, None, window, cx));
     }
     if let Some(anchor) = anchor.filter(|_| preset.placement && place_by_anchor) {
         let options = PositionProps {
@@ -1389,16 +1401,20 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
             ..Default::default()
         }
         .options(PositionOptions {
+            arrow,
             side: preset.side.unwrap_or_default(),
             align: Align::Center,
             ..Default::default()
         });
+        let padding = options.arrow_padding;
         return Some(
             div()
                 .id(layer_id)
-                .child(position(
+                .child(position_with_anchor(
                     anchor,
-                    move |geometry, window, cx| build(Some(geometry), window, cx),
+                    move |geometry, anchor, window, cx| {
+                        build(Some(geometry), Some((anchor, padding)), window, cx)
+                    },
                     options,
                     Some(Rc::new(move |window, cx| {
                         anchor_closed.close(
@@ -1418,24 +1434,96 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     Some(
         div()
             .id(layer_id)
-            .child(deferred(build(None, window, cx)))
+            .child(deferred(build(None, None, window, cx)))
             .into_any_element(),
     )
 }
 
-/// Renders a positioned popup's arrow with the shared open state.
+/// Renders the app's decorative graphic. The popup measures its dimensions
+/// and centers it across the edge facing the anchor.
 /// A sheet has no point on its edge that faces the trigger.
 #[doc(alias = "popupArrow")]
 pub fn popup_arrow<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     controller: &PopupController<P, R>,
     render: impl FnOnce(PopupPartState) -> AnyElement,
 ) -> AnyElement {
-    let popup = controller.state();
-    if popup.presentation == Presentation::Sheet {
-        gpui::Empty.into_any_element()
-    } else {
-        render(PopupPartState { open: popup.open })
+    let mut popup = controller.0.borrow_mut();
+    if popup.state.presentation == Presentation::Sheet {
+        return gpui::Empty.into_any_element();
     }
+    let open = popup.state.open;
+    let placement = popup.arrow_anchor.take().zip(popup.geometry);
+    let exiting = if !open && popup.state.mounted {
+        popup
+            .arrow
+            .as_ref()
+            .and_then(|arrow| arrow.bounds())
+            .zip(popup.content_bounds.get())
+    } else {
+        None
+    };
+    drop(popup);
+    let mut graphic = render(PopupPartState { open });
+    let arrow = div()
+        .id(("popup-arrow", controller.key()))
+        .role(Role::Image)
+        .a11y_synthetic_children(|tree| {
+            tree.parent_node().set_hidden();
+            #[cfg(all(test, any(not(sdk_focus), sdk_focus = "popover")))]
+            LAST_ARROW_HIDDEN.set(Some(tree.parent_node().is_hidden()));
+        });
+    if let Some((last, panel)) = exiting {
+        let origin = last.origin - panel.origin;
+        return arrow
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .w(last.size.width)
+            .h(last.size.height)
+            .child(graphic)
+            .into_any_element();
+    }
+    let Some(((anchor, padding), geometry)) = placement else {
+        return arrow.child(graphic).into_any_element();
+    };
+    let owner = Rc::downgrade(&controller.0);
+    arrow
+        .absolute()
+        .inset_0()
+        .child(
+            canvas(
+                move |panel, window, cx| {
+                    let available = gpui::size(
+                        gpui::AvailableSpace::MaxContent,
+                        gpui::AvailableSpace::MaxContent,
+                    );
+                    let size = graphic.layout_as_root(available, window, cx);
+                    let placed =
+                        crate::platform::compute_arrow(anchor, panel, size, geometry.side, padding);
+                    let origin = placed.origin(panel, size, geometry.side);
+                    if let Some(owner) = owner.upgrade() {
+                        let mut popup = owner.borrow_mut();
+                        let handle = popup.arrow.get_or_insert_with(|| {
+                            crate::kernel::Parts::default().ensure("arrow", &"".into(), cx)
+                        });
+                        if handle.bounds().map(|bounds| bounds.size) != Some(size) {
+                            // The graphic is already in place. Publish its measured
+                            // offset to the next application render as well.
+                            window.on_next_frame(|w, _| w.refresh());
+                        }
+                        handle.measure(Bounds::new(origin, size));
+                        if let Some(current) = popup.geometry.as_mut() {
+                            current.arrow = Some(placed);
+                        }
+                    }
+                    graphic.prepaint_at(origin, window, cx);
+                    graphic
+                },
+                |_, mut graphic, window, cx| graphic.paint(window, cx),
+            )
+            .size_full(),
+        )
+        .into_any_element()
 }
 
 // A deferred element keeps its original layout. Anchor the viewport at the

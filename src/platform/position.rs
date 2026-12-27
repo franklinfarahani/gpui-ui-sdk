@@ -505,6 +505,31 @@ pub struct ArrowPlacement {
     pub clamped: bool,
 }
 
+impl ArrowPlacement {
+    pub(crate) fn origin(
+        self,
+        popup: Bounds<Pixels>,
+        size: Size<Pixels>,
+        side: PhysicalSide,
+    ) -> Point<Pixels> {
+        match side {
+            PhysicalSide::Top => gpui::point(
+                popup.left() + self.offset,
+                popup.bottom() - size.height / 2.,
+            ),
+            PhysicalSide::Bottom => {
+                gpui::point(popup.left() + self.offset, popup.top() - size.height / 2.)
+            }
+            PhysicalSide::Left => {
+                gpui::point(popup.right() - size.width / 2., popup.top() + self.offset)
+            }
+            PhysicalSide::Right => {
+                gpui::point(popup.left() - size.width / 2., popup.top() + self.offset)
+            }
+        }
+    }
+}
+
 /// Computes the placement of an arrow with a measured layout size.
 pub(crate) fn compute_arrow(
     anchor: Bounds<Pixels>,
@@ -635,7 +660,7 @@ impl PopupGeometry {
 /// Runs once each time an anchor element stops rendering.
 pub type OnAnchorHidden = Rc<dyn Fn(&mut Window, &mut App)>;
 
-type Build = Rc<dyn Fn(PopupGeometry, &mut Window, &mut App) -> AnyElement>;
+type Build = Rc<dyn Fn(PopupGeometry, Bounds<Pixels>, &mut Window, &mut App) -> AnyElement>;
 
 /// Places a popup beside its anchor and keeps it there while anything moves,
 /// flipping to the other side when there isn't room. The anchor can be a part,
@@ -664,9 +689,26 @@ pub fn position(
     options: PositionOptions,
     on_anchor_hidden: Option<OnAnchorHidden>,
 ) -> impl IntoElement {
+    position_with_anchor(
+        anchor.into(),
+        move |geometry, _, w, cx| el(geometry, w, cx),
+        options,
+        on_anchor_hidden,
+    )
+}
+
+// Share the exact anchor sample with parts that are measured during prepaint.
+// A virtual anchor can move between calls, even within a single frame.
+#[track_caller]
+pub(crate) fn position_with_anchor(
+    anchor: Anchor,
+    el: impl Fn(PopupGeometry, Bounds<Pixels>, &mut Window, &mut App) -> AnyElement + 'static,
+    options: PositionOptions,
+    on_anchor_hidden: Option<OnAnchorHidden>,
+) -> impl IntoElement {
     deferred(Positioned {
         id: ElementId::CodeLocation(*Location::caller()),
-        anchor: anchor.into(),
+        anchor,
         build: Rc::new(el),
         options,
         on_anchor_hidden,
@@ -688,17 +730,18 @@ struct Placed {
     position: Position,
     measured: Size<Pixels>,
     // Where the popup was last drawn, for when its anchor stops rendering.
-    last: Option<(Point<Pixels>, PopupGeometry)>,
+    last: Option<(Point<Pixels>, PopupGeometry, Bounds<Pixels>)>,
 }
 
 impl Positioned {
     fn laid_out(
         &self,
         geometry: PopupGeometry,
+        anchor: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
     ) -> (AnyElement, Size<Pixels>) {
-        let mut child = (self.build)(geometry, window, cx);
+        let mut child = (self.build)(geometry, anchor, window, cx);
         let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
         let size = child.layout_as_root(space, window, cx);
         (child, size)
@@ -755,8 +798,8 @@ impl Element for Positioned {
                 {
                     window.defer(cx, move |window, cx| hidden(window, cx));
                 }
-                let child = placed.last.map(|(origin, geometry)| {
-                    let (mut child, _) = self.laid_out(geometry, window, cx);
+                let child = placed.last.map(|(origin, geometry, anchor)| {
+                    let (mut child, _) = self.laid_out(geometry, anchor, window, cx);
                     child.prepaint_at(origin, window, cx);
                     child
                 });
@@ -771,7 +814,7 @@ impl Element for Positioned {
             };
             let guessed = compute_placement(anchor, guess, view, &self.options);
             let geometry = PopupGeometry::of(anchor, guess, guessed, &self.options);
-            let (mut child, mut popup) = self.laid_out(geometry, window, cx);
+            let (mut child, mut popup) = self.laid_out(geometry, anchor, window, cx);
             let mut update = placed
                 .position
                 .update(Some(anchor), popup, view, &self.options);
@@ -779,7 +822,7 @@ impl Element for Positioned {
                 && placement.side != guessed.side
             {
                 let geometry = PopupGeometry::of(anchor, popup, placement, &self.options);
-                (child, popup) = self.laid_out(geometry, window, cx);
+                (child, popup) = self.laid_out(geometry, anchor, window, cx);
                 update = placed
                     .position
                     .update(Some(anchor), popup, view, &self.options);
@@ -789,7 +832,7 @@ impl Element for Positioned {
             let origin = snap_origin(placement.origin, window);
             child.prepaint_at(origin, window, cx);
             placed.measured = popup;
-            placed.last = Some((origin, geometry));
+            placed.last = Some((origin, geometry, anchor));
             (Some(child), placed)
         });
         self.child = child;

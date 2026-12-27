@@ -2,7 +2,7 @@
 use crate::shared::styles;
 use gpui::{App, Context, FocusHandle, Render, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
-    platform::{Align, PhysicalSide},
+    platform::Align,
     popover::{
         Popover, PopoverArrow, PopoverContent, PopoverContentProps, PopoverDescription,
         PopoverTitle, PopoverTrigger,
@@ -77,24 +77,13 @@ impl Render for Alignment {
                     .when(rtl, |surface| {
                         surface
                             .text_right()
-                            .child(PopoverArrow::bind(&popover, move |state| {
-                                let Some(placement) = state.geometry else {
-                                    return div().into_any_element();
-                                };
-                                let arrow = div()
-                                    .absolute()
+                            .child(PopoverArrow::bind(&popover, |_| {
+                                div()
                                     .size(px(10.))
                                     .text_color(colors.paper)
                                     .line_height(px(10.))
-                                    .child("◆");
-                                let offset = placement.arrow_offset - px(5.);
-                                match placement.side {
-                                    PhysicalSide::Top => arrow.left(offset).bottom(px(-5.)),
-                                    PhysicalSide::Bottom => arrow.left(offset).top(px(-5.)),
-                                    PhysicalSide::Left => arrow.top(offset).right(px(-5.)),
-                                    PhysicalSide::Right => arrow.top(offset).left(px(-5.)),
-                                }
-                                .into_any_element()
+                                    .child("◆")
+                                    .into_any_element()
                             }))
                     })
                     .child(PopoverTitle::bind(&popover, title, div().child(title)))

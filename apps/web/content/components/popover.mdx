@@ -72,12 +72,14 @@ Use `side_offset` to change the gap from the trigger and `align_offset` to shift
 
 ## Arrow
 
-Use `PopoverArrow::bind` for an optional app-rendered arrow. Its geometry gives the resolved side and the arrow offset after the popup moves to fit the window.
+Use `PopoverArrow::bind` inside the content and give the arrow graphic its own size and style. The popup measures the graphic and points it toward the anchor along the resolved edge. Read the resolved side from the arrow state if the graphic needs to rotate.
 
 <Demo
   name="popover/arrow"
   caption="Open Help, then press Top, Right, Bottom, or Left. The popover stays open while it and its arrow move to that side."
 />
+
+Set `arrow_padding` to keep the graphic away from corners. After measurement, `geometry.arrow` reports the offset and whether the placement was clamped. Allow room for the protruding half of the graphic in `side_offset`. Put scrolling on an inner element so the panel does not clip the arrow.
 
 ## Anchor
 
@@ -208,7 +210,7 @@ Read the open state, modality, presentation and payload. Configure placement thr
 
 ### PopoverArrow [#data-attributes-popoverarrow]
 
-Use the arrow state to orient the decoration toward the anchor.
+The arrow follows the resolved placement. Use the arrow state to style or orient the graphic.
 
 ## API Reference
 

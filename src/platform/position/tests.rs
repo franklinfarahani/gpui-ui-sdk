@@ -269,22 +269,42 @@ fn arrow_offset_stays_arrow_padding_away_from_the_corners() {
     );
 }
 
-// The rest are this port's own.
-
 #[test]
-fn a_measured_arrow_centers_on_the_anchor_until_a_corner_stops_it() {
-    let popup = rect(100., 200., 200., 80.);
-    let arrow = size(px(12.), px(8.));
-    let place = |anchor| compute_arrow(anchor, popup, arrow, PhysicalSide::Bottom, px(6.));
+fn measured_arrow_centers_on_the_facing_edge_and_reports_corner_clamping() {
+    let popup = rect(50., 40., 200., 100.);
+    let arrow = size(px(12.), px(6.));
+    let place = |anchor, popup| compute_arrow(anchor, popup, arrow, PhysicalSide::Bottom, px(6.));
     assert_eq!(
-        place(rect(150., 150., 40., 20.)),
+        place(rect(100., 0., 60., 30.), popup),
         ArrowPlacement {
-            offset: px(64.),
+            offset: px(74.),
             clamped: false
         }
     );
-    assert!(place(rect(0., 150., 20., 20.)).clamped);
+    assert_eq!(
+        place(rect(0., 0., 10., 30.), rect(40., 40., 200., 100.)),
+        ArrowPlacement {
+            offset: px(6.),
+            clamped: true
+        }
+    );
+    let right = compute_arrow(
+        rect(0., 100., 30., 40.),
+        rect(40., 60., 200., 100.),
+        size(px(6.), px(12.)),
+        PhysicalSide::Right,
+        px(6.),
+    );
+    assert_eq!(
+        right,
+        ArrowPlacement {
+            offset: px(54.),
+            clamped: false
+        }
+    );
 }
+
+// The rest are this port's own.
 
 #[test]
 fn follows_moving_anchors_and_keeps_its_place_when_the_anchor_hides() {

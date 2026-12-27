@@ -2,7 +2,7 @@ use crate::shared::styles;
 use gpui::{App, Bounds, Context, FocusHandle, Pixels, Render, Window, div, prelude::*, px};
 use gpui_ui_sdk::{
     kernel::InputEvent,
-    platform::{PhysicalSide, Side},
+    platform::Side,
     popover::{
         Popover, PopoverArrow, PopoverContent, PopoverContentProps, PopoverDescription,
         PopoverOptions, PopoverTitle, PopoverTrigger,
@@ -92,24 +92,13 @@ impl Render for Help {
                     .bg(colors.ink)
                     .text_color(colors.paper)
                     .rounded_md()
-                    .child(PopoverArrow::bind(&card, |state| {
-                        let Some(g) = state.geometry else {
-                            return div().into_any_element();
-                        };
-                        let arrow = div()
-                            .absolute()
+                    .child(PopoverArrow::bind(&card, |_| {
+                        div()
                             .size(px(12.))
                             .text_color(colors.ink)
                             .line_height(px(12.))
-                            .child("◆");
-                        let at = g.arrow_offset - px(6.);
-                        match g.side {
-                            PhysicalSide::Top => arrow.bottom(px(-6.)).left(at),
-                            PhysicalSide::Bottom => arrow.top(px(-6.)).left(at),
-                            PhysicalSide::Right => arrow.left(px(-6.)).top(at),
-                            PhysicalSide::Left => arrow.right(px(-6.)).top(at),
-                        }
-                        .into_any_element()
+                            .child("◆")
+                            .into_any_element()
                     }))
                     .child(PopoverTitle::bind(
                         &card,
