@@ -152,6 +152,9 @@ pub struct PopupContentState<P = ()> {
     pub modal: Modal,
     /// Current presentation.
     pub presentation: Presentation,
+    /// The preset's `data-modality` while open, either "keyboard" or "pointer".
+    /// Absent when the preset does not track input.
+    pub modality: Option<&'static str>,
     /// Data from the active trigger or controller.
     pub payload: Option<P>,
 }
@@ -472,6 +475,9 @@ where
     popup.triggers.retain(|target| target.strong_count() != 0);
     drop(popup);
     let mut el = render(PopupTriggerState { open, disabled }).id(id.clone());
+    if preset.modality {
+        el = el.capture_key_down(modality_keys(controller, Some(id.clone())));
+    }
     let authored_role = el.a11y_role();
     let button_keys = matches!(authored_role, None | Some(Role::Button));
     if preset.press {
@@ -1200,6 +1206,13 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
         open: popup.state.open,
         modal: popup.state.modal,
         presentation: popup.state.presentation,
+        modality: (popup.preset.modality && popup.state.open).then_some(
+            if popup.pointer_modality {
+                "pointer"
+            } else {
+                "keyboard"
+            },
+        ),
         payload: popup.state.payload.clone(),
     };
     let presentation = state.presentation;
@@ -1408,7 +1421,7 @@ fn render_popup_content<P: Clone + PartialEq + 'static, R: Clone + 'static>(
                 });
             }
         }
-        let el = bind_tab(el, &focus, &controller, modal, preset);
+        let el = bind_panel_input(el, &focus, &controller, modal, preset);
         let el = if hover_enabled {
             let controller = controller.clone();
             el.on_hover(move |hovered, window, cx| {
@@ -1775,13 +1788,80 @@ pub fn popup_viewport(presentation: Presentation, element: impl IntoElement) -> 
     .into_any_element()
 }
 
-fn bind_tab<P: Clone + PartialEq + 'static, R: Clone + 'static>(
+fn modality_keys<P: 'static, R: 'static>(
+    controller: &PopupController<P, R>,
+    trigger: Option<SharedString>,
+) -> impl Fn(&gpui::KeyDownEvent, &mut Window, &mut App) + 'static {
+    let popup = controller.0.clone();
+    move |event, window, _| {
+        let stroke = &event.keystroke;
+        if stroke.modifiers.control
+            || stroke.modifiers.platform
+            || matches!(stroke.key.as_str(), "meta" | "control" | "alt" | "shift")
+        {
+            return;
+        }
+        let mut popup = popup.borrow_mut();
+        if popup.state.open
+            && popup.pointer_modality
+            && (trigger.is_none() || popup.state.trigger == trigger)
+        {
+            popup.pointer_modality = false;
+            window.refresh();
+        }
+    }
+}
+
+fn bind_panel_input<P: Clone + PartialEq + 'static, R: Clone + 'static>(
     el: gpui::Stateful<Div>,
     focus: &FocusHandle,
     controller: &PopupController<P, R>,
     modal: Modal,
     preset: super::PopupPreset,
 ) -> gpui::Stateful<Div> {
+    let el = if preset.modality {
+        // A child can occlude its parent or consume a move. Observe capture
+        // above the children without blocking their own pointer handlers.
+        let popup = controller.0.clone();
+        el.capture_key_down(modality_keys(controller, None)).child(
+            canvas(
+                |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                move |_, hitbox, window, _| {
+                    let press = popup.clone();
+                    let down = hitbox.clone();
+                    window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, _| {
+                        if phase.capture() && down.is_hovered(window) {
+                            let mut popup = press.borrow_mut();
+                            if popup.state.open && !popup.pointer_modality {
+                                popup.pointer_modality = true;
+                                window.refresh();
+                            }
+                        }
+                    });
+                    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, _| {
+                        if !phase.capture() || !hitbox.is_hovered(window) {
+                            return;
+                        }
+                        let mut popup = popup.borrow_mut();
+                        if popup.state.open
+                            && let Some(previous) = popup.last_pointer.replace(event.position)
+                            && !popup.pointer_modality
+                        {
+                            let delta = event.position - previous;
+                            if f32::from(delta.x).hypot(f32::from(delta.y)) > 2. {
+                                popup.pointer_modality = true;
+                                window.refresh();
+                            }
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+    } else {
+        el
+    };
     el.on_key_down({
         let focus = focus.clone();
         let controller = controller.clone();
@@ -1976,7 +2056,7 @@ pub(crate) fn dialog_surface<P: Clone + PartialEq + 'static, R: Clone + 'static>
                 .absolute()
                 .inset_0(),
         );
-    let panel = bind_tab(panel, &focus, controller, modal, preset).on_key_down({
+    let panel = bind_panel_input(panel, &focus, controller, modal, preset).on_key_down({
         let api = controller.clone();
         let panel = focus.clone();
         move |event, window, cx| {

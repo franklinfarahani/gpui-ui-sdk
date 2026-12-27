@@ -18,6 +18,7 @@ struct Observed {
     presses: RefCell<Vec<&'static str>>,
     expanded: [Cell<bool>; 2],
     panel: Cell<Option<Panel>>,
+    modality: Cell<Option<&'static str>>,
     bounds: Cell<Bounds<Pixels>>,
     painted: Cell<Option<Bounds<Pixels>>>,
 }
@@ -74,6 +75,7 @@ impl Render for Host {
                 window,
                 cx,
                 move |state| {
+                    observed.modality.set(state.modality);
                     observed
                         .panel
                         .set(Some((state.payload, state.presentation, state.modal)));
@@ -798,4 +800,108 @@ fn shared_backdrop_tracks_content_presence_and_dismisses_as_outside(cx: &mut Tes
         settle(cx);
         assert_eq!(bound.get(), None);
     }
+}
+
+#[gpui::test]
+fn popup_content_tracks_input_only_for_opted_in_presets(cx: &mut TestAppContext) {
+    for modality in [false, true] {
+        let popup = create_popup(
+            PopupPreset {
+                modality,
+                ..POPOVER_PRESET
+            },
+            None,
+            None,
+        );
+        let (cx, seen) = mount(cx, &popup);
+        let a = cx.debug_bounds("a").unwrap().center();
+        let b = cx.debug_bounds("b").unwrap().center();
+        cx.simulate_click(a, Default::default());
+        settle(cx);
+        assert!(seen.panel.get().is_some());
+        assert_eq!(seen.modality.get(), modality.then_some("pointer"));
+        cx.simulate_click(b, Default::default());
+        settle(cx);
+        assert_eq!(popup.state().trigger.as_deref(), Some("b"));
+        assert!(popup.is_open());
+        cx.update(|window, cx| {
+            popup
+                .0
+                .borrow()
+                .trigger_focus
+                .clone()
+                .unwrap()
+                .focus(window, cx)
+        });
+        cx.simulate_keystrokes("ctrl-f2");
+        settle(cx);
+        assert_eq!(seen.modality.get(), modality.then_some("pointer"));
+        cx.simulate_keystrokes("f2");
+        settle(cx);
+        assert_eq!(seen.modality.get(), modality.then_some("keyboard"));
+
+        let center = seen.bounds.get().center();
+        for x in [0., 2.] {
+            cx.simulate_mouse_move(center + point(px(x), px(0.)), None, Default::default());
+            settle(cx);
+            assert_eq!(seen.modality.get(), modality.then_some("keyboard"));
+        }
+        cx.simulate_mouse_move(center + point(px(5.), px(0.)), None, Default::default());
+        settle(cx);
+        assert_eq!(seen.modality.get(), modality.then_some("pointer"));
+        cx.update(|window, cx| {
+            popup
+                .0
+                .borrow()
+                .content_focus
+                .clone()
+                .unwrap()
+                .focus(window, cx)
+        });
+        cx.simulate_keystrokes("f2");
+        settle(cx);
+        assert_eq!(seen.modality.get(), modality.then_some("keyboard"));
+        cx.simulate_click(center, Default::default());
+        settle(cx);
+        assert_eq!(seen.modality.get(), modality.then_some("pointer"));
+
+        seen.keep_mounted.set(true);
+        cx.update(|w, cx| assert!(popup.set_open(false, Default::default(), w, cx)));
+        settle(cx);
+        assert_eq!(seen.modality.get(), None);
+        cx.update(|w, cx| assert!(popup.set_open(true, Default::default(), w, cx)));
+        settle(cx);
+        assert_eq!(seen.modality.get(), modality.then_some("keyboard"));
+    }
+}
+
+#[gpui::test]
+fn popup_input_tracks_pointer_over_an_occluding_action(cx: &mut TestAppContext) {
+    let popup = create_popup(
+        PopupPreset {
+            modality: true,
+            ..POPOVER_PRESET
+        },
+        None,
+        None,
+    );
+    let (cx, seen) = mount(cx, &popup);
+    seen.track_presses.set(true);
+    cx.update(|w, cx| assert!(popup.set_open(true, Default::default(), w, cx)));
+    settle(cx);
+    let center = seen.bounds.get().center();
+    assert_eq!(seen.modality.get(), Some("keyboard"));
+    cx.simulate_mouse_move(center, None, Default::default());
+    cx.simulate_mouse_move(center + point(px(5.), px(0.)), None, Default::default());
+    settle(cx);
+    assert_eq!(seen.modality.get(), Some("pointer"));
+    let focus = popup.0.borrow().content_focus.clone().unwrap();
+    cx.update(|window, cx| focus.focus(window, cx));
+    cx.simulate_keystrokes("f2");
+    settle(cx);
+    assert_eq!(seen.modality.get(), Some("keyboard"));
+    cx.simulate_click(center + point(px(5.), px(0.)), Default::default());
+    settle(cx);
+    assert_eq!(seen.modality.get(), Some("pointer"));
+    assert_eq!(seen.presses.borrow().as_slice(), ["panel"]);
 }

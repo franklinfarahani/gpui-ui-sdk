@@ -480,6 +480,8 @@ struct Popup<P, R> {
     restore_preview_focus: bool,
     initial_focus_pending: Option<ChangeSource>,
     opening_reason: ChangeReason,
+    pointer_modality: bool,
+    last_pointer: Option<gpui::Point<Pixels>>,
     closing_reason: Option<ChangeReason>,
     session: u64,
     instant: bool,
@@ -671,6 +673,8 @@ pub fn create_popup<P, R>(
         initial_focus_pending: (state.open && preset.behavior == PopupBehavior::Dialog)
             .then_some(ChangeSource::Programmatic),
         opening_reason: ChangeReason::Imperative,
+        pointer_modality: false,
+        last_pointer: None,
         closing_reason: None,
         session: 0,
         instant: false,
@@ -1312,6 +1316,12 @@ impl<P: Clone + PartialEq + 'static, R: Clone + 'static> PopupController<P, R> {
         };
         let exiting = !open && !duration.is_zero() && popup.content_bounds.get().is_some();
         popup.state.open = open;
+        popup.last_pointer = None;
+        popup.pointer_modality = outcome.reason == ChangeReason::TriggerHover
+            || matches!(
+                outcome.source,
+                ChangeSource::Mouse | ChangeSource::Touch | ChangeSource::Pen
+            );
         popup.session = popup.session.wrapping_add(1);
         popup.state.mounted = open || exiting;
         popup.closing_reason = (!open).then_some(outcome.reason);

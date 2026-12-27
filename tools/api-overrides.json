@@ -5991,6 +5991,11 @@
       "reason": "announce-clears.test.ts uses a separate document. A GPUI window selects the corresponding live region and expiry timer."
     },
     {
+      "path": "popups::PopupContentState::modality",
+      "kind": "field",
+      "reason": "popup-modality.ts sets data-modality on content. GPUI lacks DOM attributes, so the renderer receives the active style value."
+    },
+    {
       "path": "popups::PopupOpenChangeDetails",
       "kind": "struct",
       "reason": "popup-controller.test.ts passes the close result into the cancelable callback. Rust names the borrowed details with the typed return value."
