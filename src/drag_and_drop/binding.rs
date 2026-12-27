@@ -111,6 +111,43 @@ impl<K: Clone + Eq + Hash + 'static> Targets<K> {
     }
 }
 
+/// Only a mounted binding owns its gesture. The controller observes it weakly
+/// so dropping the listener can still cancel the draft.
+#[derive(Debug, Default)]
+pub(super) struct DragSession(RefCell<Option<super::pointer::WeakDragBinding>>);
+
+pub(super) fn begin_move<T>(
+    owner: &RefCell<T>,
+    state: impl FnOnce(&T) -> (&DragSession, Option<bool>),
+    prepare: impl FnOnce(&T) -> Option<DragBinding>,
+) -> Option<DragBinding> {
+    use super::pointer::{DragSource, WeakDragBinding};
+
+    let model = owner.borrow();
+    let (session, pointer_draft) = state(&model);
+    let previous = session
+        .0
+        .borrow()
+        .as_ref()
+        .and_then(WeakDragBinding::upgrade);
+    let source = previous.as_ref().and_then(DragBinding::source);
+    if matches!(source, Some(DragSource::Touch | DragSource::TouchHold))
+        || pointer_draft.is_some_and(|pointer| !pointer || source != Some(DragSource::Mouse))
+    {
+        return None;
+    }
+
+    // Only a valid primary press on a measured part proves a missed release.
+    // Its pickup waits for motion, after the old draft has rolled back.
+    let binding = prepare(&model)?;
+    session.0.replace(Some(binding.downgrade()));
+    drop(model);
+    if let Some(previous) = previous {
+        previous.stop();
+    }
+    Some(binding)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "The models share this gesture lifecycle with distinct pickup, tracking and release callbacks"

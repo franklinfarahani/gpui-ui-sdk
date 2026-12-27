@@ -1142,8 +1142,6 @@ fn bound_reorder_tracks_the_pointer_and_releases_preview(cx: &mut gpui::TestAppC
 fn reorder_pointerdown_replaces_a_stale_primary_press_without_committing(
     cx: &mut gpui::TestAppContext,
 ) {
-    use gpui::{Modifiers, MouseButton, MouseDownEvent};
-
     let initial = ["a", "b", "c", "d"];
     let writes = Rc::new(RefCell::new(Vec::new()));
     let record = writes.clone();
@@ -1159,18 +1157,147 @@ fn reorder_pointerdown_replaces_a_stale_primary_press_without_committing(
             ..Default::default()
         },
     )));
-    let _leases = cx.update(|cx| {
-        let parts = crate::kernel::Parts::default();
-        initial
-            .into_iter()
-            .enumerate()
-            .map(|(index, key)| {
-                let part = parts.ensure("item", &key.into(), cx);
-                part.measure(rect(0., index as f32 * 40., 100., 40.));
-                model.borrow().bind("item", part)
+    check_replacement(
+        cx,
+        |_, part, _, _| model.borrow().bind("item", part),
+        |event, key| Reorder::pointerdown(&model, event, key, false),
+        || {
+            model.borrow().draft().map(|draft| {
+                assert!(draft.pointer);
+                draft.key.to_owned()
             })
-            .collect::<Vec<_>>()
+        },
+        || {
+            let model = model.borrow();
+            if writes.borrow().is_empty() {
+                assert_eq!(model.committed(), initial);
+            }
+            model.order().to_owned()
+        },
+        &writes,
+    );
+    assert!(model.borrow_mut().grab("c", ReorderInput::Keyboard));
+    assert!(Reorder::pointerdown(&model, &MouseDownEvent::default(), "b", false).is_none());
+    assert!(model.borrow().moving("c"));
+}
+
+#[gpui::test]
+fn transfer_recovers_a_missed_release_before_testing_its_draft(cx: &mut gpui::TestAppContext) {
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let record = writes.clone();
+    let initial = ["a", "b", "c", "d"];
+    let model = Rc::new(RefCell::new(create_transfer(
+        board(&[("list", &initial)]),
+        TransferOptions {
+            set: Some(Box::new(move |lists, _| {
+                record.borrow_mut().push(lists[0].1.clone());
+                true
+            })),
+            ..Default::default()
+        },
+    )));
+    let _list = cx.update(|cx| {
+        let list = crate::kernel::Parts::default().ensure("list", &"list".into(), cx);
+        list.measure(rect(0., 0., 100., 160.));
+        model.borrow().bind_list("list", list)
     });
+    check_replacement(
+        cx,
+        |key, part, _, _| model.borrow().bind_item(key, part),
+        |event, key| Transfer::pointerdown(&model, event, key),
+        || {
+            model.borrow().draft().map(|draft| {
+                assert!(draft.pointer);
+                draft.key.clone()
+            })
+        },
+        || {
+            let model = model.borrow();
+            if writes.borrow().is_empty() {
+                assert_eq!(model.committed()[0].1, initial);
+            }
+            model.lists()[0].1.clone()
+        },
+        &writes,
+    );
+    assert!(model.borrow_mut().grab("c", ReorderInput::Keyboard));
+    assert!(Transfer::pointerdown(&model, &MouseDownEvent::default(), "b").is_none());
+    assert!(model.borrow().moving("c"));
+}
+
+#[gpui::test]
+fn tree_recovers_a_missed_release_before_testing_its_draft(cx: &mut gpui::TestAppContext) {
+    use crate::drag_and_drop::{
+        TreeReorder, TreeReorderOptions, TreeReorderRow, create_tree_reorder,
+    };
+
+    let writes = Rc::new(RefCell::new(Vec::new()));
+    let record = writes.clone();
+    let initial = ["a", "b", "c", "d"];
+    let rows = initial.map(|key| TreeReorderRow {
+        key: key.to_owned(),
+        depth: 0,
+    });
+    let model = Rc::new(RefCell::new(
+        create_tree_reorder(
+            rows.to_vec(),
+            TreeReorderOptions::<String> {
+                preview: true,
+                set: Some(Box::new(move |rows, _| {
+                    record
+                        .borrow_mut()
+                        .push(rows.iter().map(|row| row.key.clone()).collect());
+                    true
+                })),
+                ..Default::default()
+            },
+        )
+        .unwrap(),
+    ));
+    check_replacement(
+        cx,
+        |key, part, window, cx| TreeReorder::bind(&model, key.into(), part, window, cx),
+        |event, key| TreeReorder::pointerdown(&model, event, &key.to_owned(), false),
+        || {
+            let tree = model.borrow();
+            tree.grabbed().map(|key| {
+                assert!(tree.dragging(key));
+                key.clone()
+            })
+        },
+        || {
+            model
+                .borrow()
+                .rows()
+                .iter()
+                .map(|row| row.key.clone())
+                .collect()
+        },
+        &writes,
+    );
+    assert!(model.borrow_mut().grab(&"c".into(), false));
+    assert!(
+        TreeReorder::pointerdown(&model, &MouseDownEvent::default(), &"b".into(), false).is_none()
+    );
+    assert!(model.borrow().moving(&"c".into()));
+}
+
+fn check_replacement(
+    cx: &mut gpui::TestAppContext,
+    bind: impl Fn(
+        &str,
+        Rc<crate::kernel::PartHandle>,
+        &mut Window,
+        &mut App,
+    ) -> crate::kernel::Subscription,
+    pointerdown: impl Fn(&MouseDownEvent, &str) -> Option<crate::drag_and_drop::DragBinding>,
+    dragged: impl Fn() -> Option<String>,
+    order: impl Fn() -> Vec<String>,
+    writes: &RefCell<Vec<Vec<String>>>,
+) {
+    use gpui::{Modifiers, MouseButton};
+
+    let initial = ["a", "b", "c", "d"];
     let first = point(px(20.), px(20.));
     let second = point(px(80.), px(60.));
     let first_moved = point(px(20.), px(110.));
@@ -1180,26 +1307,36 @@ fn reorder_pointerdown_replaces_a_stale_primary_press_without_committing(
         position,
         ..Default::default()
     };
-    let first_binding =
-        Reorder::pointerdown(&model, &down(MouseButton::Left, first), "a", false).unwrap();
-    let (view, cx) = cx.add_window_view(|_, cx| NativeReorderDrag {
-        binding: first_binding.clone(),
-        focus: cx.focus_handle(),
-        clicks: Rc::default(),
-        independent_clicks: Rc::default(),
+    let mut leases = Vec::new();
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let parts = crate::kernel::Parts::default();
+        for (index, key) in initial.into_iter().enumerate() {
+            let part = parts.ensure("item", &key.into(), cx);
+            part.measure(rect(0., index as f32 * 40., 100., 40.));
+            leases.push(bind(key, part, window, cx));
+        }
+        NativeReorderDrag {
+            binding: pointerdown(&down(MouseButton::Left, first), "a").unwrap(),
+            focus: cx.focus_handle(),
+            clicks: Rc::default(),
+            independent_clicks: Rc::default(),
+        }
     });
+    let first_binding = cx.update(|_, cx| view.read(cx).binding.clone());
     let modifiers = Modifiers::default();
     cx.simulate_mouse_move(first_moved, MouseButton::Left, modifiers);
     cx.update(|window, app| window.simulate_next_frame(app));
-    assert!(model.borrow().dragging("a"));
+    assert_eq!(dragged().as_deref(), Some("a"));
+    assert_eq!(order(), ["b", "c", "a", "d"]);
+    assert!(pointerdown(&down(MouseButton::Left, second), "missing").is_none());
     assert!(first_binding.preview().is_some());
 
-    assert!(Reorder::pointerdown(&model, &down(MouseButton::Right, second), "b", false).is_none());
-    assert!(model.borrow().dragging("a"));
+    assert!(pointerdown(&down(MouseButton::Right, second), "b").is_none());
+    assert_eq!(dragged().as_deref(), Some("a"));
 
-    let second_binding =
-        Reorder::pointerdown(&model, &down(MouseButton::Left, second), "b", false).unwrap();
-    assert!(model.borrow().draft().is_none());
+    let second_binding = pointerdown(&down(MouseButton::Left, second), "b").unwrap();
+    assert_eq!(dragged(), None);
+    assert_eq!(order(), initial);
     assert!(first_binding.preview().is_none());
     view.update(cx, |view, cx| {
         view.binding = second_binding;
@@ -1208,13 +1345,14 @@ fn reorder_pointerdown_replaces_a_stale_primary_press_without_committing(
     cx.run_until_parked();
     cx.simulate_mouse_move(second_moved, MouseButton::Left, modifiers);
     cx.update(|window, app| window.simulate_next_frame(app));
-    assert!(model.borrow().dragging("b"));
-    assert_eq!(model.borrow().committed(), initial);
+    assert_eq!(dragged().as_deref(), Some("b"));
+    assert_eq!(order(), ["a", "c", "b", "d"]);
     assert!(writes.borrow().is_empty());
     drop(first_binding);
-    assert!(model.borrow().dragging("b"));
+    assert_eq!(dragged().as_deref(), Some("b"));
     cx.simulate_mouse_up(second_moved, MouseButton::Left, modifiers);
-    assert_eq!(model.borrow().committed(), ["a", "c", "b", "d"]);
+    assert_eq!(order(), ["a", "c", "b", "d"]);
+    assert_eq!(dragged(), None);
     assert_eq!(writes.borrow().as_slice(), &[keys(&["a", "c", "b", "d"])]);
 
     let touch = |id, phase, position| gpui::TouchEvent {
@@ -1226,13 +1364,14 @@ fn reorder_pointerdown_replaces_a_stale_primary_press_without_committing(
     use gpui::TouchPhase;
     cx.simulate_event(touch(1, TouchPhase::Started, second));
     cx.simulate_event(touch(1, TouchPhase::Moved, first));
-    assert!(model.borrow().dragging("b"));
+    assert_eq!(dragged().as_deref(), Some("b"));
     cx.simulate_event(touch(2, TouchPhase::Started, first));
     cx.simulate_event(touch(2, TouchPhase::Ended, first));
-    assert!(Reorder::pointerdown(&model, &down(MouseButton::Left, first), "a", false).is_none());
-    assert!(model.borrow().dragging("b"));
+    assert!(pointerdown(&down(MouseButton::Left, first), "a").is_none());
+    assert_eq!(dragged().as_deref(), Some("b"));
     cx.simulate_event(touch(1, TouchPhase::Cancelled, first));
-    assert!(model.borrow().draft().is_none());
+    assert_eq!(dragged(), None);
+    assert_eq!(order(), ["a", "c", "b", "d"]);
     assert_eq!(writes.borrow().len(), 1);
 }
 

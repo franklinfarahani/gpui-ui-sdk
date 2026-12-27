@@ -249,6 +249,7 @@ pub struct TransferDraft {
 
 /// A draft-based reorder and transfer controller for keyed lists.
 pub struct Transfer {
+    session: super::binding::DragSession,
     items: super::Targets<String>,
     containers: super::Targets<String>,
     announcement: Option<String>,
@@ -283,6 +284,7 @@ impl std::fmt::Debug for Transfer {
 pub fn create_transfer(lists: TransferLists, mut options: TransferOptions) -> Transfer {
     let lists = options.key.as_ref().map_or(lists, |read| read());
     Transfer {
+        session: Default::default(),
         items: Default::default(),
         containers: Default::default(),
         announcement: None,
@@ -1092,7 +1094,6 @@ pub struct Reorder {
     preview: bool,
     transfer: Transfer,
     orientation: ReorderOrientation,
-    pointer_binding: Option<super::pointer::WeakDragBinding>,
 }
 
 /// Constructs a reorder controller with the supplied committed order.
@@ -1118,7 +1119,6 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
     Reorder {
         slot,
         preview,
-        pointer_binding: None,
         transfer: create_transfer(
             vec![(String::new(), order)],
             TransferOptions {
@@ -2152,40 +2152,42 @@ impl Transfer {
         event: &MouseDownEvent,
         key: &str,
     ) -> Option<super::DragBinding> {
-        let model = owner.borrow();
-        if model.draft.is_some() {
-            return None;
-        }
-        let key = key.to_owned();
-        let part = model.items.get(&key)?;
-        super::binding::begin(
+        super::binding::begin_move(
             owner,
-            event,
-            &part,
-            true,
-            &model.options.create_auto_scroll,
-            |model| model.containers.scrollports(),
-            move |model| {
-                if !model.grab(&key, ReorderInput::Pointer) {
-                    return None;
-                }
-                model.draft().map(|draft| draft.keys.len())
-            },
-            |model, p| {
-                let items = model.items.measured();
-                model.pointer_position(p, model.containers.measured(), |k| {
-                    items
-                        .iter()
-                        .find(|(key, _)| key == k)
-                        .map(|(_, bounds)| *bounds)
-                });
-            },
-            |model, cancel, _| {
-                if cancel {
-                    model.cancel();
-                } else {
-                    model.drop();
-                }
+            |model| (&model.session, model.draft().map(|draft| draft.pointer)),
+            |model| {
+                let key = key.to_owned();
+                let part = model.items.get(&key)?;
+                super::binding::begin(
+                    owner,
+                    event,
+                    &part,
+                    true,
+                    &model.options.create_auto_scroll,
+                    |model| model.containers.scrollports(),
+                    move |model| {
+                        if !model.grab(&key, ReorderInput::Pointer) {
+                            return None;
+                        }
+                        model.draft().map(|draft| draft.keys.len())
+                    },
+                    |model, p| {
+                        let items = model.items.measured();
+                        model.pointer_position(p, model.containers.measured(), |k| {
+                            items
+                                .iter()
+                                .find(|(key, _)| key == k)
+                                .map(|(_, bounds)| *bounds)
+                        });
+                    },
+                    |model, cancel, _| {
+                        if cancel {
+                            model.cancel();
+                        } else {
+                            model.drop();
+                        }
+                    },
+                )
             },
         )
     }
@@ -2205,54 +2207,42 @@ impl Reorder {
         key: &str,
         rtl: bool,
     ) -> Option<super::DragBinding> {
-        use super::pointer::{DragSource, WeakDragBinding};
-
-        let model = owner.borrow();
-        let previous = model
-            .pointer_binding
-            .as_ref()
-            .and_then(WeakDragBinding::upgrade);
-        let source = previous.as_ref().and_then(super::DragBinding::source);
-        if matches!(source, Some(DragSource::Touch | DragSource::TouchHold))
-            || model
-                .draft()
-                .is_some_and(|draft| !draft.pointer || source != Some(DragSource::Mouse))
-        {
-            return None;
-        }
-        let key = key.to_owned();
-        let part = model.transfer.items.get(&key)?;
-        let binding = super::binding::begin(
+        super::binding::begin_move(
             owner,
-            event,
-            &part,
-            model.preview,
-            &model.transfer.options.create_auto_scroll,
-            |model| model.transfer.items.scrollports(),
-            move |model| {
-                if !model.grab(&key, ReorderInput::Pointer) {
-                    return None;
-                }
-                model.draft().map(|draft| draft.keys.len())
+            |model| {
+                (
+                    &model.transfer.session,
+                    model.draft().map(|draft| draft.pointer),
+                )
             },
-            move |model, p| {
-                model.pointer_position(p, rtl, model.transfer.items.measured());
+            |model| {
+                let key = key.to_owned();
+                let part = model.transfer.items.get(&key)?;
+                super::binding::begin(
+                    owner,
+                    event,
+                    &part,
+                    model.preview,
+                    &model.transfer.options.create_auto_scroll,
+                    |model| model.transfer.items.scrollports(),
+                    move |model| {
+                        if !model.grab(&key, ReorderInput::Pointer) {
+                            return None;
+                        }
+                        model.draft().map(|draft| draft.keys.len())
+                    },
+                    move |model, p| {
+                        model.pointer_position(p, rtl, model.transfer.items.measured());
+                    },
+                    |model, cancel, _| {
+                        if cancel {
+                            model.cancel();
+                        } else {
+                            model.drop();
+                        }
+                    },
+                )
             },
-            |model, cancel, _| {
-                if cancel {
-                    model.cancel();
-                } else {
-                    model.drop();
-                }
-            },
-        )?;
-        drop(model);
-        // A valid new mouse press proves the preceding mouse gesture missed
-        // its release. Dropping its cleanup lease rolls back its draft.
-        if let Some(previous) = previous {
-            previous.stop();
-        }
-        owner.borrow_mut().pointer_binding = Some(binding.downgrade());
-        Some(binding)
+        )
     }
 }

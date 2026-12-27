@@ -191,6 +191,7 @@ struct PendingRows<K> {
 /// Reorders whole subtrees with a provisional draft and a validated commit.
 #[derive(Debug)]
 pub struct TreeReorder<K> {
+    session: super::binding::DragSession,
     rows: Vec<TreeReorderRow<K>>,
     draft: Option<TreeReorderDraft<K>>,
     options: TreeReorderOptions<K>,
@@ -214,6 +215,7 @@ pub fn create_tree_reorder<K: Clone + Eq + Hash + ToString + 'static>(
     let rows = options.key.as_ref().map_or(rows, |read| read());
     validate_rows(&rows)?;
     Ok(TreeReorder {
+        session: Default::default(),
         rows,
         draft: None,
         options,
@@ -411,51 +413,58 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
         key: &K,
         rtl: bool,
     ) -> Option<super::DragBinding> {
-        let tree = owner.borrow();
-        if tree.draft.is_some() {
-            return None;
-        }
-        let part = tree.items.get(key)?;
-        let depth = tree.rows[Self::index(&tree.rows, key)?].depth;
-        let start = event.position;
-        let key = key.clone();
-        super::binding::begin(
+        super::binding::begin_move(
             owner,
-            event,
-            &part,
-            tree.options.preview,
-            &tree.options.create_auto_scroll,
-            |tree| tree.items.scrollports(),
-            move |tree| {
-                if !tree.grab(&key, true) {
-                    return None;
-                }
-                tree.draft.as_ref().map(|draft| draft.keys.len())
+            |tree| {
+                (
+                    &tree.session,
+                    tree.draft.as_ref().map(|draft| draft.pointer),
+                )
             },
-            move |tree, point| {
-                let measured = tree.items.measured();
-                let shown = measured.iter().map(|(key, _)| key.clone()).collect();
-                let before = tree
-                    .rows()
-                    .iter()
-                    .filter(|r| !tree.moving(&r.key))
-                    .find(|r| {
-                        measured
+            |tree| {
+                let part = tree.items.get(key)?;
+                let depth = tree.rows[Self::index(&tree.rows, key)?].depth;
+                let start = event.position;
+                let key = key.clone();
+                super::binding::begin(
+                    owner,
+                    event,
+                    &part,
+                    tree.options.preview,
+                    &tree.options.create_auto_scroll,
+                    |tree| tree.items.scrollports(),
+                    move |tree| {
+                        if !tree.grab(&key, true) {
+                            return None;
+                        }
+                        tree.draft.as_ref().map(|draft| draft.keys.len())
+                    },
+                    move |tree, point| {
+                        let measured = tree.items.measured();
+                        let shown = measured.iter().map(|(key, _)| key.clone()).collect();
+                        let before = tree
+                            .rows()
                             .iter()
-                            .any(|(k, b)| *k == r.key && point.y <= b.center().y)
-                    })
-                    .map(|r| r.key.clone());
-                let indent = tree.options.indent.as_ref().map_or(24., |f| f());
-                let x = f32::from(point.x - start.x) * if rtl { -1. } else { 1. };
-                let aim = (depth as f32 + (x / indent + 0.5).floor()).max(0.) as usize;
-                tree.place_visible(before.as_ref(), aim, &shown);
-            },
-            |tree, cancel, _| {
-                if cancel {
-                    tree.cancel();
-                } else {
-                    tree.drop();
-                }
+                            .filter(|r| !tree.moving(&r.key))
+                            .find(|r| {
+                                measured
+                                    .iter()
+                                    .any(|(k, b)| *k == r.key && point.y <= b.center().y)
+                            })
+                            .map(|r| r.key.clone());
+                        let indent = tree.options.indent.as_ref().map_or(24., |f| f());
+                        let x = f32::from(point.x - start.x) * if rtl { -1. } else { 1. };
+                        let aim = (depth as f32 + (x / indent + 0.5).floor()).max(0.) as usize;
+                        tree.place_visible(before.as_ref(), aim, &shown);
+                    },
+                    |tree, cancel, _| {
+                        if cancel {
+                            tree.cancel();
+                        } else {
+                            tree.drop();
+                        }
+                    },
+                )
             },
         )
     }
