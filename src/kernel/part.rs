@@ -485,6 +485,8 @@ pub struct Attrs {
     pub active_descendant: bool,
     /// Whether the native accessibility node is unavailable.
     pub disabled: bool,
+    /// Whether the control currently exposes a validation error.
+    pub invalid: bool,
     /// Whether assistive technology should skip the node.
     pub hidden: bool,
     /// Whether the feed is changing.
@@ -1630,11 +1632,15 @@ impl PartProps {
         if attrs.active_descendant {
             element = element.aria_active_descendant();
         }
-        if attrs.disabled || attrs.hidden || attrs.busy || attrs.current.is_some() {
+        if attrs.disabled || attrs.invalid || attrs.hidden || attrs.busy || attrs.current.is_some()
+        {
             element = element.a11y_synthetic_children(move |builder| {
                 let node = builder.parent_node();
                 if attrs.disabled {
                     node.set_disabled();
+                }
+                if attrs.invalid {
+                    node.set_invalid(gpui::accesskit::Invalid::True);
                 }
                 if attrs.hidden {
                     node.set_hidden();

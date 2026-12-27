@@ -1250,7 +1250,14 @@ impl PartSpec for ControlPart {
             part.instance.field_state()
         })
         .attrs(|_, part| Attrs {
-            label: part.props.label.clone().or_else(|| part.instance.label()),
+            label: part
+                .props
+                .label
+                .clone()
+                .filter(|label| !label.trim().is_empty())
+                .or_else(|| part.instance.label()),
+            invalid: part.instance.api().invalid(),
+            disabled: part.instance.disabled(),
             description: match (&part.props.described_by, part.instance.description()) {
                 (Some(own), Some(field)) => Some(format!("{own}. {field}").into()),
                 (own, field) => own.clone().or(field),
@@ -1428,6 +1435,63 @@ impl Primitive for FieldGroupPrimitive {
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "field")))]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn an_invalid_field_projects_control_and_error_state_before_mount(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::kernel::{attrs, define_primitive, part_state, present};
+        let options = FieldOptions {
+            invalid: Some(true),
+            ..Default::default()
+        };
+        let field = define_primitive::<FieldApi>().create("email", options.clone());
+        cx.update(|cx| {
+            let root = field
+                .part::<_, FieldState>("root", Default::default(), Rc::new(()), cx)
+                .unwrap();
+            let control = field
+                .part::<_, FieldState>(
+                    "control",
+                    Default::default(),
+                    Rc::new(FieldControlProps::default()),
+                    cx,
+                )
+                .unwrap();
+            let error = field
+                .part::<_, FieldErrorState>(
+                    "error",
+                    Default::default(),
+                    Rc::new(FieldErrorProps::default()),
+                    cx,
+                )
+                .unwrap();
+            assert!(present(&error));
+            assert!(part_state(&root).invalid && !part_state(&root).valid);
+            assert!(attrs(&control).invalid);
+            let named = field
+                .part::<_, FieldErrorState>(
+                    "error",
+                    Default::default(),
+                    Rc::new(FieldErrorProps {
+                        value: Some("required".into()),
+                        r#match: ValidityKey::ValueMissing.into(),
+                    }),
+                    cx,
+                )
+                .unwrap();
+            assert!(!present(&named));
+            field.set_options(FieldOptions {
+                invalid: Some(false),
+                disabled: true,
+                ..options
+            });
+            assert!(!attrs(&control).invalid);
+            assert!(attrs(&control).disabled);
+            assert!(!present(&error));
+            assert!(!part_state(&root).invalid && !part_state(&root).valid);
+        });
+    }
 
     #[gpui::test]
     fn mounted_field_control_moves_between_form_registries(cx: &mut gpui::TestAppContext) {

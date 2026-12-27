@@ -2334,6 +2334,11 @@
       "reason": "design.md forced adaptations: GPUI maps slot attributes onto typed AccessKit properties on each render."
     },
     {
+      "path": "kernel::Attrs::invalid",
+      "kind": "field",
+      "reason": "Field controlAttrs writes aria-invalid in field-attrs.ts. GPUI requires a typed property to set AccessKit Invalid on the rendered control."
+    },
+    {
       "path": "kernel::Attrs::busy",
       "kind": "field",
       "reason": "design.md forced adaptations: GPUI maps slot attributes onto typed AccessKit properties on each render."

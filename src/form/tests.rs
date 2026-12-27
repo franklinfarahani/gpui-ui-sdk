@@ -817,6 +817,57 @@ fn fieldset_disabling_is_live_and_independent_of_button_type(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn dropping_an_invalid_override_waits_for_a_new_submit_to_show_native_errors(
+    cx: &mut TestAppContext,
+) {
+    let form = FormController::new();
+    let owner = form.clone();
+    let override_invalid = Rc::new(std::cell::Cell::new(false));
+    let current = override_invalid.clone();
+    let (cx, log) = mount(cx, move |log| {
+        let log = log.clone();
+        let field = Field::new().id("user");
+        let field = if current.get() {
+            field.invalid(true)
+        } else {
+            field
+        };
+        Form::new().controller(&owner).child(
+            field
+                .with_state(move |host, state| {
+                    log.borrow_mut()
+                        .push(format!("{}/{}", state.invalid, state.valid));
+                    host
+                })
+                .child(Input::new().required(true))
+                .child(error("problem", FieldError::new()))
+                .child(error(
+                    "missing",
+                    FieldError::new().r#match(ValidityKey::ValueMissing),
+                )),
+        )
+    });
+    for (controlled, submit, invalid, missing) in [
+        (false, true, true, true),
+        (true, false, true, false),
+        (false, false, false, false),
+        (false, true, true, true),
+    ] {
+        override_invalid.set(controlled);
+        log.borrow_mut().clear();
+        cx.update(|window, _| window.refresh());
+        crate::testing::settle(cx);
+        if submit {
+            cx.update(|window, cx| form.submit(window, cx));
+            crate::testing::settle(cx);
+        }
+        assert_eq!(log.borrow().last(), Some(&format!("{invalid}/false")));
+        assert_eq!(shows(cx, "problem"), invalid);
+        assert_eq!(shows(cx, "missing"), missing);
+    }
+}
+
+#[gpui::test]
 fn explicit_validity_does_not_claim_valid_or_hide_a_forced_error(cx: &mut TestAppContext) {
     let (cx, _) = mount(cx, |_| {
         Field::new()
@@ -992,17 +1043,21 @@ fn fields_read_state_built_labels_hints_and_errors_on_each_render(cx: &mut TestA
                     })
                 }))
                 .child(FieldError::new().with_state(|part, _| part.child("Enter an address")))
-                .child(FieldControl::new().described_by("Work").render(
-                    move |mut props, _, _, _| {
-                        let attrs = props.attrs_mut();
-                        log.borrow_mut().push(format!(
-                            "{} / {}",
-                            attrs.label.as_deref().unwrap_or_default(),
-                            attrs.description.as_deref().unwrap_or_default()
-                        ));
-                        props.apply(div())
-                    },
-                ))
+                .child(
+                    FieldControl::new()
+                        .label("   ")
+                        .described_by("Work")
+                        .render(move |mut props, state, _, _| {
+                            let attrs = props.attrs_mut();
+                            assert_eq!(attrs.invalid, state.invalid);
+                            log.borrow_mut().push(format!(
+                                "{} / {}",
+                                attrs.label.as_deref().unwrap_or_default(),
+                                attrs.description.as_deref().unwrap_or_default()
+                            ));
+                            props.apply(div())
+                        }),
+                )
         });
         for value in [initial, !initial, initial] {
             invalid.set(value);

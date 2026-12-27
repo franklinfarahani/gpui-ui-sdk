@@ -33,6 +33,11 @@ keys and delivery flags. For every write, use `Store::subscribe`. These paths
 replace the Rust-only `Store::select`, `Store::select_keys` and
 `Store::select_with_update` projection helpers.
 
+Custom controls receive the field's validation state in `kernel::Attrs::invalid`.
+When constructing `Attrs` with an exhaustive struct literal, supply `invalid`
+or use `..Default::default()`. Applying the part props sets AccessKit's invalid
+state when the field exposes an error.
+
 ### Components
 
 | Upstream | Rust API |
