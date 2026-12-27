@@ -28,7 +28,7 @@ pub(crate) struct Colors {
     pub input_edge: Rgba,
     focus_ring: Rgba,
     option_fill: Rgba,
-    line_faint: Rgba,
+    pub(crate) line_faint: Rgba,
     line_disabled: Rgba,
     pub danger: Rgba,
     pub tint: Rgba,

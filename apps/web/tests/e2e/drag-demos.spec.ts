@@ -311,3 +311,39 @@ test("the booking grip reorders a field independently of its Required switch", a
   await page.keyboard.press("Shift+Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("tag preview accepts Enter once and leaves Space alone", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/bind-drag-preview/",
+    "behaviors/drag-preview",
+  );
+  await page.keyboard.press("Tab");
+  const empty = await canvas.screenshot();
+  await page.keyboard.press("Space");
+  expect((await canvas.screenshot()).equals(empty)).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await canvas.screenshot()).equals(empty)).toBe(false);
+  const tagged = await canvas.screenshot();
+  await page.keyboard.press("Enter");
+  expect((await canvas.screenshot()).equals(tagged)).toBe(true);
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});
+
+test("bakery Add and Clear round-trip through the Cart", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/bind-drag-preview/",
+    "behaviors/drag-preview-cart",
+  );
+  for (let i = 0; i < 5; i++) await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).toBeFocused();
+  const empty = await canvas.screenshot();
+  for (const key of ["Shift+Tab", "Enter", "Tab"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(empty)).toBe(false);
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await canvas.screenshot()).equals(empty)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

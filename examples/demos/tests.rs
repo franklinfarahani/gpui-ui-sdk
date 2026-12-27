@@ -4065,6 +4065,157 @@ fn form_reorder_pointer_uses_the_grip_and_measures_the_destination_field(cx: &mu
     assert_form_reorder_required(["Full name", "Email"], view);
 }
 
+fn preview_group_value(label: &str, view: &mut VisualTestContext) -> Value {
+    nodes("Group", view)
+        .into_iter()
+        .find(|node| node["label"] == label)
+        .unwrap_or_else(|| panic!("missing {label} group"))["value"]
+        .clone()
+}
+
+fn drag_preview_source(
+    source: &'static str,
+    toward_target: bool,
+    cancel: bool,
+    view: &mut VisualTestContext,
+) {
+    let from = view.debug_bounds(source).unwrap().center();
+    let target = view.debug_bounds("preview-target-0").unwrap().center();
+    let mods = Modifiers::none();
+    let to = if toward_target {
+        target
+    } else {
+        from + gpui::point(gpui::px(2.), gpui::px(0.))
+    };
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(to, gpui::MouseButton::Left, mods);
+    view.update(|window, cx| window.simulate_next_frame(cx));
+    gpui_ui_sdk::testing::settle(view);
+    if cancel {
+        press("escape", view);
+    }
+    view.simulate_mouse_up(target, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn tag_preview_enter_and_valid_drop_add_unique_tags(cx: &mut TestAppContext) {
+    let view = mount("behaviors/drag-preview", cx);
+    let assert_note = |value, view: &mut VisualTestContext| {
+        assert_eq!(preview_group_value("Note", view), value);
+    };
+    assert_note("Drag a tag here.", view);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Urgent");
+    press("space", view);
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    view.run_until_parked();
+    click("preview-source-0", view);
+    assert_note("Drag a tag here.", view);
+
+    press("enter enter", view);
+    assert_note("Urgent", view);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Design");
+    drag_preview_source("preview-source-1", false, false, view);
+    assert_note("Urgent", view);
+    drag_preview_source("preview-source-1", true, true, view);
+    assert_note("Urgent", view);
+    drag_preview_source("preview-source-1", true, false, view);
+    drag_preview_source("preview-source-1", true, false, view);
+    assert_note("Urgent, Design", view);
+
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Later");
+    press("enter", view);
+    assert_note("Urgent, Design, Later", view);
+}
+
+#[gpui::test]
+fn cart_preview_stacks_at_mobile_width_and_keeps_every_product_in_reach(cx: &mut TestAppContext) {
+    let view = mount("behaviors/drag-preview-cart", cx);
+    for width in [500., 499., 320., 600.] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(620.)));
+        gpui_ui_sdk::testing::settle(view);
+        let cart = view.debug_bounds("preview-target-0").unwrap();
+        let first = view.debug_bounds("preview-source-0").unwrap();
+        let second = view.debug_bounds("preview-source-1").unwrap();
+        let last = view.debug_bounds("Add Coffee to Cart").unwrap();
+        assert!(first.right() <= second.left());
+        assert_eq!(first.top(), second.top());
+        assert!(first.size.height >= gpui::px(80.), "{width}: {first:?}");
+        assert!(cart.right() <= gpui::px(width));
+        assert!(cart.bottom() <= gpui::px(620.), "{width}: {cart:?}");
+        if width < 500. {
+            assert!(cart.top() >= last.bottom(), "{width}: {cart:?} {last:?}");
+            assert!(cart.size.height >= gpui::px(200.));
+        } else {
+            assert!(cart.left() >= last.right());
+            assert_eq!(cart.size.width, gpui::px(208.));
+        }
+    }
+}
+
+#[gpui::test]
+fn cart_preview_add_drop_and_clear_share_cart_quantities(cx: &mut TestAppContext) {
+    let view = mount("behaviors/drag-preview-cart", cx);
+    assert!(
+        nodes("List", view)
+            .iter()
+            .any(|node| node["label"] == "Bakery")
+    );
+    assert_eq!(preview_group_value("Cart", view), "Total $0.00");
+    click("Clear", view);
+    assert_eq!(preview_group_value("Cart", view), "Total $0.00");
+
+    click("Add Cookie to Cart", view);
+    assert_eq!(preview_group_value("Cart", view), "Total $2.00");
+    drag_preview_source("preview-source-1", false, false, view);
+    assert_eq!(preview_group_value("Cart", view), "Total $2.00");
+    drag_preview_source("preview-source-1", true, true, view);
+    assert_eq!(preview_group_value("Cart", view), "Total $2.00");
+
+    drag_preview_source("preview-source-1", true, false, view);
+    assert!(
+        nodes("ListItem", view)
+            .iter()
+            .any(|node| node["label"] == "Cookie × 2 $4.00")
+    );
+    assert_eq!(preview_group_value("Cart", view), "Total $4.00");
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Cookie added. 2 in the cart.")
+    );
+
+    click("Clear", view);
+    assert_eq!(preview_group_value("Cart", view), "Total $0.00");
+    assert!(
+        !nodes("ListItem", view)
+            .iter()
+            .any(|node| node["label"] == "Cookie × 2 $4.00")
+    );
+    wait(100, view);
+    assert!(
+        nodes("Status", view)
+            .iter()
+            .any(|node| node["label"] == "Cart cleared.")
+    );
+
+    press("shift-tab shift-tab shift-tab", view);
+    assert_eq!(focused(view)["label"], "Add Cookie to Cart");
+    press("space", view);
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    view.run_until_parked();
+    assert_eq!(preview_group_value("Cart", view), "Total $2.00");
+}
+
 #[gpui::test]
 fn drag_demos_mount_pointer_preview_list_and_tree_views(cx: &mut TestAppContext) {
     for (name, selector) in [

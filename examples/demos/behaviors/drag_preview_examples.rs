@@ -1,10 +1,11 @@
+use super::{drag_preview as tags, drag_preview_cart as bakery};
 use crate::shared::styles;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, Pixels, Point, Render, Subscription, Window, canvas,
     div, prelude::*, px,
 };
 use gpui_ui_sdk::drag_and_drop::{
-    BindDragOptions, DragBinding, DragEnd, DragPreview, bind_drag_preview,
+    BindDragOptions, DRAG_THRESHOLD, DragBinding, DragEnd, DragPreview, bind_drag_preview,
 };
 use gpui_ui_sdk::platform::{AnnounceOptions, announce};
 use std::{cell::RefCell, rc::Rc};
@@ -98,7 +99,7 @@ pub(crate) enum Example {
 impl Example {
     fn labels(self) -> (&'static [&'static str], &'static [&'static str]) {
         match self {
-            Self::Tags => (&["Work", "Personal", "Ideas"], &["Note"]),
+            Self::Tags => (&tags::TAGS, &["Note"]),
             Self::Files => (
                 &[
                     "Budget.csv",
@@ -111,7 +112,7 @@ impl Example {
                 ],
                 &["Downloads", "Work", "Travel", "Music"],
             ),
-            Self::Cart => (&["Croissant", "Cookie", "Cake slice", "Coffee"], &["Cart"]),
+            Self::Cart => (&bakery::NAMES, &["Cart"]),
             Self::Album => (
                 &[
                     "Morning fog",
@@ -144,20 +145,21 @@ struct PhotoPickup {
     bounds: Bounds<Pixels>,
 }
 
-struct PreviewDemo {
+pub(super) struct PreviewDemo {
+    pub(super) cart: bakery::Cart,
     kind: Example,
     binding: DragBinding,
     _activation: Subscription,
     geometry: Rc<RefCell<Geometry>>,
-    source: Option<usize>,
-    over: Option<usize>,
+    pub(super) source: Option<usize>,
+    pub(super) over: Option<usize>,
     selected: Vec<usize>,
     photo_pickup: Option<PhotoPickup>,
     current: usize,
     folder: usize,
-    preview: Option<DragPreview>,
-    values: Vec<Vec<usize>>,
-    focus: Vec<FocusHandle>,
+    pub(super) preview: Option<DragPreview>,
+    pub(super) values: Vec<Vec<usize>>,
+    pub(super) focus: Vec<FocusHandle>,
     folders: Vec<FocusHandle>,
 }
 
@@ -217,15 +219,65 @@ impl PreviewDemo {
             .position(|bounds| bounds.contains(&point))
     }
 
-    fn submit(&mut self, source: usize, target: usize) {
-        if self.kind == Example::Files {
-            for folder in &mut self.values {
-                folder.retain(|id| *id != source);
-            }
+    fn move_file(&mut self, source: usize, target: usize) {
+        for folder in &mut self.values {
+            folder.retain(|id| *id != source);
         }
-        if self.kind == Example::Cart || !self.values[target].contains(&source) {
-            self.values[target].push(source);
+        self.values[target].push(source);
+    }
+
+    pub(super) fn add_tag(&mut self, tag: usize) {
+        if !self.values[0].contains(&tag) {
+            self.values[0].push(tag);
         }
+    }
+
+    pub(super) fn source_cell(&self, id: usize, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let geometry = self.geometry.clone();
+        div()
+            .id(("preview-source", id))
+            .track_focus(&self.focus[id].clone().tab_stop(self.kind == Example::Tags))
+            .debug_selector(move || format!("preview-source-{id}"))
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, _| geometry.borrow_mut().sources[id] = bounds,
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |host, event, window, cx| {
+                    if !window.default_prevented() && host.binding.press(event) {
+                        host.current = id;
+                        host.source = Some(id);
+                        host.focus[id].focus(window, cx);
+                        cx.notify();
+                    }
+                }),
+            )
+    }
+
+    pub(super) fn target_cell(&self, index: usize) -> gpui::Stateful<gpui::Div> {
+        let geometry = self.geometry.clone();
+        div()
+            .id(("preview-target", index))
+            .debug_selector(move || format!("preview-target-{index}"))
+            .relative()
+            .child(
+                canvas(
+                    move |bounds, _, _| geometry.borrow_mut().targets[index] = bounds,
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
     }
 }
 
@@ -233,8 +285,8 @@ fn photo_count(count: usize) -> String {
     format!("{count} {}", if count == 1 { "photo" } else { "photos" })
 }
 
-impl Render for PreviewDemo {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl PreviewDemo {
+    fn library(&self, window: &Window, cx: &Context<Self>) -> gpui::Div {
         let kind = self.kind;
         let (sources, targets) = kind.labels();
         let colors = styles::colors();
@@ -256,12 +308,7 @@ impl Render for PreviewDemo {
                 })
                 .when(!album_narrow, |grid| grid.flex_1());
         } else {
-            origin = origin.child(match kind {
-                Example::Tags => "Tags",
-                Example::Files => targets[self.folder],
-                Example::Cart => "Bakery",
-                Example::Album => unreachable!(),
-            });
+            origin = origin.child(targets[self.folder]);
         }
         let folder_items = (kind == Example::Files).then(|| &self.values[self.folder]);
         let source_count = folder_items.map_or(sources.len(), Vec::len);
@@ -280,11 +327,7 @@ impl Render for PreviewDemo {
                     } else {
                         gpui::Role::Button
                     })
-                    .aria_label(if kind == Example::Cart {
-                        format!("Add {} to Cart", sources[id])
-                    } else {
-                        sources[id].to_owned()
-                    })
+                    .aria_label(sources[id])
                     .aria_selected(self.selected.contains(&id))
                     .when(kind == Example::Album, |element| {
                         element
@@ -373,11 +416,6 @@ impl Render for PreviewDemo {
                     .on_key_down(cx.listener(
                         move |this, event: &gpui::KeyDownEvent, window, cx| {
                             match event.keystroke.key.as_str() {
-                                "space" | "enter"
-                                    if matches!(kind, Example::Cart | Example::Tags) =>
-                                {
-                                    this.submit(id, 0);
-                                }
                                 "space" | "enter" if kind == Example::Album => {
                                     this.toggle_photo(id);
                                 }
@@ -426,7 +464,7 @@ impl Render for PreviewDemo {
                                     this.over = None;
                                 }
                                 "space" | "enter" if this.source == Some(id) => {
-                                    this.submit(id, this.over.unwrap_or(0));
+                                    this.move_file(id, this.over.unwrap_or(0));
                                     this.source = None;
                                     this.over = None;
                                 }
@@ -470,38 +508,16 @@ impl Render for PreviewDemo {
         }
         let destinations =
             styles::stack().children(targets.iter().enumerate().map(|(index, &label)| {
-                let measure = measure.clone();
                 let activate = cx.weak_entity();
                 let folder = &self.folders[index];
                 let items = &self.values[index];
-                let detail = if kind == Example::Cart {
-                    let prices = [350, 200, 450, 300];
-                    let cents: u32 = items.iter().map(|id| prices[*id]).sum();
-                    format!(
-                        "{} items · ${}.{:02}",
-                        items.len(),
-                        cents / 100,
-                        cents % 100
-                    )
-                } else if kind == Example::Album {
+                let detail = if kind == Example::Album {
                     photo_count(items.len())
-                } else if kind == Example::Files {
-                    format!("{} files", items.len())
                 } else {
-                    items
-                        .iter()
-                        .map(|id| sources[*id])
-                        .collect::<Vec<_>>()
-                        .join(" · ")
+                    format!("{} files", items.len())
                 };
-                div()
-                    .id(("preview-target", index))
-                    .debug_selector(move || format!("preview-target-{index}"))
-                    .role(if matches!(kind, Example::Album | Example::Files) {
-                        gpui::Role::Button
-                    } else {
-                        gpui::Role::Group
-                    })
+                self.target_cell(index)
+                    .role(gpui::Role::Button)
                     .aria_label(if kind == Example::Album {
                         if self.selected.is_empty() {
                             format!("{label}, {detail}")
@@ -511,13 +527,9 @@ impl Render for PreviewDemo {
                     } else {
                         label.to_owned()
                     })
-                    .when(matches!(kind, Example::Album | Example::Files), |element| {
-                        element
-                            .track_focus(folder)
-                            .tab_stop(true)
-                            .focus_visible(styles::search_focus)
-                    })
-                    .relative()
+                    .track_focus(folder)
+                    .tab_stop(true)
+                    .focus_visible(styles::search_focus)
                     .min_w(px(120.))
                     .rounded_md()
                     .border_1()
@@ -547,16 +559,6 @@ impl Render for PreviewDemo {
                         )
                     })
                     .child(div().child(label).child(div().text_xs().child(detail)))
-                    .child(
-                        canvas(
-                            move |bounds, _, _| measure.borrow_mut().targets[index] = bounds,
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .size_full(),
-                    )
                     .on_click(move |_, window, cx| {
                         let _ = activate.update(cx, |this, cx| {
                             if kind == Example::Files {
@@ -579,13 +581,25 @@ impl Render for PreviewDemo {
                         .gap_2()
                         .when(!album_narrow, |albums| albums.w(px(176.)).flex_none())
                 });
-        let content = styles::row()
+        styles::row()
             .items_start()
             .when(kind == Example::Album, |row| row.w_full())
             .when(album_narrow, |row| row.flex_col().items_center())
             .child(origin)
-            .child(destinations);
+            .child(destinations)
+    }
+}
+
+impl Render for PreviewDemo {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let kind = self.kind;
+        let content = match kind {
+            Example::Cart => bakery::layout(self, window, cx),
+            Example::Tags => tags::layout(self, cx),
+            Example::Files | Example::Album => self.library(window, cx),
+        };
         let mut demo = div()
+            .w_full()
             .debug_selector(|| "drag-movement".to_owned())
             .relative()
             .child(content)
@@ -593,8 +607,14 @@ impl Render for PreviewDemo {
         if let Some(preview) = self.preview
             && let Some(source) = self.source
         {
-            demo = demo.child(preview.layer(move |bounds, window, cx| {
-                if kind == Example::Album {
+            let over = self.over.is_some();
+            demo = demo.child(preview.layer(move |bounds, window, cx| match kind {
+                Example::Tags => tags::paint(source, over, bounds, window, cx),
+                Example::Cart => bakery::paint(source, over, bounds, window, cx),
+                Example::Files => {
+                    preview_label(kind.labels().0[source].to_owned(), bounds, window, cx)
+                }
+                Example::Album => {
                     if preview.count > 1 {
                         for step in [10., 5.] {
                             let origin = bounds.origin + gpui::point(px(step), px(step));
@@ -615,16 +635,10 @@ impl Render for PreviewDemo {
                         );
                         preview_label(preview.count.to_string(), badge, window, cx);
                     }
-                } else {
-                    preview_label(sources[source].to_owned(), bounds, window, cx);
                 }
             }));
         }
-        if kind == Example::Album {
-            self.binding.keyboard(demo)
-        } else {
-            demo
-        }
+        self.binding.keyboard(demo)
     }
 }
 
@@ -633,7 +647,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
         let (sources, targets) = kind.labels();
         let (binding, activation) = DragBinding::for_view(
             BindDragOptions {
-                threshold: px(5.),
+                threshold: DRAG_THRESHOLD,
                 cancel_on_escape: true,
                 ..Default::default()
             },
@@ -662,13 +676,18 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                 let photos = this.photo_pickup.take();
                 if let Some(source) = this.source.take()
                     && is_drag
-                    && let DragEnd::Released(point) = end
-                    && let Some(target) = this.destination(point)
+                    && let DragEnd::Released(_) = end
+                    && let Some(target) = this.over
                 {
                     if let Some(photos) = photos {
                         this.add_to_album(target, &photos.keys, window, cx);
                     } else {
-                        this.submit(source, target);
+                        match this.kind {
+                            Example::Cart => this.cart.add(source, window, cx),
+                            Example::Tags => this.add_tag(source),
+                            Example::Files => this.move_file(source, target),
+                            Example::Album => unreachable!("album drag has a captured selection"),
+                        }
                     }
                 }
                 this.over = None;
@@ -676,6 +695,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             },
         );
         PreviewDemo {
+            cart: bakery::Cart::default(),
             kind,
             binding,
             _activation: activation,
