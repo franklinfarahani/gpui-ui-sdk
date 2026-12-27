@@ -791,7 +791,6 @@ pub struct ComboboxApi {
     create_highlighted: bool,
     select_all_highlighted: Option<SelectAllScope>,
     select_all_bounds: SelectAllBounds,
-    popup_epoch: Rc<Cell<u64>>,
     scroll: ScrollHandle,
     reveal: Rc<Cell<Option<usize>>>,
     virtual_scroll: UniformListScrollHandle,
@@ -973,7 +972,6 @@ impl ComboboxApi {
             create_highlighted: false,
             select_all_highlighted: None,
             select_all_bounds: Rc::default(),
-            popup_epoch: Rc::default(),
             scroll,
             reveal,
             virtual_scroll: UniformListScrollHandle::new(),
@@ -1280,11 +1278,21 @@ impl ComboboxApi {
         self.options.open = open;
         let was_open = self.is_open();
         self.configure(window, cx);
-        if !was_open && self.is_open() {
+        if was_open && !self.is_open() {
+            // Consume this close before the owner can reopen in the same frame.
+            self.pending_close.borrow_mut().get_or_insert_default();
+            self.reconcile_closed(window, cx);
+        } else if !was_open && self.is_open() {
             self.initial_highlight(None, window, cx);
         }
+        self.refresh_query_list(query_changed, window, cx);
+        cx.notify();
+    }
+
+    fn refresh_query_list(&self, query_changed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.list.update(cx, |list, cx| {
             if query_changed
+                && self.is_open()
                 && matches!(
                     self.options.auto_highlight,
                     ComboboxAutoHighlight::OnQuery | ComboboxAutoHighlight::Always
@@ -1296,7 +1304,6 @@ impl ComboboxApi {
             }
         });
         self.emit_highlights(cx);
-        cx.notify();
     }
 
     /// Updates suggestions while retaining an unfinished query.
@@ -1438,7 +1445,6 @@ impl ComboboxApi {
         let on_open_change = self.options.on_open_change.clone();
         let pending = self.pending_close.clone();
         let complete = self.options.on_open_change_complete.clone();
-        let epoch = self.popup_epoch.clone();
         let inspecting = self.agent_inspecting.clone();
         self.popup.configure(
             PopupOptions {
@@ -1455,9 +1461,6 @@ impl ComboboxApi {
                         callback(&open, details);
                     }
                     if !details.canceled() && !inspecting.get() {
-                        if !open {
-                            epoch.set(epoch.get().wrapping_add(1));
-                        }
                         pending.replace((!open).then(|| ComboboxChangeOptions {
                             reason: Some(details.reason),
                             event: details.event.clone(),
@@ -1684,17 +1687,7 @@ impl ComboboxApi {
                 source.update(cx, |source, cx| source.set_query(query, false, cx));
                 self.refresh_source(window, cx);
             }
-            self.list.update(cx, |list, cx| {
-                if matches!(
-                    self.options.auto_highlight,
-                    ComboboxAutoHighlight::OnQuery | ComboboxAutoHighlight::Always
-                ) {
-                    list.r#move(ListMove::First, None, window, cx);
-                } else {
-                    list.refresh(window, cx);
-                }
-            });
-            self.emit_highlights(cx);
+            self.refresh_query_list(true, window, cx);
             self.schedule_result_announcement(cx);
         }
         cx.notify();
@@ -1851,17 +1844,7 @@ impl ComboboxApi {
                                 source.update(cx, |source, cx| source.set_query(query, false, cx));
                                 combo.refresh_source(window, cx);
                             }
-                            combo.list.update(cx, |list, cx| {
-                                if matches!(
-                                    combo.options.auto_highlight,
-                                    ComboboxAutoHighlight::OnQuery | ComboboxAutoHighlight::Always
-                                ) {
-                                    list.r#move(ListMove::First, None, window, cx);
-                                } else {
-                                    list.refresh(window, cx);
-                                }
-                            });
-                            combo.emit_highlights(cx);
+                            combo.refresh_query_list(true, window, cx);
                             combo.schedule_result_announcement(cx);
                             cx.notify();
                         }
@@ -2314,7 +2297,7 @@ impl ComboboxApi {
             return;
         };
         let query = state.query;
-        let started = self.popup_epoch.get();
+        let started = self.popup.session();
         let future = (props.on_create)(query.clone());
         self.create_error = None;
         self.pending_announcement = Some(cx.spawn_in(window, async |combo, cx| {
@@ -2353,12 +2336,12 @@ impl ComboboxApi {
                             {
                                 combo.set_query("", options, window, cx);
                             }
-                        } else if combo.popup_epoch.get() == started {
+                        } else if combo.popup.session() == started {
                             combo.set_open(false, options, window, cx);
                         }
                     }
                     Ok(Some(value))
-                        if combo.popup_epoch.get() == started
+                        if combo.popup.session() == started
                             && combo.get_query().trim() == query.as_ref() =>
                     {
                         combo.choose(value, event, window, cx);

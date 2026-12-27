@@ -741,6 +741,59 @@ mod tests {
         });
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn autocomplete_owner_close_unmounts_content_and_completes_once(cx: &mut TestAppContext) {
+        use gpui::prelude::*;
+        use std::cell::RefCell;
+
+        let completed = Rc::new(RefCell::new(Vec::new()));
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let (heard, proposed) = (completed.clone(), proposals.clone());
+            let mut autocomplete = Autocomplete::new(
+                AutocompleteOptions {
+                    open: Some(false),
+                    items: Rc::from([ListItem::new("apple", "Apple").into()]),
+                    on_open_change_complete: Some(Rc::new(move |open| {
+                        heard.borrow_mut().push(open)
+                    })),
+                    ..Default::default()
+                }
+                .on_open_change(move |open, _| proposed.borrow_mut().push(*open)),
+                cx,
+            );
+            autocomplete.set_parts(
+                ComboboxParts {
+                    content: Rc::new(|| {
+                        gpui::div().debug_selector(|| "autocomplete-owner-content".into())
+                    }),
+                    ..Default::default()
+                },
+                cx,
+            );
+            autocomplete
+        });
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("autocomplete-owner-content").is_none());
+        for open in [true, false, false] {
+            view.update_in(cx, |autocomplete, window, cx| {
+                autocomplete.sync(None, Some(open), window, cx);
+            });
+            crate::testing::settle(cx);
+            assert_eq!(
+                view.read_with(cx, |autocomplete, cx| autocomplete.is_open(cx)),
+                open
+            );
+            assert_eq!(
+                cx.debug_bounds("autocomplete-owner-content").is_some(),
+                open
+            );
+        }
+        assert_eq!(*completed.borrow(), [true, false]);
+        assert!(proposals.borrow().is_empty());
+    }
+
     #[gpui::test]
     fn autocomplete_applies_controlled_replacements_and_rejects_edits(cx: &mut TestAppContext) {
         let changes = Rc::new(std::cell::RefCell::new(Vec::new()));

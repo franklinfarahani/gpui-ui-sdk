@@ -151,7 +151,13 @@ impl Render for Fixture {
             PopoverContentProps::default(),
             window,
             cx,
-            |_| div().w(px(100.)).h(px(100.)).child("Copy link"),
+            |_| {
+                div()
+                    .debug_selector(|| "popover-copy-link".into())
+                    .w(px(100.))
+                    .h(px(100.))
+                    .child("Copy link")
+            },
         );
         bind_shortcuts(
             div().children(trigger).children(content),
@@ -303,6 +309,49 @@ fn shortcut_rebinds_and_releases_with_the_trigger(cx: &mut TestAppContext) {
     });
     cx.simulate_keystrokes("ctrl-y");
     view.read_with(cx, |view, _| assert!(!view.root.api().is_open()));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn popover_owner_close_unmounts_content_and_completes_once(cx: &mut TestAppContext) {
+    let completed = Rc::new(RefCell::new(Vec::new()));
+    let on_complete: Rc<dyn Fn(bool)> = {
+        let completed = completed.clone();
+        Rc::new(move |open| completed.borrow_mut().push(open))
+    };
+    let options = |open| PopoverOptions {
+        open: Some(open),
+        on_open_change_complete: Some(on_complete.clone()),
+        ..Default::default()
+    };
+    let (view, cx) = cx.add_window_view(|window, cx| Fixture {
+        root: Popover::new(options(false), window, cx),
+        shortcut: None,
+        shortcuts: SHORTCUTS(window, cx),
+        focus: cx.focus_handle().tab_stop(true),
+        content_focus: cx.focus_handle(),
+        description: Rc::default(),
+        show_trigger: true,
+    });
+    crate::testing::settle(cx);
+    assert!(cx.debug_bounds("popover-copy-link").is_none());
+    assert!(completed.borrow().is_empty());
+
+    for open in [true, false, false] {
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.root.configure(options(open), window, cx);
+                cx.notify();
+            });
+        });
+        crate::testing::settle(cx);
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.root.api().is_open(), open);
+            assert_eq!(view.root.api().state().mounted, open);
+        });
+        assert_eq!(cx.debug_bounds("popover-copy-link").is_some(), open);
+    }
+    assert_eq!(*completed.borrow(), [true, false]);
 }
 
 #[gpui::test]

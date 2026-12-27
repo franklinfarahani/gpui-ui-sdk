@@ -693,6 +693,35 @@ fn a_controlled_list_opens_and_closes_with_its_owner(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn select_owner_close_unmounts_content_and_completes_once(cx: &mut TestAppContext) {
+    let owner = Rc::new(std::cell::Cell::new(false));
+    let completed = Rc::new(RefCell::new(Vec::new()));
+    let (read, heard) = (owner.clone(), completed.clone());
+    let mut page = mount(cx, move |select| {
+        let heard = heard.clone();
+        roles(
+            select
+                .open(read.get())
+                .on_open_change_complete(move |open, _, _| {
+                    heard.borrow_mut().push(open);
+                }),
+        )
+    });
+    assert!(!page.select.is_open());
+    assert!(!page.shows("select-content"));
+
+    for open in [true, false, false] {
+        owner.set(open);
+        page.cx.update(|window, _| window.refresh());
+        crate::testing::settle(page.cx);
+        assert_eq!(page.select.is_open(), open);
+        assert_eq!(page.shows("select-content"), open);
+    }
+    assert_eq!(*completed.borrow(), [true, false]);
+    assert!(page.take_log().is_empty());
+}
+
+#[gpui::test]
 fn a_list_can_start_open(cx: &mut TestAppContext) {
     let mut page = mount(cx, |select| {
         roles(select.default_open(true).default_value("admin"))

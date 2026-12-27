@@ -4598,6 +4598,42 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
+    fn menu_owner_close_unmounts_content_and_completes_once(cx: &mut TestAppContext) {
+        let completed = Rc::new(RefCell::new(Vec::new()));
+        let (menu, cx) = cx.add_window_view(|window, cx| {
+            Menu::from_options(
+                "Actions",
+                crate::menu::MenuOptions {
+                    open: Some(false),
+                    items: vec![MenuItem::action("copy", "Copy").into()],
+                    on_open_change_complete: Some({
+                        let completed = completed.clone();
+                        Rc::new(move |open| completed.borrow_mut().push(open))
+                    }),
+                    ..Default::default()
+                },
+                window,
+                cx,
+            )
+        });
+        crate::testing::settle(cx);
+        assert!(cx.debug_bounds("menu-item-0").is_none());
+        assert!(completed.borrow().is_empty());
+
+        for open in [true, false, false] {
+            menu.update(cx, |menu, cx| {
+                menu.set_controlled_open(open, cx);
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            assert_eq!(menu.read_with(cx, |menu, _| menu.value().is_some()), open);
+            assert_eq!(cx.debug_bounds("menu-item-0").is_some(), open);
+        }
+        assert_eq!(*completed.borrow(), [true, false]);
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
     fn menu_exit_retains_inert_panels_and_reopening_cancels_completion(cx: &mut TestAppContext) {
         let completed = Rc::new(RefCell::new(Vec::new()));
         let row_presses = Rc::new(Cell::new(0));

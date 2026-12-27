@@ -227,6 +227,9 @@ fn controlled_query_moves_the_highlight_when_the_owner_applies_it(cx: &mut TestA
         combo.sync(None, Some("ne".into()), None, window, cx);
         assert_eq!(combo.get_query(), "ne");
         assert_eq!(combo.get_highlighted(cx), Some("next".into()));
+        combo.sync(None, Some("as".into()), Some(false), window, cx);
+        assert_eq!(combo.get_query(), "as");
+        assert!(combo.get_highlighted(cx).is_none());
     });
 }
 
@@ -261,6 +264,85 @@ fn hitting_the_selection_limit_preserves_navigation_and_existing_values(cx: &mut
     cx.simulate_keystrokes("down enter");
     view.read_with(cx, |combo, _| {
         assert_eq!(combo.get_value().values(), &[Value::from("next")]);
+    });
+}
+
+#[gpui::test]
+fn controlled_combobox_unmounts_and_completes_an_owner_close_once(cx: &mut TestAppContext) {
+    let completed = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let completed = completed.clone();
+        let mut options = ComboboxOptions::default()
+            .items(frameworks())
+            .on_open_change_complete(move |open| completed.borrow_mut().push(open));
+        options.open = Some(false);
+        Combobox::new(options, cx)
+    });
+    crate::testing::settle(cx);
+    for open in [true, false, false] {
+        view.update_in(cx, |combo, window, cx| {
+            combo.sync(None, None, Some(open), window, cx);
+        });
+        crate::testing::settle(cx);
+        view.read_with(cx, |combo, _| {
+            assert_eq!(combo.is_open(), open);
+            assert_eq!(combo.popup.state().mounted, open);
+        });
+    }
+    assert_eq!(*completed.borrow(), [true, false]);
+}
+
+#[gpui::test]
+fn combobox_owner_close_uses_the_requested_reason_only_once(cx: &mut TestAppContext) {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let changes = changes.clone();
+        let mut options = ComboboxOptions::default()
+            .items(frameworks())
+            .auto_highlight(ComboboxAutoHighlight::Always)
+            .on_query_change(move |query, details| {
+                changes.borrow_mut().push((query.clone(), details.reason))
+            });
+        options.open = Some(true);
+        Combobox::new(options, cx)
+    });
+    crate::testing::settle(cx);
+    view.update_in(cx, |combo, window, cx| {
+        assert!(combo.set_query("ap", Default::default(), window, cx));
+        assert!(combo.close(
+            ComboboxChangeOptions {
+                reason: Some(ChangeReason::EscapeKey),
+                event: None,
+            },
+            window,
+            cx
+        ));
+        assert!(combo.is_open());
+        assert_eq!(combo.get_query(), "ap");
+        combo.sync(None, None, Some(false), window, cx);
+        assert!(combo.get_highlighted(cx).is_none());
+        combo.sync(None, None, Some(true), window, cx);
+        assert!(combo.get_highlighted(cx).is_some());
+        assert!(combo.set_query("ba", Default::default(), window, cx));
+        combo.sync(None, None, Some(false), window, cx);
+    });
+    crate::testing::settle(cx);
+    assert_eq!(
+        *changes.borrow(),
+        [
+            ("ap".into(), ChangeReason::Imperative),
+            ("".into(), ChangeReason::EscapeKey),
+            ("ba".into(), ChangeReason::Imperative),
+            ("".into(), ChangeReason::Imperative),
+        ]
+    );
+    view.read_with(cx, |combo, cx| {
+        assert!(combo.get_highlighted(cx).is_none());
+        assert_eq!(combo.get_query(), "");
+        assert_eq!(
+            combo.input_controller().editor().unwrap().read(cx).value(),
+            ""
+        );
     });
 }
 
@@ -805,12 +887,15 @@ fn rejected_custom_value_on_blur_restores_the_selected_label(cx: &mut TestAppCon
 
 #[gpui::test]
 fn async_creation_preserves_a_reopened_popup_and_new_text(cx: &mut TestAppContext) {
-    for multiple in [false, true] {
+    for (multiple, controlled) in [(false, false), (false, true), (true, false)] {
+        let proposals = Rc::new(RefCell::new(Vec::new()));
+        let observed = proposals.clone();
         let executor = cx.executor();
         let (root, cx) = cx.add_window_view(move |_, cx| {
             let mut options = ComboboxOptions::default()
                 .items(Rc::from([ListItem::new("kiwifruit", "Kiwifruit").into()]))
-                .auto_highlight(ComboboxAutoHighlight::Always);
+                .auto_highlight(ComboboxAutoHighlight::Always)
+                .on_open_change(move |open, _| observed.borrow_mut().push(*open));
             options.multiple = multiple;
             let mut combo = Combobox::new(options, cx);
             combo.set_parts(
@@ -840,15 +925,23 @@ fn async_creation_preserves_a_reopened_popup_and_new_text(cx: &mut TestAppContex
         root.update_in(cx, |combo, window, cx| {
             assert!(combo.create_task.is_some());
             combo.create(None, window, cx);
-            if multiple {
+            if controlled {
+                combo.sync(None, None, Some(false), window, cx);
+                combo.sync(None, None, Some(true), window, cx);
+            } else if multiple {
                 combo.set_query("Ast", Default::default(), window, cx);
             } else {
                 combo.set_open(false, Default::default(), window, cx);
                 combo.set_open(true, Default::default(), window, cx);
             }
         });
+        proposals.borrow_mut().clear();
         cx.executor().advance_clock(Duration::from_millis(20));
         cx.run_until_parked();
+        assert!(
+            proposals.borrow().is_empty(),
+            "a stale create requested another close"
+        );
         root.read_with(cx, |combo, _| {
             assert!(combo.create_task.is_none());
             assert!(combo.get_value().values().is_empty());
