@@ -12,8 +12,6 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-grid-f
 
 <Demo
   name="behaviors/grid-focus-budget"
-  file="examples/demos/behaviors/grid_focus_examples.rs"
-  item="fn budget_key"
   height={410}
   caption="Click an amount, then move with the arrow keys. Press Enter or type a number to change it, or double-click the cell. Enter saves and moves down, Tab saves and moves right, and Escape puts the amount back."
 />
@@ -80,7 +78,7 @@ Call `focus(cell, details, window, cx)` to move from app code. `GridFocusMove::d
 
 ## Share the Keys
 
-Give application-specific controls first chance to use a key. In the budget, the editor owns arrows while it is open and the grid intercepts Enter, Tab, and Escape to commit or cancel. Outside editing, forward navigation keys to `keydown` with the current text direction and stop propagation when it returns `true`. Let Tab reach normal window traversal.
+Give application-specific controls first chance to use a key. The budget uses [createInlineEdit](/behaviors/create-inline-edit/). While editing, arrows move the caret, Enter saves and moves down, Tab saves and moves right, and Escape cancels. Hold Shift with Enter or Tab to reverse direction. Totals can receive focus but cannot be edited. Outside editing, forward navigation keys to `keydown` with the current text direction and stop propagation when it returns `true`. Let Tab reach normal window traversal.
 
 <Snippet
   file="examples/demos/behaviors/grid_focus_examples.rs"
@@ -126,8 +124,6 @@ Give each visible day a coordinate and use arrows to move by day and week. The m
 
 <Demo
   name="behaviors/grid-focus-month"
-  file="examples/demos/behaviors/grid_focus_examples.rs"
-  item="fn activate"
   height={410}
   caption="Click a day to pick it. From the keyboard, the arrows move by day and by week, Page Up and Page Down change the month, and Enter or Space picks the focused day."
 />

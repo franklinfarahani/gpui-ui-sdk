@@ -86,6 +86,7 @@ impl Render for Stage {
             "drawer/outlet" | "drawer/non-modal" | "drawer/sides" => 240.,
             "behaviors/grid-focus" | "behaviors/grid-focus-disabled" => 236.,
             "behaviors/grid-focus-range" => 224.,
+            "behaviors/grid-focus-budget" | "behaviors/grid-focus-month" => 520.,
             "behaviors/grid-focus-reveal" => 288.,
             "behaviors/grid-focus-access"
             | "behaviors/spatial-shelves"

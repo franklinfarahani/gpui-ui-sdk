@@ -189,3 +189,42 @@ test("the departures grid restores keyboard focus across both virtual page bound
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("the budget editor cancels a replacement and advances after saving", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-grid-focus/",
+    "behaviors/grid-focus-budget",
+  );
+  await page.keyboard.press("Tab");
+  const initial = await canvas.screenshot();
+  await page.keyboard.press("7");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+  await page.keyboard.press("8");
+  await page.keyboard.press("Enter");
+  const saved = await canvas.screenshot();
+  await page.keyboard.press("ArrowUp");
+  await expect.poll(async () => (await canvas.screenshot()).equals(saved)).toBe(false);
+  expect((await canvas.screenshot()).equals(initial)).toBe(false);
+  await expect(frame.locator("textarea")).toBeFocused();
+});
+
+test("the calendar pages from the active date and keeps the pick until Space", async ({ page }) => {
+  const { canvas } = await launch(
+    page,
+    "/behaviors/create-grid-focus/",
+    "behaviors/grid-focus-month",
+  );
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+  const june = await canvas.screenshot();
+  await page.keyboard.press("PageDown");
+  await expect.poll(async () => (await canvas.screenshot()).equals(june)).toBe(false);
+  await page.keyboard.press("PageUp");
+  await expect.poll(async () => (await canvas.screenshot()).equals(june)).toBe(true);
+  await page.keyboard.press("ArrowRight");
+  const moved = await canvas.screenshot();
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await canvas.screenshot()).equals(moved)).toBe(false);
+});

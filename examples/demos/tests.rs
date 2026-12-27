@@ -2740,28 +2740,169 @@ fn focus_demo_grid_access_reaches_locked_grants_and_navigates_after_a_click(
 }
 
 #[gpui::test]
-fn focus_demo_grid_budget_commits_and_cancels_inline_edits(cx: &mut TestAppContext) {
-    let view = mount("behaviors/grid-focus-budget", cx);
-    press("tab 7", view);
-    view.update(|window, cx| {
-        window.simulate_next_frame(cx);
-    });
+fn grid_month_moves_focus_between_months_without_changing_the_picked_day(cx: &mut TestAppContext) {
+    fn picked(view: &mut VisualTestContext) -> Vec<String> {
+        nodes("Cell", view)
+            .into_iter()
+            .filter(|day| day["selected"] == true)
+            .map(|day| day["label"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    let view = mount("behaviors/grid-focus-month", cx);
+    assert_eq!(nodes("Grid", view)[0]["label"], "June 2026");
+    assert_eq!(nodes("Row", view).len(), 7);
+    assert_eq!(nodes("Cell", view).len(), 42);
+    let headers = nodes("ColumnHeader", view);
+    assert_eq!(headers.len(), 7);
+    for name in ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] {
+        assert!(headers.iter().any(|header| header["label"] == name));
+    }
+    assert_eq!(picked(view), ["Saturday, June 13, Picnic"]);
+    press("tab tab tab", view);
+    assert_eq!(focused(view)["label"], "Saturday, June 13, Picnic");
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Sunday, June 14");
+    assert_eq!(focused(view)["selected"], false);
+    assert_eq!(picked(view), ["Saturday, June 13, Picnic"]);
+    press("pagedown", view);
+    settle_recovery(view);
+    assert_eq!(nodes("Grid", view)[0]["label"], "July 2026");
+    assert_eq!(focused(view)["label"], "Tuesday, July 14");
+    assert_eq!(
+        nodes("Status", view)[0]["label"],
+        "Saturday, June 13, Picnic"
+    );
+
+    let at = view.debug_bounds("2026-07-15").unwrap().center();
+    view.simulate_mouse_down(at, gpui::MouseButton::Left, Modifiers::none());
     view.run_until_parked();
-    assert_eq!(focused(view)["label"], "Edit amount");
+    assert_eq!(focused(view)["label"], "Wednesday, July 15, Camping");
+    assert_eq!(focused(view)["selected"], false);
+    view.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+    settle_recovery(view);
+    assert_eq!(picked(view), ["Wednesday, July 15, Camping"]);
+
+    click("Previous month", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Previous month");
+    assert_eq!(nodes("Grid", view)[0]["label"], "June 2026");
+    assert_eq!(
+        nodes("Status", view)[0]["label"],
+        "Wednesday, July 15, Camping"
+    );
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Monday, June 15");
     press("enter", view);
-    assert_eq!(focused(view)["label"], "Food, Jan, $420");
+    assert_eq!(picked(view), ["Monday, June 15"]);
+    assert_eq!(
+        nodes("Status", view)[0]["label"],
+        "Monday, June 15, Nothing planned"
+    );
+
+    click("2026-07-04", view);
+    settle_recovery(view);
+    assert_eq!(nodes("Grid", view)[0]["label"], "July 2026");
+    assert_eq!(focused(view)["label"], "Saturday, July 4, Fireworks");
+    assert_eq!(picked(view), ["Saturday, July 4, Fireworks"]);
+}
+
+#[gpui::test]
+fn grid_budget_commits_valid_edits_cancels_and_keeps_totals_read_only(cx: &mut TestAppContext) {
+    let view = mount("behaviors/grid-focus-budget", cx);
+    assert_eq!(nodes("Grid", view)[0]["label"], "Budget, in dollars");
+    assert_eq!(nodes("Cell", view).len(), 28);
+    assert_eq!(nodes("ColumnHeader", view).len(), 5);
+    assert_eq!(nodes("RowHeader", view).len(), 7);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Rent, Jan, $1,200");
+    press("f2", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Rent, Jan");
+    assert_eq!(focused(view)["value"], "1200");
+    view.simulate_input("$1,350.4");
+    view.run_until_parked();
+    assert_eq!(focused(view)["value"], "$1,350.4");
+    press("tab", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Rent, Feb, $1,200");
+
+    press("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Rent, Feb");
+    view.simulate_input("invalid");
+    view.run_until_parked();
+    assert_eq!(focused(view)["value"], "invalid");
+    press("shift-tab", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Rent, Jan, $1,350");
+
+    press("7", view);
+    next_frame(view);
+    assert_eq!(focused(view)["value"], "7");
+    press("escape", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Rent, Jan, $1,350");
+
+    press("down enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Food, Jan");
+    view.simulate_input("425");
+    view.run_until_parked();
+    press("shift-enter", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Rent, Jan, $1,350");
+    let cells = nodes("Cell", view);
+    for label in [
+        "Rent, Feb, $1,200",
+        "Food, Jan, $425",
+        "Rent, Total, $3,750",
+        "Total, Jan, $2,455",
+        "Total, Total, $7,132",
+    ] {
+        assert!(
+            cells.iter().any(|cell| cell["label"] == label),
+            "missing {label}"
+        );
+    }
+    assert!(cells.iter().all(|cell| cell["selected"].is_null()));
+
+    grid_pointer_press(view, "grid-0-3", Modifiers::none(), "Rent, Total, $3,750");
+    press("enter f2 7", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Rent, Total, $3,750");
+    assert_eq!(focused(view)["role"], "Cell");
+}
+
+#[gpui::test]
+fn grid_budget_double_click_edits_and_focus_out_saves_before_moving(cx: &mut TestAppContext) {
+    let view = mount("behaviors/grid-focus-budget", cx);
+    let at = view.debug_bounds("grid-5-2").unwrap().center();
+    view.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: at,
+        click_count: 2,
+        ..Default::default()
+    });
+    view.simulate_mouse_up(at, gpui::MouseButton::Left, Modifiers::none());
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Savings, Mar");
+    view.simulate_input("350");
+    click("grid-0-2", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Rent, Mar, $1,200");
     assert!(
         nodes("Cell", view)
             .iter()
-            .any(|cell| cell["label"] == "Rent, Jan, $7")
+            .any(|cell| cell["label"] == "Savings, Mar, $350")
     );
-    press("5", view);
-    view.update(|window, cx| {
-        window.simulate_next_frame(cx);
-    });
-    view.run_until_parked();
-    press("escape", view);
-    assert_eq!(focused(view)["label"], "Food, Jan, $420");
+    press("9 tab", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Rent, Total, $2,409");
+    click("grid-5-2", view);
+    press("5 enter", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Total, Mar, $853");
 }
 
 #[gpui::test]

@@ -1097,6 +1097,7 @@ struct Geometry {
     line: ShapedLine,
     visual: Option<visual::VisualLine>,
     bounds: Bounds<Pixels>,
+    origin_x: Pixels,
     scroll: Pixels,
     boundaries_including_end: Vec<usize>,
     masked: bool,
@@ -1114,7 +1115,7 @@ impl Geometry {
     }
 
     fn x(&self, offset: usize) -> Pixels {
-        self.bounds.left() - self.scroll
+        self.origin_x
             + self.visual.as_ref().map_or_else(
                 || self.line.x_for_index(self.display_index(offset)),
                 |line| line.x(offset),
@@ -1134,7 +1135,7 @@ impl Geometry {
         if !range.is_empty()
             && let Some(visual) = &self.visual
         {
-            let x = self.bounds.left() - self.scroll;
+            let x = self.origin_x;
             return visual
                 .spans(range)
                 .into_iter()
@@ -1150,7 +1151,7 @@ impl Geometry {
     }
 
     fn index(&self, point: Point<Pixels>) -> usize {
-        let local_x = point.x - self.bounds.left() + self.scroll;
+        let local_x = point.x - self.origin_x;
         if let Some(visual) = &self.visual {
             return visual.hit(local_x);
         }
@@ -1301,8 +1302,15 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
                 .clamp((caret - width).max(px(0.)), caret)
                 .min((line.width - width).max(px(0.)))
         };
+        let spare = (width - line.width).max(px(0.));
+        let offset = match style.text_align {
+            TextAlign::Left => px(0.),
+            TextAlign::Center => spare / 2.,
+            TextAlign::Right => spare,
+        };
         Some(Geometry {
             ink: style.color,
+            origin_x: bounds.left() + offset - scroll,
             visual,
             line,
             bounds,
@@ -1354,7 +1362,7 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
                 }
             }
             let _ = geometry.line.paint(
-                point(bounds.left() - geometry.scroll, bounds.top()),
+                point(geometry.origin_x, bounds.top()),
                 bounds.size.height,
                 TextAlign::Left,
                 None,
@@ -1575,6 +1583,46 @@ mod tests {
     use gpui::{Modifiers, TestAppContext};
 
     use super::*;
+
+    #[gpui::test]
+    fn single_line_alignment_moves_the_selection_caret_and_hit_target_together(
+        cx: &mut TestAppContext,
+    ) {
+        struct Page(Entity<TextInput>, TextAlign);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(240.)).text_align(self.1).child(self.0.clone())
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Page(
+                cx.new(|cx| TextInput::new("Amount", window, cx).with_default_value("1234")),
+                TextAlign::Left,
+            )
+        });
+        for (align, fraction) in [
+            (TextAlign::Right, 1.),
+            (TextAlign::Center, 0.5),
+            (TextAlign::Left, 0.),
+        ] {
+            view.update(cx, |view, cx| {
+                view.1 = align;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            view.read_with(cx, |view, cx| {
+                let geometry = view.0.read(cx).geometry.as_ref().unwrap();
+                let left = geometry.bounds.left()
+                    + (geometry.bounds.size.width - px(2.) - geometry.line.width) * fraction;
+                assert_eq!(geometry.rectangle(0..0).left(), left);
+                let selection = geometry.rectangles(0..4);
+                assert_eq!(selection[0].left(), left);
+                let x = left + geometry.line.x_for_index(2);
+                assert_eq!(geometry.index(point(x, geometry.bounds.top())), 2);
+            });
+        }
+    }
 
     #[gpui::test]
     fn plain_arrows_collapse_single_line_selections_at_the_visual_edge(cx: &mut TestAppContext) {
