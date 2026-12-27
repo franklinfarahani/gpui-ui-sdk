@@ -3,6 +3,7 @@
 //! GPUI erases the type of a child element. Values retain their concrete
 //! payload and the root supplies the callbacks used by every mounted part.
 
+pub(crate) mod group_labels;
 mod inline_edit;
 mod scroll_picker;
 mod stick_to_bottom;

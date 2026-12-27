@@ -281,6 +281,7 @@ pub struct ListboxState {
 /// Selection, current highlight and remembered tab stop for the native listbox.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListboxStore {
+    group_names: crate::lists::group_labels::Names,
     selection: ListboxValue,
     highlighted: Option<SharedString>,
     stop: Option<SharedString>,
@@ -318,7 +319,7 @@ pub struct ListboxApi {
     context: PrimitiveContext<Self>,
     selection: Change<ListboxStore, (), ListboxValue>,
     typeahead: RefCell<Typeahead>,
-    group_labels: RefCell<std::collections::HashMap<SharedString, SharedString>>,
+    headings: crate::lists::group_labels::Headings,
     labels: RefCell<std::collections::HashMap<SharedString, SharedString>>,
     started: Instant,
     range: RefCell<Option<Range>>,
@@ -357,6 +358,17 @@ impl fmt::Debug for Range {
 /// The native listbox primitive definition.
 pub type ListboxPrimitive = ListboxApi;
 
+impl crate::lists::group_labels::Grouped for ListboxApi {
+    fn headings(&self) -> &crate::lists::group_labels::Headings {
+        &self.headings
+    }
+    fn set_names(&self, names: crate::lists::group_labels::Names) -> bool {
+        self.context
+            .store()
+            .update(vec![()], false, |state| state.group_names = names)
+    }
+}
+
 impl Primitive for ListboxApi {
     const NAME: &'static str = "listbox";
     type Options = ListboxOptions;
@@ -384,6 +396,7 @@ impl Primitive for ListboxApi {
 
     fn state(options: &Self::Options) -> Self::State {
         ListboxStore {
+            group_names: Rc::default(),
             highlighted: None,
             stop: None,
             selection: options
@@ -407,7 +420,7 @@ impl Primitive for ListboxApi {
             selection,
             typeahead: RefCell::default(),
             labels: RefCell::default(),
-            group_labels: RefCell::default(),
+            headings: Default::default(),
             started: Instant::now(),
             range: RefCell::default(),
             data_rows: RefCell::default(),
@@ -2011,14 +2024,10 @@ impl PartSpec for ListboxGroupPart {
 
     fn slot() -> SlotDefinition<ListboxApi, (), ()> {
         SlotDefinition::new("group", |_, _| ())
+            .props(crate::lists::group_labels::group_schema())
             .role(Role::Group)
-            .attrs(|_, part| Attrs {
-                label: part
-                    .instance
-                    .group_labels
-                    .borrow()
-                    .get(part.handle.key())
-                    .cloned(),
+            .attrs(|state: &ListboxStore, part| Attrs {
+                label: state.group_names.get(part.handle.key()).cloned(),
                 ..Attrs::default()
             })
     }
@@ -2054,20 +2063,15 @@ impl PartSpec for ListboxGroupLabelPart {
             .group
             .clone()
             .or_else(|| part.around.find::<GroupKey>().map(|key| key.0.clone()));
-        if let Some(group) = group
-            && !text.is_empty()
-        {
-            let mut labels = part.instance.group_labels.borrow_mut();
-            if labels.get(&group) != Some(&text) {
-                labels.insert(group, text);
-                drop(labels);
-                part.instance.context.notify(cx);
-            }
-        }
+        crate::lists::group_labels::remember(part, group, text, cx);
     }
 
     fn slot() -> SlotDefinition<ListboxApi, ListboxGroupLabelProps, ()> {
-        SlotDefinition::new("group-label", |_, _| ()).role(Role::Heading)
+        SlotDefinition::new("group-label", |_, _| ())
+            .role(Role::Heading)
+            .props(crate::lists::group_labels::heading_schema())
+            .bind_rendered_text()
+            .bind_native(crate::lists::group_labels::keep)
     }
 }
 
@@ -2375,6 +2379,10 @@ impl crate::agent::Control for ListboxAgentBinding {
         }
     }
 }
+
+#[cfg(all(test, any(not(sdk_focus), sdk_focus = "listbox")))]
+#[path = "tests.rs"]
+mod group_tests;
 
 #[cfg(all(test, any(not(sdk_focus), sdk_focus = "listbox")))]
 mod tests {

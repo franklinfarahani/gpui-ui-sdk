@@ -334,6 +334,7 @@ pub struct SelectState {
     pub(super) highlighted: Option<SharedString>,
     // Only mounted option keys participate in scoped part notifications.
     pub(super) listing: Rc<BTreeMap<SharedString, bool>>,
+    pub(super) group_names: crate::lists::group_labels::Names,
     // Labels the list taught, which stay once their items leave.
     pub(super) labels: Rc<BTreeMap<SharedString, SharedString>>,
 }
@@ -407,7 +408,7 @@ pub struct SelectApi {
     pub(super) press: Cell<Option<TriggerPress>>,
     pub(super) pointer: Cell<Option<Point<Pixels>>>,
     pub(super) label: RefCell<Option<SharedString>>,
-    pub(super) groups: RefCell<HashMap<SharedString, SharedString>>,
+    headings: crate::lists::group_labels::Headings,
     pub(super) icons: RefCell<HashMap<SharedString, IconRender>>,
     // What each item says, and which items each group has, searched or not.
     pub(super) texts: RefCell<HashMap<SharedString, SharedString>>,
@@ -459,7 +460,7 @@ impl std::fmt::Debug for SelectApi {
             .field("press", &self.press)
             .field("pointer", &self.pointer)
             .field("label", &self.label)
-            .field("groups", &self.groups)
+            .field("headings", &self.headings)
             .field("texts", &self.texts)
             .field("members", &self.members)
             .field("near_trigger", &self.near_trigger)
@@ -484,6 +485,19 @@ impl std::fmt::Debug for SelectApi {
             .field("scrolling", &self.scrolling)
             .field("results", &self.results)
             .finish_non_exhaustive()
+    }
+}
+
+impl crate::lists::group_labels::Grouped for SelectApi {
+    fn headings(&self) -> &crate::lists::group_labels::Headings {
+        &self.headings
+    }
+    fn set_names(&self, names: crate::lists::group_labels::Names) -> bool {
+        self.context
+            .store()
+            .update(vec![SelectKey::Labels], false, |state| {
+                state.group_names = names
+            })
     }
 }
 
@@ -524,6 +538,7 @@ impl Primitive for SelectApi {
                 .unwrap_or_else(|| options.default_query.clone()),
             highlighted: None,
             labels: Rc::default(),
+            group_names: Rc::default(),
             listing: Rc::default(),
         }
     }
@@ -557,7 +572,7 @@ impl Primitive for SelectApi {
             press: Cell::default(),
             pointer: Cell::default(),
             label: RefCell::default(),
-            groups: RefCell::default(),
+            headings: Default::default(),
             icons: RefCell::default(),
             texts: RefCell::default(),
             members: RefCell::default(),

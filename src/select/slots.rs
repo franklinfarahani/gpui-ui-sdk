@@ -752,15 +752,11 @@ pub(super) fn value_icon() -> SlotDefinition<SelectApi, (), SelectItemIconState>
 
 pub(super) fn group() -> SlotDefinition<SelectApi, (), ()> {
     SlotDefinition::new("group", |_, _: &Part<()>| ())
+        .props(crate::lists::group_labels::group_schema())
         .role(Role::Group)
         .present(|_, part| part.instance.group_matches(part.handle.key()))
-        .attrs(|_, part| Attrs {
-            label: part
-                .instance
-                .groups
-                .borrow()
-                .get(part.handle.key())
-                .cloned(),
+        .attrs(|state, part| Attrs {
+            label: state.group_names.get(part.handle.key()).cloned(),
             ..Attrs::default()
         })
 }
@@ -773,6 +769,9 @@ pub struct SelectGroupLabelProps {
 }
 pub(super) fn group_label() -> SlotDefinition<SelectApi, SelectGroupLabelProps, ()> {
     SlotDefinition::new("group-label", |_, _: &Part<SelectGroupLabelProps>| ())
+        .props(crate::lists::group_labels::heading_schema())
+        .bind_rendered_text()
+        .bind_native(crate::lists::group_labels::keep)
 }
 
 pub(super) fn separator() -> SlotDefinition<SelectApi, (), ()> {

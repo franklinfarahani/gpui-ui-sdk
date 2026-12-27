@@ -910,6 +910,115 @@ fn parts_work_in_any_order_with_other_elements_between(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn open_select_group_names_follow_their_mounted_headings(cx: &mut TestAppContext) {
+    #[derive(Clone, Copy)]
+    enum Heading {
+        Original,
+        Removed,
+        Empty,
+        Replaced,
+        External,
+        StateBuilt(&'static str),
+    }
+
+    fn includes_option(tree: &serde_json::Value, node: &serde_json::Value, option: &str) -> bool {
+        if node["aria"]["role"] == "ListBoxOption" && node["aria"]["label"] == option {
+            return true;
+        }
+        node["children"].as_array().is_some_and(|children| {
+            children
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .any(|id| includes_option(tree, &tree["nodes"][id], option))
+        })
+    }
+
+    fn group_name<'a>(tree: &'a serde_json::Value, option: &str) -> Option<&'a str> {
+        let mut groups = nodes(tree, "Group").filter(|group| includes_option(tree, group, option));
+        let group = groups
+            .next()
+            .expect("the option has an accessibility group");
+        assert!(
+            groups.next().is_none(),
+            "{option} must have exactly one group"
+        );
+        group["aria"]["label"]
+            .as_str()
+            .filter(|label| !label.is_empty())
+    }
+
+    let heading = Rc::new(std::cell::Cell::new(Heading::Original));
+    let rendered_heading = heading.clone();
+    let mut page = mount(cx, move |select| {
+        let label = match rendered_heading.get() {
+            Heading::Original => Some(
+                SelectGroupLabel::new()
+                    .id("readers-heading")
+                    .child("Readers"),
+            ),
+            Heading::Removed | Heading::External => None,
+            Heading::Empty => Some(SelectGroupLabel::new().id("replacement-heading")),
+            Heading::Replaced => Some(
+                SelectGroupLabel::new()
+                    .id("replacement-heading")
+                    .child("Reviewers"),
+            ),
+            Heading::StateBuilt(text) => Some(
+                SelectGroupLabel::new()
+                    .id("replacement-heading")
+                    .with_state(move |part, _| part.child(text)),
+            ),
+        };
+        select.id("label-lifetime-select").child(trigger()).child(
+            SelectContent::new()
+                .children(
+                    matches!(rendered_heading.get(), Heading::External).then(|| {
+                        SelectGroupLabel::new()
+                            .group("readers-group")
+                            .child("External heading")
+                    }),
+                )
+                .child(
+                    SelectGroup::new()
+                        .id("readers-group")
+                        .children(label)
+                        .child(item("reader", "Viewer")),
+                )
+                .child(
+                    SelectGroup::new()
+                        .id("writers-group")
+                        .child(SelectGroupLabel::new().child("Writers"))
+                        .child(item("writer", "Editor")),
+                ),
+        )
+    });
+
+    page.focus_trigger();
+    page.press("down");
+    assert!(page.select.is_open());
+    let tree = page.tree();
+    assert_eq!(group_name(&tree, "Viewer"), Some("Readers"));
+    assert_eq!(group_name(&tree, "Editor"), Some("Writers"));
+
+    for (mode, expected) in [
+        (Heading::Removed, None),
+        (Heading::External, Some("External heading")),
+        (Heading::Replaced, Some("Reviewers")),
+        (Heading::Empty, None),
+        (Heading::StateBuilt("Auditors"), Some("Auditors")),
+        (Heading::StateBuilt("Approvers"), Some("Approvers")),
+    ] {
+        heading.set(mode);
+        page.cx.update(|window, _| window.refresh());
+        page.cx.run_until_parked();
+        assert!(page.select.is_open());
+        let tree = page.tree();
+        assert_eq!(group_name(&tree, "Viewer"), expected);
+        assert_eq!(group_name(&tree, "Editor"), Some("Writers"));
+    }
+}
+
+#[gpui::test]
 fn each_select_has_its_own_parts(cx: &mut TestAppContext) {
     let selects = [0, 1].map(|_| SelectController::new());
     let controllers = selects.clone();

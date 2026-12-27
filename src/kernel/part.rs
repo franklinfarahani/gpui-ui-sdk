@@ -817,6 +817,13 @@ impl<P: Primitive, Props: 'static, V> SlotDefinition<P, Props, V> {
         self
     }
 
+    pub(crate) fn uses_id(&self) -> bool {
+        matches!(
+            self.schema.id,
+            Some(super::PropSpec::Kind(super::PropKind::Id))
+        )
+    }
+
     /// Reads the slot value as text when no explicit id was supplied.
     #[must_use]
     pub fn key(mut self, key: fn(&Props) -> SharedString) -> Self {

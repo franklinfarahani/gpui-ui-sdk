@@ -1104,12 +1104,8 @@ parts! {
     /// The text that names the group around it.
     SelectGroupLabel = GroupLabelPart { SelectGroupLabelProps, (), slots::group_label(),
         fn bind(part: &Part<SelectGroupLabelProps>, text: SharedString, _: &mut Window, cx: &mut App) {
-            if let Some(group) = part.props.group.clone().or_else(||part.around.find::<AroundGroup>().map(|g|g.0.clone())) {
-                let mut groups = part.instance.groups.borrow_mut();
-                if groups.insert(group, text.clone()) != Some(text) {
-                    part.instance.context.notify(cx);
-                }
-            }
+            let group = part.props.group.clone().or_else(|| part.around.find::<AroundGroup>().map(|g| g.0.clone()));
+            crate::lists::group_labels::remember(part, group, text, cx);
         }
     }
 

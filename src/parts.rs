@@ -236,8 +236,8 @@ pub trait PartSpec: Sized + 'static {
     }
 
     /// Runs as the part joins the frame. Custom parts receive their plain
-    /// text children before state is read. Built-in field labels, hints and
-    /// errors also collect text added by [`PartElement::with_state`].
+    /// text children before state is read. Built-in group headings, field
+    /// labels, hints and errors collect text added by [`PartElement::with_state`].
     fn bind(
         _: &PartContext<Self::Primitive, Self::Props>,
         _text: SharedString,
@@ -456,9 +456,18 @@ impl<S: PartSpec> RenderOnce for PartElement<S> {
             instance
         };
         let definition = instance.resolve_slot::<S::Props, S::State>(slot);
-        let mut key = (definition.as_deref().unwrap_or(&declared).key)(&self.props);
+        let resolved = definition.as_deref().unwrap_or(&declared);
+        let mut key = (resolved.key)(&self.props);
         if key.is_empty() {
             key = S::key(&self.props, &scope);
+        }
+        // A declared string id can name a part from outside its scope. Keep
+        // typed keys and GPUI-only identifiers independent of that fallback.
+        if key.is_empty()
+            && resolved.uses_id()
+            && let Some(ElementId::Name(id)) = &self.id
+        {
+            key = id.clone();
         }
         let context = PartContext {
             handle: instance
@@ -537,6 +546,7 @@ impl<S: PartSpec> Mount<S> {
         let slot = resolved.as_deref().unwrap_or(&declared);
         let Some(part) = slot.part(&context) else {
             if declared.bind_rendered_text {
+                context.handle.explicit_label.take();
                 S::bind(&context, SharedString::default(), window, cx);
             }
             return Empty.into_any_element();
@@ -561,6 +571,10 @@ impl<S: PartSpec> Mount<S> {
             element = restyle(element, part.state());
         }
         if declared.bind_rendered_text {
+            context
+                .handle
+                .explicit_label
+                .replace(element.attrs.label.clone());
             S::bind(&context, element.text.into(), window, cx);
         }
         if element.children.is_empty() {
