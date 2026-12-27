@@ -822,24 +822,17 @@ impl<const DATE: bool, G: SegmentedGranularity> Control
         let Some(problem) = self.problem.get() else {
             return Validity::default();
         };
-        let (flag, message) = match problem {
-            DateInputProblem::Partial => (ValidityKey::BadInput, "Enter a valid value."),
-            DateInputProblem::Required => (ValidityKey::ValueMissing, "Enter a value."),
-            DateInputProblem::Underflow => (
-                ValidityKey::RangeUnderflow,
-                "Enter a value at or above the minimum.",
-            ),
-            DateInputProblem::Overflow => (
-                ValidityKey::RangeOverflow,
-                "Enter a value at or below the maximum.",
-            ),
-            DateInputProblem::Unavailable => {
-                (ValidityKey::CustomError, "This date is unavailable.")
-            }
+        let flag = match problem {
+            DateInputProblem::Partial => ValidityKey::BadInput,
+            DateInputProblem::Required => ValidityKey::ValueMissing,
+            DateInputProblem::Underflow => ValidityKey::RangeUnderflow,
+            DateInputProblem::Overflow => ValidityKey::RangeOverflow,
+            DateInputProblem::Unavailable => ValidityKey::CustomError,
         };
+        let options = self.context.options();
         Validity {
             flags: vec![flag],
-            message: message.into(),
+            message: problem.message::<DATE>(options.min.as_deref(), options.max.as_deref()),
         }
     }
     fn entries(&self, data: &mut FormData) {
@@ -1517,6 +1510,175 @@ mod tests {
         });
         page.settle();
         assert_eq!(time.get_value(), None);
+    }
+
+    #[gpui::test]
+    fn date_fields_clear_component_errors_even_while_disabled(cx: &mut TestAppContext) {
+        use crate::{
+            calendar::DateMatcher,
+            field::{Field as DateField, FieldError},
+            form::{Form, FormController},
+        };
+        struct Booking {
+            form: FormController,
+            date: DateInputController,
+            unavailable: bool,
+            disabled: bool,
+            submissions: Rc<RefCell<Vec<Option<SharedString>>>>,
+        }
+        impl Render for Booking {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let submissions = self.submissions.clone();
+                let blocked = self.unavailable;
+                Form::new()
+                    .controller(&self.form)
+                    .on_submit(move |data, _, _| {
+                        submissions.borrow_mut().push(
+                            data.get("due")
+                                .and_then(crate::forms::FormValue::as_text)
+                                .cloned(),
+                        );
+                    })
+                    .child(
+                        DateField::new()
+                            .name("due")
+                            .child(
+                                DateInput::new()
+                                    .controller(self.date.clone())
+                                    .default_value("2026-10-16")
+                                    .disabled(self.disabled)
+                                    .unavailable(vec![DateMatcher::Predicate(Box::new(
+                                        move |_| blocked,
+                                    ))])
+                                    .child(DateInputSegment::new("day"))
+                                    .child(DateInputSegment::new("month"))
+                                    .child(DateInputSegment::new("year")),
+                            )
+                            .child(
+                                FieldError::new()
+                                    .r#match(ValidityKey::CustomError)
+                                    .with_state(|error, state| {
+                                        error.child(
+                                            gpui::div()
+                                                .debug_selector(|| "date-error".into())
+                                                .child(state.message.clone()),
+                                        )
+                                    }),
+                            ),
+                    )
+            }
+        }
+        for clear_disabled in [false, true] {
+            let form = FormController::new();
+            let date = create_date_input_controller();
+            let submissions = Rc::new(RefCell::new(Vec::new()));
+            let mut page = crate::testing::mount(cx, |_, _| Booking {
+                form: form.clone(),
+                date: date.clone(),
+                unavailable: true,
+                disabled: false,
+                submissions: submissions.clone(),
+            });
+            page.settle();
+            assert!(page.context().debug_bounds("date-error").is_none());
+            page.context().update(|window, cx| form.submit(window, cx));
+            page.settle();
+            assert!(submissions.borrow().is_empty());
+            assert!(page.context().debug_bounds("date-error").is_some());
+            let instance = date.0.instance().unwrap();
+            page.read(|_, window, _| {
+                assert!(
+                    instance
+                        .context
+                        .parts()
+                        .get("segment", "day")
+                        .unwrap()
+                        .focus()
+                        .is_focused(window)
+                )
+            });
+            let problem = instance.validity();
+            assert_eq!(problem.flags, [ValidityKey::CustomError]);
+            assert_eq!(problem.message, "This date isn't available.");
+            let root = page.root().clone();
+            if clear_disabled {
+                root.update(page.context(), |host, cx| {
+                    host.disabled = true;
+                    cx.notify();
+                });
+                page.settle();
+                assert!(page.context().debug_bounds("date-error").is_none());
+                page.context().update(|window, cx| form.submit(window, cx));
+                assert_eq!(submissions.take(), [None]);
+            }
+            root.update(page.context(), |host, cx| {
+                host.unavailable = false;
+                cx.notify();
+            });
+            page.settle();
+            if clear_disabled {
+                root.update(page.context(), |host, cx| {
+                    host.disabled = false;
+                    cx.notify();
+                });
+                page.settle();
+            }
+            assert!(Rc::ptr_eq(&instance, &date.0.instance().unwrap()));
+            assert!(instance.validity().is_valid());
+            assert!(page.context().debug_bounds("date-error").is_none());
+            page.context().update(|window, cx| form.submit(window, cx));
+            assert_eq!(submissions.take(), [Some("2026-10-16".into())]);
+        }
+    }
+
+    #[gpui::test]
+    fn segmented_form_messages_name_the_kind_and_exact_bound(cx: &mut TestAppContext) {
+        struct Schedule(DateInputController, TimeInputController);
+        impl Render for Schedule {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::div()
+                    .child(
+                        DateInput::new()
+                            .controller(self.0.clone())
+                            .required(true)
+                            .min("2026-10-16")
+                            .child(DateInputSegment::new("day")),
+                    )
+                    .child(
+                        TimeInput::new()
+                            .controller(self.1.clone())
+                            .locale("en-GB")
+                            .max("12:30")
+                            .child(TimeInputSegment::new("hour")),
+                    )
+            }
+        }
+        let date = create_date_input_controller();
+        let time = create_time_input_controller();
+        let mut page = crate::testing::mount(cx, |_, _| Schedule(date.clone(), time.clone()));
+        page.settle();
+        let day = date.0.instance().unwrap();
+        let clock = time.0.instance().unwrap();
+        assert_eq!(day.validity().flags, [ValidityKey::ValueMissing]);
+        assert_eq!(day.validity().message, "Please fill out this field.");
+        page.context()
+            .update(|window, cx| date.focus(Some("day"), window, cx));
+        page.keys("1 6");
+        assert_eq!(day.validity().flags, [ValidityKey::BadInput]);
+        assert_eq!(day.validity().message, "Enter a valid date.");
+        page.context()
+            .update(|window, cx| time.focus(Some("hour"), window, cx));
+        page.keys("1 0");
+        assert_eq!(clock.validity().flags, [ValidityKey::BadInput]);
+        assert_eq!(clock.validity().message, "Enter a valid time.");
+        page.context().update(|_, cx| {
+            assert!(date.set_value(Some("2026-10-15"), Default::default(), cx));
+            assert!(time.set_value(Some("12:31"), Default::default(), cx));
+        });
+        assert_eq!(day.validity().flags, [ValidityKey::RangeUnderflow]);
+        assert_eq!(day.validity().message, "Value must be 2026-10-16 or later.");
+        assert_eq!(clock.validity().flags, [ValidityKey::RangeOverflow]);
+        assert_eq!(clock.validity().message, "Value must be 12:30 or earlier.");
     }
 
     #[gpui::test]

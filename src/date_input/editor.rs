@@ -146,6 +146,29 @@ pub(super) enum DateInputProblem {
     Unavailable,
 }
 
+impl DateInputProblem {
+    // date-input-parts.ts uses these fallbacks when a detached browser input
+    // cannot supply a localized range message.
+    pub(super) fn message<const DATE: bool>(
+        self,
+        min: Option<&str>,
+        max: Option<&str>,
+    ) -> SharedString {
+        match self {
+            Self::Partial if DATE => "Enter a valid date.".into(),
+            Self::Partial => "Enter a valid time.".into(),
+            Self::Required => crate::foundation::forms::Missing::Text.message().into(),
+            Self::Underflow => {
+                format!("Value must be {} or later.", min.unwrap_or_default()).into()
+            }
+            Self::Overflow => {
+                format!("Value must be {} or earlier.", max.unwrap_or_default()).into()
+            }
+            Self::Unavailable => "This date isn't available.".into(),
+        }
+    }
+}
+
 /// Predicate that identifies dates which cannot be selected.
 pub(super) type UnavailableDate = Rc<dyn Fn(Date) -> bool>;
 
@@ -1366,29 +1389,23 @@ impl<const DATE: bool> FormControl for SegmentedInput<DATE> {
         if !self.editable() {
             return vec![];
         }
-        self.problem()
-            .map(|problem| match problem {
-                DateInputProblem::Partial => Violation::new(
-                    "badInput",
-                    if DATE {
-                        "Enter a valid date."
-                    } else {
-                        "Enter a valid time."
-                    },
-                ),
-                DateInputProblem::Required => Violation::new("valueMissing", "Enter a value."),
-                DateInputProblem::Underflow => {
-                    Violation::new("rangeUnderflow", "Enter a value at or above the minimum.")
-                }
-                DateInputProblem::Overflow => {
-                    Violation::new("rangeOverflow", "Enter a value at or below the maximum.")
-                }
-                DateInputProblem::Unavailable => {
-                    Violation::new("customError", "This date is unavailable.")
-                }
-            })
-            .into_iter()
-            .collect()
+        let Some(problem) = self.problem() else {
+            return Vec::new();
+        };
+        let code = match problem {
+            DateInputProblem::Partial => "badInput",
+            DateInputProblem::Required => "valueMissing",
+            DateInputProblem::Underflow => "rangeUnderflow",
+            DateInputProblem::Overflow => "rangeOverflow",
+            DateInputProblem::Unavailable => "customError",
+        };
+        let precision = Self::precision(&self.options);
+        let min = self.options.min.map(|value| value.iso(precision));
+        let max = self.options.max.map(|value| value.iso(precision));
+        vec![Violation::new(
+            code,
+            problem.message::<DATE>(min.as_deref(), max.as_deref()),
+        )]
     }
 
     fn on_submit(&mut self, cx: &mut Context<Self>) {

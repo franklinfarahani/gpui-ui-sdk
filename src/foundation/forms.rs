@@ -80,7 +80,7 @@ pub(crate) enum Missing {
 
 impl Missing {
     // The messages Chromium shows in English.
-    fn message(self) -> &'static str {
+    pub(crate) fn message(self) -> &'static str {
         match self {
             Missing::Text => "Please fill out this field.",
             Missing::Checkbox => "Please check this box if you want to proceed.",
