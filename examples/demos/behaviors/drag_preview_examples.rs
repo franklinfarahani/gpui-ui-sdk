@@ -91,7 +91,6 @@ pub(super) fn preview_label(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Example {
     Tags,
-    Files,
     Cart,
     Album,
 }
@@ -100,18 +99,6 @@ impl Example {
     fn labels(self) -> (&'static [&'static str], &'static [&'static str]) {
         match self {
             Self::Tags => (&tags::TAGS, &["Note"]),
-            Self::Files => (
-                &[
-                    "Budget.csv",
-                    "Beach.jpg",
-                    "Agenda.txt",
-                    "Demo.mp3",
-                    "Tickets.pdf",
-                    "Roadmap.txt",
-                    "Packing list.txt",
-                ],
-                &["Downloads", "Work", "Travel", "Music"],
-            ),
             Self::Cart => (&bakery::NAMES, &["Cart"]),
             Self::Album => (
                 &[
@@ -156,7 +143,6 @@ pub(super) struct PreviewDemo {
     selected: Vec<usize>,
     photo_pickup: Option<PhotoPickup>,
     current: usize,
-    folder: usize,
     pub(super) preview: Option<DragPreview>,
     pub(super) values: Vec<Vec<usize>>,
     pub(super) focus: Vec<FocusHandle>,
@@ -217,13 +203,6 @@ impl PreviewDemo {
             .targets
             .iter()
             .position(|bounds| bounds.contains(&point))
-    }
-
-    fn move_file(&mut self, source: usize, target: usize) {
-        for folder in &mut self.values {
-            folder.retain(|id| *id != source);
-        }
-        self.values[target].push(source);
     }
 
     pub(super) fn add_tag(&mut self, tag: usize) {
@@ -291,52 +270,38 @@ impl PreviewDemo {
         let (sources, targets) = kind.labels();
         let colors = styles::colors();
         let measure = self.geometry.clone();
-        let album_narrow = kind == Example::Album && window.viewport_size().width < px(440.);
-        let mut origin = styles::stack().id("preview-library");
-        if kind == Example::Album {
-            origin = origin
-                .role(gpui::Role::ListBox)
-                .aria_label("Library")
-                .a11y_synthetic_children(|tree| tree.parent_node().set_multiselectable())
-                .grid()
-                .grid_cols(PHOTO_COLUMNS)
-                .grid_rows_min_content(3)
-                .gap_2()
-                .min_w_0()
-                .when(album_narrow, |grid| {
-                    grid.w(px(256.)).max_w_full().flex_none()
-                })
-                .when(!album_narrow, |grid| grid.flex_1());
-        } else {
-            origin = origin.child(targets[self.folder]);
-        }
-        let folder_items = (kind == Example::Files).then(|| &self.values[self.folder]);
-        let source_count = folder_items.map_or(sources.len(), Vec::len);
-        for position in 0..source_count {
-            let id = folder_items.map_or(position, |items| items[position]);
+        let album_narrow = window.viewport_size().width < px(440.);
+        let mut origin = styles::stack()
+            .id("preview-library")
+            .role(gpui::Role::ListBox)
+            .aria_label("Library")
+            .a11y_synthetic_children(|tree| tree.parent_node().set_multiselectable())
+            .grid()
+            .grid_cols(PHOTO_COLUMNS)
+            .grid_rows_min_content(3)
+            .gap_2()
+            .min_w_0()
+            .when(album_narrow, |grid| {
+                grid.w(px(256.)).max_w_full().flex_none()
+            })
+            .when(!album_narrow, |grid| grid.flex_1());
+        for (id, &name) in sources.iter().enumerate() {
             let binding = self.binding.clone();
             let measure = measure.clone();
             let focus = self.focus[id].clone();
-            let tab = kind != Example::Album || self.current == position;
+            let tab = self.current == id;
             origin = origin.child(
                 div()
                     .id(("preview-source", id))
                     .debug_selector(move || format!("preview-source-{id}"))
-                    .role(if kind == Example::Album {
-                        gpui::Role::ListBoxOption
-                    } else {
-                        gpui::Role::Button
-                    })
-                    .aria_label(sources[id])
+                    .role(gpui::Role::ListBoxOption)
+                    .aria_label(name)
                     .aria_selected(self.selected.contains(&id))
-                    .when(kind == Example::Album, |element| {
-                        element
-                            .min_w_0()
-                            .aspect_ratio(1.)
-                            .overflow_hidden()
-                            .when(self.selected.contains(&id), |tile| {
-                                tile.bg(colors.surface_2)
-                            })
+                    .min_w_0()
+                    .aspect_ratio(1.)
+                    .overflow_hidden()
+                    .when(self.selected.contains(&id), |tile| {
+                        tile.bg(colors.surface_2)
                     })
                     .track_focus(&focus.clone().tab_stop(tab))
                     .tab_stop(tab)
@@ -347,25 +312,18 @@ impl PreviewDemo {
                     .rounded_md()
                     .p_1()
                     .when(
-                        if kind == Example::Album {
-                            self.preview.is_some()
-                                && self
-                                    .photo_pickup
-                                    .as_ref()
-                                    .is_some_and(|pickup| pickup.keys.contains(&id))
-                        } else {
-                            self.source == Some(id)
-                        },
+                        self.preview.is_some()
+                            && self
+                                .photo_pickup
+                                .as_ref()
+                                .is_some_and(|pickup| pickup.keys.contains(&id)),
                         |element| element.opacity(0.48),
                     )
-                    .when(kind != Example::Album, |item| item.child(sources[id]))
                     .child(
                         canvas(
-                            move |bounds, _, _| measure.borrow_mut().sources[position] = bounds,
+                            move |bounds, _, _| measure.borrow_mut().sources[id] = bounds,
                             move |bounds, (), window, _| {
-                                if kind == Example::Album {
-                                    paint_photo(id, bounds, window);
-                                }
+                                paint_photo(id, bounds, window);
                             },
                         )
                         .absolute()
@@ -373,41 +331,36 @@ impl PreviewDemo {
                         .top_0()
                         .size_full(),
                     )
-                    .when(
-                        kind == Example::Album && self.selected.contains(&id),
-                        |tile| {
-                            tile.border_color(colors.ink).child(
-                                div()
-                                    .absolute()
-                                    .top_1()
-                                    .right_1()
-                                    .size(px(20.))
-                                    .rounded_full()
-                                    .bg(colors.ink)
-                                    .text_color(colors.paper)
-                                    .flex()
-                                    .justify_center()
-                                    .items_center()
-                                    .child(styles::check_icon()),
-                            )
-                        },
-                    )
+                    .when(self.selected.contains(&id), |tile| {
+                        tile.border_color(colors.ink).child(
+                            div()
+                                .absolute()
+                                .top_1()
+                                .right_1()
+                                .size(px(20.))
+                                .rounded_full()
+                                .bg(colors.ink)
+                                .text_color(colors.paper)
+                                .flex()
+                                .justify_center()
+                                .items_center()
+                                .child(styles::check_icon()),
+                        )
+                    })
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, event, window, cx| {
                             if !window.default_prevented() && binding.press(event) {
-                                this.current = position;
+                                this.current = id;
                                 this.source = Some(id);
-                                if kind == Example::Album {
-                                    this.photo_pickup = Some(PhotoPickup {
-                                        keys: if this.selected.contains(&id) {
-                                            this.selected.clone()
-                                        } else {
-                                            vec![id]
-                                        },
-                                        bounds: this.geometry.borrow().sources[position],
-                                    });
-                                }
+                                this.photo_pickup = Some(PhotoPickup {
+                                    keys: if this.selected.contains(&id) {
+                                        this.selected.clone()
+                                    } else {
+                                        vec![id]
+                                    },
+                                    bounds: this.geometry.borrow().sources[id],
+                                });
                                 focus.focus(window, cx);
                                 cx.notify();
                             }
@@ -416,12 +369,10 @@ impl PreviewDemo {
                     .on_key_down(cx.listener(
                         move |this, event: &gpui::KeyDownEvent, window, cx| {
                             match event.keystroke.key.as_str() {
-                                "space" | "enter" if kind == Example::Album => {
+                                "space" | "enter" => {
                                     this.toggle_photo(id);
                                 }
-                                "up" | "down" | "left" | "right" | "home" | "end"
-                                    if kind == Example::Album =>
-                                {
+                                "up" | "down" | "left" | "right" | "home" | "end" => {
                                     let modifiers = event.keystroke.modifiers;
                                     if modifiers.alt || modifiers.control || modifiers.platform {
                                         return;
@@ -445,7 +396,7 @@ impl PreviewDemo {
                                                 .map(|(i, bounds)| (i, (*bounds).into()));
                                             let Some(next) =
                                                 gpui_ui_sdk::focus::nearest_in_direction(
-                                                    geometry.sources[position].into(),
+                                                    geometry.sources[id].into(),
                                                     candidates,
                                                     direction,
                                                 )
@@ -458,35 +409,7 @@ impl PreviewDemo {
                                     this.current = next;
                                     this.focus[next].focus(window, cx);
                                 }
-                                "escape" if kind == Example::Album => this.selected.clear(),
-                                "escape" if this.source.is_some() => {
-                                    this.source = None;
-                                    this.over = None;
-                                }
-                                "space" | "enter" if this.source == Some(id) => {
-                                    this.move_file(id, this.over.unwrap_or(0));
-                                    this.source = None;
-                                    this.over = None;
-                                }
-                                "space" | "enter" => {
-                                    this.source = Some(id);
-                                    this.over = Some(0);
-                                }
-                                "up" | "down" | "left" | "right" if this.source == Some(id) => {
-                                    let limit = targets.len();
-                                    let target = this.over.unwrap_or(0);
-                                    let delta =
-                                        if matches!(event.keystroke.key.as_str(), "up" | "left") {
-                                            -1
-                                        } else {
-                                            1
-                                        };
-                                    this.over = Some(
-                                        target
-                                            .saturating_add_signed(delta)
-                                            .min(limit.saturating_sub(1)),
-                                    );
-                                }
+                                "escape" => this.selected.clear(),
                                 _ => return,
                             }
                             window.prevent_default();
@@ -494,16 +417,13 @@ impl PreviewDemo {
                             cx.notify();
                         },
                     ))
-                    .when(kind == Example::Album, |element| {
-                        element.on_click(cx.listener(move |this, click, _, cx| {
-                            // Keydown already toggled the photo before GPUI's keyup click.
-                            if matches!(click, gpui::ClickEvent::Mouse(_)) && this.preview.is_none()
-                            {
-                                this.toggle_photo(id);
-                                cx.notify();
-                            }
-                        }))
-                    }),
+                    .on_click(cx.listener(move |this, click, _, cx| {
+                        // Keydown already toggled the photo before GPUI's keyup click.
+                        if matches!(click, gpui::ClickEvent::Mouse(_)) && this.preview.is_none() {
+                            this.toggle_photo(id);
+                            cx.notify();
+                        }
+                    })),
             );
         }
         let destinations =
@@ -511,21 +431,14 @@ impl PreviewDemo {
                 let activate = cx.weak_entity();
                 let folder = &self.folders[index];
                 let items = &self.values[index];
-                let detail = if kind == Example::Album {
-                    photo_count(items.len())
-                } else {
-                    format!("{} files", items.len())
-                };
+                let detail = photo_count(items.len());
+                let cover = items.last().copied();
                 self.target_cell(index)
                     .role(gpui::Role::Button)
-                    .aria_label(if kind == Example::Album {
-                        if self.selected.is_empty() {
-                            format!("{label}, {detail}")
-                        } else {
-                            format!("Add {} to {label}", photo_count(self.selected.len()))
-                        }
+                    .aria_label(if self.selected.is_empty() {
+                        format!("{label}, {detail}")
                     } else {
-                        label.to_owned()
+                        format!("Add {} to {label}", photo_count(self.selected.len()))
                     })
                     .track_focus(folder)
                     .tab_stop(true)
@@ -539,51 +452,42 @@ impl PreviewDemo {
                     })
                     .p_2()
                     .when(album_narrow, |album| album.p_1())
-                    .when(kind == Example::Album, |album| {
-                        let cover = items.last().copied();
-                        album.flex().items_center().gap_2().child(
-                            canvas(
-                                |_, _, _| (),
-                                move |bounds, (), window, _| {
-                                    if let Some(id) = cover {
-                                        paint_photo(id, bounds, window);
-                                    } else {
-                                        window.paint_quad(
-                                            gpui::fill(bounds, colors.tint).corner_radii(px(6.)),
-                                        );
-                                    }
-                                },
-                            )
-                            .size(px(36.))
-                            .flex_none(),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, _| {
+                                if let Some(id) = cover {
+                                    paint_photo(id, bounds, window);
+                                } else {
+                                    window.paint_quad(
+                                        gpui::fill(bounds, colors.tint).corner_radii(px(6.)),
+                                    );
+                                }
+                            },
                         )
-                    })
+                        .size(px(36.))
+                        .flex_none(),
+                    )
                     .child(div().child(label).child(div().text_xs().child(detail)))
                     .on_click(move |_, window, cx| {
                         let _ = activate.update(cx, |this, cx| {
-                            if kind == Example::Files {
-                                this.folder = index;
-                                cx.notify();
-                            } else if kind == Example::Album {
-                                this.add_to_album(index, &this.selected.clone(), window, cx);
-                                cx.notify();
-                            }
+                            this.add_to_album(index, &this.selected.clone(), window, cx);
+                            cx.notify();
                         });
                     })
             }));
-        let destinations =
-            destinations
-                .id("preview-drop-targets")
-                .when(kind == Example::Album, |element| {
-                    element
-                        .role(gpui::Role::Group)
-                        .aria_label("Albums")
-                        .gap_2()
-                        .when(!album_narrow, |albums| albums.w(px(176.)).flex_none())
-                });
+        let destinations = destinations
+            .id("preview-drop-targets")
+            .role(gpui::Role::Group)
+            .aria_label("Albums")
+            .gap_2()
+            .when(!album_narrow, |albums| albums.w(px(176.)).flex_none());
         styles::row()
             .items_start()
-            .when(kind == Example::Album, |row| row.w_full())
+            .w_full()
             .when(album_narrow, |row| row.flex_col().items_center())
             .child(origin)
             .child(destinations)
@@ -596,7 +500,7 @@ impl Render for PreviewDemo {
         let content = match kind {
             Example::Cart => bakery::layout(self, window, cx),
             Example::Tags => tags::layout(self, cx),
-            Example::Files | Example::Album => self.library(window, cx),
+            Example::Album => self.library(window, cx),
         };
         let mut demo = div()
             .w_full()
@@ -611,9 +515,6 @@ impl Render for PreviewDemo {
             demo = demo.child(preview.layer(move |bounds, window, cx| match kind {
                 Example::Tags => tags::paint(source, over, bounds, window, cx),
                 Example::Cart => bakery::paint(source, over, bounds, window, cx),
-                Example::Files => {
-                    preview_label(kind.labels().0[source].to_owned(), bounds, window, cx)
-                }
                 Example::Album => {
                     if preview.count > 1 {
                         for step in [10., 5.] {
@@ -685,7 +586,6 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                         match this.kind {
                             Example::Cart => this.cart.add(source, window, cx),
                             Example::Tags => this.add_tag(source),
-                            Example::Files => this.move_file(source, target),
                             Example::Album => unreachable!("album drag has a captured selection"),
                         }
                     }
@@ -708,10 +608,8 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
             selected: Vec::new(),
             photo_pickup: None,
             current: 0,
-            folder: 0,
             preview: None,
             values: match kind {
-                Example::Files => vec![vec![0, 1, 2, 3, 4], vec![5], vec![6], vec![]],
                 Example::Album => vec![vec![1], vec![], vec![]],
                 _ => vec![Vec::new(); targets.len()],
             },

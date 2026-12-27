@@ -103,7 +103,9 @@ impl Render for Stage {
             "behaviors/keep-focus-todo" | "behaviors/keep-focus-priorities" => 448.,
             "behaviors/keep-focus-stages" => 640.,
             "behaviors/drag-preview" => 288.,
-            "behaviors/drag-preview-album" | "behaviors/drag-preview-cart" => 600.,
+            "behaviors/drag-preview-album"
+            | "behaviors/drag-preview-cart"
+            | "behaviors/drag-preview-files" => 600.,
             "behaviors/reorder-preview"
             | "behaviors/reorder"
             | "behaviors/reorder-messages"
@@ -218,6 +220,7 @@ impl Render for Stage {
                         | "behaviors/reorder-grid"
                         | "behaviors/reorder-apps"
                         | "behaviors/drag-preview-cart"
+                        | "behaviors/drag-preview-files"
                         | "behaviors/drag-preview-album"
                 ),
                 |stage| stage.child(gpui_ui_sdk::platform::prepare_announcements(window, cx)),

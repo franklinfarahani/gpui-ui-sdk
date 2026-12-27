@@ -4099,6 +4099,126 @@ fn drag_preview_source(
     view.run_until_parked();
 }
 
+fn file_preview_folder_count(folder: &str, view: &mut VisualTestContext) -> Value {
+    nodes("Button", view)
+        .into_iter()
+        .find(|node| node["label"] == folder)
+        .unwrap_or_else(|| panic!("missing {folder} folder"))["value"]
+        .clone()
+}
+
+#[gpui::test]
+fn file_preview_keyboard_wraps_destinations_and_restores_focus(cx: &mut TestAppContext) {
+    let view = mount("behaviors/drag-preview-files", cx);
+    click("preview-target-0", view);
+    press("tab tab tab tab", view);
+    assert_eq!(focused(view)["label"], "Budget.csv");
+    press("down enter", view);
+    assert_eq!(focused(view)["label"], "Beach.jpg");
+    assert_eq!(focused(view)["selected"], true);
+    press("left space", view);
+    assert_eq!(focused(view)["label"], "Agenda.txt");
+    assert_eq!(focused(view)["selected"], false);
+    assert_eq!(file_preview_folder_count("Downloads", view), "4");
+    assert_eq!(file_preview_folder_count("Work", view), "1");
+    assert_eq!(file_preview_folder_count("Music", view), "1");
+
+    click("preview-target-3", view);
+    assert_eq!(nodes("ListBox", view)[0]["label"], "Files in Music");
+    press("tab space right enter", view);
+    assert_eq!(focused(view)["label"], "Music");
+    assert!(nodes("ListBoxOption", view).is_empty());
+    assert_eq!(file_preview_folder_count("Music", view), "0");
+    assert_eq!(file_preview_folder_count("Work", view), "2");
+
+    click("preview-target-1", view);
+    press("tab tab tab", view);
+    assert_eq!(focused(view)["label"], "Roadmap.txt");
+    press("down enter enter", view);
+    assert_eq!(focused(view)["label"], "Roadmap.txt");
+    assert_eq!(file_preview_folder_count("Downloads", view), "5");
+}
+
+#[gpui::test]
+fn file_preview_escape_and_focus_departure_clear_keyboard_pickup(cx: &mut TestAppContext) {
+    let view = mount("behaviors/drag-preview-files", cx);
+    click("preview-target-0", view);
+    press("tab tab tab tab enter right escape", view);
+    assert_eq!(focused(view)["label"], "Budget.csv");
+    assert_eq!(focused(view)["selected"], false);
+    assert_eq!(file_preview_folder_count("Downloads", view), "5");
+
+    press("space shift-tab", view);
+    assert_eq!(focused(view)["label"], "Music");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Budget.csv");
+    assert_eq!(focused(view)["selected"], false);
+    press("enter enter", view);
+    assert_eq!(focused(view)["label"], "Beach.jpg");
+    assert_eq!(file_preview_folder_count("Work", view), "2");
+}
+
+#[gpui::test]
+fn file_preview_folders_stack_below_440_and_label_excludes_size(cx: &mut TestAppContext) {
+    let view = mount("behaviors/drag-preview-files", cx);
+    for width in [440., 439., 320., 600.] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(450.)));
+        gpui_ui_sdk::testing::settle(view);
+        let first = view.debug_bounds("preview-target-0").unwrap();
+        let second = view.debug_bounds("preview-target-1").unwrap();
+        let last = view.debug_bounds("preview-target-3").unwrap();
+        let row = view.debug_bounds("preview-source-0").unwrap();
+        let label = view.debug_bounds("file-label-0").unwrap();
+        assert!(label.size.width > gpui::px(16.) && label.size.width < row.size.width);
+        assert_eq!(row.size.height, gpui::px(36.));
+        if width < 440. {
+            assert!(first.right() <= second.left());
+            assert!(last.bottom() <= row.top());
+        } else {
+            assert!(first.bottom() <= second.top());
+            assert!(last.right() <= row.left());
+        }
+        assert!(view.debug_bounds("preview-source-4").unwrap().bottom() <= gpui::px(450.));
+    }
+}
+
+#[gpui::test]
+fn file_preview_pointer_excludes_open_folder_and_appends_file(cx: &mut TestAppContext) {
+    let view = mount("behaviors/drag-preview-files", cx);
+    let drag = |target, cancel, view: &mut VisualTestContext| {
+        let from = view.debug_bounds("file-label-0").unwrap().center();
+        let to = view.debug_bounds(target).unwrap().center();
+        let mods = Modifiers::none();
+        view.simulate_mouse_move(from, None, mods);
+        view.simulate_mouse_down(from, gpui::MouseButton::Left, mods);
+        view.simulate_mouse_move(to, gpui::MouseButton::Left, mods);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        gpui_ui_sdk::testing::settle(view);
+        if cancel {
+            press("escape", view);
+        }
+        view.simulate_mouse_up(to, gpui::MouseButton::Left, mods);
+        view.run_until_parked();
+    };
+    drag("preview-target-0", false, view);
+    assert_eq!(file_preview_folder_count("Downloads", view), "5");
+    assert!(
+        view.debug_bounds("preview-source-0").unwrap().top()
+            < view.debug_bounds("preview-source-1").unwrap().top()
+    );
+
+    drag("preview-target-1", true, view);
+    assert_eq!(file_preview_folder_count("Work", view), "1");
+    drag("preview-target-1", false, view);
+    assert!(view.debug_bounds("preview-source-0").is_none());
+    assert_eq!(focused(view)["label"], "Beach.jpg");
+    click("preview-target-1", view);
+    assert!(
+        view.debug_bounds("preview-source-5").unwrap().top()
+            < view.debug_bounds("preview-source-0").unwrap().top()
+    );
+}
+
 #[gpui::test]
 fn tag_preview_enter_and_valid_drop_add_unique_tags(cx: &mut TestAppContext) {
     let view = mount("behaviors/drag-preview", cx);

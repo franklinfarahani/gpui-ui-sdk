@@ -347,3 +347,24 @@ test("bakery Add and Clear round-trip through the Cart", async ({ page }) => {
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("file preview cancels a pickup and moves a file with one tab stop in the pane", async ({
+  page,
+}) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/bind-drag-preview/",
+    "behaviors/drag-preview-files",
+  );
+  for (let i = 0; i < 5; i++) await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).toBeFocused();
+  const initial = await canvas.screenshot();
+  for (const key of ["Enter", "ArrowLeft"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+  for (const key of ["Space", "ArrowLeft", "Enter"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(false);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});
