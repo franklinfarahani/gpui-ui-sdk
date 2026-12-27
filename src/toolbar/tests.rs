@@ -750,3 +750,83 @@ fn rtl_toolbar_keeps_selections_and_marked_text_and_swaps_caret_edges(cx: &mut T
     view.keys("end left");
     assert!(view.read(|_, window, _| handle(&controller, "button", "undo").is_focused(window)));
 }
+
+#[gpui::test]
+fn a_toolbar_input_without_a_caret_yields_arrows_to_the_group(cx: &mut TestAppContext) {
+    struct Bare(ToolbarController);
+    impl Render for Bare {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Toolbar::new()
+                .controller(self.0.clone())
+                .aria_label("Playback")
+                .child(ToolbarInput::new().key("repeat").child("Repeat"))
+                .child(ToolbarButton::new().key("play").child("Play"))
+        }
+    }
+    let controller = create_toolbar_controller();
+    let mut page = crate::testing::mount(cx, |_, _| Bare(controller.clone()));
+    page.keys("tab");
+    assert!(page.read(|_, w, _| handle(&controller, "input", "repeat").is_focused(w)));
+    page.keys("right");
+    assert!(page.read(|_, w, _| handle(&controller, "button", "play").is_focused(w)));
+}
+
+#[gpui::test]
+fn toolbar_fields_keep_home_and_end_and_route_vertical_arrows_by_editor(cx: &mut TestAppContext) {
+    use crate::input::{Textarea, TextareaController};
+    let controller = create_toolbar_controller();
+    let mut page = crate::testing::mount(cx, |window, cx| {
+        let mut fixture = Example::new(controller.clone());
+        fixture.vertical = true;
+        fixture.field = Some(cx.new(|cx| crate::text::TextInput::new("Search", window, cx)));
+        fixture
+    });
+    page.keys("tab down down");
+    page.type_text("query");
+    page.keys("home home");
+    assert!(page.read(|fixture, window, cx| {
+        let editor = fixture.field.as_ref().unwrap().read(cx);
+        editor.focus().is_focused(window) && editor.caret_at_start()
+    }));
+    page.keys("end end");
+    assert!(page.read(|fixture, window, cx| {
+        let editor = fixture.field.as_ref().unwrap().read(cx);
+        editor.focus().is_focused(window) && editor.caret_at_end()
+    }));
+    page.keys("up");
+    assert!(page.read(|_, window, _| handle(&controller, "link", "help").is_focused(window)));
+    page.keys("down down");
+    assert!(page.read(|_, window, _| handle(&controller, "button", "undo").is_focused(window)));
+
+    #[derive(Default)]
+    struct Notes(TextareaController);
+    impl Render for Notes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            Toolbar::new()
+                .aria_label("Edit")
+                .orientation(ToolbarOrientation::Vertical)
+                .child(ToolbarButton::new().key("before").child("Before"))
+                .child(
+                    ToolbarInput::new().key("notes").child(
+                        Textarea::new()
+                            .controller(&self.0)
+                            .aria_label("Notes")
+                            .default_value("abc\ndef")
+                            .w(px(180.))
+                            .h(px(72.)),
+                    ),
+                )
+                .child(ToolbarButton::new().key("after").child("After"))
+        }
+    }
+    let mut notes = crate::testing::mount(cx, |_, _| Notes::default());
+    let field = notes.read(|host, _, _| host.0.clone());
+    notes.context().update(|window, cx| field.focus(window, cx));
+    notes.settle();
+    notes.keys("up home");
+    notes.type_text("1");
+    assert_eq!(field.get_value().as_str(), "1abc\ndef");
+    notes.keys("down end");
+    notes.type_text("2");
+    assert_eq!(field.get_value().as_str(), "1abc\ndef2");
+}

@@ -2906,6 +2906,63 @@ mod tests {
     }
 
     #[gpui::test]
+    fn shift_down_extends_from_the_focused_row_with_list_navigation(cx: &mut TestAppContext) {
+        for virtual_focus in [false, true] {
+            let controller = create_listbox_controller();
+            let requests = Rc::new(RefCell::new(Vec::new()));
+            let recorded = requests.clone();
+            let mut page = crate::testing::mount(cx, |_, _| {
+                let mut options =
+                    ListboxOptions::default().on_value_change(move |value, details| {
+                        assert_eq!(details.source, ChangeSource::Keyboard);
+                        assert!(matches!(
+                            &details.event,
+                            Some(InputEvent::Key(e))
+                                if e.keystroke.modifiers.shift && e.keystroke.key == "down"
+                        ));
+                        recorded.borrow_mut().push((value.clone(), details.reason));
+                    });
+                options.controller = Some(controller.clone());
+                options.virtual_focus = virtual_focus;
+                options.multiple = true;
+                options.items = Some(data(&[
+                    ("a", "A", false),
+                    ("b", "B", false),
+                    ("c", "C", false),
+                ]));
+                KeyboardExample { options }
+            });
+            page.context().update(|window, cx| {
+                if virtual_focus {
+                    controller.focus(window, cx);
+                } else {
+                    controller.item_focus("a").unwrap().focus(window, cx);
+                }
+            });
+            page.settle();
+            let focused = |key: &str, window: &Window| {
+                if virtual_focus {
+                    controller.root_focus().unwrap().is_focused(window)
+                } else {
+                    controller.item_focus(key).unwrap().is_focused(window)
+                }
+            };
+            assert!(page.read(|_, window, _| focused("a", window)));
+            assert_eq!(controller.get_highlighted(), Some("a".into()));
+            assert!(requests.borrow().is_empty());
+            page.keys("shift-down");
+            let expected = ListboxValue::Multiple(vec!["a".into(), "b".into()]);
+            assert_eq!(
+                &*requests.borrow(),
+                &[(expected.clone(), ListboxValueChangeReason::ListNavigation)]
+            );
+            assert_eq!(controller.get_value(), Some(expected));
+            assert_eq!(controller.get_highlighted(), Some("b".into()));
+            assert!(page.read(|_, window, _| focused("b", window)));
+        }
+    }
+
+    #[gpui::test]
     fn keyboard_ranges_toggle_all_and_emit_changes(cx: &mut TestAppContext) {
         let controller = create_listbox_controller();
         let events = Rc::new(RefCell::new(Vec::new()));
