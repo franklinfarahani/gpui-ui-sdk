@@ -1280,9 +1280,30 @@ fn text_demo_contacts_keep_invitations_separate_from_roving_focus(cx: &mut TestA
 }
 
 #[gpui::test]
+fn file_list_preserves_name_space_when_columns_collapse(cx: &mut TestAppContext) {
+    let view = mount("behaviors/typeahead-files", cx);
+    for width in [600., 320., 600.] {
+        view.simulate_resize(gpui::size(gpui::px(width), gpui::px(315.)));
+        view.run_until_parked();
+        let name = view.debug_bounds("file-name").unwrap();
+        let kind = view.debug_bounds("file-kind");
+        let size = view.debug_bounds("file-size").unwrap();
+        assert!(name.size.width >= gpui::px(130.), "{name:?}");
+        assert!(name.right() <= size.left());
+        assert_eq!(kind.is_some(), width >= 384.);
+        if let Some(kind) = kind {
+            assert!(name.right() <= kind.left() && kind.right() <= size.left());
+        }
+    }
+}
+
+#[gpui::test]
 fn text_demo_files_keep_a_longer_query_and_escape_resets_it(cx: &mut TestAppContext) {
     let view = mount("behaviors/typeahead-files", cx);
     assert_eq!(selected_options(view), ["Invoices"]);
+    press("tab end", view);
+    assert_eq!(focused(view)["label"], "Documents");
+    assert_eq!(selected_options(view), ["Report.pdf"]);
     click("New Folder", view);
     assert_eq!(selected_options(view), ["New Folder"]);
     press("home n", view);
@@ -1306,6 +1327,8 @@ fn text_demo_files_keep_a_longer_query_and_escape_resets_it(cx: &mut TestAppCont
 #[gpui::test]
 fn text_demo_commands_match_the_icon_name_and_skip_shortcuts(cx: &mut TestAppContext) {
     let view = mount("core/command-list", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Edit");
     click("command-list", view);
     assert_eq!(focused(view)["label"], "Edit");
     let mut labels: Vec<_> = nodes("ListBoxOption", view)

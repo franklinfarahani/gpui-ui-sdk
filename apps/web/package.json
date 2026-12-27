@@ -16,6 +16,7 @@
     "@astrojs/react": "7.1.10",
     "@fontsource-variable/geist": "5.3.1",
     "@fontsource-variable/geist-mono": "5.3.1",
+    "@fontsource/noto-sans-arabic": "6.0.0",
     "@fumadocs/astro": "0.5.0",
     "@tailwindcss/vite": "4.3.5",
     "astro": "7.5.2",

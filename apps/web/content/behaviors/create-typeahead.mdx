@@ -5,6 +5,7 @@ description: Use typed keys to move through a list of named items.
 
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-typeahead.mdx">UI SDK's createTypeahead guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
@@ -17,23 +18,45 @@ Adapted from <Upstream path="apps/docs/content/docs/core/behaviors/create-typeah
 
 ## What It Does
 
-The search buffer accumulates keys while typing continues. If repeated keys cannot form a full prefix, they cycle among matching labels.
+`Typeahead` remembers the characters typed so far. Give it each key, the item names in display order, and the current item's index. It returns the index of a match.
+
+- **A query that builds up.** Each key restarts the 500 millisecond wait. Type CH in that interval to find Chile.
+- **Stepping.** Repeating a letter can cycle through items beginning with it and wrap at the end.
+- **The current item.** A single character starts after the current item. A longer query keeps the current item while it matches.
+- **Case and accents.** Comparisons follow the user's language.
+- **Spaces.** Space joins a query in progress. Outside a query, you can use it to activate the current item.
+
+Use the result to move focus, update selection, or move a highlight while focus stays on the list.
 
 ## Use It
 
-Keep a search instance with the list's state so matching continues across renders.
+Import `create_typeahead` and `is_typeahead_key` from `gpui_ui_sdk::text`. The [Text guide](/core/text/) covers text matching and locale. This page connects the search to a list.
 
 ### Create the Search
 
-Call `create_typeahead`. Pass a timeout when the example needs a longer wait.
+Call `create_typeahead(None)` when you initialize the list. Keep that search across renders so that a second key can extend the first one.
+
+<Snippet
+  file="examples/demos/behaviors/typeahead.rs"
+  item="fn example"
+  line="search: create_typeahead(None)"
+/>
+
+Call `search(labels, current, character, now)`. With Apple, Pear and Plum, searching for `'p'` from `Some(0)` returns `Some(1)`. Typing `'l'` before the timeout continues the query and returns `Some(2)` from Pear. Pass `None` when no item is current to start from the first label. A key that leaves no match returns `None`.
+
+Use an elapsed `Duration` from a stable clock for `now`. Keep its starting point across renders and use the same clock for `active(now)`.
 
 ### Pass It the Keys
 
-Check `is_typeahead_key` and pass the printable key, ordered names, current index and an elapsed timestamp to `search`.
+Call `is_typeahead_key` in the keydown handler to separate character input from navigation and shortcuts such as Ctrl+C. Like UI SDK, it accepts a printable key that fits in one UTF-16 code unit. GPUI can report Space as the key name `space`, which you pass to the search as `' '`.
+
+<Snippet file="src/text/typeahead.rs" item="fn is_typeahead_key" />
 
 ### Move Focus to the Match
 
-A roving list transfers its tab stop and keyboard focus to the matched item.
+Give [roving focus](/behaviors/create-roving-focus/) the first opportunity to handle navigation keys. Then collect the ordered item names, locate the focused item, and search. When there is a match, use its key to move the tab stop and keyboard focus.
+
+<Snippet file="examples/demos/behaviors/typeahead.rs" item="fn keydown" />
 
 <Demo
   name="behaviors/typeahead"
@@ -41,13 +64,21 @@ A roving list transfers its tab stop and keyboard focus to the matched item.
   caption="Focus Apple and press P repeatedly to cycle through matches. Pause, then type PL quickly to reach Plum."
 />
 
+The country example also selects the country that keyboard focus reaches. [createListbox](/behaviors/create-listbox/) already supports typeahead when it moves real focus, its default. Use `create_typeahead` when composing your own list, menu, or tree.
+
 ## Step Through Matches
 
-Successive presses of the same letter can reach the next item starting with that letter. Matching wraps from the end of the list to the beginning.
+In a list with Lamp, Lock and Note, the first L finds Lamp. Another L moves to Lock, and another wraps back to Lamp. If there is a Llama, the full prefix LL takes priority and reaches it.
+
+Other characters extend the query. In a list with Peach, Pear and Plum, P reaches Peach. Adding E and A keeps Peach current. Adding R moves to Pear.
+
+If a key leaves no match, the query still includes it. Wait for the timeout or clear the search before starting again.
 
 ## Keep Focus on the List
 
-A list can retain focus while changing which item is active. Update the option's accessible active-descendant state along with its visual state.
+When the list itself holds keyboard focus, pass the highlighted option's index as `current`. On a match, store the new index. Report the option as selected as appropriate, and use GPUI's `aria_active_descendant` on the active option so assistive technology can follow it.
+
+<Snippet file="examples/demos/core/fruit_picker.rs" item="fn keydown" />
 
 <Demo
   name="core/fruit-picker"
@@ -57,7 +88,9 @@ A list can retain focus while changing which item is active. Update the option's
 
 ## Names with Spaces
 
-After typing begins, Space can contribute to a label. With no active query, preserve the list's ordinary Space behavior.
+While `active(now)` is true, Space becomes part of the query, so NEW Y can find New York. With no active query, ignore Space for search and let the list use it for activation. The City example checks that distinction before passing a key to typeahead. It prevents the default action when it handles Space, so the key does not also scroll the surrounding view.
+
+<Snippet file="examples/demos/core/city_picker.rs" item="fn keydown" />
 
 <Demo
   name="core/city-picker"
@@ -67,15 +100,27 @@ After typing begins, Space can contribute to a label. With no active query, pres
 
 ## Give People More Time
 
-Pass an explicit `Duration` to extend the interval between keys.
+Pass an explicit `Duration` to extend the wait between keys. The timeout is set when the search is created. To change it, replace the search with a fresh one so the old query is cleared. The City example switches between 500 and 1,500 milliseconds.
+
+<Snippet
+  file="examples/demos/core/city_picker.rs"
+  item="fn delay_control"
+  line="picker.search = create_typeahead"
+/>
 
 ## Clear the Search
 
-Call `reset` to discard the query when the user presses Escape or the owner changes context.
+Call `reset()` to clear the query immediately, for example on Escape or when the list closes. The next character starts a new query.
+
+<Snippet file="src/text/typeahead.rs" item="fn reset" />
 
 ## Read Names from the Page
 
-GPUI does not crawl a DOM. Supply each option's name explicitly and omit decorative shortcuts or icons.
+Use the items' current labels so additions, removals and renames are reflected on the next key press. GPUI does not read text out of arbitrary element children. Pass the visible name text and accessibility attributes to `label_of` yourself, leaving out decorative shortcuts and initials. If there is no visible name, `label_of` uses the accessible label, as it does for the icon-only Delete option.
+
+<Snippet file="examples/demos/core/command_list.rs" item="fn name" />
+
+After cycling through the C commands, pause for half a second before starting a new search for Delete.
 
 <Demo
   name="core/command-list"
@@ -85,15 +130,13 @@ GPUI does not crawl a DOM. Supply each option's name explicitly and omit decorat
 
 ## Case and Accents
 
-The search folds case and combining accents so the same options can be found using ordinary keyboard input.
+Matching ignores case and folds accents when the user's language treats the letters as equivalent. In English, E finds Éditer. In Swedish, A and Ä remain distinct. Other scripts work too. For example, Ж finds Журнал. Whitespace around a label does not count. See [Text](/core/text/) for how the user locale is resolved.
 
 ## Examples
 
-The same search can drive document selection or a multi-select invite list.
-
 ### File List
 
-A file list can retain its focus while the current row moves. The longer timeout lets someone pause between letters.
+Keyboard focus stays on the folder list as typing moves selection. Only file names are searched, so the Kind and Size columns cannot affect the result. A 1,000 millisecond timeout allows a longer pause between letters. Escape clears the query.
 
 <Demo
   name="behaviors/typeahead-files"
@@ -103,7 +146,7 @@ A file list can retain its focus while the current row moves. The longer timeout
 
 ### Invite List
 
-Move between contacts by typing their names. Space or a press toggles the focused contact.
+Contacts are grouped under letters. Only people participate in search, and their names and teams form the search labels without the decorative initials. Enter invites the focused person. Space does the same outside a search, or continues the query while it is active. ANA R can reach Ana Ruiz without inviting Ana Flores along the way.
 
 <Demo
   name="behaviors/typeahead-contacts"
@@ -113,16 +156,30 @@ Move between contacts by typing their names. Space or a press toggles the focuse
 
 ## Keyboard
 
-Printable keys search. Escape clears the pending query. Arrow keys still belong to the list's navigation policy.
+| Key                     | What it does                                                                                  |
+| ----------------------- | --------------------------------------------------------------------------------------------- |
+| Letter, digit or symbol | Extends the query and moves to a matching item.                                               |
+| Repeated character      | Tries the full repeated prefix first, then cycles through items starting with that character. |
+| Space during a query    | Extends the query so a name with a space can match.                                           |
+
+A pause of 500 milliseconds, or the supplied timeout, ends the query. Handle arrows, Enter, Escape and idle Space according to the list's behavior. `is_typeahead_key` leaves Control, Command and Alt combinations to shortcuts. Shift can produce capital characters for search.
 
 ## API Reference
 
-The implementation lives in `gpui_ui_sdk::text`.
+The factory, search type and two helpers live in `gpui_ui_sdk::text`.
 
 ### Options
 
-`create_typeahead` accepts an optional search timeout.
+| Argument                    | Default                      | What it controls                           |
+| --------------------------- | ---------------------------- | ------------------------------------------ |
+| `timeout: Option<Duration>` | `None` uses 500 milliseconds | How long the query waits for the next key. |
 
 ### Methods
 
-`search` finds the next prefix match. `active` tells the owner whether the query is still active, and `reset` clears it.
+| Method                                                     | What it does                                                                                                                    |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `search(labels, current, character, now) -> Option<usize>` | Adds a character and finds the next matching index. `current` is `Some(index)` for an active item or `None` when there is none. |
+| `active(now) -> bool`                                      | Reports whether the query is still active at the given elapsed time.                                                            |
+| `reset()`                                                  | Clears the query immediately.                                                                                                   |
+
+`is_typeahead_key(&KeyDownEvent)` checks for printable input without shortcut modifiers. `label_of(visible_text, &Attrs)` returns the item's display name, using its accessible label when the display name is empty.

@@ -72,7 +72,7 @@ impl FolderView {
     }
 }
 
-fn columns(name: Div, kind: &'static str, size: &'static str) -> Div {
+fn columns(show_kind: bool, name: Div, kind: &'static str, size: &'static str) -> Div {
     div()
         .flex()
         .flex_none()
@@ -80,9 +80,31 @@ fn columns(name: Div, kind: &'static str, size: &'static str) -> Div {
         .gap_2()
         .px_2()
         .h(px(28.))
-        .child(name.flex_1().min_w(px(0.)))
-        .child(div().w(px(80.)).flex_none().child(kind))
-        .child(div().w(px(68.)).flex_none().child(size))
+        .child(
+            name.flex_1()
+                .min_w(px(0.))
+                .overflow_hidden()
+                .debug_selector(|| "file-name".into()),
+        )
+        .when(show_kind, |row| {
+            row.child(
+                div()
+                    .w(px(96.))
+                    .flex_none()
+                    .text_color(styles::colors().muted)
+                    .debug_selector(|| "file-kind".into())
+                    .child(kind),
+            )
+        })
+        .child(
+            div()
+                .w(px(72.))
+                .flex_none()
+                .text_right()
+                .text_color(styles::colors().muted)
+                .debug_selector(|| "file-size".into())
+                .child(size),
+        )
 }
 
 fn file_icon(kind: &str) -> impl IntoElement {
@@ -105,24 +127,39 @@ fn file_icon(kind: &str) -> impl IntoElement {
 }
 
 impl Render for FolderView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = styles::colors();
+        let show_kind = window.viewport_size().width >= px(384.);
+        let focused = self.focus.is_focused(window);
         let rows = FILES
             .iter()
             .enumerate()
             .map(|(index, &(name, kind, size))| {
                 let selected = self.selected == index;
-                columns(styles::row().child(file_icon(kind)).child(name), kind, size)
-                    .id(format!("file-{}", id_part(name)))
-                    .debug_selector(move || name.into())
-                    .role(Role::ListBoxOption)
-                    .aria_label(name)
-                    .aria_selected(selected)
-                    .when(selected, |row| row.bg(colors.tint).aria_active_descendant())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus.focus(window, cx);
-                        this.select(index, cx);
-                    }))
+                columns(
+                    show_kind,
+                    styles::row()
+                        .child(file_icon(kind))
+                        .child(div().truncate().child(name)),
+                    kind,
+                    size,
+                )
+                .id(format!("file-{}", id_part(name)))
+                .debug_selector(move || name.into())
+                .role(Role::ListBoxOption)
+                .aria_label(name)
+                .aria_selected(selected)
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .when(selected, |row| {
+                    row.bg(colors.tint)
+                        .aria_active_descendant()
+                        .when(focused, |row| row.border_color(colors.ink))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.focus.focus(window, cx);
+                    this.select(index, cx);
+                }))
             });
         div()
             .w_full()
@@ -138,7 +175,7 @@ impl Render for FolderView {
                     .child(styles::hint().child(format!("{} items", FILES.len()))),
             )
             .child(
-                columns(div().child("Name"), "Kind", "Size")
+                columns(show_kind, div().child("Name"), "Kind", "Size")
                     .id("file-list-columns")
                     .text_color(colors.muted)
                     .border_b_1()
@@ -169,7 +206,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         let start = executor.now();
         FolderView {
             selected: 0,
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             typeahead: create_typeahead(Some(Duration::from_millis(1000))),
             elapsed: Box::new(move || executor.now().saturating_duration_since(start)),

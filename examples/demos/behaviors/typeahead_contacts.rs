@@ -137,21 +137,23 @@ impl Invitees {
             .py_1()
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus(|row| row.border_color(colors.ink))
-            .when(invited, |row| row.bg(colors.surface_2))
+            .focus(|row| row.bg(colors.tint).border_color(colors.ink))
             .child(
                 div()
                     .w(px(28.))
                     .h(px(28.))
                     .rounded_full()
-                    .bg(colors.surface_1)
+                    .bg(colors.tint)
+                    .when(invited, |avatar| {
+                        avatar.bg(colors.ink).text_color(colors.paper)
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
                     .text_sm()
                     .child(initials),
             )
-            .child(div().flex_1().child(name))
+            .child(div().flex_1().min_w(px(0.)).truncate().child(name))
             .child(styles::hint().child(team))
             .when(invited, |row| row.child(styles::check_icon()))
             .on_click(cx.listener(move |this, _, window, cx| {

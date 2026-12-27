@@ -1553,6 +1553,7 @@ dependencies = [
  "unicode-bidi",
  "unicode-normalization",
  "unicode-segmentation",
+ "web-sys",
  "web-time",
  "webp",
 ]

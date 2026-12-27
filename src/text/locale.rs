@@ -261,10 +261,21 @@ pub fn to_locale(tag: &str) -> Option<String> {
     Some(result)
 }
 
-/// Reads locale environment variables in native precedence order.
+/// Reads the browser's preferred language or the native locale environment.
 #[must_use]
 #[doc(alias = "userLocale")]
 pub fn user_locale() -> Option<String> {
+    #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+    {
+        let navigator = web_sys::window()?.navigator();
+        let language = navigator
+            .languages()
+            .get(0)
+            .as_string()
+            .or_else(|| navigator.language())?;
+        to_locale(&language)
+    }
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .into_iter()
         .filter_map(|name| std::env::var(name).ok())

@@ -96,14 +96,16 @@ impl Render for CommandHighlights {
                             .role(gpui::Role::ListItem)
                             .aria_label(label)
                             .flex()
+                            .when(!ranges.is_empty(), |row| row.text_color(colors.muted))
                             .children(match_segments(label, &ranges).into_iter().map(|run| {
                                 let text = run.text;
                                 div()
                                     .when(run.r#match, |highlight| {
                                         highlight
                                             .debug_selector(move || text.into())
-                                            .bg(colors.surface_2)
-                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(colors.ink)
+                                            .underline()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
                                     })
                                     .child(text)
                             }))

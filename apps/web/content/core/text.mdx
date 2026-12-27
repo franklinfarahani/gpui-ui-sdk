@@ -1,63 +1,169 @@
 ---
 title: Text
-description: Match, rank and edit text with locale-aware behavior.
+description: Find items by typing, rank and highlight search results, recall earlier messages, and format text for the reader.
 ---
 
 import Demo from "@/components/Demo";
 import Revision from "@/components/Revision";
+import Snippet from "@/components/Snippet";
 import Upstream from "@/components/Upstream";
 
 Adapted from <Upstream path="apps/docs/content/docs/core/text.mdx">UI SDK's Text guide</Upstream> at <Revision of="upstream" /> under Apache 2.0.
 
+Use `create_typeahead` to find an item as someone types, `fuzzy_score` to rank results, and `match_ranges` and `match_segments` to highlight matches. Use `create_input_history` to recall earlier values and the typing draft. The locale helpers supply a language for matching or formatting.
+
 ## Find an Item by Typing
 
-Use `create_typeahead` to move to the next matching item in a list. The caller passes keys and chooses how to move focus or update active state.
+Create a search with `create_typeahead(None)` to use the default timeout. Pass the labels, the current index, the character, and the elapsed time from a single clock. A search returns `Some(index)` on a match, or `None` if nothing matches.
+
+```rust
+use gpui_ui_sdk::text::create_typeahead;
+use std::time::Duration;
+
+let fruit = ["Apple", "Pear", "Plum"];
+let mut search = create_typeahead(None);
+
+assert_eq!(search.search(&fruit, Some(0), 'p', Duration::ZERO), Some(1));
+assert_eq!(
+    search.search(&fruit, Some(1), 'l', Duration::from_millis(100)),
+    Some(2),
+);
+```
+
+Typing “p” starts after Apple and finds Pear. Typing “l” soon after continues the query as “pl” and finds Plum. Try repeated “p” in the picker to cycle through the matches.
 
 <Demo name="core/fruit-picker" height={260} />
 
+In a GPUI key handler, use `is_typeahead_key(event)` to leave arrows and shortcuts such as Control+C out of the search. The fruit picker updates its active item from the result. [Create Typeahead](/behaviors/create-typeahead/) also shows how to move roving focus.
+
+<Snippet file="examples/demos/core/fruit_picker.rs" item="fn keydown" />
+
 ## What an Item Is Called
 
-Use a meaningful label as the search input. A visible shortcut or decorative icon should not change the name used to match it.
+Give `label_of` the visible label text and the element's `Attrs`. GPUI accepts that text from the renderer. Keep decorative text like Copy's shortcut out of the supplied label. The helper collapses visible whitespace and falls back to the accessible label when there is no visible text, as in the icon-only Delete command.
+
+<Snippet file="examples/demos/core/command_list.rs" item="fn name" />
+
+Try “c” for Copy or Cut and “d” for Delete.
 
 <Demo name="core/command-list" height={220} />
 
 ## Names with Spaces
 
-A space continues an active query. Separately handle Space as activation when there is no query.
+Keys typed less than 500 milliseconds apart form one query by default. Pass `Some(Duration::from_millis(1500))` to `create_typeahead` to allow longer pauses.
+
+While `search.active(elapsed)` is true, Space continues the query, so “new y” finds New York. When the query expires, Space can activate the current item. Call `search.reset()` to clear the query immediately. The city picker resets on Escape and creates a new search when its timeout changes.
+
+<Snippet file="examples/demos/core/city_picker.rs" item="fn keydown" />
+
+Try “new y” below. Enter picks the city. Space picks it when no search is active. Escape clears the search, and the checkbox gives you more time between keys.
 
 <Demo name="core/city-picker" height={260} />
 
 ## Rank What Someone Searches For
 
-Use `fuzzy_score` to rank candidates, or use the list filter when results should retain their order.
+`fuzzy_score` returns a score from zero through one. Keep results above zero and sort the best matches first.
+
+```rust
+use gpui_ui_sdk::text::fuzzy_score;
+
+let mut ranked: Vec<_> = ["Open settings", "Settings", "Git push"]
+    .into_iter()
+    .map(|label| (label, fuzzy_score(label, "set")))
+    .filter(|(_, score)| *score > 0.0)
+    .collect();
+ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+let labels: Vec<_> = ranked.iter().map(|(label, _)| *label).collect();
+assert_eq!(labels, ["Settings", "Open settings"]);
+```
+
+Exact matches score highest, followed by prefixes. Letters can also match in order, so “gp” finds “Git push”. An empty query scores one for every item. Search folding follows the user's locale where available, so “resu” can find “Résumé” when that locale folds the accent.
+
+Try “gp”, “set” or “resu” below.
 
 <Demo name="core/command-search" height={385} />
 
 ## Highlight What Matched
 
-`match_ranges` reports matched ranges in UTF-8 byte offsets. `match_segments` splits text into matched and unmatched runs for rendering.
+Use `match_ranges` to locate matches and `match_segments` to split the original label for display. Style the segments with `r#match` set. The label retains its original case and accents.
+
+```rust
+use gpui_ui_sdk::text::{MatchMode, MatchRange, match_ranges, match_segments};
+
+let label = "Settings";
+let ranges = match_ranges(label, "set", MatchMode::StartsWith);
+assert_eq!(ranges, [MatchRange { start: 0, end: 3 }]);
+
+let segments = match_segments(label, &ranges);
+assert_eq!(segments[0].text, "Set");
+assert!(segments[0].r#match);
+assert_eq!(segments[1].text, "tings");
+assert!(!segments[1].r#match);
+```
+
+| Mode                    | What it highlights                                                                |
+| ----------------------- | --------------------------------------------------------------------------------- |
+| `MatchMode::Contains`   | The first occurrence of the query.                                                |
+| `MatchMode::StartsWith` | A match at the start of the label, after leading whitespace.                      |
+| `MatchMode::Fuzzy`      | The whole query where possible, preferring a word start, or its letters in order. |
+
+A `MatchRange` has an inclusive `start` and exclusive `end` in UTF-8 bytes, on grapheme boundaries. Each `MatchSegment` borrows text from the original label. A query with no match returns an empty range list. Change the match mode below to compare the results.
 
 <Demo name="core/command-highlights" height={420} />
 
 ## The Page's Language
 
-Pass an explicit locale or let the page scope supply it. The native environment can provide a fallback.
+Pass the nearest language chosen by your app to `page_locale`. For a section with its own language, pass that section's tag. GPUI has no DOM language attribute to look up from an element. On desktop, `user_locale()` checks `LC_ALL`, `LC_MESSAGES`, then `LANG`. In a browser it reads the first preferred language from `navigator.languages`, falling back to `navigator.language`. `page_locale` falls back to that value when it has no usable supplied tag. Both helpers can return `None`.
+
+```rust
+use gpui_ui_sdk::{
+    number::{NumberFormat, NumberFormatOptions, NumberStyle, format_number},
+    text::page_locale,
+};
+
+let locale = page_locale(Some("de-DE"));
+let options = NumberFormatOptions {
+    style: NumberStyle::Currency("EUR".into()),
+    ..Default::default()
+};
+let price = format_number(
+    Some(12.5),
+    locale.as_deref(),
+    Some(NumberFormat::Options(&options)),
+);
+assert_eq!(price, "12,50\u{a0}€");
+```
+
+Use the same tag for dates, list formatting, and collation. The price example uses ICU4X to sort names and join them with the local word for “and”. Pick Swedish to see Å and Ö sort after Z. [Dates](/core/date/) covers calendar formatting.
 
 <Demo name="core/price-list" height={285} />
 
 ## Tags from Elsewhere
 
-`to_locale` canonicalizes a supported language tag, returning `None` when it cannot be used. Use fallback precedence for labels and formatting.
+`to_locale` canonicalizes variants of language tags such as `en_US` and `de_DE.UTF-8`. It returns `None` for invalid tags, which lets the caller fall back to its chosen locale.
+
+```rust
+use gpui_ui_sdk::text::to_locale;
+
+assert_eq!(to_locale("en_US").as_deref(), Some("en-US"));
+assert_eq!(to_locale("de_DE.UTF-8").as_deref(), Some("de-DE"));
+assert_eq!(to_locale("??"), None);
+```
+
+Try a few tags below.
 
 <Demo name="core/language-tag" height={225} />
 
 ## Properly Handle Input Method Editors
 
-Composition produces intermediate marked text while someone chooses characters. Check the adapter's composition state before applying a query or keyboard shortcut.
+An input method editor, or IME, builds text in steps. Typing “nihon” with a Japanese input method may show にほん, then offer 日本 when you press Space. Enter confirms the candidate. Until confirmation, the editor holds intermediate marked text.
 
 ### Search as Someone Types
 
-Keep reporting changes when composition finishes. The toggle in the example compares waiting for committed text with reacting to every edit.
+Use `text_field_adapter` to subscribe to editor changes. Watch for `EditorChange::Input` and `EditorChange::CompositionEnd`, and check `TextEditorAdapter::composing` when you want to wait for committed text. The example reads the current text and compares it with the last query so the input and composition-end notifications can produce one search. It retains the subscription while the example is mounted.
+
+<Snippet file="examples/demos/core/search_as_you_type.rs" item="fn example" />
 
 <Demo
   name="core/search-as-you-type"
@@ -67,11 +173,15 @@ Keep reporting changes when composition finishes. The toggle in the example comp
 
 ### Enter to Send
 
-For native multiline input, configure the submit shortcut in the editor. Shift+Enter inserts a line break when plain Enter is the submit shortcut.
+Use `TextareaShortcut::Enter` in `TextareaOptions::submit_shortcut` and register `Textarea::on_submit` as in the message example below. GPUI's textarea gives Enter to the input method while composing. Once composition is complete, Enter submits and Shift+Enter inserts a line break.
+
+In a custom handler, check the editor before acting on Enter. Use `kernel::is_composing` for `TextInput`, `Textarea::is_composing` for a textarea, or `TextEditorAdapter::composing` for an adapter. GPUI reports composition through its native input handler. Its key events carry neither a DOM composition flag nor the legacy browser key code.
 
 ## Bring Back Earlier Messages
 
-Give the text editor earlier entries in oldest-first order. It recalls earlier entries only when the caret can yield the arrow to history, and restores the draft as it returns to the end.
+ArrowUp recalls the previous entry. ArrowDown recalls the next entry and brings back the typing draft when it reaches the end. For a `Textarea`, call `set_history` with the entries in oldest-first order. On send, append the new message, then update history and clear the textarea after its submit callback has released the editor borrow.
+
+<Snippet file="examples/demos/core/message_history.rs" item="fn example" />
 
 <Demo
   name="core/message-history"
@@ -79,14 +189,52 @@ Give the text editor earlier entries in oldest-first order. It recalls earlier e
   caption="Press ArrowUp to bring back an earlier message, and ArrowDown to return to what you were typing. Send a message with Enter, and it's the first one ArrowUp brings back."
 />
 
+Textarea arrows move through visual lines first, including wrapped lines. History starts at the first line for ArrowUp or the last line for ArrowDown and places the caret at the end of the recalled entry. The textarea leaves history arrows alone during composition, with an active selection, on a read-only field, or when a modifier is held. Use `Textarea::suspend_history` when a suggestion menu owns the arrows.
+
+If you manage your own editor, use `create_input_history` with `InputHistoryOptions`. Supply `entries`, `read`, and `write` callbacks. Call `keydown` from the key handler and consume the event only when it returns `true`. The compiled history test shows the accepted and refused paths, including restoring the draft.
+
+<Snippet
+  file="src/text/history.rs"
+  item="fn history_consumes_only_accepted_arrows_and_restores_the_typing_draft"
+/>
+
+Edits to recalled entries stay while you browse. Changing the entries or calling `reset()` restarts history. If the app rebuilds or reorders the entries, set `InputHistoryOptions::get_entry_key` to a stable key such as a message ID. The history can then follow the recalled entry through the update.
+
 ### Report It as a Change
 
-Proposals carry typed reasons and initiating input. Cancel the proposal to refuse it, without changing the editor state.
+The native editor proposes a recall through `on_value_change` with `TextChangeReason::HistoryKey` and the originating key event. Cancel the details to keep the editor value and leave the key unconsumed. With custom history, return `false` from `InputHistoryOptions::write` when the proposal is refused.
+
+```rust
+use gpui_ui_sdk::{input::editor::Textarea, text::TextChangeReason};
+
+fn protect_drafts(editor: &mut Textarea) {
+    editor.on_value_change(|value, details| {
+        if details.reason == TextChangeReason::HistoryKey && value.starts_with("Draft:") {
+            details.cancel();
+        }
+    });
+}
+```
 
 ### Values That Aren't Text
 
-Use the generic input history API with a read and write callback when the recalled value includes typed data.
+The generic history can recall structured values such as a list of tokens. A custom editor supplies an `at_edge` predicate that yields ArrowUp on the first line and ArrowDown on the last line. It also checks editor state such as marked text, selection, or a menu before yielding either key. The example below supplies a vector as the history value, sets the edge predicate, and verifies the effect of modifiers and reset.
+
+<Snippet
+  file="src/text/history.rs"
+  item="fn token_history_respects_editor_edges_modifiers_and_reset"
+/>
 
 ## API Reference
 
-The `text` module provides typeahead, labels, match scoring and ranges, locale resolution, editor adapters and history.
+| For                                                                    | Helpers                                                                             |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [Finding an item as someone types](#find-an-item-by-typing)            | `create_typeahead`, `is_typeahead_key`, and `Typeahead::{search, active, reset}`    |
+| [Reading an item's label](#what-an-item-is-called)                     | `label_of`                                                                          |
+| [Ranking search results](#rank-what-someone-searches-for)              | `fuzzy_score`                                                                       |
+| [Highlighting matches](#highlight-what-matched)                        | `match_ranges`, `match_segments`, `MatchMode`, `MatchRange`, `MatchSegment`         |
+| [Choosing a language](#the-pages-language)                             | `page_locale`, `user_locale`, [`to_locale`](#tags-from-elsewhere)                   |
+| [Handling input method editors](#properly-handle-input-method-editors) | `kernel::is_composing`, `text_field_adapter`, `TextEditorAdapter`, `EditorChange`   |
+| [Bringing back earlier messages](#bring-back-earlier-messages)         | `create_input_history`, `InputHistoryOptions`, and `InputHistory::{keydown, reset}` |
+
+The matching, locale, editor adapter, and history helpers are in `gpui_ui_sdk::text`. The composition helper for a single-line text field is in `gpui_ui_sdk::kernel`.

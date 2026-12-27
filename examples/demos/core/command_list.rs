@@ -109,6 +109,9 @@ impl Render for EditList {
                 div()
                     .id(command.key)
                     .role(gpui::Role::ListBoxOption)
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .rounded_sm()
                     .aria_label(command.name())
                     .aria_selected(selected)
                     .flex()
@@ -117,7 +120,9 @@ impl Render for EditList {
                     .px_2()
                     .py_1()
                     .when(selected, |row| {
-                        row.aria_active_descendant().bg(colors.surface_2)
+                        row.aria_active_descendant()
+                            .bg(colors.tint)
+                            .border_color(colors.ink)
                     })
                     .when(!command.text.is_empty(), |row| row.child(command.text))
                     .when_some(command.shortcut, |row, shortcut| {
@@ -140,7 +145,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
         let executor = cx.background_executor().clone();
         let start = executor.now();
         EditList {
-            focus: cx.focus_handle(),
+            focus: cx.focus_handle().tab_stop(true),
             current: 0,
             search: create_typeahead(None),
             elapsed: Box::new(move || executor.now().duration_since(start)),

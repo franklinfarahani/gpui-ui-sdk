@@ -27,6 +27,7 @@ await copyFile("../../NOTICE", `${out}/NOTICE.txt`);
 for (const [name, pkg, file] of [
   ["Geist", "@fontsource-variable/geist", "geist-latin-wght-normal"],
   ["Symbols", "@fontsource/noto-sans-symbols-2", "noto-sans-symbols-2-symbols-400-normal"],
+  ["Arabic", "@fontsource/noto-sans-arabic", "noto-sans-arabic-arabic-400-normal"],
 ] as const) {
   const dir = `node_modules/${pkg}`;
   const font = (
