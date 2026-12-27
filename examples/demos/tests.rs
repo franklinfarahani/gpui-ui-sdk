@@ -1593,6 +1593,59 @@ fn text_demos_mount_language_and_matching_fixtures(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn command_search_ranks_and_displays_each_score(cx: &mut TestAppContext) {
+    let view = mount("core/command-search", cx);
+    let mut tied = nodes("ListItem", view);
+    tied.sort_by_key(|row| row["position_in_set"].as_u64());
+    assert_eq!(tied.len(), 7);
+    assert!(tied.iter().all(|row| row["description"] == "1.00"));
+    assert_eq!(tied[0]["label"], "Git push");
+    assert_eq!(tied[1]["label"], "Git pull");
+    press("tab", view);
+    view.simulate_input("set");
+    view.run_until_parked();
+    let mut rows = nodes("ListItem", view);
+    rows.sort_by_key(|row| row["position_in_set"].as_u64());
+    assert_eq!(rows.len(), 3);
+    for (index, (label, score)) in [
+        ("Settings", "0.93"),
+        ("Open settings", "0.77"),
+        ("Résumé template", "0.17"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(rows[index]["position_in_set"], index + 1);
+        assert_eq!(rows[index]["label"], label);
+        assert_eq!(rows[index]["description"], score);
+        assert!(view.debug_bounds(score).is_some());
+    }
+}
+
+#[gpui::test]
+fn command_highlights_preserve_original_text_and_change_modes(cx: &mut TestAppContext) {
+    let view = mount("core/command-highlights", cx);
+    press("tab tab", view);
+    view.simulate_input("set");
+    view.run_until_parked();
+    assert_eq!(nodes("ListItem", view).len(), 3);
+    for marked in ["Set", "set", "s", "é", "t"] {
+        assert!(view.debug_bounds(marked).is_some(), "missing mark {marked}");
+    }
+    press("shift-tab down down enter", view);
+    assert_eq!(value(view), "Contains");
+    assert_eq!(nodes("ListItem", view).len(), 2);
+    assert!(view.debug_bounds("é").is_none());
+    assert!(view.debug_bounds("set").is_some());
+    press("down end enter", view);
+    assert_eq!(value(view), "Starts with");
+    let rows = nodes("ListItem", view);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["label"], "Settings");
+    assert!(view.debug_bounds("Set").is_some());
+}
+
+#[gpui::test]
 fn focus_demo_keeps_a_moved_checklist_item_under_the_keyboard(cx: &mut TestAppContext) {
     let view = mount("behaviors/keep-focus", cx);
     press("tab", view);
