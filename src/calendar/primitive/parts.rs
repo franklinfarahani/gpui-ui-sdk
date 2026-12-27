@@ -254,7 +254,7 @@ pub(super) fn day_state(s: &CalendarStore, p: &CalendarDayProps) -> CalendarDayS
 fn select_state(s: &CalendarStore, months: bool) -> CalendarSelectState {
     let current = parse_iso_date(&format!("{}-01", s.root.month)).unwrap_or(Date::MIN);
     let year = current.year();
-    let DateBounds { min, max } = bounds(&s.options);
+    let DateBounds { min, max } = s.options.bounds;
     let (first, last) = if months {
         (1, 12)
     } else {
@@ -440,7 +440,7 @@ macro_rules! selector {
                     return false;
                 };
                 instance.set_month(
-                    civil_month(bounds(&state.options).clamp(date)),
+                    civil_month(state.options.bounds.clamp(date)),
                     ChangeOptions {
                         reason: Some(CalendarMonthChangeReason::SelectChange),
                         event,
@@ -652,7 +652,7 @@ impl PartSpec for CalendarDayPart {
         .focusable(|s, p| {
             if s.root.disabled
                 || month_of(&p.props.value) != month_at_offset(&s.root.month, p.props.offset)
-                || parse_iso_date(&p.props.value).is_none_or(|d| !bounds(&s.options).contains(d))
+                || parse_iso_date(&p.props.value).is_none_or(|d| !s.options.bounds.contains(d))
             {
                 return Focusable::No;
             }
@@ -681,8 +681,7 @@ impl PartSpec for CalendarDayPart {
             }
             p.instance.pick(&p.props.value, event.clone(), cx);
             if outside
-                && parse_iso_date(&p.props.value)
-                    .is_some_and(|d| bounds(&state.options).contains(d))
+                && parse_iso_date(&p.props.value).is_some_and(|d| state.options.bounds.contains(d))
             {
                 p.instance.focus_day(
                     p.props.value.clone(),
@@ -695,7 +694,7 @@ impl PartSpec for CalendarDayPart {
         })
         .on(crate::kernel::On::MouseDown(|p, _, window, _| {
             if parse_iso_date(&p.props.value)
-                .is_none_or(|day| !bounds(&p.instance.get().options).contains(day))
+                .is_none_or(|day| !p.instance.get().options.bounds.contains(day))
             {
                 window.prevent_default();
             }
@@ -706,7 +705,7 @@ impl PartSpec for CalendarDayPart {
         .selects(crate::kernel::selects::<CalendarApi, CalendarDayProps>(
             "focused",
             "focused",
-            |p| vec![p.props.value.clone().into()],
+            |p| vec![p.props.value.clone().into(), "null".into()],
             |s| {
                 s.root
                     .focused
@@ -845,7 +844,7 @@ fn key_down(
         key.modifiers.shift,
         rtl,
         weekday(s.week_start()),
-        bounds(&s.options),
+        s.options.bounds,
     );
     if let Some(day) = date::to_iso_date(to)
         && p.instance.focus_day(

@@ -14,7 +14,7 @@ use std::{
 type Moved<S> = fn(&S, &S, &mut dyn FnMut(&str)) -> bool;
 
 #[derive(Debug)]
-enum Reader<S> {
+pub(super) enum Reader<S> {
     Field(fn(&S) -> Value),
     Custom(Moved<S>),
 }
@@ -97,47 +97,13 @@ impl<P: Primitive, Props> Selects<P, Props> {
         }
         values.sort_unstable();
         values.dedup();
-        let registry = context.instance.store().narrowed();
-        let field = registry.field(&self.key);
-        let group = field.group(&self.reader);
-        let mut guards = Vec::new();
-        for value in &values {
-            let listener = listener.clone();
-            guards.push(
-                group
-                    .by_value
-                    .borrow_mut()
-                    .entry(value.clone())
-                    .or_default()
-                    .subscribe(move |event| listener(event)),
-            );
-        }
-        if self.custom() {
-            guards.push(
-                group
-                    .all
-                    .borrow_mut()
-                    .subscribe(move |event| listener(event)),
-            );
-        }
-        Some(Subscription::new(move || {
-            drop(guards);
-            let mut map = group.by_value.borrow_mut();
-            for value in values {
-                if map.get(&value).is_some_and(Listeners::is_empty) {
-                    map.remove(&value);
-                }
-            }
-            if map.is_empty() && group.all.borrow().is_empty() {
-                field.readers.borrow_mut().remove(&group.id);
-                if field.readers.borrow().is_empty() {
-                    registry
-                        .0
-                        .borrow_mut()
-                        .retain(|other| !Rc::ptr_eq(other, &field));
-                }
-            }
-        }))
+        Some(
+            context
+                .instance
+                .store()
+                .narrowed()
+                .join(&self.key, &self.reader, values, listener),
+        )
     }
 }
 
@@ -176,6 +142,54 @@ impl<S, K> std::fmt::Debug for Narrowed<S, K> {
 }
 
 impl<S: 'static, K: Clone + PartialEq + 'static> Narrowed<S, K> {
+    pub(super) fn join(
+        self,
+        key: &K,
+        reader: &Reader<S>,
+        values: Vec<SharedString>,
+        listener: Rc<super::Listener<S, K>>,
+    ) -> Subscription {
+        let field = self.field(key);
+        let group = field.group(reader);
+        let mut guards = Vec::new();
+        for value in &values {
+            let listener = listener.clone();
+            guards.push(
+                group
+                    .by_value
+                    .borrow_mut()
+                    .entry(value.clone())
+                    .or_default()
+                    .subscribe(move |event| listener(event)),
+            );
+        }
+        if matches!(reader, Reader::Custom(_)) {
+            guards.push(
+                group
+                    .all
+                    .borrow_mut()
+                    .subscribe(move |event| listener(event)),
+            );
+        }
+        Subscription::new(move || {
+            drop(guards);
+            let mut map = group.by_value.borrow_mut();
+            for value in values {
+                if map.get(&value).is_some_and(Listeners::is_empty) {
+                    map.remove(&value);
+                }
+            }
+            if map.is_empty() && group.all.borrow().is_empty() {
+                field.readers.borrow_mut().remove(&group.id);
+                if field.readers.borrow().is_empty() {
+                    self.0
+                        .borrow_mut()
+                        .retain(|other| !Rc::ptr_eq(other, &field));
+                }
+            }
+        })
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.0.borrow().is_empty()
     }

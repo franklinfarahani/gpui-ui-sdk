@@ -27,6 +27,23 @@ fn store() -> Store<State, Key> {
     )
 }
 
+// Core's internal select(store, key, value, listener), through the same
+// field reader and registration as SlotDefinition::selects.
+fn select<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static>(
+    store: &Store<S, K>,
+    key: K,
+    name: &'static str,
+    read: fn(&S) -> serde_json::Value,
+    listener: impl Fn(&StoreUpdate<S, K>) + 'static,
+) -> Subscription {
+    store.narrowed().join(
+        &key,
+        &selects::Reader::Field(read),
+        vec![name.into()],
+        Rc::new(listener),
+    )
+}
+
 fn details() -> EventDetails<ChangeReason> {
     EventDetails {
         reason: ChangeReason::Press,
@@ -276,10 +293,11 @@ fn skipping_delivery_tracks_removed_and_appended_groups_during_a_write() {
 fn live_changes_reach_selectors_without_invalidating_full_render() {
     let store = store();
     let calls = Rc::new(RefCell::new(Vec::new()));
-    let _live = store.select(|s| s.live_position, {
+    let _live = select(&store, Key::Position, "1", |s| s.live_position.into(), {
         let calls = calls.clone();
-        move |value| {
-            assert_eq!(*value, 1);
+        let store = store.clone();
+        move |_| {
+            assert_eq!(store.get().live_position, 1);
             calls.borrow_mut().push("live");
         }
     });
@@ -755,13 +773,20 @@ fn checked_selectors_react_only_when_their_optional_value_enters_or_leaves() {
     let store = Store::new(None, [()]);
     let a = Rc::new(RefCell::new(0));
     let b = Rc::new(RefCell::new(0));
-    let _subscriptions = [("a", a.clone()), ("b", b.clone())].map(|(needle, runs)| {
-        store.select(
-            move |value| *value == Some(needle),
-            move |_| *runs.borrow_mut() += 1,
-        )
-    });
-    for value in ["a", "c", "b"] {
+    let null = Rc::new(RefCell::new(0));
+    let _subscriptions =
+        [("a", a.clone()), ("b", b.clone()), ("null", null.clone())].map(|(needle, runs)| {
+            select(
+                &store,
+                (),
+                needle,
+                |value| serde_json::json!(value),
+                move |_| *runs.borrow_mut() += 1,
+            )
+        });
+    store.update(vec![()], false, |state| *state = Some("a"));
+    assert_eq!((*a.borrow(), *null.borrow()), (1, 1));
+    for value in ["c", "b"] {
         store.update(vec![()], false, |state| *state = Some(value));
     }
     assert_eq!((*a.borrow(), *b.borrow()), (2, 1));
@@ -774,21 +799,37 @@ fn array_selectors_track_membership_through_reorders_duplicates_and_none() {
     let names = ["a", "b", "c", "d"];
     let _subscriptions = names.map(|name| {
         let calls = calls.clone();
-        store.select(
-            move |list| list.as_ref().is_some_and(|list| list.contains(&name)),
+        select(
+            &store,
+            (),
+            name,
+            |list| serde_json::json!(list),
             move |_| calls.borrow_mut().push(name),
         )
     });
     for (next, expected) in [
         (Some(vec!["a", "b", "c"]), &["a", "b", "c"][..]),
-        (Some(vec!["c", "b", "a"]), &[][..]),
-        (Some(vec!["c", "c", "a"]), &["b"][..]),
+        (Some(vec!["a", "c"]), &["b"][..]),
         (Some(vec!["a", "d", "c"]), &["d"][..]),
-        (None, &["a", "c", "d"][..]),
+        (None, &["a", "d", "c"][..]),
+        (Some(vec!["a", "b", "c"]), &["a", "b", "c"][..]),
+        (
+            Some(vec!["c", "b", "a"]),
+            &["a", "b", "c", "c", "b", "a"][..],
+        ),
+        (Some(vec!["c", "c", "b"]), &["b", "a", "c", "b"][..]),
+        (Some(vec!["b"]), &["c", "c"][..]),
+        (Some(vec!["d", "b", "a"]), &["b", "d", "b", "a"][..]),
+        (
+            Some(vec!["a", "b", "d"]),
+            &["d", "b", "a", "a", "b", "d"][..],
+        ),
+        (Some(vec![]), &["a", "b", "d"][..]),
+        (Some(vec!["b", "a"]), &["b", "a"][..]),
+        (None, &["b", "a"][..]),
     ] {
-        calls.borrow_mut().clear();
         store.update(vec![()], false, |state| *state = next);
-        assert_eq!(*calls.borrow(), expected);
+        assert_eq!(calls.take(), expected);
     }
 }
 
@@ -807,12 +848,11 @@ fn record_selectors_track_entry_presence_and_value() {
     let calls = Rc::new(RefCell::new(Vec::new()));
     let _subscriptions = ["kept", "changed", "removed", "unset", "added", "absent"].map(|name| {
         let calls = calls.clone();
-        store.select(
-            move |entries| {
-                entries
-                    .as_ref()
-                    .and_then(|entries| entries.get(name).copied())
-            },
+        select(
+            &store,
+            (),
+            name,
+            |entries| serde_json::json!(entries),
             move |_| calls.borrow_mut().push(name),
         )
     });
@@ -827,12 +867,84 @@ fn record_selectors_track_entry_presence_and_value() {
 }
 
 #[test]
+fn replacing_a_record_notifies_the_store_but_not_unchanged_entries() {
+    use serde_json::{Value, json};
+
+    // An owner may distinguish record allocations even when the individual
+    // fields have not changed. The field reader still compares entries.
+    #[derive(Clone)]
+    struct Record(Rc<Value>);
+    impl PartialEq for Record {
+        fn eq(&self, other: &Self) -> bool {
+            Rc::ptr_eq(&self.0, &other.0)
+        }
+    }
+    let store = Store::new(Record(Rc::new(json!({"a": true, "b": false}))), []);
+    let every = Rc::new(std::cell::Cell::new(0));
+    let _every = store.subscribe({
+        let every = every.clone();
+        move |_| every.set(every.get() + 1)
+    });
+    let _entries = ["a", "b", "c"].map(|name| {
+        select(
+            &store,
+            (),
+            name,
+            |s| (*s.0).clone(),
+            move |_| panic!("unchanged entry {name}"),
+        )
+    });
+    store.update(vec![()], false, |s| {
+        s.0 = Rc::new(json!({"b": false, "a": true}))
+    });
+    assert_eq!(every.get(), 1);
+}
+
+#[gpui::test]
+fn opaque_slot_handles_compare_by_entity_identity(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    use std::{collections::HashMap, time::SystemTime};
+    let date = cx.new(|_| SystemTime::UNIX_EPOCH);
+    let another = cx.new(|_| SystemTime::UNIX_EPOCH);
+    assert!(!same_slot_state(std::slice::from_ref(&date), &[another]));
+    assert!(same_slot_state(&Some(date.clone()), &Some(date)));
+    let map = cx.new(|_| HashMap::<String, String>::new());
+    let other = cx.new(|_| HashMap::<String, String>::new());
+    assert!(!same_slot_state(&map, &other));
+}
+
+#[test]
+fn record_selectors_handle_missing_records_and_prototype_names() {
+    use serde_json::{Value, json};
+    let store = Store::new(Value::Null, [()]);
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let _subscriptions = ["constructor", "toString", "x", "y"].map(|name| {
+        let calls = calls.clone();
+        select(&store, (), name, Value::clone, move |_| {
+            calls.borrow_mut().push(name)
+        })
+    });
+    for next in [
+        json!({"x": true}),
+        Value::Null,
+        json!({"constructor": true}),
+        json!({"toString": true}),
+    ] {
+        store.update(vec![()], false, |state| *state = next);
+    }
+    assert_eq!(
+        calls.take(),
+        ["x", "x", "constructor", "constructor", "toString"]
+    );
+}
+
+#[test]
 fn selected_and_skipping_listeners_receive_live_metadata() {
     let store = store();
     let calls = Rc::new(RefCell::new(Vec::new()));
-    let _selected = store.select_with_update(|s| s.live_position == 1, {
+    let _selected = select(&store, Key::Position, "1", |s| s.live_position.into(), {
         let calls = calls.clone();
-        move |_, update| calls.borrow_mut().push(("selected", update.live_only))
+        move |update| calls.borrow_mut().push(("selected", update.live_only))
     });
     let _skipping = store.subscribe_skipping(vec![Key::Position], {
         let calls = calls.clone();
@@ -859,7 +971,7 @@ fn selected_and_skipping_listeners_receive_live_metadata() {
 fn unsubscribe_drops_callbacks_that_own_other_subscriptions() {
     let store = store();
     let retained = [Rc::new(()), Rc::new(()), Rc::new(())];
-    let selection = store.select(|s| s.checked, {
+    let selection = select(&store, Key::Checked, "true", |s| s.checked.into(), {
         let value = retained[2].clone();
         move |_| {
             assert_eq!(Rc::strong_count(&value), 2);
@@ -893,12 +1005,22 @@ fn component_writes_reach_keyed_parts_before_the_original_write_fans_out() {
     let part_callbacks = ["a", "b"].map(|value| {
         let heard = heard.clone();
         [
-            store.select_keys(vec!["value"], move |state| state.0 == value, {
+            select(&store, "value", value, |state| state.0.into(), {
                 let heard = heard.clone();
-                move |_, _| heard.borrow_mut().push(value)
+                move |_| heard.borrow_mut().push(value)
             }),
-            store.select_keys(vec!["exiting"], move |state| state.1 == Some(value), {
-                move |_, _| heard.borrow_mut().push(value)
+            select(
+                &store,
+                "exiting",
+                value,
+                |state| serde_json::json!(state.1),
+                {
+                    let heard = heard.clone();
+                    move |_| heard.borrow_mut().push(value)
+                },
+            ),
+            store.subscribe_skipping(vec!["value", "exiting"], move |_| {
+                heard.borrow_mut().push(value)
             }),
         ]
     });

@@ -347,7 +347,57 @@ fn calendar_locked_views_guard_user_and_controller_changes(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn calendar_refreshes_callbacks_without_invalidating_unchanged_days(cx: &mut TestAppContext) {
+    let instance = crate::kernel::define_primitive::<CalendarApi>().create("dates", opts());
+    let calls = Rc::new(Cell::new(0));
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let _guard = instance.store().subscribe({
+        let changes = changes.clone();
+        move |update| {
+            changes
+                .borrow_mut()
+                .push((update.changed.clone(), update.delivered))
+        }
+    });
+    let mut next = opts();
+    next.on_value_change = Some(Rc::new({
+        let calls = calls.clone();
+        move |_, _| calls.set(calls.get() + 1)
+    }));
+    instance.set_options(next.clone());
+    assert!(changes.borrow().is_empty());
+    next.unavailable = unavailable("2026-10-16");
+    next.today = Some("2026-10-17".into());
+    instance.set_options(next.clone());
+    instance.set_options(next);
+    assert_eq!(changes.take(), [(vec!["options", "today"], true)]);
+    cx.update(|cx| {
+        let choose = |day: &str, cx: &mut App| {
+            instance.set_value(
+                CalendarValue::Single(Some(day.into())),
+                Default::default(),
+                cx,
+            )
+        };
+        assert!(!choose("2026-10-16", cx));
+        assert!(choose("2026-10-17", cx));
+    });
+    assert_eq!(calls.get(), 1);
+}
+
+#[gpui::test]
 fn calendar_day_observers_follow_only_their_own_state(cx: &mut TestAppContext) {
+    use crate::kernel::{BaseSlotProps, Part, part_state, subscribe};
+
+    let sample = |part: &Part<CalendarApi, CalendarDayProps, CalendarDayState>| {
+        let state = part.store().get();
+        let value = &part.props().value;
+        (
+            state.root.focused.as_ref() == Some(value),
+            part_state(part).selected,
+            state.visible(value),
+        )
+    };
     let (controller, cx) = mounted(
         CalendarOptions {
             mode: CalendarMode::Range,
@@ -356,23 +406,38 @@ fn calendar_day_observers_follow_only_their_own_state(cx: &mut TestAppContext) {
         cx,
     );
     let instance = controller.0.instance().unwrap();
-    let changes = Rc::new(RefCell::new(Vec::new()));
-    let _subscriptions = [16, 17, 18, 30].map(|day| {
-        let heard = changes.clone();
-        let props = CalendarDayProps {
-            value: format!("2026-10-{day}"),
-            offset: 0,
-        };
-        instance.context.store().select(
-            move |s| {
-                (
-                    s.root.focused.as_ref() == Some(&props.value),
-                    parts::day_state(s, &props).selected,
-                    s.visible(&props.value),
+    let parts = cx.update(|_, cx| {
+        [15, 16, 17, 30].map(|day| {
+            let props = CalendarDayProps {
+                value: format!("2026-10-{day}"),
+                offset: 0,
+            };
+            let part = instance
+                .part::<CalendarDayProps, CalendarDayState>(
+                    "day",
+                    BaseSlotProps::default(),
+                    Rc::new(props),
+                    cx,
                 )
-            },
-            move |_| heard.borrow_mut().push(day),
-        )
+                .unwrap();
+            assert!(part.el().is_some());
+            (day, Rc::new(part))
+        })
+    });
+    let notified = Rc::new(RefCell::new(Vec::new()));
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let _subscriptions = parts.map(|(day, part)| {
+        let previous = Cell::new(sample(&part));
+        let heard = changes.clone();
+        let notified = notified.clone();
+        let observed = part.clone();
+        subscribe(&part, move |_| {
+            notified.borrow_mut().push(day);
+            let next = sample(&observed);
+            if previous.replace(next) != next {
+                heard.borrow_mut().push(day);
+            }
+        })
     });
     let received = || {
         let mut days = changes.take();
@@ -380,11 +445,38 @@ fn calendar_day_observers_follow_only_their_own_state(cx: &mut TestAppContext) {
         days
     };
     keys("right", cx);
+    let mut focus_recipients = notified.take();
+    focus_recipients.sort_unstable();
+    assert_eq!(focus_recipients, [16, 17]);
     assert_eq!(received(), [16, 17]);
     cx.update(|_, cx| {
-        assert!(controller.set_value(range("2026-10-16", "2026-10-18"), Default::default(), cx))
+        assert!(controller.set_value(range("2026-10-15", "2026-10-17"), Default::default(), cx))
     });
-    assert_eq!(received(), [16, 17, 18]);
+    let range_recipients = notified.take();
+    assert!(
+        [15, 16, 17]
+            .iter()
+            .all(|day| range_recipients.contains(day))
+    );
+    assert_eq!(received(), [15, 16, 17]);
     cx.update(|_, cx| assert!(controller.next(Default::default(), cx)));
-    assert_eq!(received(), [16, 17, 18, 30]);
+    let month_recipients = notified.take();
+    assert!(
+        [15, 16, 17, 30]
+            .iter()
+            .all(|day| month_recipients.contains(day))
+    );
+    assert_eq!(received(), [15, 16, 17, 30]);
+
+    // With no remembered focus, every day may claim the fallback tab stop.
+    instance.store().update(vec!["focused"], false, |s| {
+        s.root.focused = Some("2026-10-17".into());
+    });
+    notified.borrow_mut().clear();
+    instance
+        .store()
+        .update(vec!["focused"], false, |s| s.root.focused = None);
+    for day in [15, 16, 17, 30] {
+        assert!(notified.borrow().contains(&day), "missed day {day}");
+    }
 }

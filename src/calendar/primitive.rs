@@ -295,22 +295,64 @@ pub struct CalendarState {
     pub anchor: Option<ISODate>,
 }
 
-/// State held by the Calendar primitive.
-#[derive(Clone, Debug)]
-pub struct CalendarStore {
-    root: CalendarState,
-    options: Rc<CalendarOptions>,
-    hover: Option<ISODate>,
-    today: Option<ISODate>,
+// Only settings read by the store belong in its equality check. The owner
+// can rebuild callbacks and the controller without changing a single day.
+#[derive(Clone, Debug, PartialEq)]
+struct CalendarSettings {
+    bounds: DateBounds,
+    unavailable: Unavailable,
+    deselectable: bool,
+    months: Option<usize>,
+    page_by: CalendarPageBy,
+    locale: Option<String>,
+    week_starts_on: Option<u32>,
+    weekday_format: Option<WeekdayWidth>,
+    month_format: Option<NameWidth>,
+    fixed_weeks: bool,
+    show_outside_days: bool,
+    min_days: Option<u32>,
+    max_days: Option<u32>,
+    allow_unavailable: bool,
 }
 
-impl PartialEq for CalendarStore {
-    fn eq(&self, rhs: &Self) -> bool {
-        self.root == rhs.root
-            && Rc::ptr_eq(&self.options, &rhs.options)
-            && self.hover == rhs.hover
-            && self.today == rhs.today
+#[derive(Clone, Debug)]
+struct Unavailable(Rc<DateMatchers>);
+
+impl PartialEq for Unavailable {
+    fn eq(&self, other: &Self) -> bool {
+        // A rule can hold an opaque predicate. Retain its owner's identity.
+        Rc::ptr_eq(&self.0, &other.0) || (self.0.is_empty() && other.0.is_empty())
     }
+}
+
+impl From<&CalendarOptions> for CalendarSettings {
+    fn from(o: &CalendarOptions) -> Self {
+        Self {
+            bounds: bounds(o),
+            unavailable: Unavailable(o.unavailable.clone()),
+            deselectable: o.deselectable,
+            months: o.months,
+            page_by: o.page_by,
+            locale: o.locale.clone(),
+            week_starts_on: o.week_starts_on,
+            weekday_format: o.weekday_format,
+            month_format: o.month_format,
+            fixed_weeks: o.fixed_weeks,
+            show_outside_days: o.show_outside_days,
+            min_days: o.min_days,
+            max_days: o.max_days,
+            allow_unavailable: o.allow_unavailable,
+        }
+    }
+}
+
+/// State held by the Calendar primitive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalendarStore {
+    root: CalendarState,
+    options: Rc<CalendarSettings>,
+    hover: Option<ISODate>,
+    today: Option<ISODate>,
 }
 
 fn month_of(date: &str) -> ISOMonth {
@@ -402,11 +444,12 @@ impl CalendarStore {
     fn unavailable(&self, day: Date) -> bool {
         self.options
             .unavailable
+            .0
             .iter()
             .any(|item| item.matches(day))
     }
     fn blocked(&self, day: Date) -> bool {
-        !bounds(&self.options).contains(day) || self.unavailable(day)
+        !self.options.bounds.contains(day) || self.unavailable(day)
     }
     fn range_for(&self, from: &str, to: &str) -> Option<[ISODate; 2]> {
         let from = parse_iso_date(from)?;
@@ -414,7 +457,7 @@ impl CalendarStore {
         let (a, b) = allowed_range(
             from,
             to,
-            bounds(&self.options),
+            self.options.bounds,
             RangeRules {
                 min_days: self.options.min_days,
                 max_days: self.options.max_days,
@@ -450,11 +493,13 @@ impl CalendarStore {
         let disabled = self.root.disabled
             || month == self.root.month
             || (direction < 0
-                && bounds(&self.options)
+                && self
+                    .options
+                    .bounds
                     .min
                     .is_some_and(|min| self.root.month <= civil_month(min)))
             || (direction > 0
-                && bounds(&self.options).max.is_some_and(|max| {
+                && self.options.bounds.max.is_some_and(|max| {
                     month_add(&self.root.month, self.month_count() as i64 - 1) >= civil_month(max)
                 }));
         CalendarStepState { month, disabled }
@@ -490,7 +535,7 @@ impl CalendarStore {
             return day.clone();
         }
         let start = parse_iso_date(&first)
-            .map(|d| bounds(&self.options).clamp(d))
+            .map(|d| self.options.bounds.clamp(d))
             .and_then(date::to_iso_date)
             .unwrap_or_else(|| first.clone());
         let mut day = start.clone();
@@ -663,7 +708,7 @@ impl Primitive for CalendarApi {
                 focused: None,
                 anchor: None,
             },
-            options: Rc::new(o.clone()),
+            options: Rc::new(CalendarSettings::from(o)),
             hover: None,
             today: o.today.clone().filter(|d| date::is_iso_date(d.as_str())),
         }
@@ -695,6 +740,18 @@ impl Primitive for CalendarApi {
         patch.set("mode", |s| &mut s.root.mode, o.mode);
         patch.set("disabled", |s| &mut s.root.disabled, o.disabled);
         patch.set("readOnly", |s| &mut s.root.read_only, o.read_only);
+        patch.set(
+            "options",
+            |s| &mut s.options,
+            Rc::new(CalendarSettings::from(o)),
+        );
+        if let Some(today) = &o.today {
+            patch.set(
+                "today",
+                |s| &mut s.today,
+                date::is_iso_date(today.as_str()).then(|| today.clone()),
+            );
+        }
         patch
     }
     fn setup(c: &PrimitiveContext<Self>) -> Self {
@@ -730,19 +787,6 @@ impl Primitive for CalendarApi {
         self.value
             .sync(o.value.as_ref().map(|v| v.normalize(o.mode)));
         self.month.sync(configured_month(o.month.as_ref()));
-        c.store().update(
-            vec!["options", "mode", "disabled", "readOnly"],
-            false,
-            |s| {
-                s.root.mode = o.mode;
-                s.root.disabled = o.disabled;
-                s.root.read_only = o.read_only;
-                if let Some(today) = &o.today {
-                    s.today = date::is_iso_date(today.as_str()).then(|| today.clone());
-                }
-                s.options = o;
-            },
-        );
     }
 }
 fn configured_month(month: Option<&ISOMonth>) -> Option<ISOMonth> {
@@ -1000,8 +1044,7 @@ impl CalendarApi {
         cx: &mut App,
     ) -> bool {
         let s = self.context.store().get();
-        if s.root.disabled
-            || parse_iso_date(&day).is_none_or(|day| !bounds(&s.options).contains(day))
+        if s.root.disabled || parse_iso_date(&day).is_none_or(|day| !s.options.bounds.contains(day))
         {
             return false;
         }
@@ -1083,7 +1126,7 @@ impl CalendarApi {
         }
         if let Some(day) = date {
             if let Some(day) = parse_iso_date(day)
-                .map(|d| bounds(&s.options).clamp(d))
+                .map(|d| s.options.bounds.clamp(d))
                 .and_then(date::to_iso_date)
             {
                 self.focus_day(

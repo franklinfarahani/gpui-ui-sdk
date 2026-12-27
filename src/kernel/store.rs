@@ -238,7 +238,6 @@ struct Inner<S, K> {
     component: Listeners<StoreUpdate<S, K>>,
     parts: Skipping<S, K>,
     next_group: u64,
-    selections: Listeners<StoreUpdate<S, K>>,
     fanout: Option<Rc<Fanout<S, K>>>,
 }
 
@@ -265,7 +264,6 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             component: Listeners::default(),
             parts: BTreeMap::new(),
             next_group: 0,
-            selections: Listeners::default(),
             fanout: None,
         })))
     }
@@ -439,8 +437,6 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             drop(parts);
             send(&update);
         }
-        let selections = self.0.borrow().selections.snapshot();
-        selections(&update);
         let fanout = self.0.borrow().fanout.clone();
         match fanout.as_deref() {
             Some(Fanout::Custom(send)) => send(&update),
@@ -488,54 +484,6 @@ impl<S: Clone + PartialEq + 'static, K: Clone + PartialEq + 'static> Store<S, K>
             {
                 let removed = store.borrow_mut().parts.remove(&id);
                 drop(removed);
-            }
-        })
-    }
-
-    /// Watches an individual projection, including updates to live fields.
-    pub fn select<V: Clone + PartialEq + 'static>(
-        &self,
-        read: impl Fn(&S) -> V + 'static,
-        listener: impl Fn(&V) + 'static,
-    ) -> Subscription {
-        self.select_with_update(read, move |current, _| listener(current))
-    }
-
-    /// Watches a projection of the supplied keys. Compares each relevant write's
-    /// previous state with the state after component listeners have run.
-    pub fn select_keys<V: PartialEq + 'static>(
-        &self,
-        keys: Vec<K>,
-        read: impl Fn(&S) -> V + 'static,
-        listener: impl Fn(&V, &StoreUpdate<S, K>) + 'static,
-    ) -> Subscription {
-        let weak = Rc::downgrade(&self.0);
-        self.0.borrow_mut().selections.subscribe(move |update| {
-            if !update.changed.is_empty() && !update.changed.iter().any(|key| keys.contains(key)) {
-                return;
-            }
-            let Some(inner) = weak.upgrade() else { return };
-            let current = read(&inner.borrow().state);
-            if !same_value(&read(&update.previous), &current) {
-                listener(&current, update);
-            }
-        })
-    }
-
-    /// Watches a projection and supplies the write metadata to its listener.
-    pub fn select_with_update<V: Clone + PartialEq + 'static>(
-        &self,
-        read: impl Fn(&S) -> V + 'static,
-        listener: impl Fn(&V, &StoreUpdate<S, K>) + 'static,
-    ) -> Subscription {
-        let previous = RefCell::new(read(&self.held()));
-        let weak = Rc::downgrade(&self.0);
-        self.0.borrow_mut().selections.subscribe(move |update| {
-            let Some(inner) = weak.upgrade() else { return };
-            let current = read(&inner.borrow().state);
-            if !same_value(&*previous.borrow(), &current) {
-                previous.replace(current.clone());
-                listener(&current, update);
             }
         })
     }

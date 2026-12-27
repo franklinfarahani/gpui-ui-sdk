@@ -27,6 +27,12 @@ one second if the owner keeps the old value. This replaces manual polling with
 `DraftSettlement` and the public `LATE_VALUE_WAIT` constant. Reorder and transfer
 already track overlapping drops internally.
 
+For per-part subscriptions, declare the fields with `SlotDefinition::selects`
+and call `kernel::subscribe` on the part. The callback receives the changed
+keys and delivery flags. For every write, use `Store::subscribe`. These paths
+replace the Rust-only `Store::select`, `Store::select_keys` and
+`Store::select_with_update` projection helpers.
+
 ### Components
 
 | Upstream | Rust API |

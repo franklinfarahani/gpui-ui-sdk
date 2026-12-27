@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2462
+  "extra": 2451
  },
  "present": [
   "accordion",
@@ -8584,9 +8584,6 @@
   "kernel::StatePatch::set [method]",
   "kernel::Store::new [method]",
   "kernel::Store::renders [method]",
-  "kernel::Store::select [method]",
-  "kernel::Store::select_keys [method]",
-  "kernel::Store::select_with_update [method]",
   "kernel::Store::subscribe_skipping [method]",
   "kernel::Store::touch [method]",
   "kernel::Store::update [method]",
