@@ -6001,6 +6001,16 @@
       "reason": "popup-controller.test.ts passes the close result into the cancelable callback. Rust names the borrowed details with the typed return value."
     },
     {
+      "path": "popups::PopupOpenChangeDetails::extra",
+      "kind": "field",
+      "reason": "create-popup.ts spreads rules.details into the change. Rust structs have fixed fields and need one typed value for the custom fields."
+    },
+    {
+      "path": "popups::PopupOptions::on_open_change_with_details",
+      "kind": "method",
+      "reason": "create-popup.ts applies rules.details to each open proposal. Rust binds the custom fields and callback together to preserve their type."
+    },
+    {
       "path": "select::Select::locale",
       "kind": "method",
       "reason": "value-label-locale.test.ts uses the nearest language for selected labels. GPUI needs an explicit locale at the root."

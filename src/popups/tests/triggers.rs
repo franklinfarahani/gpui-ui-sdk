@@ -1389,3 +1389,89 @@ fn hover_takeover_retries_a_refused_close_on_the_next_entry(cx: &mut TestAppCont
         assert_eq!(close_count.get(), 2);
     });
 }
+
+#[gpui::test]
+fn popup_rules_extend_every_open_change_and_preserve_cancellation(cx: &mut TestAppContext) {
+    struct Tag {
+        name: &'static str,
+        sequence: usize,
+    }
+    let popup = create_popup(POPOVER_PRESET, None, None);
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let options = |name| {
+        let received = received.clone();
+        let sequence = Cell::new(0);
+        PopupOptions::default().on_open_change_with_details(
+            move || {
+                sequence.set(sequence.get() + 1);
+                Tag {
+                    name,
+                    sequence: sequence.get(),
+                }
+            },
+            move |open, details| {
+                received.borrow_mut().push((
+                    details.extra.name,
+                    details.extra.sequence,
+                    open,
+                    details.reason,
+                    details.source,
+                    details.return_value.cloned(),
+                ));
+                if details.extra.name == "locked" {
+                    details.cancel();
+                }
+            },
+        )
+    };
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        popup.configure(options("share"), window, cx);
+        Page::new(popup.clone(), cx)
+    });
+    redraw(cx);
+    let trigger = popup.0.borrow().anchor.as_ref().unwrap().rect().unwrap();
+    cx.simulate_click(trigger.center(), Default::default());
+    redraw(cx);
+    assert!(popup.is_open());
+    cx.simulate_keystrokes("escape");
+    redraw(cx);
+    assert!(!popup.is_open());
+    assert_eq!(
+        *received.borrow(),
+        [
+            (
+                "share",
+                1,
+                true,
+                ChangeReason::TriggerPress,
+                ChangeSource::Mouse,
+                None
+            ),
+            (
+                "share",
+                2,
+                false,
+                ChangeReason::EscapeKey,
+                ChangeSource::Keyboard,
+                None
+            ),
+        ]
+    );
+    cx.update(|window, cx| {
+        assert!(popup.set_open(true, Default::default(), window, cx));
+        popup.configure(options("locked"), window, cx);
+        assert!(!popup.close(Default::default(), Some("draft".into()), window, cx));
+    });
+    assert!(popup.is_open());
+    assert_eq!(
+        received.borrow().last(),
+        Some(&(
+            "locked",
+            1,
+            false,
+            ChangeReason::Imperative,
+            ChangeSource::Programmatic,
+            Some("draft".into())
+        ))
+    );
+}

@@ -254,12 +254,40 @@ pub struct PopupOptions<P = (), R = String> {
     pub on_dismiss_attempt: Option<Rc<dyn Fn(DismissAttemptDetails)>>,
 }
 
+impl<P, R: 'static> PopupOptions<P, R> {
+    /// Installs an open-change callback with the popup's custom `rules.details`.
+    ///
+    /// Replaces any previous open-change callback. Each proposal computes fresh
+    /// details and borrows the original change so cancellation reaches the controller.
+    #[must_use]
+    pub fn on_open_change_with_details<Extra>(
+        mut self,
+        details: impl Fn() -> Extra + 'static,
+        on_open_change: impl Fn(bool, &mut PopupOpenChangeDetails<'_, R, ChangeReason, Extra>) + 'static,
+    ) -> Self {
+        self.on_open_change = Some(Rc::new(move |open, base| {
+            on_open_change(
+                open,
+                &mut PopupOpenChangeDetails {
+                    return_value: base.return_value,
+                    extra: details(),
+                    change: &mut *base.change,
+                },
+            );
+        }));
+        self
+    }
+}
+
 /// A proposed popup change, including any result supplied by the close request.
 #[derive(Debug)]
-pub struct PopupOpenChangeDetails<'a, R = String, Reason = ChangeReason> {
+pub struct PopupOpenChangeDetails<'a, R = String, Reason = ChangeReason, Extra = ()> {
     /// The value reported by this close request.
     #[doc(alias = "returnValue")]
     pub return_value: Option<&'a R>,
+    /// Custom fields supplied by [`PopupOptions::on_open_change_with_details`].
+    /// Rust collects these in a typed value because structs have fixed fields.
+    pub extra: Extra,
     change: &'a mut ChangeDetails<Reason, InputEvent>,
 }
 
@@ -270,12 +298,13 @@ impl<'a, R, Reason> PopupOpenChangeDetails<'a, R, Reason> {
     ) -> Self {
         Self {
             return_value,
+            extra: (),
             change,
         }
     }
 }
 
-impl<R, Reason> std::ops::Deref for PopupOpenChangeDetails<'_, R, Reason> {
+impl<R, Reason, Extra> std::ops::Deref for PopupOpenChangeDetails<'_, R, Reason, Extra> {
     type Target = ChangeDetails<Reason, InputEvent>;
 
     fn deref(&self) -> &Self::Target {
@@ -283,7 +312,7 @@ impl<R, Reason> std::ops::Deref for PopupOpenChangeDetails<'_, R, Reason> {
     }
 }
 
-impl<R, Reason> std::ops::DerefMut for PopupOpenChangeDetails<'_, R, Reason> {
+impl<R, Reason, Extra> std::ops::DerefMut for PopupOpenChangeDetails<'_, R, Reason, Extra> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.change
     }
