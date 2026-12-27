@@ -1869,10 +1869,7 @@ mod tests {
 
     #[gpui::test]
     fn reorder_drag_uses_row_midpoints_and_drops_once(cx: &mut TestAppContext) {
-        use crate::{
-            drag_and_drop::ReorderInput,
-            drag_and_drop::{ReorderOptions, ReorderReason, create_reorder},
-        };
+        use crate::drag_and_drop::{ReorderOptions, ReorderReason, create_reorder};
         use gpui::size;
 
         let changes = Rc::new(RefCell::new(Vec::new()));
@@ -1901,7 +1898,7 @@ mod tests {
                 lock: true,
                 ..Default::default()
             },
-            move |_, _, _| pick.borrow_mut().grab("a", ReorderInput::Pointer),
+            move |_, _, _| pick.borrow_mut().grab_pointer("a"),
             move |sample, _, _| {
                 let mut preview = tracking.borrow_mut();
                 let ghost =

@@ -16,6 +16,32 @@ fn board(lists: &[(&str, &[&str])]) -> TransferLists {
         .collect()
 }
 
+#[test]
+fn programmatic_grab_takes_only_the_key_and_never_starts_pointer_tracking() {
+    let mut reorder = create_reorder(keys(&["a", "b"]), ReorderOptions::default());
+    assert!(reorder.grab("b"));
+    assert!(reorder.moving("b"));
+    assert!(!reorder.dragging("b"));
+    assert!(!reorder.focus_left_from("b"));
+    assert!(reorder.move_to(0));
+    assert!(reorder.drop());
+    assert_eq!(reorder.committed(), &["b", "a"]);
+
+    let initial = board(&[("left", &["a", "b"]), ("right", &[])]);
+    let mut transfer = create_transfer(initial.clone(), TransferOptions::default());
+    assert!(transfer.grab("a"));
+    assert!(transfer.moving("a"));
+    assert!(!transfer.dragging("a"));
+    assert!(!transfer.focus_left_from("a"));
+    assert!(transfer.move_to("right", 0));
+    assert_eq!(
+        transfer.lists(),
+        &board(&[("left", &["b"]), ("right", &["a"])])
+    );
+    assert!(transfer.cancel());
+    assert_eq!(transfer.lists(), &initial);
+}
+
 type ControlledOwner<T> = (Rc<RefCell<T>>, Box<dyn Fn() -> T>);
 
 pub(super) fn controlled_owner<T: Clone + 'static>(initial: T) -> ControlledOwner<T> {
@@ -113,7 +139,7 @@ fn reorder_grid_pointer_counts_rows_and_commits_once() {
             ..Default::default()
         },
     );
-    assert!(reorder.grab("a", ReorderInput::Pointer));
+    assert!(reorder.grab_pointer("a"));
     assert!(reorder.pointer_position(
         point(px(160.), px(60.)),
         false,
@@ -162,7 +188,7 @@ fn reorder_moves_group_as_one_block_in_list_order() {
                 ..Default::default()
             },
         );
-        assert!(reorder.grab(picked, ReorderInput::Keyboard));
+        assert!(reorder.grab(picked));
         reorder.move_to(index);
         assert_eq!(reorder.order(), expected);
         assert_eq!(reorder.drop(), order != expected);
@@ -186,7 +212,7 @@ fn reorder_pointer_drop_keeps_owner_removal() {
             ..Default::default()
         },
     );
-    assert!(reorder.grab("a", ReorderInput::Pointer));
+    assert!(reorder.grab_pointer("a"));
     assert!(reorder.pointer_position(
         point(px(10.), px(65.)),
         false,
@@ -222,7 +248,7 @@ fn dropping_reorder_controller_leaves_unacknowledged_owner_value_alone() {
             ..Default::default()
         },
     );
-    assert!(reorder.grab("a", ReorderInput::Keyboard));
+    assert!(reorder.grab("a"));
     assert!(reorder.move_to(2));
     assert!(reorder.drop());
     assert_eq!(reorder.order(), ["b", "c", "a"]);
@@ -304,9 +330,9 @@ fn transfer_checks_live_membership_before_calling_the_disabled_rule() {
         },
     );
     *owner.borrow_mut() = board(&[("todo", &["b"])]);
-    assert!(!transfer.grab("a", ReorderInput::Keyboard));
+    assert!(!transfer.grab("a"));
     assert!(calls.borrow().is_empty());
-    assert!(!transfer.grab("b", ReorderInput::Keyboard));
+    assert!(!transfer.grab("b"));
     assert_eq!(*calls.borrow(), ["b"]);
     assert!(transfer.draft().is_none());
 }
@@ -336,7 +362,7 @@ fn transfer_capacity_uses_current_lists_for_navigation_and_owner_rebase() {
     assert_eq!(transfer.committed()[0].1, ["a"]);
     assert!(changes.borrow().is_empty());
 
-    assert!(transfer.grab("a", ReorderInput::Keyboard));
+    assert!(transfer.grab("a"));
     assert!(transfer.move_to("done", 0));
     *owner.borrow_mut() = board(&[("todo", &["a"]), ("doing", &["c"]), ("done", &["z"])]);
     assert_eq!(transfer.lists()[2].1, ["z"]);
@@ -360,7 +386,7 @@ fn transfer_owner_changes_rebase_the_block_and_delete_its_pickup() {
         };
         let changes = record_proposals(&mut options);
         let mut transfer = create_transfer(vec![], options);
-        assert!(transfer.grab("a", ReorderInput::Keyboard));
+        assert!(transfer.grab("a"));
         assert!(transfer.move_to("done", 0));
         let latest = board(&[
             ("todo", &["a", "b", "z"]),
@@ -385,7 +411,7 @@ fn transfer_owner_changes_rebase_the_block_and_delete_its_pickup() {
             ])
         };
         assert_eq!(changes.borrow()[0].0, expected);
-        assert!(transfer.grab("a", ReorderInput::Keyboard));
+        assert!(transfer.grab("a"));
         assert!(transfer.move_to("todo", 0));
         let mut removed = expected;
         removed[2].1.retain(|key| key != "a");
@@ -416,7 +442,7 @@ fn transfer_pending_drops_start_the_next_pickup_and_imperative_move(cx: &mut gpu
     );
     assert!(!transfer.moving("a"));
     assert!(!transfer.dragging("a"));
-    assert!(transfer.grab("b", ReorderInput::Keyboard));
+    assert!(transfer.grab("b"));
     assert!(transfer.moving("b"));
     assert!(transfer.move_to("done", 1));
     assert!(transfer.drop());
@@ -580,7 +606,7 @@ fn transfer_group_checks_every_card_and_leaves_ineligible_cards_behind() {
     };
     let original = board(&[("todo", &["a", "b"]), ("done", &["c"])]);
     let mut transfer = create_transfer(original.clone(), options);
-    assert!(transfer.grab("c", ReorderInput::Keyboard));
+    assert!(transfer.grab("c"));
     assert_eq!(transfer.draft().unwrap().keys, ["c"]);
     assert_eq!(*transfer.lists(), original);
 }
@@ -600,7 +626,7 @@ fn transfer_announcements_name_the_list_and_count_the_group(cx: &mut gpui::TestA
             ..Default::default()
         },
     );
-    assert!(transfer.grab("b", ReorderInput::Keyboard));
+    assert!(transfer.grab("b"));
     assert_eq!(
         *messages.borrow(),
         ["Picked up 2 items, doing, position 2 of 3."]
@@ -835,7 +861,7 @@ fn native_reorder_drag_escape_restores_order_and_consumes_only_its_release(
             lock: true,
             ..Default::default()
         },
-        move |_, _, _| pick.borrow_mut().grab("a", ReorderInput::Pointer),
+        move |_, _, _| pick.borrow_mut().grab_pointer("a"),
         move |sample, _, _| {
             let rows = names
                 .into_iter()
@@ -959,13 +985,13 @@ fn native_transfer_pointer_carries_a_group_and_clears_its_preview(cx: &mut gpui:
             lock: true,
             ..Default::default()
         },
-        move |_, _, _| pick.borrow_mut().grab("a", ReorderInput::Pointer),
+        move |_, _, _| pick.borrow_mut().start_grab("a", true),
         move |sample, _, _| {
             tracking
                 .borrow_mut()
                 .get_or_insert_with(|| bind_drag_preview(rect(0., 0., 100., 40.), sample.origin))
                 .r#move(sample.event.position);
-            moving.borrow_mut().pointer_position(
+            moving.borrow_mut().place_pointer(
                 sample.event.position,
                 [
                     ("todo", rect(0., 0., 100., 200.)),
@@ -976,6 +1002,7 @@ fn native_transfer_pointer_carries_a_group_and_clears_its_preview(cx: &mut gpui:
                     "d" => Some(rect(120., 0., 100., 40.)),
                     _ => None,
                 },
+                None,
             );
         },
         move |end, _, _| {
@@ -1048,14 +1075,14 @@ fn transfer_pointer_measures_rows_after_pending_drop_expires() {
             ..Default::default()
         },
     );
-    assert!(transfer.grab("b", ReorderInput::Pointer));
+    assert!(transfer.start_grab("b", true));
     assert!(transfer.move_to("doing", 0));
     assert!(transfer.drop());
-    assert!(transfer.grab("a", ReorderInput::Pointer));
+    assert!(transfer.start_grab("a", true));
     assert_eq!(transfer.lists()[1].1, ["b", "c"]);
 
     transfer.deadline = Some(Instant::now());
-    assert!(transfer.pointer_position(
+    assert!(transfer.place_pointer(
         point(px(150.), px(30.)),
         [("doing", rect(120., 0., 100., 200.))],
         |key| match key {
@@ -1063,6 +1090,7 @@ fn transfer_pointer_measures_rows_after_pending_drop_expires() {
             "c" => Some(rect(120., 40., 100., 40.)),
             _ => None,
         },
+        None,
     ));
     assert_eq!(
         *transfer.lists(),
@@ -1367,7 +1395,7 @@ fn reorder_pointerdown_replaces_a_stale_primary_press_without_committing(
         },
         &writes,
     );
-    assert!(model.borrow_mut().grab("c", ReorderInput::Keyboard));
+    assert!(model.borrow_mut().grab("c"));
     assert!(Reorder::pointerdown(&model, &MouseDownEvent::default(), "b", false).is_none());
     assert!(model.borrow().moving("c"));
 }
@@ -1411,7 +1439,7 @@ fn transfer_recovers_a_missed_release_before_testing_its_draft(cx: &mut gpui::Te
         },
         &writes,
     );
-    assert!(model.borrow_mut().grab("c", ReorderInput::Keyboard));
+    assert!(model.borrow_mut().grab("c"));
     assert!(Transfer::pointerdown(&model, &MouseDownEvent::default(), "b").is_none());
     assert!(model.borrow().moving("c"));
 }
@@ -1578,7 +1606,7 @@ fn owner_removal_before_drop_cannot_resurrect_the_picked_up_item() {
             ..Default::default()
         },
     );
-    assert!(order.grab("a", ReorderInput::Pointer));
+    assert!(order.grab_pointer("a"));
     assert!(order.move_to(2));
     value.borrow_mut().remove(0);
     assert!(!order.drop());

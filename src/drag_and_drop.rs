@@ -4,14 +4,15 @@
 //!
 //! Native pointer dragging, scroll assistance, and draft-based item movement.
 //!
-//! Render a controller's displayed order using stable GPUI focus handles per
-//! item. Install the drag listener once in the containing view, and use a
-//! handle's press to record which item the threshold callback should pick up.
-//! Add [`DragBinding::touch_handle`] to dedicated handles that should claim
-//! native touch drags. Its press callback can decline to leave tapping and
-//! scrolling to GPUI.
-//! Feed measured bounds to the controller on each drag sample and after edge
-//! scrolling. Handle release with a drop and cancellation with a rollback.
+//! Render the displayed order with stable keys. Register rows with
+//! [`Reorder::bind`], or use [`Transfer::bind_list`] and [`Transfer::bind_item`]
+//! to register transfer destinations and their items. Retain those subscriptions.
+//! On a handle press, call [`Reorder::pointerdown`] or [`Transfer::pointerdown`]
+//! and mount the returned binding's listener. It starts pickup at the drag
+//! threshold, follows measured bounds through scrolling, and drops or cancels
+//! on release or interruption. For a toolbar, call [`Reorder::grab`] or
+//! [`Transfer::grab`] with the key and use the controller to move and finish.
+//!
 //! Run keyboard events through the item's controller while its handle has focus.
 //! Pass unhandled keys to the view's focus navigation and keep the same item
 //! and child focus handles when a move rearranges the list. For grids, use

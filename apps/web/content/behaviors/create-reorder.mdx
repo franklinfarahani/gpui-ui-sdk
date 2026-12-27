@@ -29,7 +29,7 @@ Use application keys that remain stable when the render order changes.
 
 ### Add the Behavior
 
-Construct a `Reorder` with the initial keys, a pointer layout and the options for pickup.
+Pass the initial keys and `ReorderOptions` to `create_reorder`. Set `slot` to the name of the part that represents a row.
 
 ### Render the Order
 
@@ -37,7 +37,7 @@ Call `order()` on the mutable controller each render to reconcile the latest own
 
 ### Connect the Items
 
-Forward keys from each item’s focus handle and feed measured row geometry to the drag controller.
+Register the row’s part handle with `bind` and keep the subscription while the row is mounted. Forward keyboard events to `keydown`. For a mouse press, call `Reorder::pointerdown` with the shared controller, event, key and layout direction. If it returns a binding, mount its listener so the controller can track the rows as they move.
 
 <Demo
   name="behaviors/reorder"
@@ -157,7 +157,7 @@ Choose orientation, group and disabled policies, change callbacks and preview be
 
 ### Methods
 
-Use `grab`, `move_to`, `drop` and `cancel` for the interaction lifecycle.
+Call `grab(key)` to pick up an item from a control such as a toolbar. Use `move_to(index)` to update the draft, then `drop()` to commit or `cancel()` to restore the order. For a drag, register each item with `bind` and mount the listener returned by `Reorder::pointerdown`.
 
 ### The Draft
 

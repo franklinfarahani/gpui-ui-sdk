@@ -33,7 +33,7 @@ Construct `Transfer` with the starting lists and configure destination and group
 
 ### Connect the Lists and Items
 
-Bind stable item focus handles and report measured list and item bounds during the pointer gesture.
+Register each list’s part handle with `bind_list` and each row’s handle with `bind_item`. Keep their subscriptions while those parts are mounted. Pass a press to `Transfer::pointerdown` and mount the returned binding’s listener for the gesture.
 
 <Demo
   name="behaviors/transfer"
@@ -69,7 +69,7 @@ Use the setter to accept and apply the proposed list contents as a single operat
 
 ## Scroll While Dragging
 
-Update the edge scrolling controller from pointer samples and remeasure after scroll.
+The drag binding tracks registered scroll containers and updates placement as they scroll. Use `TransferOptions::create_auto_scroll` to customize the edge region or speed.
 
 ## Glide Items into Place
 
@@ -117,4 +117,4 @@ The module is `gpui_ui_sdk::drag_and_drop`.
 
 ### Methods
 
-Use `lists`, `grab`, `pointer_position`, `move_to`, `drop` and `cancel` during a transfer.
+Read `lists()` for the current order. Call `grab(key)`, then `move_to(list, index)` to move a draft. Use `drop()` to commit or `cancel()` to restore the lists. For pointer input, register destinations with `bind_list` and rows with `bind_item`. The binding returned by `Transfer::pointerdown` measures them as you drag.

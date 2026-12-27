@@ -2,7 +2,7 @@
 use super::reorder_preview::{self, Queue, QueueKind};
 use crate::shared::styles;
 use gpui::{App, IntoElement, Role, SharedString, WeakEntity, Window, div, prelude::*, px};
-use gpui_ui_sdk::{button::Button, drag_and_drop::ReorderInput};
+use gpui_ui_sdk::button::Button;
 
 pub(super) const STEPS: [&str; 5] = [
     "Boil water",
@@ -41,7 +41,7 @@ impl Action {
             Self::Grab => queue
                 .roving
                 .stop_for(|_| true)
-                .is_some_and(|key| reorder.grab(&key, ReorderInput::Keyboard)),
+                .is_some_and(|key| reorder.grab(&key)),
             Self::Up | Self::Down => {
                 let Some(index) = reorder
                     .draft()

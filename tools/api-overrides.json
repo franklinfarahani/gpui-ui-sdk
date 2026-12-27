@@ -2639,11 +2639,6 @@
       "reason": "design.md forced adaptations: The GPUI painter needs the group count, translated bounds and a deferred layer to draw a preview without a DOM clone or CSS variables."
     },
     {
-      "path": "drag_and_drop::ReorderInput",
-      "kind": "enum",
-      "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
-    },
-    {
       "path": "drag_and_drop::MoveKeyResult",
       "kind": "enum",
       "reason": "design.md forced adaptations: Rust needs named input and result types for the event unions and the nested callbacks that report transferred items."
@@ -2699,11 +2694,6 @@
       "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
     },
     {
-      "path": "drag_and_drop::Transfer::pointer_position",
-      "kind": "method",
-      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
-    },
-    {
       "path": "drag_and_drop::Transfer::announcement",
       "kind": "method",
       "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
@@ -2730,11 +2720,6 @@
     },
     {
       "path": "drag_and_drop::Reorder::focus_left_from",
-      "kind": "method",
-      "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
-    },
-    {
-      "path": "drag_and_drop::Reorder::pointer_position",
       "kind": "method",
       "reason": "design.md forced adaptations: GPUI supplies focus and pointer events to the view and needs the message text for native announcements."
     },

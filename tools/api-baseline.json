@@ -3,7 +3,7 @@
  "summary": {
   "present": 7546,
   "total": 7546,
-  "extra": 2423
+  "extra": 2416
  },
  "present": [
   "accordion",
@@ -8230,12 +8230,6 @@
   "drag_and_drop::PointerLockInput::lost [method]",
   "drag_and_drop::PointerLockInput::relative_move [method]",
   "drag_and_drop::PointerLockInput::released [method]",
-  "drag_and_drop::ReorderInput::Keyboard [variant]",
-  "drag_and_drop::ReorderInput::Pointer [variant]",
-  "drag_and_drop::ReorderKey::End [variant]",
-  "drag_and_drop::ReorderKey::Home [variant]",
-  "drag_and_drop::ReorderKey::Next [variant]",
-  "drag_and_drop::ReorderKey::Previous [variant]",
   "drag_and_drop::ScrollInset::bottom [field]",
   "drag_and_drop::ScrollInset::left [field]",
   "drag_and_drop::ScrollInset::right [field]",
@@ -9914,7 +9908,6 @@
   "trigger_menu::TriggerMenu::with_controlled_open [method]",
   "trigger_menu::TriggerMenu::with_data [method]",
   "trigger_menu::TriggerMenu::with_exit_duration [method]",
-  "trigger_menu::TriggerMenu::with_groups [method]",
   "trigger_menu::TriggerMenu::with_keyboard_options [method]",
   "trigger_menu::TriggerMenu::with_loader [method]",
   "trigger_menu::TriggerMenu::with_query_pattern [method]",

@@ -8,15 +8,6 @@ type ReorderWriter = dyn Fn(Option<ReorderDraft<'_>>);
 type TransferFormatter = dyn Fn(&TransferMessage) -> String;
 type ReorderFormatter = dyn Fn(&ReorderMessage) -> String;
 
-/// Input that picked up an item.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReorderInput {
-    /// A keyboard pickup.
-    Keyboard,
-    /// A pointer pickup after the drag threshold.
-    Pointer,
-}
-
 /// Keyed lists in their navigation order. Item keys identify a single item across all lists.
 pub type TransferLists = Vec<(String, Vec<String>)>;
 
@@ -462,7 +453,11 @@ impl Transfer {
     }
 
     /// Picks up and gathers the enabled members of the supplied item's group.
-    pub fn grab(&mut self, key: &str, input: ReorderInput) -> bool {
+    pub fn grab(&mut self, key: &str) -> bool {
+        self.start_grab(key, false)
+    }
+
+    fn start_grab(&mut self, key: &str, pointer: bool) -> bool {
         self.follow();
         if self.draft.is_some() {
             return false;
@@ -501,7 +496,7 @@ impl Transfer {
             keys,
             from: latest[list].0.clone(),
             lists,
-            pointer: input == ReorderInput::Pointer,
+            pointer,
         };
         self.in_step(|this| {
             this.draft = Some(draft);
@@ -619,17 +614,6 @@ impl Transfer {
             this.announce(MovePhase::Move, &key, count);
         });
         true
-    }
-
-    /// Updates a pointer pickup using registered list and row bounds. The list
-    /// nearest the pointer wins, with binding order breaking ties.
-    pub fn pointer_position(
-        &mut self,
-        pointer: Point<Pixels>,
-        lists: impl IntoIterator<Item = (impl AsRef<str>, Bounds<Pixels>)>,
-        row: impl Fn(&str) -> Option<Bounds<Pixels>>,
-    ) -> bool {
-        self.place_pointer(pointer, lists, row, None)
     }
 
     fn place_pointer(
@@ -879,10 +863,7 @@ impl Transfer {
             self.follow();
         }
         if self.draft.is_none() {
-            return if !modified
-                && matches!(key, "space" | "enter")
-                && self.grab(item, ReorderInput::Keyboard)
-            {
+            return if !modified && matches!(key, "space" | "enter") && self.grab(item) {
                 self.keyboard_pickup = true;
                 MoveKeyResult::Handled
             } else {
@@ -1186,8 +1167,12 @@ impl Reorder {
     }
 
     /// Picks up and gathers the enabled members of the item's group.
-    pub fn grab(&mut self, key: &str, input: ReorderInput) -> bool {
-        self.transfer.grab(key, input)
+    pub fn grab(&mut self, key: &str) -> bool {
+        self.transfer.grab(key)
+    }
+
+    pub(crate) fn grab_pointer(&mut self, key: &str) -> bool {
+        self.transfer.start_grab(key, true)
     }
 
     /// Moves the block by insertion index among the other items.
@@ -1198,7 +1183,7 @@ impl Reorder {
 
     /// Places a pointer draft by counting the other items it passed.
     /// Supply measured bounds in the same order as the rendered items.
-    pub fn pointer_position(
+    pub(crate) fn pointer_position(
         &mut self,
         pointer: Point<Pixels>,
         rtl: bool,
@@ -1375,7 +1360,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(transfer.grab("b", ReorderInput::Keyboard));
+        assert!(transfer.grab("b"));
         lists.borrow_mut()[0].1.insert(0, "x".into());
         assert_eq!(
             transfer.keydown(&key_event("right"), "b", false),
@@ -1643,7 +1628,7 @@ mod tests {
         *state.borrow_mut() = keys(&["b", "c", "d"]);
         assert_eq!(reorder.order(), ["b", "c", "d"]);
         assert!(reorder.draft().is_none());
-        assert!(reorder.grab("b", ReorderInput::Keyboard));
+        assert!(reorder.grab("b"));
         assert!(!reorder.focus_left_from("b"));
         assert!(reorder.moving("b"));
         assert_eq!(
@@ -1732,7 +1717,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            assert!(reorder.grab("a", ReorderInput::Keyboard));
+            assert!(reorder.grab("a"));
             if let Some(index) = index {
                 assert!(reorder.move_to(index));
             }
@@ -1755,7 +1740,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(reorder.grab("a", ReorderInput::Keyboard));
+        assert!(reorder.grab("a"));
         assert!(reorder.move_to(2));
         assert!(reorder.drop());
         assert_eq!(reorder.order(), ["b", "c", "a"]);
@@ -1782,14 +1767,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(reorder.grab("a", ReorderInput::Keyboard));
+        assert!(reorder.grab("a"));
         assert!(reorder.move_to(2));
         assert!(reorder.drop());
         let shown = keys(&["b", "c", "a"]);
         let resting = Some((Vec::new(), shown.clone()));
         assert_eq!(log.borrow().last(), Some(&resting));
         assert!(!reorder.moving("a"));
-        assert!(reorder.grab("b", ReorderInput::Keyboard));
+        assert!(reorder.grab("b"));
         assert_eq!(
             log.borrow().last(),
             Some(&Some((keys(&["b"]), shown.clone())))
@@ -1884,7 +1869,7 @@ mod tests {
                     )
                 })
         };
-        assert!(reorder.grab("a", ReorderInput::Pointer));
+        assert!(reorder.grab_pointer("a"));
         let pointer = point(px(10.), px(65.));
         assert!(reorder.pointer_position(pointer, false, rows(0.)));
         assert_eq!(reorder.order(), ["b", "a", "c", "d"]);
@@ -2041,13 +2026,13 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(transfer.grab("a", ReorderInput::Keyboard));
+        assert!(transfer.grab("a"));
         assert_eq!(
             transfer.keydown(&key_event("right"), "a", false),
             MoveKeyResult::Handled
         );
         assert!(transfer.drop());
-        assert!(transfer.grab("c", ReorderInput::Keyboard));
+        assert!(transfer.grab("c"));
         assert_eq!(
             transfer.keydown(&key_event("left"), "c", false),
             MoveKeyResult::Handled
@@ -2099,7 +2084,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(reorder.grab("c", ReorderInput::Keyboard));
+        assert!(reorder.grab("c"));
         assert_eq!(reorder.draft().unwrap().keys, ["a", "c"]);
         assert_eq!(reorder.order(), ["b", "a", "c", "d", "e"]);
         assert!(reorder.move_to(2));
@@ -2157,7 +2142,7 @@ mod tests {
             },
         );
         for target in [1, 2, 1] {
-            assert!(reorder.grab("a", ReorderInput::Pointer));
+            assert!(reorder.grab_pointer("a"));
             assert!(reorder.move_to(target));
             assert!(reorder.drop());
         }
@@ -2179,13 +2164,13 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(reorder.grab("a", ReorderInput::Pointer));
+        assert!(reorder.grab_pointer("a"));
         assert!(reorder.move_to(2));
         assert!(reorder.drop());
         assert!(reorder.draft().is_none());
         assert_eq!(reorder.order(), ["b", "c", "a"]);
         assert_eq!(reorder.committed(), ["a", "b", "c"]);
-        assert!(reorder.grab("c", ReorderInput::Pointer));
+        assert!(reorder.grab_pointer("c"));
         assert!(reorder.move_to(0));
         assert!(reorder.drop());
         *state.borrow_mut() = keys(&["b", "c", "a"]);
@@ -2220,7 +2205,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(transfer.grab("a", ReorderInput::Keyboard));
+        assert!(transfer.grab("a"));
         assert_eq!(
             transfer.keydown(&key_event("right"), "a", false),
             MoveKeyResult::Handled
@@ -2277,8 +2262,8 @@ mod tests {
             "c" => Some(rect(120., 40., 40.)),
             _ => None,
         };
-        assert!(transfer.grab("a", ReorderInput::Pointer));
-        assert!(transfer.pointer_position(point(px(140.), px(60.)), lists, rows));
+        assert!(transfer.start_grab("a", true));
+        assert!(transfer.place_pointer(point(px(140.), px(60.)), lists, rows, None));
         assert_eq!(transfer.lists()[1].1, ["b", "a", "c"]);
         assert!(changes.borrow().is_empty());
         assert!(transfer.drop());
@@ -2361,7 +2346,7 @@ impl Transfer {
                     &model.options.create_auto_scroll,
                     |model| model.containers.scrollports(),
                     move |model| {
-                        if !model.grab(&key, ReorderInput::Pointer) {
+                        if !model.start_grab(&key, true) {
                             return None;
                         }
                         model.draft().map(|draft| draft.keys.len())
@@ -2413,7 +2398,7 @@ impl Reorder {
                     &model.transfer.options.create_auto_scroll,
                     |model| model.transfer.items.scrollports(),
                     move |model| {
-                        if !model.grab(&key, ReorderInput::Pointer) {
+                        if !model.grab_pointer(&key) {
                             return None;
                         }
                         model.draft().map(|draft| draft.keys.len())

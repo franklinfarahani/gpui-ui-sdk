@@ -2105,12 +2105,9 @@ mod tests {
 
     #[gpui::test]
     fn reorders_playlist_with_native_keyboard_and_pointer_dispatch(cx: &mut TestAppContext) {
-        use crate::{
-            drag_and_drop::ReorderInput,
-            drag_and_drop::{
-                BindDragOptions, DragEnd, ReorderOptions, ReorderOrientation, ReorderReason,
-                create_reorder, reorder_message, test_drag,
-            },
+        use crate::drag_and_drop::{
+            BindDragOptions, DragEnd, ReorderOptions, ReorderOrientation, ReorderReason,
+            create_reorder, reorder_message, test_drag,
         };
         use gpui::{Bounds, size};
 
@@ -2166,7 +2163,7 @@ mod tests {
                     lock: true,
                     ..Default::default()
                 },
-                move |_, _, _| start.borrow_mut().grab("Chorus", ReorderInput::Pointer),
+                move |_, _, _| start.borrow_mut().grab_pointer("Chorus"),
                 move |sample, _, _| {
                     let bounds = labels.into_iter().enumerate().map(|(index, label)| {
                         (
