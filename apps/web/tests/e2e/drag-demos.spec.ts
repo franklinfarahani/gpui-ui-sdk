@@ -206,3 +206,23 @@ test("the outline renders a moved section and restores its position on Escape", 
   await page.keyboard.press("Space");
   await expect.poll(async () => (await canvas.screenshot()).equals(picked)).toBe(true);
 });
+
+test("the episode queue reveals its last item and rolls back a keyboard move", async ({ page }) => {
+  const { canvas, frame } = await launch(
+    page,
+    "/behaviors/create-auto-scroll/",
+    "behaviors/auto-scroll-queue",
+  );
+  await page.keyboard.press("Tab");
+  const first = await canvas.screenshot();
+  await page.keyboard.press("End");
+  await expect.poll(async () => (await canvas.screenshot()).equals(first)).toBe(false);
+  await page.keyboard.press("Home");
+  await expect.poll(async () => (await canvas.screenshot()).equals(first)).toBe(true);
+  for (const key of ["Space", "ArrowDown"]) await page.keyboard.press(key);
+  await expect.poll(async () => (await canvas.screenshot()).equals(first)).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await canvas.screenshot()).equals(first)).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(frame.locator("textarea")).not.toBeFocused();
+});

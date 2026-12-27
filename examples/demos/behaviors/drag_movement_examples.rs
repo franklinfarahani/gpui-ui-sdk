@@ -24,7 +24,6 @@ pub(crate) enum Example {
     Apps,
     Form,
     Week,
-    UpNext,
 }
 
 impl Example {
@@ -99,36 +98,11 @@ impl Example {
                 ("Sat", &["Farmers market", "Bike ride"]),
                 ("Sun", &["Meal prep"]),
             ],
-            Self::UpNext => &[(
-                "Up next",
-                &[
-                    "Bread for Beginners",
-                    "How Maps Get Made",
-                    "A Short History of Tea",
-                    "Why Cats Purr",
-                    "The Night Sky in Winter",
-                    "Gardening on a Balcony",
-                    "Learning to Whistle",
-                    "The Story of the Bicycle",
-                    "Soup Season",
-                    "How Bridges Stay Up",
-                    "Birds You Hear at Dawn",
-                    "Fixing a Wobbly Chair",
-                    "The Color Blue",
-                    "Trains Across the Mountains",
-                    "Pickles, Explained",
-                    "A Field Guide to Clouds",
-                ],
-            )],
         }
     }
 
     fn grid(self) -> bool {
         matches!(self, Self::Album | Self::Apps)
-    }
-
-    fn scroll(self) -> bool {
-        matches!(self, Self::Week | Self::UpNext)
     }
 }
 
@@ -440,13 +414,8 @@ impl Render for MovementDemo {
             }
             display = display.child(panel);
         }
-        if kind.scroll() {
-            display = display.track_scroll(&self.scroll);
-            display = if kind == Example::Week {
-                display.overflow_x_scroll()
-            } else {
-                display.max_h(px(280.)).overflow_y_scroll()
-            };
+        if kind == Example::Week {
+            display = display.track_scroll(&self.scroll).overflow_x_scroll();
         }
         let mut shell = styles::stack()
             .child(display)
@@ -523,7 +492,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
         };
         let scroll_view: gpui::WeakEntity<MovementDemo> = cx.weak_entity();
         let hit_view = scroll_view.clone();
-        let autoscroll = kind.scroll().then(|| {
+        let autoscroll = (kind == Example::Week).then(|| {
             create_auto_scroll(AutoScrollOptions {
                 on_scroll: Some(Rc::new(move |_, window, _| {
                     let view = scroll_view.clone();

@@ -4169,6 +4169,95 @@ fn drag_demo_queue_tracks_a_stationary_pointer_while_scrolling(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn up_next_reveals_focused_episodes_and_preserves_keyboard_drops(cx: &mut TestAppContext) {
+    let view = mount("behaviors/auto-scroll-queue", cx);
+    let bread =
+        |view: &mut VisualTestContext| view.debug_bounds("Bread for Beginners").unwrap().top();
+    let maps = |view: &mut VisualTestContext| view.debug_bounds("How Maps Get Made").unwrap().top();
+    let clouds =
+        |view: &mut VisualTestContext| view.debug_bounds("A Field Guide to Clouds").unwrap();
+    let queue = view.debug_bounds("queue").unwrap();
+    let first_top = bread(view);
+    assert!(clouds(view).top() >= queue.bottom());
+    press("tab end", view);
+    assert_eq!(focused(view)["label"], "A Field Guide to Clouds, 35 min");
+    let last = clouds(view);
+    assert!(last.top() >= queue.top() && last.bottom() <= queue.bottom());
+    press("home", view);
+    assert_eq!(focused(view)["label"], "Bread for Beginners, 42 min");
+    assert_eq!(bread(view), first_top);
+    assert!(bread(view) < maps(view));
+
+    press("space down", view);
+    assert!(bread(view) > maps(view));
+    assert_eq!(focused(view)["selected"], true);
+    press("escape", view);
+    assert!(bread(view) < maps(view));
+    assert_eq!(focused(view)["selected"], false);
+    press("enter down enter", view);
+    assert!(bread(view) > maps(view));
+    assert_eq!(focused(view)["label"], "Bread for Beginners, 42 min");
+    assert_eq!(focused(view)["selected"], false);
+}
+
+#[gpui::test]
+fn up_next_scrolls_and_reorders_only_while_dragging_the_grip(cx: &mut TestAppContext) {
+    let mods = Modifiers::none();
+    let bread = |view: &mut VisualTestContext| view.debug_bounds("Bread for Beginners").unwrap();
+    let maps = |view: &mut VisualTestContext| view.debug_bounds("How Maps Get Made").unwrap();
+    let clouds =
+        |view: &mut VisualTestContext| view.debug_bounds("A Field Guide to Clouds").unwrap().top();
+    let frames = |view: &mut VisualTestContext| {
+        for _ in 0..14 {
+            view.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+            });
+        }
+    };
+    let hold = |view: &mut VisualTestContext, start: gpui::Point<gpui::Pixels>| {
+        let queue = view.debug_bounds("queue").unwrap();
+        let end = gpui::point(start.x, queue.bottom() - gpui::px(5.));
+        view.simulate_mouse_move(start, None, mods);
+        view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+        view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+        frames(view);
+        end
+    };
+
+    let view = mount("behaviors/auto-scroll-queue", cx);
+    press("tab", view);
+    let initial_offset = clouds(view);
+    let title = bread(view).center();
+    let end = hold(view, title);
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(clouds(view), initial_offset);
+    assert!(bread(view).top() < maps(view).top());
+
+    for cancel in [true, false] {
+        press("home", view);
+        let initial_offset = clouds(view);
+        let first = bread(view);
+        let grip = gpui::point(first.left() + gpui::px(12.), first.center().y);
+        let end = hold(view, grip);
+        assert!(clouds(view) < initial_offset);
+        assert!(bread(view).top() > maps(view).top());
+        assert_eq!(focused(view)["selected"], true);
+        if cancel {
+            press("escape", view);
+        }
+        view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+        view.run_until_parked();
+        let stopped_offset = clouds(view);
+        frames(view);
+        assert_eq!(clouds(view), stopped_offset);
+        assert_eq!(bread(view).top() < maps(view).top(), cancel);
+        assert_eq!(focused(view)["selected"], false);
+    }
+}
+
+#[gpui::test]
 fn drag_demo_album_respects_endpoints_and_modified_navigation(cx: &mut TestAppContext) {
     let view = mount("behaviors/drag-preview-album", cx);
     press("tab end space home ctrl-right space", view);
