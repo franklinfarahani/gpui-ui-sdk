@@ -4,7 +4,7 @@ use gpui_ui_sdk::{
     lists::AsyncOptionsStatus,
     token_input::TokenInput,
     trigger_menu::{
-        TriggerDefinition, TriggerMenu, TriggerMenuContent, TriggerMenuDataItem,
+        TriggerDefinition, TriggerMenu, TriggerMenuContent, TriggerMenuDataEntry,
         TriggerMenuOptions, TriggerMenuParts,
     },
 };
@@ -79,7 +79,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                         .iter()
                         .copied()
                         .filter(|channel| channel.contains(&query))
-                        .map(|channel| TriggerMenuDataItem::new(channel, channel))
+                        .map(|channel| TriggerMenuDataEntry::Text(channel.into()))
                         .collect())
                 }
             })

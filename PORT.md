@@ -21,6 +21,13 @@ A Menu or Trigger Menu controller resolves with
 `popups::PopupResultReason::Unmount`. The enum keeps the unmount outcome
 out of close requests and preserves each component's allowed reasons in Rust.
 
+Trigger Menu uses `TriggerMenuData` for initial suggestions in `with_data`,
+live replacements in `set_items` and results from `with_loader`. Wrap each
+`TriggerMenuDataItem` in `TriggerMenuDataEntry::Item`, or use
+`TriggerMenuDataEntry::Text` for a string. Replace `with_groups` with
+`with_data` and build each group with `TriggerMenuGroup::entry`. The native
+loader drops a superseded future to cancel the request.
+
 For a controlled draft, use `kernel::settle_draft` and call the returned stop
 function on teardown. It observes the owner's value and clears the draft after
 one second if the owner keeps the old value. This replaces manual polling with

@@ -116,22 +116,162 @@ fn trigger_menu_prevent_default_leaves_editor_text_untouched(cx: &mut TestAppCon
     );
 }
 
+fn grouped_people(label: &'static str) -> crate::trigger_menu::TriggerMenuData {
+    use crate::trigger_menu::{TriggerMenuGroup, TriggerMenuSeparator};
+    vec![
+        TriggerMenuGroup::entry(label, [TriggerSuggestion::new("alice", "Alice")]),
+        TriggerMenuSeparator::entry(),
+        TriggerMenuGroup::entry("", [TriggerSuggestion::new("bob", "Bob")]),
+    ]
+}
+
+fn check_suggestion_groups(cx: &mut gpui::VisualTestContext, team: Option<&str>) {
+    crate::testing::settle(cx);
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let nodes = tree["nodes"].as_object().unwrap();
+    for (name, label) in [("Alice", team), ("Bob", None)] {
+        let mut groups = nodes.values().filter(|node| {
+            node["aria"]["role"] == "Group"
+                && node["children"].as_array().is_some_and(|children| {
+                    children.iter().any(|id| {
+                        let aria = &nodes[id.as_str().unwrap()]["aria"];
+                        aria["role"] == "ListBoxOption" && aria["label"] == name
+                    })
+                })
+        });
+        let group = groups
+            .next()
+            .unwrap_or_else(|| panic!("no group for {name}"));
+        assert!(groups.next().is_none());
+        assert_eq!(group["aria"]["label"].as_str(), label);
+        let headings = group["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|id| {
+                let aria = &nodes[id.as_str().unwrap()]["aria"];
+                (aria["role"] == "Heading").then(|| aria["label"].as_str().unwrap())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(headings, label.into_iter().collect::<Vec<_>>());
+    }
+}
+
+#[gpui::test]
+fn trigger_menu_group_names_follow_live_data_headings(cx: &mut TestAppContext) {
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
+            .parts(TriggerMenuParts {
+                separator: Rc::new(|| div().h(px(2.)).debug_selector(|| "people-divider".into())),
+                ..Default::default()
+            })
+            .with_data("@", grouped_people(""))
+    });
+    cx.simulate_accessibility_activation();
+    let matched = menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@", cx);
+        menu.matched().unwrap().clone()
+    });
+    check_suggestion_groups(cx, None);
+    assert!(cx.debug_bounds("people-divider").is_some());
+    for label in ["Team", "Guests", ""] {
+        menu.update(cx, |menu, cx| {
+            assert!(menu.set_items(&matched, grouped_people(label), cx));
+        });
+        check_suggestion_groups(cx, (!label.is_empty()).then_some(label));
+    }
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@bo", cx);
+        assert!(!menu.set_items(&matched, grouped_people("Outdated"), cx));
+        assert_eq!(menu.visible, [1]);
+        assert_eq!(menu.suggestions()[menu.visible[0]].label, "Bob");
+    });
+    crate::testing::settle(cx);
+    assert!(cx.debug_bounds("people-divider").is_none());
+    menu.update(cx, |menu, cx| type_at_end(menu, "@", cx));
+    check_suggestion_groups(cx, None);
+    menu.update(cx, |menu, cx| {
+        assert!(menu.set_items(
+            &matched,
+            vec![TriggerMenuDataEntry::Text("Alice".into())],
+            cx
+        ));
+    });
+    crate::testing::settle(cx);
+    assert!(cx.debug_bounds("people-divider").is_none());
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Alice"));
+    assert!(!tree.contains("Bob"));
+}
+
+#[gpui::test]
+fn replacing_group_data_releases_only_the_old_markers_item_callbacks(cx: &mut TestAppContext) {
+    use crate::trigger_menu::{TriggerMenuItem, TriggerMenuItemProps};
+    let selected = Rc::new(RefCell::new(Vec::new()));
+    let item = |marker| {
+        let selected = selected.clone();
+        TriggerMenuItem::new(TriggerMenuItemProps {
+            value: "alice".into(),
+            label: "Alice".into(),
+            disabled: false,
+            index: None,
+            keywords: vec![],
+            on_select: Some(Rc::new(move |_| selected.borrow_mut().push(marker))),
+        })
+    };
+    let menu = cx.new(|cx| {
+        TriggerMenu::new("People", vec![people("@"), people("#")], cx.focus_handle())
+            .items("@", [item("@")])
+            .items("#", [item("#")])
+    });
+    menu.update(cx, |menu, cx| {
+        type_at_end(menu, "@", cx);
+        let matched = menu.matched().unwrap().clone();
+        assert!(menu.set_items(&matched, grouped_people("Team"), cx));
+        assert!(menu.choose(0, false, None, cx));
+        assert!(selected.borrow().is_empty());
+        type_at_end(menu, "#", cx);
+        assert!(menu.choose(0, false, None, cx));
+        assert_eq!(*selected.borrow(), ["#"]);
+    });
+}
+
+#[gpui::test]
+fn trigger_menu_loader_preserves_groups_and_discards_old_headings(cx: &mut TestAppContext) {
+    let clock = cx.executor();
+    let (menu, cx) = cx.add_window_view(|_, cx| {
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle())
+            .with_loader("@", |query| async move {
+                Ok(grouped_people(if query.is_empty() { "Loaded" } else { "" }))
+            })
+    });
+    cx.simulate_accessibility_activation();
+    for (text, label) in [("@", Some("Loaded")), ("@other", None)] {
+        menu.update(cx, |menu, cx| type_at_end(menu, text, cx));
+        cx.run_until_parked();
+        clock.advance_clock(Duration::from_millis(150));
+        cx.run_until_parked();
+        check_suggestion_groups(cx, label);
+    }
+}
+
 #[gpui::test]
 fn trigger_menu_replacing_grouped_rows_removes_only_group_labels(cx: &mut TestAppContext) {
     let (menu, cx) = cx.add_window_view(|_, cx| {
-        TriggerMenu::new("People", vec![people("@")], cx.focus_handle()).with_groups(
+        TriggerMenu::new("People", vec![people("@")], cx.focus_handle()).with_data(
             "@",
             vec![
-                TriggerSuggestionGroup {
+                TriggerMenuDataEntry::Group(TriggerSuggestionGroup {
                     r#type: crate::lists::GroupType::Group,
                     label: "Team".into(),
                     items: vec![TriggerSuggestion::new("alice", "Alice")],
-                },
-                TriggerSuggestionGroup {
+                }),
+                TriggerMenuDataEntry::Group(TriggerSuggestionGroup {
                     r#type: crate::lists::GroupType::Group,
                     label: "Guests".into(),
                     items: vec![TriggerSuggestion::new("bob", "Bob")],
-                },
+                }),
             ],
         )
     });
@@ -163,19 +303,19 @@ fn trigger_menu_caps_items_across_group_boundaries(cx: &mut TestAppContext) {
         let mut rule = people("@");
         rule.max_visible = Some(3);
         let items = rule.items.clone();
-        TriggerMenu::new("People", vec![rule], cx.focus_handle()).with_groups(
+        TriggerMenu::new("People", vec![rule], cx.focus_handle()).with_data(
             "@",
             vec![
-                TriggerSuggestionGroup {
+                TriggerMenuDataEntry::Group(TriggerSuggestionGroup {
                     r#type: crate::lists::GroupType::Group,
                     label: "Team".into(),
                     items: items[..2].to_vec(),
-                },
-                TriggerSuggestionGroup {
+                }),
+                TriggerMenuDataEntry::Group(TriggerSuggestionGroup {
                     r#type: crate::lists::GroupType::Group,
                     label: "Guests".into(),
                     items: items[1..].to_vec(),
-                },
+                }),
             ],
         )
     });

@@ -67,7 +67,11 @@ Render icons with the app’s suggestion item closure. Keep the item’s text la
 
 ## Loading Items
 
-Use `with_loader` for asynchronous results. Superseding a query cancels its task, and the previous results stay in the list while the next query loads within the same trigger. Use the application’s status renderer to show loading or failure.
+Return `TriggerMenuData` from the future you pass to `with_loader`. A loader can return the same items, strings, groups and separators as `with_data`. For example, use `TriggerMenuDataEntry::Text` when a channel name is also its value.
+
+If the application manages the request, pass its original `TriggerMatch` to `set_items` with the results. The menu rejects a response for a different match.
+
+Superseding a query cancels its task, and the previous results stay in the list while the next query loads within the same trigger. Use the application’s status renderer to show loading or failure.
 
 <Demo
   name="trigger-menu/async"

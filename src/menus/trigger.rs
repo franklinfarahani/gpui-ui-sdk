@@ -4,8 +4,8 @@ use super::step;
 use crate::text::{Token, TokenPatch};
 use crate::trigger_menu::{
     OnTriggerMenuHighlight, OnTriggerMenuOpenChange, OnTriggerMenuQueryChange,
-    TriggerMenuChangeOptions, TriggerMenuController, TriggerMenuItemState,
-    TriggerMenuOpenChangeReason, TriggerMenuOptions, TriggerMenuParts,
+    TriggerMenuChangeOptions, TriggerMenuController, TriggerMenuData, TriggerMenuDataEntry,
+    TriggerMenuItemState, TriggerMenuOpenChangeReason, TriggerMenuOptions, TriggerMenuParts,
     TriggerMenuQueryChangeDetails, TriggerMenuQueryChangeReason,
 };
 use crate::{
@@ -591,28 +591,6 @@ impl TriggerMenu {
         }
     }
 
-    /// Replaces a marker's static suggestions with groups sharing one visible-item limit.
-    #[must_use]
-    pub fn with_groups(mut self, marker: &str, groups: Vec<TriggerSuggestionGroup>) -> Self {
-        if let Some(rule) = self
-            .rules
-            .iter_mut()
-            .find(|rule| rule.r#char.as_ref() == marker)
-        {
-            rule.items.clear();
-            let headings = groups
-                .into_iter()
-                .map(|group| {
-                    let start = rule.items.len();
-                    rule.items.extend(group.items);
-                    (start..rule.items.len(), group.label)
-                })
-                .collect();
-            self.groups.insert(rule.r#char.clone(), headings);
-        }
-        self
-    }
-
     /// Creates a native suggestion menu using app-owned elements.
     pub fn from_options(
         label: impl Into<SharedString>,
@@ -669,19 +647,17 @@ impl TriggerMenu {
         marker: &str,
         items: impl IntoIterator<Item = crate::trigger_menu::TriggerMenuItem>,
     ) -> Self {
-        let Some(rule) = self
+        let Some(id) = self
             .rules
-            .iter_mut()
-            .find(|rule| rule.r#char.as_ref() == marker)
+            .iter()
+            .position(|rule| rule.r#char.as_ref() == marker)
         else {
             return self;
         };
         let mut items = items.into_iter().map(|item| item.0).collect::<Vec<_>>();
         items.sort_by_key(|item| item.index.unwrap_or(usize::MAX));
-        self.item_select
-            .retain(|(trigger, _), _| trigger.as_ref() != marker);
-        self.groups.remove(marker);
-        self.separators.remove(marker);
+        self.clear_row_bindings(id);
+        let rule = &mut self.rules[id];
         rule.items = items
             .into_iter()
             .map(|props| {
@@ -723,16 +699,37 @@ impl TriggerMenu {
 
     /// Sets a marker's data entries, including optional groups and separators.
     #[must_use]
-    pub fn with_data(mut self, marker: &str, data: crate::trigger_menu::TriggerMenuData) -> Self {
-        use crate::trigger_menu::TriggerMenuDataEntry;
-        let Some(rule) = self
+    pub fn with_data(mut self, marker: &str, data: TriggerMenuData) -> Self {
+        if let Some(id) = self
             .rules
-            .iter_mut()
-            .find(|rule| rule.r#char.as_ref() == marker)
-        else {
-            return self;
-        };
-        let mut items = Vec::new();
+            .iter()
+            .position(|rule| rule.r#char.as_ref() == marker)
+        {
+            self.replace_data(id, data);
+        }
+        self
+    }
+
+    fn clear_row_bindings(&mut self, id: usize) {
+        let marker = &self.rules[id].r#char;
+        self.item_select.retain(|(trigger, _), _| trigger != marker);
+        self.unindexed.remove(marker);
+        self.groups.remove(marker);
+        self.separators.remove(marker);
+        if self
+            .matched
+            .as_ref()
+            .is_some_and(|(current, _)| *current == id)
+        {
+            self.row_geometry.borrow_mut().clear();
+        }
+    }
+
+    fn replace_data(&mut self, id: usize, data: TriggerMenuData) {
+        self.clear_row_bindings(id);
+        let rule = &mut self.rules[id];
+        let marker = &rule.r#char;
+        let mut items = Vec::with_capacity(data.len());
         let mut groups = Vec::new();
         let mut separators = Vec::new();
         for entry in data {
@@ -755,9 +752,12 @@ impl TriggerMenu {
             }
         }
         rule.items = items;
-        self.groups.insert(rule.r#char.clone(), groups);
-        self.separators.insert(rule.r#char.clone(), separators);
-        self
+        // A trailing separator has no following visible option.
+        separators.retain(|&boundary| boundary < rule.items.len());
+        if !groups.is_empty() || !separators.is_empty() {
+            self.groups.insert(marker.clone(), groups);
+            self.separators.insert(marker.clone(), separators);
+        }
     }
 
     /// Retains the filtered rows for this long after the menu closes.
@@ -1087,7 +1087,7 @@ impl TriggerMenu {
         load: impl Fn(String) -> F + 'static,
     ) -> Self
     where
-        F: Future<Output = Result<Vec<TriggerSuggestion>, SharedString>> + 'static,
+        F: Future<Output = Result<TriggerMenuData, SharedString>> + 'static,
     {
         self.loaders
             .insert(marker.into(), Rc::new(move |query| Box::pin(load(query))));
@@ -1120,7 +1120,7 @@ impl TriggerMenu {
         };
         let level = (id, expected.start);
         if previous_level != Some(level) {
-            self.rules[id].items.clear();
+            self.replace_data(id, Vec::new());
         }
         self.load_level = Some(level);
         self.load_status = AsyncOptionsStatus::Loading;
@@ -1133,7 +1133,7 @@ impl TriggerMenu {
                 let previous = this.matched().cloned();
                 this.load_status = match result {
                     Ok(items) => {
-                        this.rules[id].items = items;
+                        this.replace_data(id, items);
                         AsyncOptionsStatus::Idle
                     }
                     Err(error) => {
@@ -1471,9 +1471,9 @@ impl TriggerMenu {
         let previous = self.matched().cloned();
         let exit = self.exit_snapshot();
         self.empty_part = Some(empty_part);
-        self.unindexed.insert(self.rules[rule].r#char.clone());
-        self.groups.remove(marker);
+        self.clear_row_bindings(rule);
         self.rules[rule].items = items;
+        self.unindexed.insert(self.rules[rule].r#char.clone());
         self.refresh(cx);
         self.update_exit(exit, cx);
         let current = self.matched().cloned();
@@ -1489,7 +1489,7 @@ impl TriggerMenu {
     pub fn set_items(
         &mut self,
         expected: &TriggerMatch,
-        items: Vec<TriggerSuggestion>,
+        items: TriggerMenuData,
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.is_open() {
@@ -1507,8 +1507,7 @@ impl TriggerMenu {
         }
         let id = *id;
         let exit = self.exit_snapshot();
-        self.groups.remove(&self.rules[id].r#char);
-        self.rules[id].items = items;
+        self.replace_data(id, items);
         self.refresh(cx);
         self.update_exit(exit, cx);
         if !self.is_open() {
@@ -2517,9 +2516,12 @@ impl TriggerMenu {
                 })
             {
                 rows.push(
-                    div()
+                    self.parts
+                        .as_ref()
+                        .map_or_else(div, |parts| (parts.separator)())
                         .id(("trigger-separator", position))
                         .role(Role::Splitter)
+                        .a11y_synthetic_children(|tree| tree.parent_node().set_hidden())
                         .into_any_element(),
                 );
             }
@@ -2528,7 +2530,7 @@ impl TriggerMenu {
                 groups.and_then(|groups| groups.iter().find(|(range, _)| range.contains(&index)))
             {
                 let mut group = div()
-                    .id(("trigger-group", position))
+                    .id(("trigger-group", range.start))
                     .role(Role::Group)
                     .flex()
                     .flex_col()
@@ -2537,7 +2539,12 @@ impl TriggerMenu {
                             || div().px_2().child(label.clone()),
                             |parts| (parts.group_label)(label.clone()),
                         );
-                        group.aria_label(label.clone()).child(heading)
+                        group.aria_label(label.clone()).child(
+                            heading
+                                .id("trigger-heading")
+                                .role(Role::Heading)
+                                .aria_label(label.clone()),
+                        )
                     })
                     .child(row);
                 while let Some((next_position, next_index)) =
@@ -2555,7 +2562,7 @@ impl TriggerMenu {
 
     fn suggestion_groups(&self) -> Option<&[(Range<usize>, SharedString)]> {
         let matched = self.matched()?;
-        if self.command.is_some() || self.loaders.contains_key(&matched.trigger) {
+        if self.command.is_some() {
             return None;
         }
         self.groups.get(&matched.trigger).map(Vec::as_slice)
@@ -2896,7 +2903,10 @@ mod tests {
                         std::future::pending::<()>().await;
                     }
                     if query == "al" {
-                        Ok(vec![TriggerSuggestion::new("alpha", "First letter")])
+                        Ok(vec![TriggerMenuDataEntry::Item(TriggerSuggestion::new(
+                            "alpha",
+                            "First letter",
+                        ))])
                     } else {
                         assert_eq!(query, "alz");
                         Ok(Vec::new())
@@ -2950,7 +2960,7 @@ mod tests {
             )
             .with_loader("#", move |query| {
                 calls.borrow_mut().push(query);
-                async { Ok(vec![TriggerSuggestion::new("alpha", "alpha")]) }
+                async { Ok(vec![TriggerMenuDataEntry::Text("alpha".into())]) }
             })
         });
         menu.update(cx, |menu, cx| {
@@ -3160,7 +3170,9 @@ mod tests {
             )
             .with_loader("@", |query| async move {
                 Ok(if query == "a" {
-                    vec![TriggerSuggestion::new("alice", "Alice")]
+                    vec![TriggerMenuDataEntry::Item(TriggerSuggestion::new(
+                        "alice", "Alice",
+                    ))]
                 } else {
                     vec![]
                 })

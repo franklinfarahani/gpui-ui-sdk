@@ -3,8 +3,8 @@ use gpui::{App, Context, Entity, Focusable, KeyDownEvent, Render, Window, div, p
 use gpui_ui_sdk::{
     token_input::TokenInput,
     trigger_menu::{
-        TriggerBoundary, TriggerDefinition, TriggerMenu, TriggerMenuDataItem, TriggerMenuOptions,
-        TriggerMenuParts,
+        TriggerBoundary, TriggerDefinition, TriggerMenu, TriggerMenuDataEntry, TriggerMenuDataItem,
+        TriggerMenuOptions, TriggerMenuParts,
     },
 };
 use std::rc::Rc;
@@ -111,7 +111,7 @@ pub(crate) fn example(window: &mut Window, cx: &mut App) -> impl IntoElement {
                     ]
                     .into_iter()
                     .filter(|label| label.contains(&query))
-                    .map(|value| TriggerMenuDataItem::new(value, value))
+                    .map(|value| TriggerMenuDataEntry::Text(value.into()))
                     .collect())
                 }
             });

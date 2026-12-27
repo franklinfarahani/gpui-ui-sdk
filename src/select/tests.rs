@@ -947,7 +947,7 @@ fn open_select_group_names_follow_their_mounted_headings(cx: &mut TestAppContext
             .filter(|label| !label.is_empty())
     }
 
-    let heading = Rc::new(std::cell::Cell::new(Heading::Original));
+    let heading = Rc::new(std::cell::Cell::new(Heading::Removed));
     let rendered_heading = heading.clone();
     let mut page = mount(cx, move |select| {
         let label = match rendered_heading.get() {
@@ -989,6 +989,11 @@ fn open_select_group_names_follow_their_mounted_headings(cx: &mut TestAppContext
                         .id("writers-group")
                         .child(SelectGroupLabel::new().child("Writers"))
                         .child(item("writer", "Editor")),
+                )
+                .child(
+                    SelectGroup::new()
+                        .id("unnamed-group")
+                        .child(item("guest", "Guest")),
                 ),
         )
     });
@@ -997,10 +1002,11 @@ fn open_select_group_names_follow_their_mounted_headings(cx: &mut TestAppContext
     page.press("down");
     assert!(page.select.is_open());
     let tree = page.tree();
-    assert_eq!(group_name(&tree, "Viewer"), Some("Readers"));
+    assert_eq!(group_name(&tree, "Viewer"), None);
     assert_eq!(group_name(&tree, "Editor"), Some("Writers"));
 
     for (mode, expected) in [
+        (Heading::Original, Some("Readers")),
         (Heading::Removed, None),
         (Heading::External, Some("External heading")),
         (Heading::Replaced, Some("Reviewers")),
@@ -1015,6 +1021,7 @@ fn open_select_group_names_follow_their_mounted_headings(cx: &mut TestAppContext
         let tree = page.tree();
         assert_eq!(group_name(&tree, "Viewer"), expected);
         assert_eq!(group_name(&tree, "Editor"), Some("Writers"));
+        assert_eq!(group_name(&tree, "Guest"), None);
     }
 }
 

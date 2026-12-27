@@ -432,7 +432,7 @@ pub type TriggerItemsLoader = Rc<
     dyn Fn(
         String,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<Vec<TriggerMenuDataItem>, SharedString>>>,
+        Box<dyn std::future::Future<Output = Result<TriggerMenuData, SharedString>>>,
     >,
 >;
 
