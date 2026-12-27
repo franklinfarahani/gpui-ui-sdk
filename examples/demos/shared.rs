@@ -103,6 +103,7 @@ impl Render for Stage {
             "behaviors/keep-focus-todo" | "behaviors/keep-focus-priorities" => 448.,
             "behaviors/keep-focus-stages" => 640.,
             "behaviors/drag-preview-album" => 600.,
+            "behaviors/reorder-preview" => 240.,
             "behaviors/focus-recovery" => 256.,
             "behaviors/focus-recovery-recipients" | "behaviors/focus-recovery-notifications" => {
                 448.

@@ -3460,7 +3460,7 @@ fn drag_demos_mount_pointer_preview_list_and_tree_views(cx: &mut TestAppContext)
         ("drag-preview-album", "preview-source-0"),
         ("drag-preview-cart", "preview-source-0"),
         ("drag-preview-files", "preview-source-0"),
-        ("reorder-preview", "preview-source-0"),
+        ("reorder-preview", "Track 01"),
         ("auto-scroll", "drag-movement"),
         ("auto-scroll-board", "drag-movement"),
         ("auto-scroll-day", "drag-movement"),
@@ -3486,6 +3486,99 @@ fn drag_demos_mount_pointer_preview_list_and_tree_views(cx: &mut TestAppContext)
         let view = mount(&format!("behaviors/{name}"), cx);
         assert!(view.debug_bounds(selector).is_some(), "{name}");
     }
+}
+
+#[gpui::test]
+fn drag_demo_queue_shows_a_keyboard_draft_then_cancels_or_drops(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-preview", cx);
+    let first = |view: &mut VisualTestContext| view.debug_bounds("Track 01").unwrap().top();
+    let second = |view: &mut VisualTestContext| view.debug_bounds("Track 02").unwrap().top();
+    assert!(first(view) < second(view));
+    press("tab space down", view);
+    assert!(first(view) > second(view));
+    assert_eq!(focused(view)["label"], "Track 01");
+    assert_eq!(focused(view)["selected"], true);
+    press("escape", view);
+    assert!(first(view) < second(view));
+    assert_eq!(focused(view)["selected"], false);
+    press("enter down enter", view);
+    assert!(first(view) > second(view));
+    assert_eq!(focused(view)["selected"], false);
+    press("up", view);
+    assert_eq!(focused(view)["label"], "Track 02");
+    press("end", view);
+    assert_eq!(focused(view)["label"], "Track 16");
+    let queue = view.debug_bounds("queue").unwrap();
+    let last = view.debug_bounds("Track 16").unwrap();
+    assert!(last.bottom() <= queue.bottom() && last.top() >= queue.top());
+}
+
+#[gpui::test]
+fn drag_demo_queue_projects_before_release_and_restores_on_escape(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-preview", cx);
+    let first = |view: &mut VisualTestContext| view.debug_bounds("Track 01").unwrap();
+    let second = |view: &mut VisualTestContext| view.debug_bounds("Track 02").unwrap();
+    let start = first(view).center();
+    let end = second(view).center() + gpui::point(gpui::px(0.), gpui::px(4.));
+    for cancel in [true, false] {
+        let mods = Modifiers::none();
+        view.simulate_mouse_move(start, None, mods);
+        view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+        view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+        view.update(|window, cx| window.simulate_next_frame(cx));
+        gpui_ui_sdk::testing::settle(view);
+        assert!(first(view).top() > second(view).top());
+        assert_eq!(focused(view)["selected"], true);
+        if cancel {
+            press("escape", view);
+        }
+        view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+        view.run_until_parked();
+        assert_eq!(first(view).top() < second(view).top(), cancel);
+        assert_eq!(focused(view)["selected"], false);
+    }
+}
+
+#[gpui::test]
+fn drag_demo_queue_tracks_a_stationary_pointer_while_scrolling(cx: &mut TestAppContext) {
+    let view = mount("behaviors/reorder-preview", cx);
+    let start = view.debug_bounds("Track 01").unwrap().center();
+    let queue = view.debug_bounds("queue").unwrap();
+    let end = gpui::point(start.x, queue.bottom() - gpui::px(5.));
+    let mods = Modifiers::none();
+    view.simulate_mouse_move(start, None, mods);
+    view.simulate_mouse_down(start, gpui::MouseButton::Left, mods);
+    view.simulate_mouse_move(end, gpui::MouseButton::Left, mods);
+    for frame in 0..14 {
+        view.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+        let held = view.debug_bounds("Track 01").unwrap();
+        for track in [
+            "Track 02", "Track 03", "Track 04", "Track 05", "Track 06", "Track 07", "Track 08",
+            "Track 09", "Track 10", "Track 11", "Track 12", "Track 13", "Track 14", "Track 15",
+            "Track 16",
+        ] {
+            let row = view.debug_bounds(track).unwrap();
+            assert_eq!(
+                row.center().y < end.y,
+                row.top() < held.top(),
+                "frame {frame} {track} {row:?} {held:?} {end:?}"
+            );
+        }
+    }
+    let after = view.debug_bounds("Track 01").unwrap();
+    let other = view.debug_bounds("Track 06").unwrap();
+    assert!(other.bottom() < after.top(), "{other:?} {after:?}");
+    assert!(
+        after.top() <= end.y && after.bottom() + gpui::px(4.) >= end.y,
+        "{after:?} {end:?}"
+    );
+    view.simulate_mouse_up(end, gpui::MouseButton::Left, mods);
+    view.run_until_parked();
+    assert_eq!(view.debug_bounds("Track 01").unwrap(), after);
+    assert_eq!(focused(view)["selected"], false);
 }
 
 #[gpui::test]

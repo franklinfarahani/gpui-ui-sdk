@@ -2336,7 +2336,7 @@ impl Transfer {
                         }
                         model.draft().map(|draft| draft.keys.len())
                     },
-                    |model, p| {
+                    |model, p, _| {
                         let items = model.items.measured();
                         model.pointer_position(p, model.containers.measured(), |k| {
                             items
@@ -2396,8 +2396,10 @@ impl Reorder {
                         }
                         model.draft().map(|draft| draft.keys.len())
                     },
-                    move |model, p| {
-                        model.pointer_position(p, rtl, model.transfer.items.measured());
+                    move |model, p, delta| {
+                        // The list has scrolled, but its parts still hold the previous
+                        // prepaint bounds. Compare in that frame's coordinates.
+                        model.pointer_position(p + delta, rtl, model.transfer.items.measured());
                     },
                     |model, cancel, _| {
                         if cancel {

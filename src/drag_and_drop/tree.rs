@@ -487,7 +487,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
                         }
                         tree.draft.as_ref().map(|draft| draft.keys.len())
                     },
-                    move |tree, point| {
+                    move |tree, point, delta| {
                         let measured = tree.items.measured();
                         let shown = measured.iter().map(|(key, _)| key.clone()).collect();
                         let before = tree
@@ -497,7 +497,7 @@ impl<K: Clone + Eq + Hash + ToString + 'static> TreeReorder<K> {
                             .find(|r| {
                                 measured
                                     .iter()
-                                    .any(|(k, b)| *k == r.key && point.y <= b.center().y)
+                                    .any(|(k, b)| *k == r.key && point.y + delta.y <= b.center().y)
                             })
                             .map(|r| r.key.clone());
                         let indent = tree.options.indent.as_ref().map_or(24., |f| f());

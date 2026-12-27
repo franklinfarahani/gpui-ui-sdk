@@ -513,7 +513,7 @@ impl<T: Clone> Spans<T> {
                     .span_pointerdown(&model.measured(), &id, edge, at)
                     .then_some(1)
             },
-            |model, p| {
+            |model, p, _| {
                 model.pointer_move(&model.measured(), p);
             },
             move |model, canceled, window| {

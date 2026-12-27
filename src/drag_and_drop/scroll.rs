@@ -76,6 +76,12 @@ impl Default for AutoScrollOptions {
 
 type HitPath = dyn Fn(Point<Pixels>, &Window, &App) -> Option<Vec<ScrollTarget>>;
 type ScrollCallback = dyn Fn(&[Scrolled], &mut Window, &mut App);
+type FrameCallback = dyn Fn(&ScrollFrame, &mut Window, &mut App);
+
+struct ScrollFrame {
+    reports: Vec<Scrolled>,
+    delta: Point<Pixels>,
+}
 
 #[derive(Debug)]
 struct ScrollState {
@@ -91,7 +97,7 @@ struct ScrollState {
 pub struct AutoScroll {
     options: AutoScrollOptions,
     state: Rc<RefCell<ScrollState>>,
-    callback: Rc<ScrollCallback>,
+    callback: Rc<FrameCallback>,
     hit_path: Option<Rc<HitPath>>,
 }
 
@@ -108,25 +114,41 @@ impl std::fmt::Debug for AutoScroll {
 #[must_use]
 #[doc(alias = "createAutoScroll")]
 pub fn create_auto_scroll(mut options: AutoScrollOptions) -> AutoScroll {
-    let callback = options
-        .on_scroll
-        .take()
-        .unwrap_or_else(|| Rc::new(|_, _, _| {}));
-    AutoScroll {
-        options,
-        state: Rc::new(RefCell::new(ScrollState {
-            point: Point::default(),
-            targets: Vec::new(),
-            starts: Vec::new(),
-            epoch: 0,
-            scheduled: false,
-        })),
-        callback,
-        hit_path: None,
-    }
+    let report = options.on_scroll.take();
+    AutoScroll::new(options, move |frame, window, cx| {
+        if let Some(report) = &report {
+            report(&frame.reports, window, cx);
+        }
+    })
 }
 
 impl AutoScroll {
+    fn new(
+        options: AutoScrollOptions,
+        callback: impl Fn(&ScrollFrame, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            options,
+            state: Rc::new(RefCell::new(ScrollState {
+                point: Point::default(),
+                targets: Vec::new(),
+                starts: Vec::new(),
+                epoch: 0,
+                scheduled: false,
+            })),
+            callback: Rc::new(callback),
+            hit_path: None,
+        }
+    }
+
+    pub(super) fn for_drag(
+        mut options: AutoScrollOptions,
+        track: impl Fn(Point<Pixels>) + 'static,
+    ) -> Self {
+        options.on_scroll = None;
+        Self::new(options, move |frame, _, _| track(frame.delta))
+    }
+
     /// Resolves scrollports on each frame using the current window geometry.
     /// Return `None` when the pointer is past the previous target's edge and
     /// an empty path when it is over a different, non-scrolling target.
@@ -245,7 +267,8 @@ fn offset(before: Pixels, delta: Pixels, max: Pixels) -> Pixels {
     }
 }
 
-fn tick(state: &mut ScrollState, options: &AutoScrollOptions) -> Option<Vec<Scrolled>> {
+fn tick(state: &mut ScrollState, options: &AutoScrollOptions) -> Option<ScrollFrame> {
+    let mut displacement = Point::default();
     let mut moved_x = false;
     let mut moved_y = false;
     let pointer = state.point;
@@ -280,6 +303,7 @@ fn tick(state: &mut ScrollState, options: &AutoScrollOptions) -> Option<Vec<Scro
             state.starts.push((target.clone(), before));
         }
         if before != after {
+            displacement += before - after;
             target.handle.set_offset(after);
             moved_x |= before.x != after.x;
             moved_y |= before.y != after.y;
@@ -288,15 +312,16 @@ fn tick(state: &mut ScrollState, options: &AutoScrollOptions) -> Option<Vec<Scro
             break;
         }
     }
-    (moved_x || moved_y).then(|| {
-        state
+    (moved_x || moved_y).then(|| ScrollFrame {
+        delta: displacement,
+        reports: state
             .starts
             .iter()
             .map(|(target, start)| Scrolled {
                 id: target.id,
                 displacement: *start - target.handle.offset(),
             })
-            .collect()
+            .collect(),
     })
 }
 

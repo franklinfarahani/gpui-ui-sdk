@@ -58,7 +58,12 @@ fn paint_photo(id: usize, bounds: Bounds<Pixels>, window: &mut Window) {
     }
 }
 
-fn preview_label(text: String, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+pub(super) fn preview_label(
+    text: String,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let colors = styles::colors();
     let run = gpui::TextRun {
         len: text.len(),
@@ -88,7 +93,6 @@ pub(crate) enum Example {
     Files,
     Cart,
     Album,
-    Reorder,
     Book,
 }
 
@@ -125,14 +129,6 @@ impl Example {
                     "City rooftops",
                 ],
                 &["Favorites", "Road trip", "Family"],
-            ),
-            Self::Reorder => (
-                &[
-                    "Track 01", "Track 02", "Track 03", "Track 04", "Track 05", "Track 06",
-                    "Track 07", "Track 08", "Track 09", "Track 10", "Track 11", "Track 12",
-                    "Track 13", "Track 14", "Track 15", "Track 16",
-                ],
-                &[],
             ),
             Self::Book => (
                 &["Bookmark"],
@@ -191,7 +187,6 @@ struct PreviewDemo {
     folder: usize,
     preview: Option<DragPreview>,
     values: Vec<Vec<usize>>,
-    order: Vec<usize>,
     focus: Vec<FocusHandle>,
     folders: Vec<FocusHandle>,
     scroll: ScrollHandle,
@@ -235,35 +230,14 @@ impl PreviewDemo {
     }
 
     fn destination(&self, point: Point<Pixels>) -> Option<usize> {
-        let geometry = self.geometry.borrow();
-        if self.kind == Example::Reorder {
-            geometry
-                .sources
-                .iter()
-                .enumerate()
-                .find(|(_, bounds)| bounds.contains(&point))
-                .map(|(index, _)| index)
-        } else {
-            geometry
-                .targets
-                .iter()
-                .enumerate()
-                .find(|(_, bounds)| bounds.contains(&point))
-                .map(|(index, _)| index)
-        }
+        self.geometry
+            .borrow()
+            .targets
+            .iter()
+            .position(|bounds| bounds.contains(&point))
     }
 
     fn submit(&mut self, source: usize, target: usize) {
-        if self.kind == Example::Reorder {
-            let from = self
-                .order
-                .iter()
-                .position(|value| *value == source)
-                .unwrap_or(0);
-            let item = self.order.remove(from);
-            self.order.insert(target.min(self.order.len()), item);
-            return;
-        }
         if matches!(self.kind, Example::Files | Example::Book) {
             for folder in &mut self.values {
                 folder.retain(|id| *id != source);
@@ -306,17 +280,14 @@ impl Render for PreviewDemo {
                 Example::Tags => "Tags",
                 Example::Files => targets[self.folder],
                 Example::Cart => "Bakery",
-                Example::Reorder => "Playlist",
                 Example::Book => "Reading list",
                 Example::Album => unreachable!(),
             });
         }
-        let order = if kind == Example::Files {
-            &self.values[self.folder]
-        } else {
-            &self.order
-        };
-        for (position, &id) in order.iter().enumerate() {
+        let folder_items = (kind == Example::Files).then(|| &self.values[self.folder]);
+        let source_count = folder_items.map_or(sources.len(), Vec::len);
+        for position in 0..source_count {
+            let id = folder_items.map_or(position, |items| items[position]);
             let binding = self.binding.clone();
             let measure = measure.clone();
             let focus = self.focus[id].clone();
@@ -364,10 +335,6 @@ impl Render for PreviewDemo {
                             self.source == Some(id)
                         },
                         |element| element.opacity(0.48),
-                    )
-                    .when(
-                        kind == Example::Reorder && self.over == Some(position),
-                        |element| element.bg(colors.surface_2),
                     )
                     .when(kind != Example::Album, |item| item.child(sources[id]))
                     .child(
@@ -486,18 +453,10 @@ impl Render for PreviewDemo {
                                 }
                                 "space" | "enter" => {
                                     this.source = Some(id);
-                                    this.over = Some(if kind == Example::Reorder {
-                                        position
-                                    } else {
-                                        0
-                                    });
+                                    this.over = Some(0);
                                 }
                                 "up" | "down" | "left" | "right" if this.source == Some(id) => {
-                                    let limit = if kind == Example::Reorder {
-                                        this.order.len()
-                                    } else {
-                                        targets.len()
-                                    };
+                                    let limit = targets.len();
                                     let target = this.over.unwrap_or(0);
                                     let delta =
                                         if matches!(event.keystroke.key.as_str(), "up" | "left") {
@@ -646,12 +605,6 @@ impl Render for PreviewDemo {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
             });
-        let origin = origin.when(kind == Example::Reorder, |element| {
-            element
-                .max_h(px(275.))
-                .overflow_y_scroll()
-                .track_scroll(&self.scroll)
-        });
         let content = styles::row()
             .items_start()
             .when(kind == Example::Album, |row| row.w_full())
@@ -705,7 +658,7 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
     window.use_state(cx, |window, cx| {
         let (sources, targets) = kind.labels();
         let view: gpui::WeakEntity<PreviewDemo> = cx.weak_entity();
-        let auto = matches!(kind, Example::Book | Example::Reorder).then(|| {
+        let auto = (kind == Example::Book).then(|| {
             create_auto_scroll(AutoScrollOptions {
                 edge: px(48.),
                 speed: px(16.),
@@ -800,7 +753,6 @@ pub(crate) fn open(kind: Example, window: &mut Window, cx: &mut App) -> Entity<i
                 Example::Album => vec![vec![1], vec![], vec![]],
                 _ => vec![Vec::new(); targets.len()],
             },
-            order: (0..sources.len()).collect(),
             focus: sources
                 .iter()
                 .map(|_| cx.focus_handle().tab_stop(true))

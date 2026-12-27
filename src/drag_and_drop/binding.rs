@@ -199,7 +199,7 @@ pub(crate) fn begin<T: 'static>(
     scroll: &DragScroll,
     targets: impl Fn(&T) -> Vec<ScrollTarget> + 'static,
     start: impl Fn(&mut T) -> Option<usize> + 'static,
-    track: impl Fn(&mut T, Point<Pixels>) + 'static,
+    track: impl Fn(&mut T, Point<Pixels>, Point<Pixels>) + 'static,
     finish: impl Fn(&mut T, bool, Option<(&mut Window, &mut App)>) + 'static,
 ) -> Option<DragBinding> {
     if !is_drag_press(event) {
@@ -217,19 +217,18 @@ pub(crate) fn begin<T: 'static>(
     let scroller = if !preview || matches!(scroll, DragScroll::Disabled) {
         None
     } else {
-        let mut options = match scroll {
+        let options = match scroll {
             DragScroll::Custom(opts, _) => opts.clone(),
             _ => AutoScrollOptions::default(),
         };
         let pointer = current.clone();
         let scroll_owner = moved.clone();
         let update = track.clone();
-        options.on_scroll = Some(Rc::new(move |_, _, _| {
+        let scroller = AutoScroll::for_drag(options, move |delta| {
             if let Some(owner) = scroll_owner.upgrade() {
-                update(&mut owner.borrow_mut(), pointer.get());
+                update(&mut owner.borrow_mut(), pointer.get(), delta);
             }
-        }));
-        let scroller = create_auto_scroll(options);
+        });
         Some(match scroll {
             DragScroll::Custom(_, path) => {
                 let path = path.clone();
@@ -289,7 +288,7 @@ pub(crate) fn begin<T: 'static>(
             if let Some(scroll) = &scroller {
                 scroll.update(point, None, window);
             }
-            track(&mut owner.borrow_mut(), point);
+            track(&mut owner.borrow_mut(), point, Point::default());
             window.refresh();
         })),
         on_end: Some(Box::new(move |end, window, cx| {
