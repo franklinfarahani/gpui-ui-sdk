@@ -51,7 +51,8 @@ impl Typeahead {
     /// Adds a printable character and returns the next matching item, wrapping
     /// in list order. Call with keyboard shortcuts already filtered out. Space
     /// continues an active query. Matching ignores case and combining marks and trims
-    /// surrounding label whitespace. Disabled items can match.
+    /// surrounding label whitespace. Use [`label_of`] for displayed text.
+    /// Keys longer than one UTF-16 unit are ignored. Disabled items can match.
     ///
     /// Repeated keys prefer a full prefix match (such as "ll" for "Llama"),
     /// then cycle through matches for the repeated character.
@@ -87,7 +88,7 @@ impl Typeahead {
         if !self.active(now) {
             self.reset();
         }
-        if key.is_control() || (key == ' ' && self.query.is_empty()) {
+        if key.len_utf16() != 1 || (key == ' ' && self.query.is_empty()) {
             return None;
         }
 
@@ -113,9 +114,10 @@ impl Typeahead {
                     if !accepts(item) {
                         return false;
                     }
-                    let label = folder.fold(item.as_ref().trim());
-                    let words = label.split_whitespace().collect::<Vec<_>>().join(" ");
-                    words.starts_with(prefix)
+                    folder
+                        .fold(item.as_ref())
+                        .trim_matches(space)
+                        .starts_with(prefix)
                 })
                 .map(|offset| {
                     if offset < after.len() {
@@ -166,7 +168,22 @@ pub fn is_typeahead_key(event: &KeyDownEvent) -> bool {
         return true;
     }
     let mut chars = key.chars();
-    chars.next().is_some_and(|ch| !ch.is_control()) && chars.next().is_none()
+    chars
+        .next()
+        .is_some_and(|ch| ch.len_utf16() == 1 && !ch.is_control())
+        && chars.next().is_none()
+}
+
+// ECMAScript trim and \s include the byte order mark and exclude NEXT LINE.
+fn space(ch: char) -> bool {
+    ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
+}
+
+pub(crate) fn visible_label(text: &str) -> String {
+    text.split(space)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The visible text a user would type to find a part, or its accessible
@@ -177,7 +194,7 @@ pub fn is_typeahead_key(event: &KeyDownEvent) -> bool {
 #[must_use]
 #[doc(alias = "labelOf")]
 pub fn label_of(text: &str, attrs: &Attrs) -> String {
-    let visible = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let visible = visible_label(text);
     if visible.is_empty() {
         attrs.label.as_deref().unwrap_or_default().to_owned()
     } else {
@@ -274,12 +291,52 @@ mod tests {
 
     #[test]
     fn typeahead_matches_non_latin_and_collapses_visible_whitespace() {
-        let list = items(&["Каталог", "Журнал", "Open    file"], &[]);
+        let list = items(&["Каталог", "Журнал"], &[]);
         let mut search = Typeahead::default();
         assert_eq!(search.search(&list, None, 'ж', Duration::ZERO), Some(1));
-        search.reset();
-        for key in "open f".chars() {
-            assert_eq!(search.search(&list, Some(2), key, Duration::ZERO), Some(2));
+
+        fn trace(labels: &[impl AsRef<str>]) -> Vec<usize> {
+            let mut search = create_typeahead(None);
+            let mut current = None;
+            "open f"
+                .chars()
+                .map(|key| {
+                    current = search.search(labels, current, key, Duration::ZERO);
+                    current.unwrap()
+                })
+                .collect()
         }
+        let raw = [" Open    file ", "Open folder"];
+        assert_eq!(trace(&raw), [0, 0, 0, 0, 0, 1]);
+        let visible = raw.map(|label| label_of(label, &Attrs::default()));
+        assert_eq!(trace(&visible), [0; 6]);
+        assert_eq!(
+            label_of(" \u{feff}Open\u{feff}\tfile ", &Attrs::default()),
+            "Open file"
+        );
+        assert_eq!(trace(&["\u{feff}Open file"]), [0; 6]);
+    }
+
+    #[test]
+    fn typeahead_ignores_keys_longer_than_one_utf16_unit_without_resetting() {
+        let mut event = KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("a").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        assert!(is_typeahead_key(&event));
+        event.keystroke.key_char = Some("🦀".into());
+        assert!(!is_typeahead_key(&event));
+        let mut search = create_typeahead(None);
+        let labels = ["🦀", "Ab", "Banana"];
+        assert_eq!(search.search(&labels, None, 'a', Duration::ZERO), Some(1));
+        assert_eq!(
+            search.search(&labels, Some(1), '🦀', Duration::from_millis(200)),
+            None
+        );
+        assert_eq!(
+            search.search(&labels, Some(1), 'b', Duration::from_millis(201)),
+            Some(1)
+        );
     }
 }

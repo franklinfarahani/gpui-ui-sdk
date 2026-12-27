@@ -1122,7 +1122,12 @@ impl TreeApi {
                                     .props::<TreeItemProps>("item", key)
                                     .and_then(|props| props.label.clone())
                             })
-                            .or_else(|| self.labels.borrow().get(key).cloned())
+                            .or_else(|| {
+                                self.labels
+                                    .borrow()
+                                    .get(key)
+                                    .map(|text| crate::text::visible_label(text).into())
+                            })
                             .unwrap_or_else(|| key.clone())
                     })
                     .collect();

@@ -28,6 +28,7 @@ pub(crate) use history::FieldRecall;
 pub use history::{HistoryDirection, InputHistory, InputHistoryOptions, create_input_history};
 pub use locale::*;
 pub use matching::{MatchMode, MatchRange, MatchSegment, match_ranges, match_segments};
+pub(crate) use typeahead::visible_label;
 pub use typeahead::{Typeahead, create_typeahead, is_typeahead_key, label_of};
 
 use crate::kernel::{Cause, ChangeDetails, ChangeReason, EventDetails, InputEvent, dispatch};

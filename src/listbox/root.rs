@@ -1667,10 +1667,10 @@ impl PartSpec for ListboxItemPart {
         cx: &mut App,
     ) {
         if !text.is_empty() {
-            part.instance
-                .labels
-                .borrow_mut()
-                .insert(part.handle.key().clone(), text);
+            part.instance.labels.borrow_mut().insert(
+                part.handle.key().clone(),
+                crate::text::visible_label(&text).into(),
+            );
         }
         let key = part.handle.key();
         let options = part.instance.context.options();
@@ -2412,6 +2412,40 @@ mod tests {
                         .child("Option B"),
                     ListboxItem::new(Person(3, "Lin")).child("Option C"),
                 ])
+        }
+    }
+
+    #[gpui::test]
+    fn typeahead_distinguishes_item_labels_from_displayed_text(cx: &mut TestAppContext) {
+        struct Commands(ListboxController, bool);
+        impl Render for Commands {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Listbox::with_options(ListboxOptions::default())
+                    .controller(self.0.clone())
+                    .virtual_focus(true)
+                    .aria_label("Commands")
+                    .children([
+                        ListboxItem::new("start").child("Start"),
+                        ListboxItem::new("file")
+                            .map_props(|p| p.label = self.1.then(|| "Open    file".into()))
+                            .child("Open    file"),
+                        ListboxItem::new("folder").child("Open folder"),
+                    ])
+            }
+        }
+        for (explicit, expected) in [(true, "folder"), (false, "file")] {
+            let controller = create_listbox_controller();
+            let (view, cx) = cx.add_window_view(|_, _| Commands(controller.clone(), explicit));
+            view.update_in(cx, |_, window, cx| controller.focus(window, cx));
+            cx.simulate_keystrokes("o p e n space f");
+            let Some(ListboxValue::Single(Some(selected))) = controller.get_value() else {
+                panic!("expected a matching command");
+            };
+            assert_eq!(
+                selected.get::<SharedString>().unwrap().as_ref(),
+                expected,
+                "explicit={explicit}"
+            );
         }
     }
 

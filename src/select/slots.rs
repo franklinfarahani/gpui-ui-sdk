@@ -448,12 +448,14 @@ pub(super) fn join_item(part: &Part<SelectItemProps>, text: SharedString) {
     let api = &part.instance;
     let props = &part.props;
     let key = part.handle.key();
-    let label = props
-        .label
-        .clone()
-        .or_else(|| (!text.is_empty()).then_some(text))
-        .or_else(|| api.texts.borrow().get(key).cloned())
-        .unwrap_or_default();
+    let label = props.label.clone().unwrap_or_else(|| {
+        let text = if text.is_empty() {
+            api.texts.borrow().get(key).cloned().unwrap_or_default()
+        } else {
+            text
+        };
+        crate::text::visible_label(&text).into()
+    });
     let group = part
         .around
         .find::<AroundGroup>()
@@ -678,7 +680,8 @@ pub(super) fn name_item(part: &Part<()>, text: SharedString) {
         return;
     }
     let api = &part.instance;
-    api.listing.relabel(&item.key, text.clone());
+    api.listing
+        .relabel(&item.key, crate::text::visible_label(&text).into());
     api.texts.borrow_mut().insert(item.key.clone(), text);
 }
 

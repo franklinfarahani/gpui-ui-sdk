@@ -334,6 +334,28 @@ fn tab_closes_the_list_and_moves_on_from_the_trigger(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn typeahead_collapses_nested_item_text_but_preserves_explicit_labels(cx: &mut TestAppContext) {
+    for (explicit, expected) in [(true, "folder"), (false, "file")] {
+        let mut page = mount(cx, move |select| {
+            let file = SelectItem::new("file").child(SelectItemText::new().child("Open    file"));
+            select.child(trigger()).child(
+                SelectContent::new()
+                    .child(item("start", "Start"))
+                    .child(if explicit {
+                        file.label("Open    file")
+                    } else {
+                        file
+                    })
+                    .child(item("folder", "Open folder")),
+            )
+        });
+        page.focus_trigger();
+        page.press("down o p e n space f");
+        assert_eq!(page.highlighted().as_deref(), Some(expected));
+    }
+}
+
+#[gpui::test]
 fn typing_moves_the_highlight_and_space_continues_a_search(cx: &mut TestAppContext) {
     let mut page = mount(cx, |select| {
         select.child(trigger()).child(

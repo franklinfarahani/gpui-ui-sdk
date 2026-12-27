@@ -539,7 +539,7 @@ impl MenubarApi {
             let members = instance.members.borrow();
             let labels = members
                 .iter()
-                .map(|(_, _, member)| &member.name)
+                .map(|(_, _, member)| crate::text::visible_label(&member.name))
                 .collect::<Vec<_>>();
             let index = members.iter().position(|(_, _, member)| member.id == id);
             let found =

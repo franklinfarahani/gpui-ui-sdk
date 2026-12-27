@@ -2736,7 +2736,14 @@ impl Menu {
                     let ids = items(self.panel(depth)).collect::<Vec<_>>();
                     let labels = ids
                         .iter()
-                        .map(|&id| Item::new(self.rows[id].item.label.to_string()))
+                        .map(|&id| {
+                            let item = &self.rows[id].item;
+                            if matches!(item.kind, MenuItemKind::Submenu(_)) {
+                                crate::text::visible_label(&item.label)
+                            } else {
+                                item.label.to_string()
+                            }
+                        })
                         .collect::<Vec<_>>();
                     let current = self
                         .active
