@@ -874,52 +874,89 @@ fn shape(
     style: &gpui::TextStyle,
     window: &Window,
 ) -> Vec<WrappedLine> {
-    let run = TextRun {
-        len: text.len(),
-        font: style.font(),
-        color: if placeholder {
-            style.color.opacity(0.55)
+    let width = width.max(px(1.));
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let mut lines = Vec::new();
+    let mut append = |range: Range<usize>, wrap_width| {
+        let marked = marked.and_then(|mark| {
+            let start = mark.start.max(range.start);
+            let end = mark.end.min(range.end);
+            (start < end).then(|| start - range.start..end - range.start)
+        });
+        let text = &text[range];
+        let run = TextRun {
+            len: text.len(),
+            font: style.font(),
+            color: if placeholder {
+                style.color.opacity(0.55)
+            } else {
+                style.color
+            },
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = if let Some(marked) = marked {
+            vec![
+                TextRun {
+                    len: marked.start,
+                    ..run.clone()
+                },
+                TextRun {
+                    len: marked.len(),
+                    underline: Some(gpui::UnderlineStyle {
+                        color: Some(run.color),
+                        thickness: px(1.),
+                        wavy: false,
+                    }),
+                    ..run.clone()
+                },
+                TextRun {
+                    len: text.len() - marked.end,
+                    ..run
+                },
+            ]
         } else {
-            style.color
-        },
-        background_color: None,
-        underline: None,
-        strikethrough: None,
+            vec![run]
+        };
+        lines.extend(
+            window
+                .text_system()
+                .shape_text(text.to_owned().into(), font_size, &runs, wrap_width, None)
+                .expect("textarea text runs cover the text"),
+        );
     };
-    let runs = if let Some(marked) = marked {
-        vec![
-            TextRun {
-                len: marked.start,
-                ..run.clone()
-            },
-            TextRun {
-                len: marked.len(),
-                underline: Some(gpui::UnderlineStyle {
-                    color: Some(run.color),
-                    thickness: px(1.),
-                    wavy: false,
-                }),
-                ..run.clone()
-            },
-            TextRun {
-                len: text.len() - marked.end,
-                ..run
-            },
-        ]
+
+    // GPUI's shaped wrap points follow glyph order. Their byte offsets
+    // can go backwards in bidi text. Wrap those paragraphs in logical
+    // grapheme order first and shape each painted row independently.
+    if text.is_ascii() {
+        append(0..text.len(), Some(width));
     } else {
-        vec![run]
-    };
-    window
-        .text_system()
-        .shape_text(
-            text.to_owned().into(),
-            style.font_size.to_pixels(window.rem_size()),
-            &runs,
-            Some(width.max(px(1.))),
-            None,
-        )
-        .expect("textarea text runs cover the text")
-        .into_vec()
+        let mut offset = 0;
+        for paragraph in text.split('\n') {
+            let end = offset + paragraph.len();
+            if !paragraph.is_ascii()
+                && unicode_bidi::ParagraphBidiInfo::new(paragraph, None).has_rtl()
+            {
+                let mut wrapper = window.text_system().line_wrapper(style.font(), font_size);
+                let fragments = [gpui::LineFragment::text(paragraph)];
+                let mut start = offset;
+                for boundary in
+                    wrapper.wrap_line(&fragments, width, gpui::IndentAdjustment::NoIndent)
+                {
+                    let next = offset + boundary.ix;
+                    append(start..next, None);
+                    start = next;
+                }
+                append(start..end, None);
+            } else {
+                append(offset..end, Some(width));
+            }
+            offset = end + 1;
+        }
+    }
+    lines
 }
 
 impl EditorLayout {
@@ -962,23 +999,22 @@ impl EditorLayout {
                 start = end;
                 start_x = end_x;
             }
+            let hard_break = text.as_bytes().get(offset + line.len()) == Some(&b'\n');
             rows.push(VisualRow {
                 visual: None,
                 line: line_index,
                 local_row: line.wrap_boundaries().len(),
                 line_start: offset,
                 range: offset + start..offset + line.len(),
-                width: line.position_for_index(line.len(), line_height).map_or(
-                    px(0.),
-                    |position| {
-                        if start == line.len() && !line.wrap_boundaries().is_empty() {
-                            px(0.)
-                        } else {
-                            position.x.max(px(0.))
-                        }
-                    },
-                ),
-                hard_break: line_index + 1 < lines.len(),
+                width: if start == line.len() {
+                    px(0.)
+                } else if line.wrap_boundaries().is_empty() {
+                    line.width()
+                } else {
+                    line.position_for_index(line.len(), line_height)
+                        .map_or(px(0.), |position| position.x.max(px(0.)))
+                },
+                hard_break,
             });
             if !placeholder
                 && let Some(paragraph) =
@@ -989,7 +1025,7 @@ impl EditorLayout {
                         paragraph.line(row.range.start - offset..row.range.end - offset, row.width);
                 }
             }
-            offset += line.len() + 1;
+            offset += line.len() + usize::from(hard_break);
         }
         Self {
             lines,
@@ -1291,7 +1327,10 @@ impl Element for TextSurface {
                         point(bounds.left(), y),
                         layout.line_height,
                         align,
-                        None,
+                        Some(Bounds::new(
+                            bounds.origin,
+                            size((bounds.size.width - px(2.)).max(px(1.)), height),
+                        )),
                         window,
                         cx,
                     );
@@ -2104,6 +2143,118 @@ mod tests {
         assert_eq!(rows(cx), 2.0);
         resize(false, cx);
         assert_eq!(rows(cx), 1.0);
+    }
+
+    // The test context's NoopTextSystem advances every glyph left to right.
+    // Exercise real Linux shaping, including fallback fonts and descending x.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wrapped_rtl_rows_follow_painted_glyphs_hits_and_ime_bounds() {
+        let mut app = TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            gpui_platform::current_platform(true).text_system(),
+        );
+        let (area, cx) = app.add_window_view(|window, cx| {
+            let area = Textarea::new(
+                TextareaOptions {
+                    right_to_left: true,
+                    auto_resize: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+            area.focus.focus(window, cx);
+            area
+        });
+        cx.simulate_resize(size(px(84.), px(640.)));
+        let text = "אבג דהו זחט יכל מנס עפצ קרש תאב\nnext";
+        area.update_in(cx, |area, window, cx| {
+            area.set_value(text, window, cx);
+            area.set_selected_text_range(0..0, window, cx);
+        });
+        crate::testing::settle(cx);
+        area.update_in(cx, |area, window, cx| {
+            let layout = area.layout.as_ref().unwrap();
+            assert!(layout.rows.len() >= 4, "{:?}", layout.bounds);
+            assert_eq!(
+                layout.bounds.size.height,
+                layout.rows.len() * layout.line_height
+            );
+            let mut painted = 0;
+            for line in &layout.lines {
+                let mut wraps = line.wrap_boundaries().iter().peekable();
+                let base = layout.rows[painted].line_start;
+                for (run_ix, run) in line.runs().iter().enumerate() {
+                    for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                        if wraps
+                            .next_if(|b| b.run_ix == run_ix && b.glyph_ix == glyph_ix)
+                            .is_some()
+                        {
+                            painted += 1;
+                        }
+                        let row = &layout.rows[painted];
+                        assert!(
+                            row.range.contains(&(base + glyph.index)),
+                            "glyph {} outside painted row {painted} {:?}",
+                            base + glyph.index,
+                            row.range
+                        );
+                    }
+                }
+                painted += 1;
+            }
+            let mut next = 0;
+            for row in &layout.rows {
+                assert_eq!(row.range.start, next);
+                assert!(row.range.end > next);
+                assert!(row.width <= layout.bounds.size.width, "{row:?}");
+                assert_eq!(row.hard_break, row.range.end == text.find('\n').unwrap());
+                next = row.range.end + usize::from(row.hard_break);
+            }
+            assert_eq!(next, text.len());
+            let bounds = layout.bounds;
+            let second = &layout.rows[1];
+            let at = second.range.start
+                + text[second.range.clone()]
+                    .chars()
+                    .next()
+                    .unwrap()
+                    .len_utf8();
+            let utf16 = text[..at].encode_utf16().count();
+            let top = layout.row_top(1);
+            let x = bounds.left() + layout.x_for(1, at);
+            let caret = area
+                .bounds_for_range(utf16..utf16, bounds, window, cx)
+                .unwrap();
+            assert_eq!(caret.origin, point(x, top));
+            assert_eq!(
+                area.character_index_for_point(caret.center(), window, cx),
+                Some(utf16)
+            );
+            area.set_selected_text_range(utf16..utf16, window, cx);
+        });
+        cx.simulate_keystrokes("right right");
+        area.update_in(cx, |area, window, cx| {
+            let layout = area.layout.as_ref().unwrap();
+            assert_eq!(area.document.caret, layout.rows[0].range.end);
+            assert!(area.upstream_caret);
+            let first = text.split_once('\n').unwrap().0;
+            let len = first.encode_utf16().count();
+            area.replace_and_mark_text_in_range(Some(0..len), first, Some(0..len), window, cx);
+        });
+        crate::testing::settle(cx);
+        area.update_in(cx, |area, window, cx| {
+            let layout = area.layout.as_ref().unwrap();
+            let bounds = layout.bounds;
+            let tops: Vec<_> = (0..layout.rows.len() - 1)
+                .map(|i| layout.row_top(i))
+                .collect();
+            let marked = area.marked_text_range(window, cx).unwrap();
+            let rects = area.selection_bounds_for_range(marked, bounds, window, cx);
+            assert_eq!(rects.iter().map(Bounds::top).collect::<Vec<_>>(), tops);
+        });
+        app.quit();
     }
 
     #[gpui::test]
