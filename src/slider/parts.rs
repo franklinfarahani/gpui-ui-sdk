@@ -79,6 +79,12 @@ pub struct SliderThumbProps {
     pub index: usize,
 }
 type Part<P = ()> = PartContext<SliderApi, P>;
+fn disabled_attrs(_: &SliderStore, p: &Part) -> Attrs {
+    Attrs {
+        disabled: p.instance.context.options().disabled,
+        ..Default::default()
+    }
+}
 fn state(s: &SliderStore, p: &Part) -> SliderState {
     let o = p.instance.context.options();
     SliderState {
@@ -371,7 +377,7 @@ impl PartSpec for SliderTrackPart {
     type Props = ();
     type State = SliderTrackState;
     fn slot() -> SlotDefinition<SliderApi, (), SliderState> {
-        SlotDefinition::new("track", state)
+        SlotDefinition::new("track", state).attrs(disabled_attrs)
     }
 }
 impl PartSpec for SliderIndicatorPart {
@@ -379,7 +385,7 @@ impl PartSpec for SliderIndicatorPart {
     type Props = ();
     type State = SliderIndicatorState;
     fn slot() -> SlotDefinition<SliderApi, (), SliderState> {
-        SlotDefinition::new("indicator", state)
+        SlotDefinition::new("indicator", state).attrs(disabled_attrs)
     }
     fn place(m: Mount<Self>, w: &mut Window, cx: &mut App) -> gpui::AnyElement {
         let api = &m.context().instance;
@@ -439,9 +445,11 @@ impl PartSpec for SliderControlPart {
     type Props = ();
     type State = SliderControlState;
     fn slot() -> SlotDefinition<SliderApi, (), SliderState> {
-        SlotDefinition::new("control", state).on_mouse_down(|p, e, w, cx| {
-            p.instance.press(e, w, cx);
-        })
+        SlotDefinition::new("control", state)
+            .attrs(disabled_attrs)
+            .on_mouse_down(|p, e, w, cx| {
+                p.instance.press(e, w, cx);
+            })
     }
     fn place(m: Mount<Self>, w: &mut Window, cx: &mut App) -> gpui::AnyElement {
         let api = &m.context().instance;

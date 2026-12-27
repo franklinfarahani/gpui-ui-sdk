@@ -47,6 +47,12 @@ impl SliderBinding {
     pub fn get_value(&self) -> &SliderValues {
         &self.current
     }
+    fn locked(&self) -> bool {
+        self.controller
+            .0
+            .instance()
+            .map_or_else(|| self.options.locked(), |p| p.context.options().locked())
+    }
     fn emit(
         &mut self,
         previous: SliderValues,
@@ -78,14 +84,12 @@ impl SliderBinding {
             }
             SliderValues::Range(_) => SliderValues::Range(v.as_ref().to_vec()),
         };
-        if self.options.locked() || self.current == v {
+        if self.locked() || self.current == v {
             return;
         }
         if let Some(p) = self.controller.0.instance() {
             // This registration already has the entity borrowed for the agent's write.
-            if p.context.options().locked()
-                || !p.propose(v.clone(), interaction(Reason::Imperative, None), None)
-            {
+            if !p.propose(v.clone(), interaction(Reason::Imperative, None), None) {
                 return;
             }
             p.context.notify(cx);
@@ -142,7 +146,9 @@ impl crate::agent::Control for SliderBinding {
         state
             .properties
             .insert("max".into(), self.options.range().max_on_grid().into());
-        if self.options.locked() {
+        let locked = self.locked();
+        state.properties.insert("disabled".into(), locked.into());
+        if locked {
             state.actions.clear();
         } else if matches!(self.current, SliderValues::Single(_)) {
             state.actions.extend(["increment", "decrement"]);
@@ -155,7 +161,7 @@ impl crate::agent::Control for SliderBinding {
         args: &[Value],
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        if self.options.locked() {
+        if self.locked() {
             return Err("Slider is not editable".into());
         }
         let range = self.options.range();

@@ -1383,9 +1383,25 @@ impl<const PASSWORD: bool> Element for TextElement<PASSWORD> {
 }
 
 impl<const PASSWORD: bool> Render for TextField<PASSWORD> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (disabled, read_only, required) = (self.disabled(), self.read_only, self.required);
+        if disabled && self.focus.is_focused(window) {
+            window.blur(cx);
+        }
         let mut editor = div()
             .id("text-editor")
+            .a11y_synthetic_children(move |builder| {
+                let node = builder.parent_node();
+                if disabled {
+                    node.set_disabled();
+                }
+                if read_only {
+                    node.set_read_only();
+                }
+                if required {
+                    node.set_required();
+                }
+            })
             .flex_1()
             .min_w_0()
             .role(if self.masked() {

@@ -734,8 +734,12 @@ impl Focusable for OtpInput {
 }
 
 impl Render for OtpInput {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.focus.clone();
+        if self.disabled && focus.is_focused(window) {
+            window.blur(cx);
+        }
+        let (disabled, read_only, required) = (self.disabled, self.read_only, self.required);
         let a11y = cx.weak_entity();
         let set_value = cx.weak_entity();
         let input = div();
@@ -757,8 +761,17 @@ impl Render for OtpInput {
             .role(Role::TextInput)
             .aria_label(self.label.clone())
             .aria_value(self.value())
-            .when(self.required, |div| {
-                div.a11y_synthetic_children(|builder| builder.parent_node().set_required())
+            .a11y_synthetic_children(move |builder| {
+                let node = builder.parent_node();
+                if disabled {
+                    node.set_disabled();
+                }
+                if read_only {
+                    node.set_read_only();
+                }
+                if required {
+                    node.set_required();
+                }
             })
             .on_a11y_action(AccessibleAction::Focus, move |_, window, cx| {
                 let _ = a11y.update(cx, |this, cx| {

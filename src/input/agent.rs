@@ -1,7 +1,11 @@
 //! Native agent access to mounted single-line and multiline controls.
 
 use super::{InputController, InputState, TextareaController};
-use crate::agent::{Control, State};
+use crate::{
+    agent::{Control, State},
+    otp_input::OTPInputController,
+    password_input::PasswordInputController,
+};
 use gpui::{AnyWindowHandle, App, Context, SharedString, Task, Window};
 use serde_json::Value;
 
@@ -9,9 +13,11 @@ use serde_json::Value;
 enum Editor {
     Input(InputController),
     Textarea(TextareaController),
+    Password(PasswordInputController),
+    Otp(OTPInputController),
 }
 
-/// Connects a mounted Input or Textarea to a native agent registry.
+/// Connects a mounted text control to a native agent registry.
 #[derive(Debug)]
 pub struct TextAgentBinding {
     label: SharedString,
@@ -48,6 +54,34 @@ impl TextAgentBinding {
         }
     }
 
+    /// Binds a password, including its visibility toggle. Agent values are always redacted.
+    #[must_use]
+    pub fn password_input(
+        label: impl Into<SharedString>,
+        controller: PasswordInputController,
+        window: &Window,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            editor: Editor::Password(controller),
+            window: window.window_handle(),
+        }
+    }
+
+    /// Binds a one-time code. Agent values are always redacted.
+    #[must_use]
+    pub fn otp_input(
+        label: impl Into<SharedString>,
+        controller: OTPInputController,
+        window: &Window,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            editor: Editor::Otp(controller),
+            window: window.window_handle(),
+        }
+    }
+
     fn state(&self) -> Option<(SharedString, InputState, Option<SharedString>)> {
         match &self.editor {
             Editor::Input(controller) => {
@@ -59,6 +93,12 @@ impl TextAgentBinding {
                 ))
             }
             Editor::Textarea(controller) => controller.agent_state(),
+            Editor::Password(controller) => {
+                Some((controller.get_value(), controller.agent_state()?, None))
+            }
+            Editor::Otp(controller) => {
+                Some((controller.get_value(), controller.agent_state()?, None))
+            }
         }
     }
 
@@ -73,6 +113,19 @@ impl TextAgentBinding {
         if field.disabled || field.read_only {
             return Err("The input is unavailable".into());
         }
+        if let Editor::Password(controller) = &self.editor {
+            let visible = match (action, args) {
+                ("setVisible", [Value::Bool(value)]) => Some(*value),
+                ("toggleVisible", []) => Some(!controller.is_visible()),
+                _ => None,
+            };
+            if let Some(next) = visible {
+                return (controller.is_visible() == next
+                    || controller.set_visible(next, Default::default(), window, cx))
+                .then_some(())
+                .ok_or_else(|| "Visibility change was canceled".into());
+            }
+        }
         let value = match (action, args) {
             ("setValue", [Value::String(value)]) => value.as_str(),
             ("clear", []) => "",
@@ -83,6 +136,10 @@ impl TextAgentBinding {
         }
         let accepted = match &self.editor {
             Editor::Input(controller) => {
+                controller.set_value(value, Default::default(), window, cx)
+            }
+            Editor::Otp(controller) => controller.set_value(value, Default::default(), cx),
+            Editor::Password(controller) => {
                 controller.set_value(value, Default::default(), window, cx)
             }
             Editor::Textarea(controller) => {
@@ -102,6 +159,8 @@ impl Control for TextAgentBinding {
         let kind = match &self.editor {
             Editor::Input(_) => "input",
             Editor::Textarea(_) => "textarea",
+            Editor::Password(_) => "password-input",
+            Editor::Otp(_) => "otp-input",
         };
         (kind, &self.label)
     }
@@ -110,7 +169,18 @@ impl Control for TextAgentBinding {
         let Some((value, field, placeholder)) = self.state() else {
             return State::default();
         };
-        let mut state = State::writable(value.to_string());
+        let private = matches!(self.editor, Editor::Password(_) | Editor::Otp(_));
+        let mut state = State::writable(if private && !value.is_empty() {
+            "[redacted]"
+        } else {
+            value.as_ref()
+        });
+        if let Editor::Password(controller) = &self.editor {
+            state
+                .properties
+                .insert("visible".into(), controller.is_visible().into());
+            state.actions.extend(["setVisible", "toggleVisible"]);
+        }
         let InputState {
             filled,
             disabled,

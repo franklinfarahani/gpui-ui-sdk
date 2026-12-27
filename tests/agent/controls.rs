@@ -1158,3 +1158,160 @@ async fn popup_agent_refuses_a_button_disabled_by_its_native_fieldset(cx: &mut T
     );
     assert_eq!(presses.get(), 0);
 }
+
+#[gpui::test]
+fn private_input_agents_follow_root_and_fieldset_disabling(app: &mut TestAppContext) {
+    use gpui::{Context, IntoElement, ParentElement as _, Render, Window};
+    use gpui_ui_sdk::{
+        field::FieldSet,
+        input::TextAgentBinding,
+        kernel::ChangeSource,
+        otp_input::{OTPInputController, OtpInput, OtpInputControl},
+        password_input::{
+            PasswordInput, PasswordInputControl, PasswordInputController, PasswordInputToggle,
+        },
+    };
+
+    #[derive(Default)]
+    struct Login {
+        password: PasswordInputController,
+        otp: OTPInputController,
+        direct: bool,
+        inherited: bool,
+        read_only: bool,
+    }
+    impl Render for Login {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            FieldSet::new()
+                .disabled(self.inherited)
+                .child(
+                    PasswordInput::new()
+                        .controller(&self.password)
+                        .disabled(self.direct)
+                        .read_only(self.read_only)
+                        .on_value_change(|_, detail, _, _| {
+                            assert_eq!(detail.source, ChangeSource::Agent)
+                        })
+                        .child(PasswordInputControl::new())
+                        .child(PasswordInputToggle::new()),
+                )
+                .child(
+                    OtpInput::new()
+                        .controller(&self.otp)
+                        .disabled(self.direct)
+                        .read_only(self.read_only)
+                        .on_value_change(|_, detail| assert_eq!(detail.source, ChangeSource::Agent))
+                        .child(OtpInputControl::new()),
+                )
+        }
+    }
+    for password in [false, true] {
+        let (view, cx) = app.add_window_view(|_, _| Login::default());
+        let (secret, code) = view.read_with(cx, |v, _| (v.password.clone(), v.otp.clone()));
+        let binding = cx.update(|window, cx| {
+            cx.new(|_| {
+                if password {
+                    TextAgentBinding::password_input("Credential", secret.clone(), window)
+                } else {
+                    TextAgentBinding::otp_input("Credential", code.clone(), window)
+                }
+            })
+        });
+        let registry = |access, cx: &mut gpui::VisualTestContext| {
+            cx.new(|cx| {
+                let mut agent = Agent::new(5);
+                agent.track(&binding, access, cx);
+                agent
+            })
+        };
+        let agent = registry(Access::Interactive, cx);
+        let text = if password {
+            "sample-password"
+        } else {
+            "483026"
+        };
+        let current = || {
+            if password {
+                secret.get_value()
+            } else {
+                code.get_value()
+            }
+        };
+        let step = |action: &str, args| Step {
+            target: "Credential".into(),
+            action: action.into(),
+            args,
+        };
+        let write = step("setValue", vec![json!(text)]);
+        for (direct, inherited, read_only) in [
+            (true, false, false),
+            (false, false, false),
+            (false, true, false),
+            (false, false, true),
+            (false, false, false),
+        ] {
+            view.update(cx, |v, cx| {
+                v.direct = direct;
+                v.inherited = inherited;
+                v.read_only = read_only;
+                cx.notify();
+            });
+            gpui_ui_sdk::testing::settle(cx);
+            let locked = direct || inherited || read_only;
+            agent.update(cx, |a, cx| {
+                let snapshot = a.snapshot(cx);
+                assert_eq!(snapshot.len(), 1);
+                let state = &snapshot[0].state;
+                assert_eq!(state.properties["disabled"], locked);
+                assert_eq!(state.properties["readOnly"], read_only);
+                assert_eq!(state.actions.is_empty(), locked);
+                if password {
+                    let result = a.act(&[step("toggleVisible", vec![])], cx);
+                    assert_eq!(result.is_err(), locked);
+                    assert_eq!(secret.is_visible(), !locked);
+                }
+                let outcome = a.act(std::slice::from_ref(&write), cx);
+                assert_eq!(outcome.is_err(), locked, "{outcome:?}");
+                assert!(!format!("{outcome:?}").contains(text));
+                assert_eq!(current().as_ref(), if locked { "" } else { text });
+                if !locked {
+                    let snapshot = a.snapshot(cx);
+                    assert_eq!(snapshot[0].state.value, "[redacted]");
+                    if password {
+                        assert_eq!(snapshot[0].state.properties["visible"], true);
+                        a.act(&[step("setVisible", vec![json!(false)])], cx)
+                            .unwrap();
+                    }
+                    assert!(!serde_json::to_string(&snapshot).unwrap().contains(text));
+                    let guess = a.act(&[step("expect", vec![json!(text)])], cx).unwrap_err();
+                    assert!(guess.message.contains("private"), "{guess:?}");
+                    assert!(a.act(&[step("setValue", vec![json!(1)])], cx).is_err());
+                    a.act(&[step("clear", vec![])], cx).unwrap();
+                    assert!(current().is_empty());
+                }
+                assert!(a.history().0.is_empty());
+            });
+        }
+        for access in [
+            Access::ReadOnly,
+            Access::Secret,
+            Access::Confirm("Approve".into()),
+        ] {
+            registry(access.clone(), cx).update(cx, |a, cx| {
+                assert!(a.act(std::slice::from_ref(&write), cx).is_err());
+                assert!(current().is_empty());
+                if let Access::Confirm(prompt) = &access {
+                    a.act_with(
+                        std::slice::from_ref(&write),
+                        |info, _| info.confirm.as_ref() == Some(prompt),
+                        cx,
+                    )
+                    .unwrap();
+                    assert_eq!(current().as_ref(), text);
+                    assert_eq!(a.snapshot(cx)[0].state.value, "[redacted]");
+                    assert!(a.history().0.is_empty());
+                }
+            });
+        }
+    }
+}

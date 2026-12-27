@@ -413,6 +413,7 @@ struct Entry {
     choice_marks: Option<ChoiceMarks>,
     discovery: Option<(WantsDiscovery, NormalizeDiscovery, BeginDiscovery)>,
     committed: Value,
+    writable_edit: bool,
     parent: Option<(u64, Value)>,
     layer: Option<LayerId>,
     current_layer: Option<CurrentLayer>,
@@ -727,6 +728,7 @@ impl Agent {
                 choice_marks: None,
                 discovery: None,
                 committed: info.state.value.clone(),
+                writable_edit: false,
                 parent: None,
                 layer: None,
                 current_layer: None,
@@ -998,14 +1000,20 @@ impl Agent {
             }
             cx.emit(Live(step));
         }
-        if state.editing || entry.committed == state.value {
+        // A lock can withdraw the setter before the final drag commit arrives.
+        if state.editing {
+            entry.writable_edit |= state.setter().is_some();
+            return None;
+        }
+        let finishing_edit = std::mem::take(&mut entry.writable_edit);
+        if entry.committed == state.value {
             return None;
         }
         let event = change(std::mem::replace(&mut entry.committed, state.value.clone()));
         if source != Source::History
             && !entry.access.private()
             && self.capacity > 0
-            && state.setter().is_some()
+            && (state.setter().is_some() || finishing_edit)
         {
             self.awaiting_restore = Default::default();
             self.history_revision += 1;
@@ -1802,11 +1810,30 @@ impl Agent {
     ) -> String {
         let (kind, label) = view.read(cx).name();
         let name = (kind.to_owned(), label.to_owned());
+        // Credential controls stay private even when the host enables writes.
+        // Preserve stricter host permissions and confirmation independently.
+        let credential = matches!(kind, "password-input" | "otp-input");
+        let read_only = credential && access == Access::ReadOnly;
+        let confirmation = match &access {
+            Access::Confirm(prompt) if credential => Some(prompt.clone()),
+            _ => None,
+        };
+        let access = if credential && access != Access::Secret {
+            Access::Redacted
+        } else {
+            access
+        };
         let id = self.register(
             view,
             (&name.0, &name.1, row),
             access,
-            T::inspect,
+            move |view| {
+                let mut state = view.inspect();
+                if read_only {
+                    state.actions.clear();
+                }
+                state
+            },
             |view, write, cx| match write {
                 Write::Action(action, args) => view.apply(action, args, cx),
                 Write::InWindow(step, window, pending) => {
@@ -1821,6 +1848,9 @@ impl Agent {
             },
             cx,
         );
+        if confirmation.is_some() {
+            self.entries.get_mut(&self.next).unwrap().info.confirm = confirmation;
+        }
         let requests = Self::observe_control(view, self.next, cx);
         self.entries.get_mut(&self.next).unwrap().requests = requests;
         let owner = view.downgrade();

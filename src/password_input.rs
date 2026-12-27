@@ -341,7 +341,10 @@ impl PasswordInputApi {
     }
     /// Focuses the editor.
     pub fn focus(&self, w: &mut Window, cx: &mut App) {
-        if let Some(editor) = self.editor.borrow().as_ref() {
+        if !self.context.options().disabled
+            && !self.field.borrow().disabled
+            && let Some(editor) = self.editor.borrow().as_ref()
+        {
             editor.read(cx).focus().clone().focus(w, cx);
         }
     }
@@ -569,17 +572,22 @@ impl PartSpec for ControlPart {
     }
 
     fn slot() -> Slot {
-        Slot::new("control", PasswordInputApi::public).on_key_down(|p, event, w, cx| {
-            if event.keystroke.key == "enter"
-                && !event.keystroke.modifiers.modified()
-                && !event.is_held
-                && !w.default_prevented()
-                && let Some(form) = p.instance.form.borrow().upgrade()
-            {
-                w.prevent_default();
-                form.submit_implicitly(w, cx);
-            }
-        })
+        Slot::new("control", PasswordInputApi::public)
+            .attrs(|_, part| Attrs {
+                disabled: part.instance.disabled(),
+                ..Default::default()
+            })
+            .on_key_down(|p, event, w, cx| {
+                if event.keystroke.key == "enter"
+                    && !event.keystroke.modifiers.modified()
+                    && !event.is_held
+                    && !w.default_prevented()
+                    && let Some(form) = p.instance.form.borrow().upgrade()
+                {
+                    w.prevent_default();
+                    form.submit_implicitly(w, cx);
+                }
+            })
     }
     fn children(p: &Part, _: &PasswordInputState) -> Option<AnyElement> {
         p.instance
@@ -784,6 +792,17 @@ pub fn create_password_input_controller() -> PasswordInputController {
     PasswordInputController(create_controller())
 }
 impl PasswordInputController {
+    pub(crate) fn agent_state(&self) -> Option<crate::input::InputState> {
+        let api = self.0.instance()?;
+        let options = api.options();
+        Some(crate::input::InputState {
+            filled: !api.get_value().is_empty(),
+            disabled: api.disabled(),
+            read_only: options.read_only,
+            required: options.required,
+        })
+    }
+
     /// Current value, empty before attachment.
     #[must_use]
     #[doc(alias = "getValue")]
@@ -861,6 +880,111 @@ impl PasswordInputController {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, div, prelude::*};
+
+    #[gpui::test]
+    fn password_control_and_toggle_stop_responding_when_disabled(cx: &mut TestAppContext) {
+        use crate::field::FieldSet;
+        use gpui::{Modifiers, px};
+
+        #[derive(Default)]
+        struct Host {
+            password: PasswordInputController,
+            disabled: bool,
+            fieldset_disabled: bool,
+            changes: Rc<RefCell<Vec<&'static str>>>,
+        }
+
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let disabled = self.disabled || self.fieldset_disabled;
+                let values = self.changes.clone();
+                let visibility = self.changes.clone();
+                FieldSet::new().disabled(self.fieldset_disabled).child(
+                    PasswordInput::new()
+                        .flex()
+                        .flex_col()
+                        .controller(&self.password)
+                        .disabled(self.disabled)
+                        .on_value_change(move |_, _, _, _| values.borrow_mut().push("value"))
+                        .on_visible_change(move |_, _, _, _| {
+                            visibility.borrow_mut().push("visibility")
+                        })
+                        .child(PasswordInputControl::new().w(px(120.)).h(px(28.)).render(
+                            move |mut props, state, _, _| {
+                                assert_eq!(state.disabled, disabled, "control");
+                                assert_eq!(props.attrs_mut().disabled, disabled);
+                                props.apply(gpui::div().w(px(120.)).h(px(28.)))
+                            },
+                        ))
+                        .child(PasswordInputToggle::new().size(px(28.)).with_state(
+                            move |part, state| {
+                                assert_eq!(state.disabled, disabled, "toggle");
+                                part.child("Show")
+                            },
+                        )),
+                )
+            }
+        }
+
+        let mut page = crate::testing::mount(cx, |_, _| Host {
+            disabled: true,
+            ..Host::default()
+        });
+        let root = page.root().clone();
+        let (password, changes) =
+            page.read(|host, _, _| (host.password.clone(), host.changes.clone()));
+        page.context().update(|window, _| window.activate_window());
+        for (disabled, fieldset_disabled) in [(true, false), (false, true)] {
+            root.update(page.context(), |host, cx| {
+                host.disabled = disabled;
+                host.fieldset_disabled = fieldset_disabled;
+                cx.notify();
+            });
+            page.settle();
+
+            page.context()
+                .update(|window, cx| password.focus(window, cx));
+            assert!(page.read(|_, window, app| window.focused(app).is_none()));
+            for selector in ["password-input-control", "password-input-toggle"] {
+                let part = page.part(selector).expect(selector);
+                page.click(part, Modifiers::default());
+                assert!(
+                    page.read(|_, window, app| window.focused(app).is_none()),
+                    "{selector}"
+                );
+            }
+            page.type_text("x");
+            assert!(password.get_value().is_empty());
+            assert!(!password.is_visible());
+            assert!(changes.borrow().is_empty());
+        }
+
+        root.update(page.context(), |host, cx| {
+            host.fieldset_disabled = false;
+            cx.notify();
+        });
+        page.settle();
+        let control = page.part("password-input-control").unwrap();
+        page.click(control, Modifiers::default());
+        page.type_text("x");
+        assert_eq!(password.get_value().as_str(), "x");
+
+        let toggle = page.part("password-input-toggle").unwrap();
+        page.click(toggle, Modifiers::default());
+        page.settle();
+        assert!(password.is_visible());
+        page.click(control, Modifiers::default());
+        assert!(page.read(|_, window, app| window.focused(app).is_some()));
+        root.update(page.context(), |host, cx| {
+            host.fieldset_disabled = true;
+            cx.notify();
+        });
+        page.settle();
+        assert!(page.read(|_, window, app| window.focused(app).is_none()));
+        page.type_text("y");
+        assert_eq!(password.get_value().as_str(), "x");
+        assert_eq!(changes.borrow().as_slice(), ["value", "visibility"]);
+    }
 
     #[gpui::test]
     fn masked_password_describes_live_field_errors_without_exposing_its_value(

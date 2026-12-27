@@ -531,6 +531,164 @@ fn form_data_matches_the_browser_number_string_for_either_value_shape(cx: &mut T
 }
 
 #[gpui::test]
+fn mounted_slider_guards_parts_and_agent_when_disabled(app: &mut TestAppContext) {
+    use crate::{
+        agent::{Access, Agent, Step},
+        field::FieldSet,
+    };
+    use gpui::{AppContext as _, Entity, Focusable as _, div};
+    use serde_json::json;
+    use std::cell::Cell;
+
+    struct Volume {
+        slider: Entity<SliderBinding>,
+        disabled: Rc<Cell<(bool, bool)>>,
+    }
+
+    impl Render for Volume {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            FieldSet::new()
+                .disabled(self.disabled.get().1)
+                .child(self.slider.clone())
+        }
+    }
+
+    let disabled = Rc::new(Cell::new((false, false)));
+    let changes = Rc::new(Cell::new(0));
+    let commits = Rc::new(Cell::new(0));
+    let slider = app.new(|cx| {
+        let disabled = disabled.clone();
+        let changes = changes.clone();
+        let commits = commits.clone();
+        SliderBinding::new(
+            "Volume",
+            SliderOptions {
+                default_value: Some(10.0.into()),
+                // The composed root overrides this default on each render.
+                disabled: true,
+                ..Default::default()
+            },
+            move |slider| {
+                let (direct, inherited) = disabled.get();
+                let disabled = direct || inherited;
+                let changes = changes.clone();
+                let commits = commits.clone();
+                slider
+                    .disabled(direct)
+                    .on_value_change(move |_, _| changes.set(changes.get() + 1))
+                    .on_value_commit(move |_, _| commits.set(commits.get() + 1))
+                    .child(
+                        SliderControl::new()
+                            .render(move |mut props, state, _, _| {
+                                assert_eq!(state.disabled, disabled);
+                                assert_eq!(props.attrs_mut().disabled, disabled);
+                                props.apply(div().w(px(200.)).h(px(32.)))
+                            })
+                            .child(
+                                SliderTrack::new()
+                                    .render(move |mut props, state, _, _| {
+                                        assert_eq!(state.disabled, disabled);
+                                        assert_eq!(props.attrs_mut().disabled, disabled);
+                                        props.apply(div().relative().size_full())
+                                    })
+                                    .child(SliderIndicator::new().render(
+                                        move |mut props, state, _, _| {
+                                            assert_eq!(state.disabled, disabled);
+                                            assert_eq!(props.attrs_mut().disabled, disabled);
+                                            props.apply(div())
+                                        },
+                                    ))
+                                    .child(SliderThumb::new().aria_label("Volume").render(
+                                        move |mut props, state, _, _| {
+                                            assert_eq!(state.disabled, disabled);
+                                            assert_eq!(props.attrs_mut().disabled, disabled);
+                                            props.apply(div().size(px(16.)))
+                                        },
+                                    )),
+                            ),
+                    )
+            },
+            cx,
+        )
+    });
+    let (view, cx) = app.add_window_view(|_, _| Volume {
+        slider: slider.clone(),
+        disabled: disabled.clone(),
+    });
+    cx.update(|window, _| window.activate_window());
+    crate::testing::settle(cx);
+    let agent = cx.new(|cx| {
+        let mut agent = Agent::new(8);
+        agent.track(&slider, Access::Interactive, cx);
+        agent
+    });
+
+    for (direct, inherited) in [
+        (false, false),
+        (true, false),
+        (false, false),
+        (false, true),
+        (false, false),
+    ] {
+        let locked = direct || inherited;
+        disabled.set((direct, inherited));
+        view.update(cx, |_, cx| cx.notify());
+        slider.update(cx, |_, cx| cx.notify());
+        crate::testing::settle(cx);
+        let before = (changes.get(), commits.get());
+        let value = |cx: &gpui::VisualTestContext| {
+            slider.read_with(cx, |slider, _| slider.get_value().clone())
+        };
+        assert_eq!(value(cx), 10.0.into());
+
+        cx.update(|window, cx| window.blur(cx));
+        cx.simulate_click(point(px(100.), px(16.)), Modifiers::default());
+        crate::testing::settle(cx);
+        assert_eq!(value(cx), if locked { 10. } else { 50. }.into());
+        cx.update(|window, cx| {
+            let thumb = slider.read(cx).focus_handle(cx);
+            assert_eq!(thumb.is_focused(window), !locked);
+            // A disabled slider must ignore a key even if focus is assigned programmatically.
+            thumb.focus(window, cx);
+        });
+        cx.simulate_keystrokes("right");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("right").unwrap(),
+        });
+        crate::testing::settle(cx);
+        let expected = if locked { 10. } else { 51. };
+        assert_eq!(value(cx), expected.into());
+        let input_events = 2 * usize::from(!locked);
+        assert_eq!(
+            (changes.get(), commits.get()),
+            (before.0 + input_events, before.1 + input_events)
+        );
+
+        agent.update(cx, |agent, cx| {
+            let snapshot = agent.snapshot(cx);
+            assert_eq!(snapshot.len(), 1);
+            let state = &snapshot[0].state;
+            assert_eq!(state.properties.get("disabled"), Some(&json!(locked)));
+            assert_eq!(state.actions.is_empty(), locked);
+            assert_eq!(state.value, json!(expected));
+            let result = agent.act(
+                &[Step {
+                    target: snapshot[0].id.clone(),
+                    action: "setValue".into(),
+                    args: vec![json!(if locked { 25. } else { 10. })],
+                }],
+                cx,
+            );
+            assert_eq!(result.is_err(), locked, "{result:?}");
+            assert_eq!(agent.snapshot(cx)[0].state.value, json!(10.));
+        });
+        assert_eq!(value(cx), 10.0.into());
+        assert_eq!(changes.get(), before.0 + 3 * usize::from(!locked));
+        assert_eq!(commits.get(), before.1 + input_events);
+    }
+}
+
+#[gpui::test]
 fn locking_a_mounted_slider_finishes_agent_history(cx: &mut TestAppContext) {
     use crate::agent::{Access, Agent, Control as _};
     use gpui::AppContext as _;

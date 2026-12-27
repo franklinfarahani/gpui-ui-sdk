@@ -2481,7 +2481,17 @@
     {
       "path": "input::TextAgentBinding",
       "kind": "struct",
-      "reason": "GPUI agents require a stable entity to access the mounted Input or Textarea controller and its fieldset state."
+      "reason": "GPUI agents require a stable entity to access a mounted text controller and its fieldset state."
+    },
+    {
+      "path": "input::TextAgentBinding::otp_input",
+      "kind": "method",
+      "reason": "GPUI has no document registry or autocomplete attribute for detecting private one-time codes. Bind the mounted OTP controller to a redacted agent entity."
+    },
+    {
+      "path": "input::TextAgentBinding::password_input",
+      "kind": "method",
+      "reason": "GPUI has no document registry. Password writes and visibility callbacks need the mounted controller and its window, while the agent entity exposes only redacted text."
     },
     {
       "path": "file_input::FileInputBinding",

@@ -414,10 +414,13 @@ impl OTPInputApi {
         let reason = details
             .reason
             .unwrap_or(OTPInputValueChangeReason::Imperative);
-        let source = details
-            .event
-            .as_ref()
-            .map_or(ChangeSource::Programmatic, InputEvent::source);
+        let source = details.event.as_ref().map_or_else(
+            || {
+                crate::kernel::ChangeReason::Imperative
+                    .source(None, crate::kernel::Cause::current())
+            },
+            InputEvent::source,
+        );
         let value: SharedString = value.into();
         let accepted = self.request(
             self.context.options().clean(&value),
@@ -888,7 +891,12 @@ impl PartSpec for ControlPart {
     type Props = ();
     type State = OTPInputState;
     fn slot() -> SlotDefinition<OTPInputApi, (), OTPInputState> {
-        SlotDefinition::new("control", |_, part: &Part| part.instance.projection())
+        SlotDefinition::new("control", |_, part: &Part| part.instance.projection()).attrs(
+            |_, part| Attrs {
+                disabled: part.instance.disabled(),
+                ..Default::default()
+            },
+        )
     }
 
     fn bind(part: &Part, _: SharedString, window: &mut Window, cx: &mut App) {
@@ -988,6 +996,17 @@ pub fn create_otp_input_controller() -> OTPInputController {
 }
 
 impl OTPInputController {
+    pub(crate) fn agent_state(&self) -> Option<crate::input::InputState> {
+        let api = self.0.instance()?;
+        let options = api.options();
+        Some(crate::input::InputState {
+            filled: !api.get_value().is_empty(),
+            disabled: api.disabled(),
+            read_only: options.read_only,
+            required: options.required,
+        })
+    }
+
     /// Reads the current code.
     #[must_use]
     #[doc(alias = "getValue")]
@@ -1297,6 +1316,103 @@ mod tests {
         cx.simulate_input("9");
         assert_eq!(controller.get_value().as_ref(), "1934");
     }
+    #[gpui::test]
+    fn mounted_otp_control_and_slot_follow_live_disabled_state(cx: &mut TestAppContext) {
+        use crate::field::FieldSet;
+        use gpui::{div, px};
+        use std::cell::Cell;
+
+        struct Code {
+            controller: OtpInputController,
+            direct: bool,
+            inherited: bool,
+            changes: Rc<RefCell<Vec<SharedString>>>,
+            commits: Rc<Cell<usize>>,
+        }
+
+        impl gpui::Render for Code {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let disabled = self.direct || self.inherited;
+                let changes = self.changes.clone();
+                let commits = self.commits.clone();
+                FieldSet::new().disabled(self.inherited).child(
+                    OtpInput::new()
+                        .disabled(self.direct)
+                        .max_length(3)
+                        .controller(&self.controller)
+                        .on_value_change(move |value, _| changes.borrow_mut().push(value.clone()))
+                        .on_value_commit(move |_, _| commits.set(commits.get() + 1))
+                        .child(OtpInputControl::new().aria_label("Code").render(
+                            move |mut props, state, _, _| {
+                                assert_eq!(state.disabled, disabled);
+                                assert_eq!(props.attrs_mut().disabled, disabled);
+                                props.apply(div().w(px(100.)).h(px(32.)))
+                            },
+                        ))
+                        .child(OtpInputSlot::new(0).w(px(32.)).h(px(32.))),
+                )
+            }
+        }
+
+        let controller = create_otp_input_controller();
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let commits = Rc::new(Cell::new(0));
+        let mut page = crate::testing::mount(cx, |_, _| Code {
+            controller: controller.clone(),
+            direct: false,
+            inherited: false,
+            changes: changes.clone(),
+            commits: commits.clone(),
+        });
+        let root = page.root().clone();
+        let instance = controller.0.instance().unwrap();
+        let editor = instance.editor.borrow().clone().unwrap();
+        for (direct, inherited, digit, value, change_count) in [
+            (false, false, "1", "1", 1),
+            (true, false, "9", "1", 1),
+            (false, false, "2", "12", 2),
+            (false, true, "9", "12", 2),
+            (false, false, "3", "123", 3),
+        ] {
+            let disabled = direct || inherited;
+            root.update(page.context(), |view, cx| {
+                view.direct = direct;
+                view.inherited = inherited;
+                cx.notify();
+            });
+            page.settle();
+            if disabled {
+                page.read(|_, window, cx| {
+                    assert!(!editor.read(cx).focus_handle(cx).is_focused(window));
+                });
+            }
+            for (part, key) in [("control", None), ("slot", Some("0"))] {
+                let center = instance
+                    .context()
+                    .element(part, key)
+                    .unwrap()
+                    .bounds()
+                    .unwrap()
+                    .center();
+                page.click(center, Default::default());
+                if disabled || part == "slot" {
+                    page.read(|_, window, cx| {
+                        assert_eq!(
+                            editor.read(cx).focus_handle(cx).is_focused(window),
+                            !disabled
+                        );
+                    });
+                }
+            }
+            page.keys("end");
+            page.type_text(digit);
+            assert_eq!(controller.get_value().as_ref(), value);
+            assert_eq!(changes.borrow().len(), change_count);
+            assert_eq!(commits.get(), usize::from(value == "123"));
+        }
+        assert_eq!(*changes.borrow(), ["1", "12", "123"]);
+    }
+
     #[gpui::test]
     fn otp_control_replacement_keeps_the_editor_selection_after_ime_commit(
         cx: &mut TestAppContext,
