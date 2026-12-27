@@ -16,28 +16,8 @@ pub(crate) fn field(
     enter: Option<EnterKeyHint>,
     required: bool,
 ) -> impl IntoElement {
-    field_with_initial(
-        label,
-        name,
-        placeholder,
-        kind,
-        enter,
-        required,
-        SharedString::default(),
-    )
-}
-
-pub(crate) fn field_with_initial(
-    label: &'static str,
-    name: &'static str,
-    placeholder: &'static str,
-    kind: InputHintKind,
-    enter: Option<EnterKeyHint>,
-    required: bool,
-    initial: SharedString,
-) -> impl IntoElement {
     field_with_input(label, name, placeholder, kind, enter, required, |input| {
-        input.default_value(initial)
+        input
     })
 }
 
@@ -49,7 +29,7 @@ pub(crate) fn field_with_input(
     enter: Option<EnterKeyHint>,
     required: bool,
     configure: impl FnOnce(Input) -> Input,
-) -> impl IntoElement {
+) -> Field {
     let hints = input_hints(kind, InputHintOptions { enter });
     let keyboard = match hints.input_mode {
         Some(InputMode::Search) => "Search keys",

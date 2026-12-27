@@ -1137,7 +1137,7 @@ fn input_hints_code_rejects_an_incomplete_code_and_accepts_six_digits(cx: &mut T
     assert_eq!(focused(cx)["label"], "Phone number");
     cx.simulate_input("5550142");
     press("enter", cx);
-    click("hint-input-code", cx);
+    settle_recovery(cx);
     assert_eq!(focused(cx)["label"], "Verification code");
     cx.simulate_input("123");
     press("enter", cx);
@@ -1146,12 +1146,62 @@ fn input_hints_code_rejects_an_incomplete_code_and_accepts_six_digits(cx: &mut T
             .iter()
             .any(|node| node["label"] == "Enter the 6 digits from the message.")
     );
-    cx.simulate_input("456");
+    assert_eq!(focused(cx)["label"], "Verification code");
+    cx.simulate_input("4567");
+    cx.run_until_parked();
+    assert_eq!(focused(cx)["value"], "123456");
     press("enter", cx);
+    settle_recovery(cx);
+    assert_eq!(focused(cx)["label"], "You're signed in");
+    press("tab enter", cx);
+    settle_recovery(cx);
+    assert_eq!(focused(cx)["label"], "Phone number");
+    assert!(focused(cx)["value"].as_str().unwrap_or_default().is_empty());
+}
+
+#[gpui::test]
+fn input_hints_code_preserves_the_phone_and_limits_an_edit_in_place(cx: &mut TestAppContext) {
+    let cx = mount("behaviors/input-hints-code", cx);
+    press("tab", cx);
+    cx.simulate_input("555 0142");
+    press("enter", cx);
+    settle_recovery(cx);
+    cx.simulate_input("123a56");
+    press("enter", cx);
+    assert_eq!(focused(cx)["label"], "Verification code");
     assert!(
         nodes("Status", cx)
             .iter()
-            .any(|node| node["label"] == "You're signed in")
+            .any(|node| node["label"] == "Enter the 6 digits from the message.")
+    );
+    press("home right right right shift-right", cx);
+    cx.simulate_input("478");
+    cx.run_until_parked();
+    assert_eq!(focused(cx)["value"], "123456");
+    assert!(
+        nodes("Status", cx)
+            .iter()
+            .all(|node| node["label"] != "Enter the 6 digits from the message.")
+    );
+    press("backspace", cx);
+    assert!(
+        focused(cx)["description"]
+            .as_str()
+            .unwrap()
+            .contains("Enter the 6 digits from the message.")
+    );
+    press("tab tab enter", cx);
+    settle_recovery(cx);
+    assert_eq!(focused(cx)["label"], "Phone number");
+    assert_eq!(focused(cx)["value"], "555 0142");
+    press("enter", cx);
+    settle_recovery(cx);
+    assert_eq!(focused(cx)["label"], "Verification code");
+    assert!(focused(cx)["value"].as_str().unwrap_or_default().is_empty());
+    assert!(
+        nodes("Status", cx)
+            .iter()
+            .all(|node| node["label"] != "Enter the 6 digits from the message.")
     );
 }
 
@@ -1258,14 +1308,64 @@ fn input_hints_checkout_filters_pastes_and_keeps_the_caret_at_the_edited_digit(
 }
 
 #[gpui::test]
-fn input_hints_shipping_mounts_the_delivery_controls(cx: &mut TestAppContext) {
+fn input_hints_shipping_preserves_delivery_details_between_edits(cx: &mut TestAppContext) {
     let cx = mount("behaviors/input-hints-contact", cx);
+    let fields = [
+        ("Full name", "Sam Green"),
+        ("Email", "sam@example.com"),
+        ("Phone", ""),
+        ("Street address", "17 Ridge Road"),
+        ("City", "Hillside"),
+        ("Postal code", "23456"),
+        ("Delivery notes", "Leave inside"),
+    ];
     press("tab", cx);
-    assert_eq!(focused(cx)["label"], "Full name");
     assert!(
         nodes("Button", cx)
             .iter()
             .any(|node| node["label"] == "Save Address")
+    );
+    for (label, value) in fields {
+        assert_eq!(focused(cx)["label"], label);
+        if !value.is_empty() {
+            cx.simulate_input(value);
+        }
+        press("tab", cx);
+    }
+    assert_eq!(focused(cx)["label"], "Save Address");
+    press("enter", cx);
+    settle_recovery(cx);
+    assert_eq!(focused(cx)["label"], "Delivering to");
+    assert!(
+        nodes("Group", cx)
+            .iter()
+            .any(|node| node["label"] == "Sam Green · 17 Ridge Road · Hillside, 23456")
+    );
+    let saved = nodes("Status", cx);
+    for line in ["sam@example.com", "“Leave inside”"] {
+        assert!(
+            saved.iter().any(|node| node["label"] == line),
+            "{line}: {saved:?}"
+        );
+    }
+    press("tab enter", cx);
+    settle_recovery(cx);
+    for (label, value) in fields {
+        let field = focused(cx);
+        assert_eq!(field["label"], label);
+        assert_eq!(field["value"].as_str().unwrap_or_default(), value);
+        if label == "Phone" {
+            cx.simulate_input("555 0111");
+        }
+        press("tab", cx);
+    }
+    press("enter", cx);
+    settle_recovery(cx);
+    assert_eq!(focused(cx)["label"], "Delivering to");
+    assert!(
+        nodes("Status", cx)
+            .iter()
+            .any(|node| node["label"] == "sam@example.com · 555 0111")
     );
 }
 
