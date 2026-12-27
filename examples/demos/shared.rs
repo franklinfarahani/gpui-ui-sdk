@@ -87,7 +87,9 @@ impl Render for Stage {
             "behaviors/grid-focus-access"
             | "behaviors/spatial-shelves"
             | "behaviors/spatial-tiles" => 584.,
-            "behaviors/spatial-focus" => 384.,
+            "behaviors/spatial-focus" | "behaviors/keep-focus" => 384.,
+            "behaviors/keep-focus-todo" | "behaviors/keep-focus-priorities" => 448.,
+            "behaviors/keep-focus-stages" => 640.,
             "behaviors/focus-recovery" => 256.,
             "behaviors/focus-recovery-recipients" | "behaviors/focus-recovery-notifications" => {
                 448.

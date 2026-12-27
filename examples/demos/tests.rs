@@ -1719,33 +1719,140 @@ fn command_highlights_preserve_original_text_and_change_modes(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn focus_demo_keeps_a_moved_checklist_item_under_the_keyboard(cx: &mut TestAppContext) {
+fn keep_focus_checklist_follows_a_moved_task_only_when_enabled(cx: &mut TestAppContext) {
     let view = mount("behaviors/keep-focus", cx);
+    for list in ["To do", "Done"] {
+        assert!(nodes("List", view).iter().any(|node| node["label"] == list));
+    }
     press("tab", view);
-    assert_eq!(focused(view)["label"], "Complete Write the intro");
-    let activate = |view: &mut VisualTestContext| {
-        press("enter", view);
-        view.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
-        view.run_until_parked();
-    };
-    activate(view);
-    assert_eq!(focused(view)["label"], "Undo Write the intro");
-    activate(view);
-    assert_eq!(focused(view)["label"], "Complete Write the intro");
+    assert_eq!(focused(view)["label"], "Keep focus on the task");
+    assert_eq!(focused(view)["toggled"], "True");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Write the intro");
+    assert_eq!(focused(view)["toggled"], "False");
+    press("enter", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Write the intro");
+    assert_eq!(focused(view)["toggled"], "True");
+    press("enter", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Write the intro");
+    assert_eq!(focused(view)["toggled"], "False");
+
+    click("Keep focus on the task", view);
+    assert_eq!(focused(view)["toggled"], "False");
+    click("Write the intro", view);
+    settle_recovery(view);
+    assert!(
+        nodes("Button", view)
+            .iter()
+            .any(|node| node["label"] == "Write the intro" && node["toggled"] == "True")
+    );
+    assert!(view.update(|window, cx| {
+        window
+            .focused(cx)
+            .is_none_or(|handle| !handle.is_rendered(window))
+    }));
 }
 
 #[gpui::test]
-fn focus_demos_mount_keyed_lists_and_boards(cx: &mut TestAppContext) {
-    for name in [
-        "keep-focus-todo",
-        "keep-focus-priorities",
-        "keep-focus-stages",
-    ] {
-        let view = mount(&format!("behaviors/{name}"), cx);
-        assert!(nodes("Button", view).len() >= 3, "{name}");
+fn keep_focus_todo_retains_the_checkbox_with_pointer_and_space(cx: &mut TestAppContext) {
+    let view = mount("behaviors/keep-focus-todo", cx);
+    assert_eq!(nodes("CheckBox", view).len(), 5);
+    assert!(
+        nodes("CheckBox", view)
+            .iter()
+            .any(|node| node["label"] == "Water the plants" && node["toggled"] == "True")
+    );
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Book train tickets");
+    assert_eq!(focused(view)["toggled"], "False");
+    press("space", view);
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Book train tickets");
+    assert_eq!(focused(view)["toggled"], "True");
+    assert!(
+        view.debug_bounds("Water the plants").unwrap().top()
+            < view.debug_bounds("Book train tickets").unwrap().top()
+    );
+    press("space", view);
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Book train tickets");
+    assert_eq!(focused(view)["toggled"], "False");
+    click("Water the plants", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Water the plants");
+    assert_eq!(focused(view)["toggled"], "False");
+}
+
+#[gpui::test]
+fn keep_focus_priorities_follows_reordering_and_switches_arrows_at_the_edge(
+    cx: &mut TestAppContext,
+) {
+    let view = mount("behaviors/keep-focus-priorities", cx);
+    let down = "Move Faster checkout down";
+    let up = "Move Faster checkout up";
+    let next = "Move Saved searches down";
+    let last = "Move Invoice exports up";
+    let row =
+        |view: &mut VisualTestContext, selector| view.debug_bounds(selector).unwrap().center().y;
+    assert!(row(view, down) < row(view, next));
+    press("tab", view);
+    assert_eq!(focused(view)["label"], down);
+    click(down, view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], down);
+    assert!(row(view, next) < row(view, down));
+    wait(100, view);
+    assert_eq!(
+        nodes("Status", view)[0]["label"],
+        "Faster checkout is now 2 of 5."
+    );
+    for target in [down, down, up] {
+        press("enter", view);
+        settle_recovery(view);
+        assert_eq!(focused(view)["label"], target);
     }
+    assert!(row(view, last) < row(view, up));
+    press("enter", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], up);
+    assert!(row(view, up) < row(view, last));
+}
+
+#[gpui::test]
+fn keep_focus_stages_follows_the_arrow_then_offer_card_and_resets(cx: &mut TestAppContext) {
+    let view = mount("behaviors/keep-focus-stages", cx);
+    for stage in ["Applied", "Interview", "Offer"] {
+        assert!(
+            nodes("List", view)
+                .iter()
+                .any(|node| node["label"] == stage)
+        );
+    }
+    press("tab tab", view);
+    assert_eq!(focused(view)["label"], "Move Amara to Interview");
+    press("enter", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Move Amara to Offer");
+    click("Move Amara to Offer", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["role"], "ListItem");
+    assert_eq!(focused(view)["label"], "Amara, Designer");
+    wait(100, view);
+    assert_eq!(nodes("Status", view)[0]["label"], "Amara moved to Offer.");
+    assert!(view.debug_bounds("Move Amara to Offer").is_none());
+    click("Start Over", view);
+    settle_recovery(view);
+    assert_eq!(focused(view)["label"], "Start Over");
+    assert!(view.debug_bounds("Move Amara to Interview").is_some());
+    assert!(view.debug_bounds("Move Amara to Offer").is_none());
 }
 
 // FocusRecovery waits until the removed element has left the rendered tree.

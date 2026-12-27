@@ -118,3 +118,49 @@ test("closing a file moves focus to its neighbor and New File opens a fresh tab"
   await expect.poll(async () => (await canvas.screenshot()).equals(last)).toBe(true);
   await expect(frame.locator("textarea")).toBeFocused();
 });
+
+for (const [name, key, tabs] of [
+  ["keep-focus", "Enter", 2],
+  ["keep-focus-todo", "Space", 1],
+] as const) {
+  test(`${name} carries keyboard focus to Done and back`, async ({ page }) => {
+    const { canvas, frame } = await launch(page, "/behaviors/keep-focus/", `behaviors/${name}`);
+    for (let i = 0; i < tabs; i++) await page.keyboard.press("Tab");
+    const original = await canvas.screenshot();
+    await page.keyboard.press(key);
+    await expect.poll(async () => (await canvas.screenshot()).equals(original)).toBe(false);
+    await page.keyboard.press(key);
+    await expect.poll(async () => (await canvas.screenshot()).equals(original)).toBe(true);
+    await expect(frame.locator("textarea")).toBeFocused();
+  });
+}
+
+test("the priority at the bottom keeps the enabled arrow", async ({ page }) => {
+  const { canvas } = await launch(
+    page,
+    "/behaviors/keep-focus/",
+    "behaviors/keep-focus-priorities",
+  );
+  await page.keyboard.press("Tab");
+  const initial = await canvas.screenshot();
+  for (let i = 0; i < 8; i++) {
+    const before = await canvas.screenshot();
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await canvas.screenshot()).equals(before)).toBe(false);
+  }
+  await expect.poll(async () => (await canvas.screenshot()).equals(initial)).toBe(true);
+});
+
+test("the applicant moves twice then stops at Offer", async ({ page }) => {
+  const { canvas } = await launch(page, "/behaviors/keep-focus/", "behaviors/keep-focus-stages");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  for (let i = 0; i < 2; i++) {
+    const before = await canvas.screenshot();
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await canvas.screenshot()).equals(before)).toBe(false);
+  }
+  const offer = await canvas.screenshot();
+  await page.keyboard.press("Enter");
+  expect((await canvas.screenshot()).equals(offer)).toBe(true);
+});
