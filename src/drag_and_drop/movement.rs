@@ -853,7 +853,7 @@ impl Transfer {
         event: &KeyDownEvent,
         item: &str,
         rtl: bool,
-        order: Option<(ReorderOrientation, usize)>,
+        orientation: Option<&dyn Fn() -> ReorderOrientation>,
     ) -> MoveKeyResult {
         let stroke = &event.keystroke;
         let key = stroke.key.as_str();
@@ -884,23 +884,15 @@ impl Transfer {
             "space" | "enter" => {
                 self.drop();
             }
-            _ => self.navigate(key, modified, rtl, order),
+            // Transfer reserves modified horizontal arrows for the host.
+            // Reorder leaves all modified navigation alone.
+            _ if modified && (orientation.is_some() || matches!(key, "left" | "right")) => {}
+            _ => self.navigate(key, rtl, orientation.map(|read| read())),
         }
         MoveKeyResult::Handled
     }
 
-    fn navigate(
-        &mut self,
-        key: &str,
-        modified: bool,
-        rtl: bool,
-        order: Option<(ReorderOrientation, usize)>,
-    ) {
-        // Transfer reserves modified horizontal arrows for the host. Reorder
-        // leaves all modified navigation alone.
-        if modified && (order.is_some() || matches!(key, "left" | "right")) {
-            return;
-        }
+    fn navigate(&mut self, key: &str, rtl: bool, order: Option<ReorderOrientation>) {
         let Some(draft) = &self.draft else {
             return;
         };
@@ -912,8 +904,16 @@ impl Transfer {
             "end" => last,
             "up" | "down" => {
                 let stride = match order {
-                    Some((ReorderOrientation::Horizontal, _)) => return,
-                    Some((ReorderOrientation::Grid, columns)) => columns.max(1),
+                    Some(ReorderOrientation::Horizontal) => return,
+                    Some(ReorderOrientation::Grid) => {
+                        let tops: Vec<_> = self
+                            .items
+                            .in_render_order()
+                            .iter()
+                            .filter_map(|part| part.bounds().map(|bounds| bounds.top()))
+                            .collect();
+                        reorder_grid_columns(&tops)
+                    }
                     _ => 1,
                 };
                 if key == "up" {
@@ -940,7 +940,7 @@ impl Transfer {
                 }
                 return;
             }
-            "left" | "right" if !matches!(order, Some((ReorderOrientation::Vertical, _))) => {
+            "left" | "right" if !matches!(order, Some(ReorderOrientation::Vertical)) => {
                 if (key == "right") != rtl {
                     at + 1
                 } else {
@@ -979,7 +979,7 @@ pub enum ReorderOrientation {
 
 /// Counts the first row from item tops in render order. The minimum is one.
 #[must_use]
-pub fn reorder_grid_columns(tops: &[Pixels]) -> usize {
+fn reorder_grid_columns(tops: &[Pixels]) -> usize {
     let Some(&first) = tops.first() else {
         return 1;
     };
@@ -1007,8 +1007,8 @@ pub struct ReorderOptions {
     pub message: Option<Box<ReorderFormatter>>,
     /// Synchronous update batch around draft operations.
     pub step: Option<Box<MoveStep>>,
-    /// Layout controls arrows and pointer hit testing.
-    pub orientation: ReorderOrientation,
+    /// Reads the current layout for navigation and pointer placement. Defaults to vertical.
+    pub orientation: Option<Box<dyn Fn() -> ReorderOrientation>>,
     /// Keys that should move with the picked-up item.
     pub group: Option<Box<Group>>,
     /// Rejects pickup for disabled items.
@@ -1025,7 +1025,7 @@ impl std::fmt::Debug for ReorderOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReorderOptions")
             .field("has_owner", &self.key.is_some())
-            .field("orientation", &self.orientation)
+            .field("has_orientation", &self.orientation.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -1044,12 +1044,21 @@ pub struct ReorderDraft<'a> {
 }
 
 /// A keyed single-list reorder controller with group pickups and announcements.
-#[derive(Debug)]
 pub struct Reorder {
     slot: crate::kernel::SlotName,
     preview: bool,
     transfer: Transfer,
-    orientation: ReorderOrientation,
+    orientation: Box<dyn Fn() -> ReorderOrientation>,
+}
+
+impl std::fmt::Debug for Reorder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reorder")
+            .field("slot", &self.slot)
+            .field("preview", &self.preview)
+            .field("transfer", &self.transfer)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Constructs a reorder controller with the supplied committed order.
@@ -1113,7 +1122,7 @@ pub fn create_reorder(order: Vec<String>, options: ReorderOptions) -> Reorder {
                 ..Default::default()
             },
         ),
-        orientation,
+        orientation: orientation.unwrap_or_else(|| Box::new(ReorderOrientation::default)),
     }
 }
 
@@ -1199,7 +1208,7 @@ impl Reorder {
             remaining.remove(key.as_str());
         }
         let index = pointer_index(
-            self.orientation,
+            (self.orientation)(),
             pointer,
             rtl,
             bounds
@@ -1210,16 +1219,10 @@ impl Reorder {
         self.transfer.move_synced("", index)
     }
 
-    /// Handles GPUI keystrokes. For a grid, supply the number of items in its first row.
-    pub fn keydown(
-        &mut self,
-        event: &KeyDownEvent,
-        item: &str,
-        rtl: bool,
-        columns: usize,
-    ) -> MoveKeyResult {
+    /// Handles GPUI keystrokes. A grid uses the first row of bound items for vertical moves.
+    pub fn keydown(&mut self, event: &KeyDownEvent, item: &str, rtl: bool) -> MoveKeyResult {
         self.transfer
-            .key_down_for(event, item, rtl, Some((self.orientation, columns)))
+            .key_down_for(event, item, rtl, Some(&*self.orientation))
     }
 
     /// Commits a drop if the proposed order changed and was accepted.
@@ -1282,14 +1285,8 @@ mod tests {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
 
-    fn press(
-        reorder: &mut Reorder,
-        item: &str,
-        key: &'static str,
-        rtl: bool,
-        columns: usize,
-    ) -> MoveKeyResult {
-        reorder.keydown(&key_event(key), item, rtl, columns)
+    fn press(reorder: &mut Reorder, item: &str, key: &'static str, rtl: bool) -> MoveKeyResult {
+        reorder.keydown(&key_event(key), item, rtl)
     }
 
     fn key_event(key: &'static str) -> KeyDownEvent {
@@ -1307,16 +1304,10 @@ mod tests {
             ..key_event("space")
         };
         let mut reorder = create_reorder(keys(&["a", "b"]), ReorderOptions::default());
-        assert_eq!(
-            reorder.keydown(&held, "a", false, 1),
-            MoveKeyResult::Handled
-        );
+        assert_eq!(reorder.keydown(&held, "a", false), MoveKeyResult::Handled);
         assert!(reorder.moving("a"));
-        press(&mut reorder, "a", "down", false, 1);
-        assert_eq!(
-            reorder.keydown(&held, "a", false, 1),
-            MoveKeyResult::Handled
-        );
+        press(&mut reorder, "a", "down", false);
+        assert_eq!(reorder.keydown(&held, "a", false), MoveKeyResult::Handled);
         assert!(!reorder.moving("a"));
         assert_eq!(reorder.committed(), ["b", "a"]);
 
@@ -1343,9 +1334,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        press(&mut reorder, "b", "space", false, 1);
+        press(&mut reorder, "b", "space", false);
         order.borrow_mut().insert(0, "x".into());
-        press(&mut reorder, "b", "down", false, 1);
+        press(&mut reorder, "b", "down", false);
         assert_eq!(reorder.order(), ["x", "a", "c", "b"]);
 
         let lists = Rc::new(RefCell::new(vec![
@@ -1392,7 +1383,7 @@ mod tests {
                     .on_key_down(cx.listener(move |this, event, window, cx| {
                         use crate::navigation::{Item, NavigationKey, RovingNavigation};
 
-                        let result = this.reorder.keydown(event, &key, false, 1);
+                        let result = this.reorder.keydown(event, &key, false);
                         if result == MoveKeyResult::Unhandled && event.keystroke.key == "down" {
                             let order = this.reorder.order();
                             let items: Vec<_> = order.iter().cloned().map(Item::new).collect();
@@ -1504,16 +1495,16 @@ mod tests {
             },
         );
         assert_eq!(
-            press(&mut reorder, "b", "space", false, 1),
+            press(&mut reorder, "b", "space", false),
             MoveKeyResult::Handled
         );
         assert!(reorder.moving("b"));
         assert!(!reorder.dragging("b"));
-        press(&mut reorder, "b", "down", false, 1);
-        press(&mut reorder, "b", "down", false, 1);
+        press(&mut reorder, "b", "down", false);
+        press(&mut reorder, "b", "down", false);
         assert_eq!(reorder.order(), ["a", "c", "d", "b"]);
         assert_eq!(reorder.committed(), ["a", "b", "c", "d"]);
-        press(&mut reorder, "b", "space", false, 1);
+        press(&mut reorder, "b", "space", false);
         assert!(reorder.draft().is_none());
         assert_eq!(reorder.committed(), ["a", "c", "d", "b"]);
         assert_eq!(
@@ -1525,57 +1516,75 @@ mod tests {
         );
     }
 
-    #[test]
-    fn keyboard_navigation_respects_axes_boundaries_and_modifiers() {
+    #[gpui::test]
+    fn keyboard_navigation_respects_axes_boundaries_and_modifiers(cx: &mut gpui::TestAppContext) {
         let order = keys(&["a", "b", "c", "d", "e", "f"]);
         let mut reorder = create_reorder(order.clone(), ReorderOptions::default());
         assert_eq!(
-            press(&mut reorder, "c", "down", false, 1),
+            press(&mut reorder, "c", "down", false),
             MoveKeyResult::Unhandled
         );
-        press(&mut reorder, "c", "space", false, 1);
-        press(&mut reorder, "c", "home", false, 1);
+        press(&mut reorder, "c", "space", false);
+        press(&mut reorder, "c", "home", false);
         assert_eq!(reorder.order(), ["c", "a", "b", "d", "e", "f"]);
-        press(&mut reorder, "c", "up", false, 1);
+        press(&mut reorder, "c", "up", false);
         assert_eq!(reorder.order(), ["c", "a", "b", "d", "e", "f"]);
         assert_eq!(
-            press(&mut reorder, "c", "right", false, 1),
+            press(&mut reorder, "c", "right", false),
             MoveKeyResult::Handled
         );
         assert_eq!(
-            press(&mut reorder, "c", "ctrl-down", false, 1),
+            press(&mut reorder, "c", "ctrl-down", false),
             MoveKeyResult::Handled
         );
         assert_eq!(reorder.order(), ["c", "a", "b", "d", "e", "f"]);
-        press(&mut reorder, "c", "end", false, 1);
+        press(&mut reorder, "c", "end", false);
         assert_eq!(reorder.order(), ["a", "b", "d", "e", "f", "c"]);
 
         let mut horizontal = create_reorder(
             order.clone(),
             ReorderOptions {
-                orientation: ReorderOrientation::Horizontal,
+                orientation: Some(Box::new(|| ReorderOrientation::Horizontal)),
                 ..Default::default()
             },
         );
-        press(&mut horizontal, "a", "space", true, 1);
-        press(&mut horizontal, "a", "left", true, 1);
+        press(&mut horizontal, "a", "space", true);
+        press(&mut horizontal, "a", "left", true);
         assert_eq!(horizontal.order(), ["b", "a", "c", "d", "e", "f"]);
 
         let mut grid = create_reorder(
             order,
             ReorderOptions {
-                orientation: ReorderOrientation::Grid,
+                orientation: Some(Box::new(|| ReorderOrientation::Grid)),
                 ..Default::default()
             },
         );
-        press(&mut grid, "a", "space", false, 3);
-        press(&mut grid, "a", "down", false, 3);
+        let _cells = cx.update(|cx| {
+            let parts = crate::kernel::Parts::default();
+            ["a", "b", "c", "d", "e", "f"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    let part = parts.ensure("item", &name.into(), cx);
+                    part.measure(Bounds::new(
+                        gpui::point(
+                            gpui::px((i % 3) as f32 * 40.),
+                            gpui::px((i / 3) as f32 * 40.),
+                        ),
+                        gpui::size(gpui::px(36.), gpui::px(36.)),
+                    ));
+                    grid.bind("item", part)
+                })
+                .collect::<Vec<_>>()
+        });
+        press(&mut grid, "a", "space", false);
+        press(&mut grid, "a", "down", false);
         assert_eq!(grid.order(), ["b", "c", "d", "a", "e", "f"]);
-        press(&mut grid, "a", "down", false, 3);
+        press(&mut grid, "a", "down", false);
         assert_eq!(grid.order(), ["b", "c", "d", "a", "e", "f"]);
-        press(&mut grid, "a", "right", false, 3);
+        press(&mut grid, "a", "right", false);
         assert_eq!(grid.order(), ["b", "c", "d", "e", "a", "f"]);
-        press(&mut grid, "a", "up", false, 3);
+        press(&mut grid, "a", "up", false);
         assert_eq!(grid.order(), ["b", "a", "c", "d", "e", "f"]);
     }
 
@@ -1591,17 +1600,17 @@ mod tests {
             },
         );
         assert_eq!(
-            press(&mut reorder, "b", "space", false, 1),
+            press(&mut reorder, "b", "space", false),
             MoveKeyResult::Unhandled
         );
         assert!(!reorder.moving("b"));
-        press(&mut reorder, "a", "space", false, 1);
-        press(&mut reorder, "a", "down", false, 1);
-        press(&mut reorder, "a", "space", false, 1);
+        press(&mut reorder, "a", "space", false);
+        press(&mut reorder, "a", "down", false);
+        press(&mut reorder, "a", "space", false);
         assert_eq!(reorder.order(), ["b", "a", "c"]);
         disabled.set(false);
         assert_eq!(
-            press(&mut reorder, "b", "space", false, 1),
+            press(&mut reorder, "b", "space", false),
             MoveKeyResult::Handled
         );
         assert!(reorder.moving("b"));
@@ -1618,13 +1627,13 @@ mod tests {
                 ..Default::default()
             },
         );
-        press(&mut reorder, "a", "space", false, 1);
-        press(&mut reorder, "a", "down", false, 1);
+        press(&mut reorder, "a", "space", false);
+        press(&mut reorder, "a", "down", false);
         assert!(!reorder.focus_left_from("b"));
         assert!(reorder.focus_left_from("a"));
         assert_eq!(reorder.order(), ["a", "b", "c", "d"]);
         assert!(reorder.draft().is_none());
-        press(&mut reorder, "a", "space", false, 1);
+        press(&mut reorder, "a", "space", false);
         *state.borrow_mut() = keys(&["b", "c", "d"]);
         assert_eq!(reorder.order(), ["b", "c", "d"]);
         assert!(reorder.draft().is_none());
@@ -1632,7 +1641,7 @@ mod tests {
         assert!(!reorder.focus_left_from("b"));
         assert!(reorder.moving("b"));
         assert_eq!(
-            press(&mut reorder, "b", "tab", false, 1),
+            press(&mut reorder, "b", "tab", false),
             MoveKeyResult::ContinueTab
         );
         assert!(reorder.draft().is_none());
@@ -1659,10 +1668,10 @@ mod tests {
                     ..Default::default()
                 },
             );
-            press(&mut reorder, "a", "space", false, 1);
-            press(&mut reorder, "a", "down", false, 1);
+            press(&mut reorder, "a", "space", false);
+            press(&mut reorder, "a", "down", false);
             assert_ne!(reorder.order(), order);
-            press(&mut reorder, "a", end, false, 1);
+            press(&mut reorder, "a", end, false);
             assert_eq!(steps.get(), 3);
             assert_eq!(reorder.order(), order);
             assert!(reorder.draft().is_none());
@@ -1802,10 +1811,10 @@ mod tests {
                 ..Default::default()
             },
         );
-        press(&mut reorder, "a", "space", false, 1);
+        press(&mut reorder, "a", "space", false);
         *owner.borrow_mut() = keys(&["b", "c"]);
         assert_eq!(
-            press(&mut reorder, "b", "space", false, 1),
+            press(&mut reorder, "b", "space", false),
             MoveKeyResult::Handled
         );
         assert!(reorder.moving("b"));
@@ -1828,9 +1837,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        press(&mut reorder, "a", "space", false, 1);
-        press(&mut reorder, "a", "down", false, 1);
-        press(&mut reorder, "a", "space", false, 1);
+        press(&mut reorder, "a", "space", false);
+        press(&mut reorder, "a", "down", false);
+        press(&mut reorder, "a", "space", false);
         assert!(reorder.draft().is_none());
         assert_eq!(reorder.order(), ["b", "a", "c", "d"]);
         assert_eq!(steps.get(), 3);
@@ -1841,9 +1850,9 @@ mod tests {
         assert!(reorder.pending_deadline().is_none());
         assert_eq!(steps.get(), 3);
 
-        press(&mut reorder, "a", "space", false, 1);
-        press(&mut reorder, "a", "up", false, 1);
-        press(&mut reorder, "a", "space", false, 1);
+        press(&mut reorder, "a", "space", false);
+        press(&mut reorder, "a", "up", false);
+        press(&mut reorder, "a", "space", false);
         *state.borrow_mut() = keys(&["a", "b", "c"]);
         assert_eq!(reorder.order(), ["a", "b", "c"]);
         assert!(reorder.draft().is_none());
@@ -1897,17 +1906,17 @@ mod tests {
                 },
             );
             for key in ["space", "down", "space"] {
-                press(&mut reorder, "a", key, false, 1);
+                press(&mut reorder, "a", key, false);
             }
             assert!(!reorder.moving("a") && !reorder.dragging("a"));
             for key in ["down", "escape"] {
                 assert_eq!(
-                    press(&mut reorder, "a", key, false, 1),
+                    press(&mut reorder, "a", key, false),
                     MoveKeyResult::Unhandled
                 );
             }
             assert_eq!(reorder.order(), ["b", "a", "c", "d"]);
-            press(&mut reorder, "a", "space", false, 1);
+            press(&mut reorder, "a", "space", false);
             assert!(reorder.moving("a"));
             if wait {
                 reorder
@@ -1916,8 +1925,8 @@ mod tests {
                 assert!(reorder.moving("a"));
                 assert_eq!(reorder.order(), ["a", "b", "c", "d"]);
             } else {
-                press(&mut reorder, "a", "down", false, 1);
-                press(&mut reorder, "a", "space", false, 1);
+                press(&mut reorder, "a", "down", false);
+                press(&mut reorder, "a", "space", false);
                 assert_eq!(proposals.borrow()[1], ["b", "c", "a", "d"]);
             }
         }
@@ -1943,21 +1952,21 @@ mod tests {
             },
         );
         for (item, arrow) in [("a", "down"), ("c", "up")] {
-            press(&mut reorder, item, "space", false, 1);
-            press(&mut reorder, item, arrow, false, 1);
-            press(&mut reorder, item, "space", false, 1);
+            press(&mut reorder, item, "space", false);
+            press(&mut reorder, item, arrow, false);
+            press(&mut reorder, item, "space", false);
             assert!(!reorder.moving(item));
         }
-        press(&mut reorder, "d", "space", false, 1);
+        press(&mut reorder, "d", "space", false);
         let before = (steps.get(), writes.get());
         *state.borrow_mut() = keys(&["b", "a", "c", "d"]);
         assert_eq!(reorder.order(), ["b", "c", "a", "d"]);
         assert_eq!((steps.get(), writes.get()), before);
         assert!(reorder.moving("d"));
-        press(&mut reorder, "d", "up", false, 1);
-        press(&mut reorder, "d", "space", false, 1);
+        press(&mut reorder, "d", "up", false);
+        press(&mut reorder, "d", "space", false);
         assert_eq!(reorder.order(), ["b", "c", "d", "a"]);
-        press(&mut reorder, "a", "space", false, 1);
+        press(&mut reorder, "a", "space", false);
         reorder
             .transfer
             .follow_at(reorder.pending_deadline().unwrap());
@@ -2114,7 +2123,7 @@ mod tests {
         );
         for (item, direction) in [("a", "down"), ("c", "up")] {
             for key in ["space", direction, "space"] {
-                press(&mut reorder, item, key, false, 1);
+                press(&mut reorder, item, key, false);
             }
         }
         let second = ["b", "c", "a", "d"];

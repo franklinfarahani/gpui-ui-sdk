@@ -186,7 +186,7 @@ impl PartSpec for Handle {
                 }
             })
             .on_key_down(|part, event, window, cx| {
-                let result = part.instance.api().reorder.borrow_mut().keydown(event, part.props.key, false, 1);
+                let result = part.instance.api().reorder.borrow_mut().keydown(event, part.props.key, false);
                 result.apply(window, cx);
                 window.refresh();
             })

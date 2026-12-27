@@ -94,6 +94,20 @@ impl<K: Clone + Eq + Hash + 'static> Targets<K> {
         })
     }
 
+    pub(super) fn in_render_order(&self) -> Vec<Rc<PartHandle>> {
+        let entries = self.0.borrow();
+        let mut seen = HashSet::new();
+        let mut parts: Vec<_> = entries
+            .iter()
+            .rev()
+            .filter(|(key, _)| seen.insert(key))
+            .map(|(_, part)| part.clone())
+            .collect();
+        parts.reverse();
+        crate::kernel::in_document_order(&mut parts);
+        parts
+    }
+
     pub(crate) fn measured(&self) -> Vec<(K, Bounds<Pixels>)> {
         let entries = self.0.borrow();
         let mut seen = HashSet::new();

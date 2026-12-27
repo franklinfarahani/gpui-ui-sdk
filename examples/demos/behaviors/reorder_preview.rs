@@ -246,8 +246,7 @@ impl PartSpec for Item {
             .on_key_down(|part, event, window, cx| {
                 let _ = part.props.queue.update(cx, |queue, cx| {
                     let name = &part.props.name;
-                    let columns = queue.kind.grid(window.viewport_size().width).map_or(1, |grid| grid.columns);
-                    let result = queue.reorder.borrow_mut().keydown(event, name, false, columns);
+                    let result = queue.reorder.borrow_mut().keydown(event, name, false);
                     result.apply(window, cx);
                     let focus = match result {
                         MoveKeyResult::Unhandled => {
@@ -526,7 +525,7 @@ pub(super) fn open(kind: QueueKind, window: &mut Window, cx: &mut App) -> impl I
             items,
             ReorderOptions {
                 slot: "item",
-                orientation,
+                orientation: Some(Box::new(move || orientation)),
                 group: if kind == QueueKind::Backlog {
                     Some(Box::new(move |key| group.group(key)))
                 } else {

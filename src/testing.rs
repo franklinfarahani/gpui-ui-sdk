@@ -2091,7 +2091,7 @@ mod tests {
                             |this, event, window, cx| {
                                 this.reorder
                                     .borrow_mut()
-                                    .keydown(event, "Intro", this.direction == Direction::Rtl, 3)
+                                    .keydown(event, "Intro", this.direction == Direction::Rtl)
                                     .apply(window, cx);
                             },
                         )),
@@ -2140,7 +2140,7 @@ mod tests {
             let reorder = Rc::new(RefCell::new(create_reorder(
                 labels.map(String::from).into(),
                 ReorderOptions {
-                    orientation,
+                    orientation: Some(Box::new(move || orientation)),
                     set: Some(Box::new(move |order, reason| {
                         record_change.borrow_mut().push((order.to_vec(), reason));
                         true

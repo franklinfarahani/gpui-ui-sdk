@@ -15,8 +15,8 @@
 //!
 //! Run keyboard events through the item's controller while its handle has focus.
 //! Pass unhandled keys to the view's focus navigation and keep the same item
-//! and child focus handles when a move rearranges the list. For grids, use
-//! [`reorder_grid_columns`] with the measured item tops to obtain the keyboard stride.
+//! and child focus handles when a move rearranges the list. For grids,
+//! bind every cell so Up and Down follow the current first row after a resize.
 //! Call [`Reorder::focus_left_from`] when focus leaves the item that started the pickup.
 //!
 //! For an imperative move, pass the window and app after the destination.

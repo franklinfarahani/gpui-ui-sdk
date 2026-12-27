@@ -2669,11 +2669,6 @@
       "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
     },
     {
-      "path": "drag_and_drop::reorder_grid_columns",
-      "kind": "function",
-      "reason": "design.md forced adaptations: Native tree and grid adapters supply their own rows, model validation, focus and accepted move events."
-    },
-    {
       "path": "drag_and_drop::Transfer::committed",
       "kind": "method",
       "reason": "design.md forced adaptations: A GPUI owner supplies authoritative state and schedules controlled draft acknowledgement and expiry on its own event loop."

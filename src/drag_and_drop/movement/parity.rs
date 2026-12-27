@@ -81,6 +81,80 @@ fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
 }
 
+#[gpui::test]
+fn grid_navigation_reads_the_rendered_row_and_live_orientation(cx: &mut gpui::TestAppContext) {
+    let kind = Rc::new(Cell::new(ReorderOrientation::Grid));
+    let read = kind.clone();
+    let names = ["a", "b", "c", "d", "e"];
+    let mut reorder = create_reorder(
+        keys(&names),
+        ReorderOptions {
+            orientation: Some(Box::new(move || read.get())),
+            ..Default::default()
+        },
+    );
+    let parts = crate::kernel::Parts::default();
+    let handles = cx.update(|cx| names.map(|name| parts.ensure("item", &name.into(), cx)));
+    let layout = |columns: usize| {
+        for (i, handle) in handles.iter().enumerate() {
+            handle.measure(rect(
+                (i % columns) as f32 * 40.,
+                (i / columns) as f32 * 40.,
+                36.,
+                36.,
+            ));
+        }
+    };
+    layout(3);
+    // Subscription order can differ from the order of the rendered cells.
+    let _leases: Vec<_> = handles
+        .iter()
+        .rev()
+        .map(|handle| reorder.bind("item", handle.clone()))
+        .collect();
+    assert!(reorder.grab("a"));
+    let move_key = |list: &mut Reorder, key: &'static str| {
+        assert_eq!(
+            list.keydown(
+                &KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                },
+                "a",
+                false
+            ),
+            MoveKeyResult::Handled
+        );
+    };
+    move_key(&mut reorder, "down");
+    assert_eq!(reorder.order(), ["b", "c", "d", "a", "e"]);
+    layout(2);
+    move_key(&mut reorder, "up");
+    assert_eq!(reorder.order(), ["b", "a", "c", "d", "e"]);
+    kind.set(ReorderOrientation::Horizontal);
+    move_key(&mut reorder, "down");
+    assert_eq!(reorder.order(), ["b", "a", "c", "d", "e"]);
+    kind.set(ReorderOrientation::Vertical);
+    move_key(&mut reorder, "down");
+    assert_eq!(reorder.order(), ["b", "c", "a", "d", "e"]);
+    assert!(reorder.cancel());
+
+    assert!(reorder.grab_pointer("a"));
+    let at = point(px(100.), px(0.));
+    let rows = || {
+        [
+            ("b", rect(0., 0., 36., 36.)),
+            ("c", rect(40., 0., 36., 36.)),
+        ]
+    };
+    reorder.pointer_position(at, false, rows());
+    assert_eq!(reorder.order(), names);
+    kind.set(ReorderOrientation::Horizontal);
+    assert!(reorder.pointer_position(at, false, rows()));
+    assert_eq!(reorder.order(), ["b", "c", "a", "d", "e"]);
+}
+
 #[test]
 fn pointer_midpoints_count_in_both_directions() {
     let middles = [20., 60., 100.].map(|y| rect(0., y - 10., 20., 20.));
@@ -131,7 +205,7 @@ fn reorder_grid_pointer_counts_rows_and_commits_once() {
     let mut reorder = create_reorder(
         keys(&names),
         ReorderOptions {
-            orientation: ReorderOrientation::Grid,
+            orientation: Some(Box::new(|| ReorderOrientation::Grid)),
             set: Some(Box::new(move |order, reason| {
                 capture.borrow_mut().push((order.to_vec(), reason));
                 true

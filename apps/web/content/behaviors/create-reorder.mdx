@@ -51,7 +51,7 @@ Use the dragged item’s grab offset and its latest layout position when paintin
 
 ## Reorder a Grid
 
-Choose grid orientation and derive the keyboard stride from the displayed columns.
+Set `ReorderOptions::orientation` to a callback that returns `ReorderOrientation::Grid`. Bind every cell so Up and Down can count the items in the first row after a resize. The controller reads the current orientation as you move, including during a drag.
 
 <Demo
   name="behaviors/reorder-grid"
