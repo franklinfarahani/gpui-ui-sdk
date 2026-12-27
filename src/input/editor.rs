@@ -847,7 +847,7 @@ struct EditorLayout {
     bounds: Bounds<Pixels>,
     line_height: Pixels,
     scroll: Pixels,
-    right_to_left: bool,
+    align: TextAlign,
     placeholder: bool,
     value: String,
 }
@@ -954,12 +954,13 @@ impl EditorLayout {
             input.value()
         };
         let line_height = window.line_height().max(px(1.));
+        let style = window.text_style();
         let lines = shape(
             text,
             (bounds.size.width - px(2.)).max(px(1.)),
             input.composition.as_ref().map(|state| &state.marked),
             placeholder,
-            &window.text_style(),
+            &style,
             window,
         );
         let mut rows = Vec::new();
@@ -1019,7 +1020,11 @@ impl EditorLayout {
             bounds,
             line_height,
             scroll: input.scroll,
-            right_to_left: input.options.right_to_left,
+            align: if input.options.right_to_left {
+                TextAlign::Right
+            } else {
+                style.text_align
+            },
             placeholder,
             value: input.value().to_owned(),
         }
@@ -1049,11 +1054,24 @@ impl EditorLayout {
     }
 
     fn row_left(&self, row: &VisualRow) -> Pixels {
-        if self.right_to_left {
-            (self.bounds.size.width - px(2.)).max(px(1.)) - row.width
-        } else {
-            px(0.)
+        let spare = (self.bounds.size.width - px(2.)).max(px(1.)) - row.width;
+        match self.align {
+            TextAlign::Left => px(0.),
+            TextAlign::Center => spare / 2.,
+            TextAlign::Right => spare,
         }
+    }
+
+    // GPUI 0.3 resets a continuing underline to the paragraph's left
+    // edge after a soft wrap, even for centered and right-aligned rows.
+    fn underline_origin(&self, index: usize) -> Point<Pixels> {
+        let row = &self.rows[index];
+        let line = &self.lines[row.line];
+        point(
+            self.bounds.left() + self.row_left(row),
+            self.row_top(index)
+                + gpui::underline_y_offset(self.line_height, line.ascent(), line.descent()),
+        )
     }
 
     fn visual_step(&self, caret: usize, upstream: bool, right: bool) -> Option<(usize, bool)> {
@@ -1192,8 +1210,16 @@ impl Element for TextSurface {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         if !options.auto_resize {
-            style.size.height = (rows * line_height).into();
-            return (window.request_layout(style, [], cx), ());
+            // A fixed-height parent owns the viewport. In an auto-sized
+            // field the row count supplies the intrinsic height instead.
+            style.size.height = relative(1.).into();
+            let node = window.request_measured_layout(style, move |known, _, _, _| {
+                size(
+                    known.width.unwrap_or_default(),
+                    known.height.unwrap_or(rows * line_height),
+                )
+            });
+            return (node, ());
         }
         let text = input.value().to_owned();
         let marked = input.composition.as_ref().map(|state| state.marked.clone());
@@ -1304,18 +1330,13 @@ impl Element for TextSurface {
                     window.paint_quad(fill(rect, window.text_style().color.opacity(0.3)));
                 }
             }
-            let align = if layout.right_to_left {
-                TextAlign::Right
-            } else {
-                TextAlign::Left
-            };
             for line in &layout.lines {
                 let height = line.size(layout.line_height).height;
                 if y + height > bounds.top() && y < bounds.bottom() {
                     let _ = line.paint(
                         point(bounds.left(), y),
                         layout.line_height,
-                        align,
+                        layout.align,
                         Some(Bounds::new(
                             bounds.origin,
                             size((bounds.size.width - px(2.)).max(px(1.)), height),
@@ -1325,6 +1346,27 @@ impl Element for TextSurface {
                     );
                 }
                 y += height;
+            }
+            let style = window.text_style();
+            if let Some(mut underline) = style.underline {
+                underline.color.get_or_insert(if layout.placeholder {
+                    style.color.opacity(0.55)
+                } else {
+                    style.color
+                });
+                for (index, row) in layout.rows.iter().enumerate() {
+                    let top = layout.row_top(index);
+                    if top >= bounds.bottom() {
+                        break;
+                    }
+                    if row.width > px(0.) && top + layout.line_height > bounds.top() {
+                        window.paint_underline(
+                            layout.underline_origin(index),
+                            row.width,
+                            &underline,
+                        );
+                    }
+                }
             }
             if focused && selection.is_empty() {
                 for rect in layout.selection_rects(selection, upstream) {
@@ -1377,6 +1419,7 @@ impl Render for Textarea {
         let mut root = div()
             .id("textarea")
             .w_full()
+            .when(!self.options.auto_resize, |root| root.h_full())
             .role(Role::MultilineTextInput)
             .aria_label(self.options.label.clone())
             .aria_description(self.options.description.clone())
@@ -2094,17 +2137,28 @@ mod tests {
 
     #[gpui::test]
     fn textarea_auto_resize_follows_native_edits_and_options(cx: &mut TestAppContext) {
-        let (area, cx) = cx.add_window_view(|window, cx| {
-            let area = Textarea::new(
-                TextareaOptions {
-                    rows: 1,
-                    ..Default::default()
-                },
-                cx,
-            );
-            area.focus.focus(window, cx);
-            area
+        // Mount inside an auto-sized field as in the public Textarea part.
+        // The window itself always supplies a definite viewport height.
+        struct Field(Entity<Textarea>);
+        impl Render for Field {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().child(div().child(self.0.clone()))
+            }
+        }
+        let (field, cx) = cx.add_window_view(|window, cx| {
+            let area = cx.new(|cx| {
+                Textarea::new(
+                    TextareaOptions {
+                        rows: 1,
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            });
+            area.read(cx).focus.clone().focus(window, cx);
+            Field(area)
         });
+        let area = field.read_with(cx, |field, _| field.0.clone());
         let rows = |cx: &mut gpui::VisualTestContext| {
             area.read_with(cx, |area, _| {
                 let layout = area.layout.as_ref().unwrap();
@@ -2142,6 +2196,108 @@ mod tests {
         assert_eq!(rows(cx), 2.0);
         resize(false, cx);
         assert_eq!(rows(cx), 1.0);
+    }
+
+    #[gpui::test]
+    fn multiline_editor_uses_the_allocated_height_and_keeps_its_intrinsic_rows(
+        cx: &mut TestAppContext,
+    ) {
+        struct Page(Entity<Textarea>, Option<Pixels>);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(240.)).line_height(px(20.)).child(
+                    div()
+                        .when_some(self.1, |field, height| field.h(height))
+                        .p(px(4.))
+                        .child(self.0.clone()),
+                )
+            }
+        }
+        let (page, cx) = cx.add_window_view(|_, cx| {
+            Page(
+                cx.new(|cx| {
+                    Textarea::new(
+                        TextareaOptions {
+                            default_value: "First\nSecond\nThird\nFourth".into(),
+                            ..Default::default()
+                        },
+                        cx,
+                    )
+                }),
+                None,
+            )
+        });
+        for (height, expected) in [(None, 40.), (Some(px(108.)), 100.), (None, 40.)] {
+            page.update(cx, |page, cx| {
+                page.1 = height;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            page.read_with(cx, |page, cx| {
+                let area = page.0.read(cx);
+                let layout = area.layout.as_ref().unwrap();
+                assert_eq!(layout.bounds.size.height, px(expected));
+                assert_eq!(layout.max_scroll(), (px(80.) - px(expected)).max(px(0.)));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn multiline_alignment_moves_carets_selection_and_pointer_hits_together(
+        cx: &mut TestAppContext,
+    ) {
+        struct Page(Entity<Textarea>, TextAlign);
+        impl Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(240.)).text_align(self.1).child(self.0.clone())
+            }
+        }
+
+        let (page, cx) = cx.add_window_view(|window, cx| {
+            let area = cx.new(|cx| {
+                let mut area = Textarea::new(TextareaOptions::default(), cx);
+                area.set_value(
+                    "Heading\na row long enough to wrap onto another line",
+                    window,
+                    cx,
+                );
+                area
+            });
+            Page(area, TextAlign::Left)
+        });
+        for (align, fraction) in [
+            (TextAlign::Left, 0.),
+            (TextAlign::Center, 0.5),
+            (TextAlign::Right, 1.),
+            (TextAlign::Left, 0.),
+        ] {
+            page.update(cx, |page, cx| {
+                page.1 = align;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            page.read_with(cx, |page, cx| {
+                let area = page.0.read(cx);
+                let layout = area.layout.as_ref().unwrap();
+                assert!(layout.rows.len() > 2);
+                for (index, row) in layout.rows.iter().enumerate() {
+                    let start = row.range.start;
+                    let expected = layout.bounds.left()
+                        + (layout.bounds.size.width - px(2.) - row.width) * fraction;
+                    let caret = layout.selection_rects(start..start, false)[0];
+                    assert_eq!(caret.left(), expected);
+                    assert_eq!(layout.underline_origin(index).x, expected);
+                    let selection = layout.selection_rects(row.range.clone(), false)[0];
+                    assert_eq!(selection.left(), expected);
+                    assert!((selection.size.width - row.width).abs() < px(0.01));
+                    assert_eq!(layout.hit(caret.center()).1, start);
+                    assert_eq!(
+                        layout.hit(point(selection.right(), caret.center().y)).1,
+                        row.range.end
+                    );
+                }
+            });
+        }
     }
 
     // The test context's NoopTextSystem advances every glyph left to right.

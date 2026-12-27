@@ -1785,6 +1785,89 @@ fn focus_demo_roving_toolbar_moves_its_tab_stop(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn roving_memo_formats_and_clears_without_replacing_the_message(cx: &mut TestAppContext) {
+    fn tool(name: &str, view: &mut VisualTestContext) -> Value {
+        nodes("Button", view)
+            .into_iter()
+            .find(|node| node["label"] == name)
+            .unwrap_or_else(|| panic!("missing {name}"))
+    }
+
+    let view = mount("behaviors/roving-focus-toolbar", cx);
+    assert_eq!(nodes("Toolbar", view)[0]["label"], "Formatting");
+    assert_eq!(tool("Align Left", view)["toggled"], "True");
+    for name in ["Bold", "Italic", "Underline", "Align Center", "Align Right"] {
+        assert_eq!(tool(name, view)["toggled"], "False", "{name}");
+    }
+
+    press("tab end", view);
+    assert_eq!(focused(view)["label"], "Clear Formatting");
+    press("enter space", view);
+    assert_eq!(focused(view)["label"], "Clear Formatting");
+    assert!(focused(view)["toggled"].is_null());
+    assert_eq!(tool("Align Left", view)["toggled"], "True");
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Card message");
+    view.simulate_input("Draft: ");
+    view.run_until_parked();
+    let message = focused(view)["value"].clone();
+    let text = message.as_str().unwrap();
+    assert!(text.contains("Draft: ") && text.contains("Happy birthday, Sam!"));
+
+    click("Bold", view);
+    assert_eq!(tool("Bold", view)["toggled"], "True");
+    click("Bold", view);
+    assert_eq!(tool("Bold", view)["toggled"], "False");
+    click("Italic", view);
+    assert_eq!(tool("Italic", view)["toggled"], "True");
+    click("Align Center", view);
+    assert_eq!(tool("Align Center", view)["toggled"], "True");
+    assert_eq!(tool("Align Left", view)["toggled"], "False");
+    press("right enter", view);
+    assert_eq!(focused(view)["label"], "Align Right");
+    assert_eq!(tool("Align Right", view)["toggled"], "True");
+    assert_eq!(tool("Align Center", view)["toggled"], "False");
+    assert_eq!(tool("Align Left", view)["toggled"], "False");
+
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Clear Formatting");
+    assert!(focused(view)["toggled"].is_null());
+    press("enter", view);
+    assert_eq!(focused(view)["label"], "Clear Formatting");
+    assert!(focused(view)["toggled"].is_null());
+    assert_eq!(tool("Align Left", view)["toggled"], "True");
+    for name in ["Bold", "Italic", "Underline", "Align Center", "Align Right"] {
+        assert_eq!(tool(name, view)["toggled"], "False", "{name}");
+    }
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Card message");
+    assert_eq!(focused(view)["value"], message);
+}
+
+#[gpui::test]
+fn roving_notes_shortcuts_remember_underline_without_activating_it(cx: &mut TestAppContext) {
+    let view = mount("behaviors/roving-focus-remember", cx);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Bold");
+    for shortcut in ["ctrl-u", "cmd-u"] {
+        press("home tab", view);
+        assert_eq!(focused(view)["label"], "Notes");
+        let value = focused(view)["value"].clone();
+        assert_eq!(value, "Press Control or Command with U, then Shift+Tab.");
+        press(shortcut, view);
+        assert_eq!(focused(view)["label"], "Notes");
+        assert_eq!(focused(view)["value"], value);
+        assert!(
+            nodes("Button", view)
+                .iter()
+                .all(|node| node["toggled"].is_null())
+        );
+        press("shift-tab", view);
+        assert_eq!(focused(view)["label"], "Underline", "{shortcut}");
+    }
+}
+
+#[gpui::test]
 fn focus_demos_mount_all_roving_examples(cx: &mut TestAppContext) {
     for name in [
         "disabled",

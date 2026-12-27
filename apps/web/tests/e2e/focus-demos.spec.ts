@@ -60,3 +60,36 @@ test("permissions toggle on Space release from the first Tab and leave Owner loc
   await page.keyboard.press("Tab");
   await expect(frame.locator("textarea")).not.toBeFocused();
 });
+
+test("the memo paints underline and alignment and restores the original text on clear", async ({
+  page,
+}) => {
+  const { canvas } = await launch(
+    page,
+    "/behaviors/create-roving-focus/",
+    "behaviors/roving-focus-toolbar",
+  );
+  await page.keyboard.press("Tab");
+  const bounds = await canvas.boundingBox();
+  if (!bounds) throw new Error("Missing memo canvas");
+  // Only compare the page below the toolbar so button states cannot satisfy the assertion.
+  const message = () =>
+    page.screenshot({
+      clip: {
+        x: bounds.x,
+        y: bounds.y + bounds.height / 3,
+        width: bounds.width,
+        height: bounds.height / 4,
+      },
+    });
+  const plain = await message();
+  for (const steps of [2, 4]) {
+    await page.keyboard.press("Home");
+    for (let i = 0; i < steps; i++) await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await message()).equals(plain)).toBe(false);
+    await page.keyboard.press("End");
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await message()).equals(plain)).toBe(true);
+  }
+});

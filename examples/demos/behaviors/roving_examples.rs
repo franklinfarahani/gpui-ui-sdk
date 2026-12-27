@@ -7,13 +7,11 @@ use gpui_ui_sdk::{
     },
     input::{Input, Textarea},
     kernel::{Parts, commit},
-    platform::{ShortcutPlatform, is_apple, matches_shortcut},
 };
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Example {
-    Toolbar,
     Basic,
     Disabled,
     Ring,
@@ -25,15 +23,6 @@ pub(crate) enum Example {
 }
 
 const BASIC: &[&str] = &["Bold", "Italic", "Underline", "Strike"];
-const TOOLBAR: &[&str] = &[
-    "Bold",
-    "Italic",
-    "Underline",
-    "Align Left",
-    "Align Center",
-    "Align Right",
-    "Clear Formatting",
-];
 const DISABLED: &[&str] = &["Undo", "Redo", "Cut", "Copy", "Paste"];
 const RING: &[&str] = &["Reply", "Forward", "Archive", "Snooze", "Delete", "Label"];
 const DIGITS: &[&str] = &["1", "2", "3", "4", "5", "6", "7", "8", "9"];
@@ -71,7 +60,6 @@ struct RovingDemo {
 impl RovingDemo {
     fn labels(&self) -> Vec<SharedString> {
         let names = match self.example {
-            Example::Toolbar => TOOLBAR,
             Example::Basic => BASIC,
             Example::Disabled => DISABLED,
             Example::Ring => RING,
@@ -86,12 +74,11 @@ impl RovingDemo {
 
     fn click(&mut self, name: &SharedString, cx: &mut Context<Self>) {
         match self.example {
-            Example::Basic | Example::Disabled | Example::Ring => return,
+            Example::Basic | Example::Disabled | Example::Ring | Example::Remember => return,
             Example::Items => {
                 self.tags.retain(|item| item != name);
                 log(format!("{} tags", self.tags.len()));
             }
-            Example::Toolbar if name == "Clear Formatting" => self.marks.clear(),
             Example::Move => {
                 let mut entered = self.chosen.borrow_mut();
                 *entered = format!("{entered}{name}").into();
@@ -119,11 +106,7 @@ impl Render for RovingDemo {
             .role(
                 if matches!(
                     kind,
-                    Example::Toolbar
-                        | Example::Basic
-                        | Example::Disabled
-                        | Example::Remember
-                        | Example::Ring
+                    Example::Basic | Example::Disabled | Example::Remember | Example::Ring
                 ) {
                     gpui::Role::Toolbar
                 } else {
@@ -137,7 +120,8 @@ impl Render for RovingDemo {
                 Example::Move => "Keypad",
                 Example::Labels => "Issue labels",
                 Example::Reactions => "Reactions",
-                _ => "Formatting",
+                Example::Remember => "Format",
+                Example::Basic => "Formatting",
             })
             .flex()
             .gap_1()
@@ -162,10 +146,7 @@ impl Render for RovingDemo {
             .enumerate()
             .map(|(index, name)| {
                 let part = self.parts.ensure("item", name, cx);
-                let disabled = (kind == Example::Disabled && index < 2)
-                    || (kind == Example::Toolbar
-                        && name == "Clear Formatting"
-                        && self.marks.is_empty());
+                let disabled = kind == Example::Disabled && index < 2;
                 let props = Rc::new(Tool { index, disabled });
                 commit(&part, props.clone());
                 self.bound
@@ -196,7 +177,10 @@ impl Render for RovingDemo {
                     .role(gpui::Role::Button)
                     .aria_label(name.clone())
                     .when(
-                        !matches!(kind, Example::Basic | Example::Disabled | Example::Ring),
+                        !matches!(
+                            kind,
+                            Example::Basic | Example::Disabled | Example::Ring | Example::Remember
+                        ),
                         |item| item.aria_toggled(gpui::Toggled::from(selected)),
                     )
                     .focus_visible(move |style| style.bg(palette.tint).border_color(palette.ink))
@@ -239,55 +223,79 @@ impl Render for RovingDemo {
         }
 
         let view = cx.weak_entity();
-        let app = if is_apple(cx) {
-            ShortcutPlatform::Apple
-        } else {
-            ShortcutPlatform::Other
-        };
         styles::stack()
-            .when(kind == Example::Items, |host| host.child(
-                Input::new().aria_label("New tag").placeholder("Type a tag and press Enter").value(self.draft.clone())
-                    .on_value_change(move |text, _, _, cx| {
-                        let _ = view.update(cx, |this, cx| { this.draft = text.clone(); cx.notify(); });
-                    }),
-            ).capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "enter" && !this.draft.trim().is_empty() {
-                    let next = SharedString::from(this.draft.trim().to_owned());
-                    if !this.tags.contains(&next) {
-                        this.tags.push(next);
-                        log(format!("{} tags", this.tags.len()));
-                    }
-                    this.draft = SharedString::default();
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            })))
-            .when(kind == Example::Labels, |host| host.child("Checkout button overlaps the footer"))
-            .child(tools)
-            .when(kind == Example::Remember, |host| host
-                .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                    for (shortcut, label) in [("mod+b", "Bold"), ("mod+i", "Italic"), ("mod+u", "Underline")] {
-                        if matches_shortcut(&event.keystroke, shortcut, app) {
-                            this.group.remember(label.into());
-                            this.click(&label.into(), cx);
+            .when(kind == Example::Items, |host| {
+                host.child(
+                    Input::new()
+                        .aria_label("New tag")
+                        .placeholder("Type a tag and press Enter")
+                        .value(self.draft.clone())
+                        .on_value_change(move |text, _, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.draft = text.clone();
+                                cx.notify();
+                            });
+                        }),
+                )
+                .capture_key_down(cx.listener(
+                    |this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "enter" && !this.draft.trim().is_empty() {
+                            let next = SharedString::from(this.draft.trim().to_owned());
+                            if !this.tags.contains(&next) {
+                                this.tags.push(next);
+                                log(format!("{} tags", this.tags.len()));
+                            }
+                            this.draft = SharedString::default();
                             window.prevent_default();
                             cx.stop_propagation();
-                            break;
+                            cx.notify();
                         }
-                    }
-                }))
-                .child(Textarea::new().aria_label("Notes").default_value("Press Control or Command with U, then Shift+Tab.").h_16()))
-            .when(kind == Example::Toolbar, |host| host.child(
-                Textarea::new().aria_label("Card message")
-                    .default_value("Happy birthday, Sam!\n\nHope the year ahead is full of good food, long walks and time for the things you love.\n\nSee you on Saturday.")
-                    .h(px(132.))
-                    .when(self.marks.iter().any(|mark| mark == "Bold"), |field| field.font_weight(gpui::FontWeight::BOLD)),
-            ))
+                    },
+                ))
+            })
+            .when(kind == Example::Labels, |host| {
+                host.child("Checkout button overlaps the footer")
+            })
+            .child(tools)
+            .when(kind == Example::Remember, |host| {
+                host.child(
+                    div()
+                        .capture_key_down(cx.listener(
+                            |this, event: &gpui::KeyDownEvent, window, cx| {
+                                let key = &event.keystroke;
+                                if !key.modifiers.control && !key.modifiers.platform {
+                                    return;
+                                }
+                                let label = match key.key.to_ascii_lowercase().as_str() {
+                                    "b" => "Bold",
+                                    "i" => "Italic",
+                                    "u" => "Underline",
+                                    _ => return,
+                                };
+                                this.group.remember(label.into());
+                                window.prevent_default();
+                                cx.stop_propagation();
+                                cx.notify();
+                            },
+                        ))
+                        .child(
+                            Textarea::new()
+                                .aria_label("Notes")
+                                .default_value("Press Control or Command with U, then Shift+Tab.")
+                                .h_16(),
+                        ),
+                )
+            })
             .when(kind == Example::Move, |host| {
                 let current = self.chosen.borrow().clone();
                 let label = format!("Entry: {current}");
-                host.child(div().id("roving-choice").role(gpui::Role::Status).aria_label(label.clone()).child(label))
+                host.child(
+                    div()
+                        .id("roving-choice")
+                        .role(gpui::Role::Status)
+                        .aria_label(label.clone())
+                        .child(label),
+                )
             })
     }
 }
