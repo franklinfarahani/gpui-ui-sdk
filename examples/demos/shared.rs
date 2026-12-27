@@ -90,7 +90,9 @@ impl Render for Stage {
             "behaviors/spatial-focus" => 384.,
             "behaviors/roving-focus-items" => 288.,
             "behaviors/roving-focus-move" => 122.,
-            "behaviors/roving-focus-toolbar" => 448.,
+            "behaviors/roving-focus-toolbar"
+            | "behaviors/roving-focus-labels"
+            | "behaviors/roving-focus-reactions" => 448.,
             "behaviors/roving-focus-remember" => 320.,
             "behaviors/roving-focus-ring" => 240.,
             "behaviors/roving-focus" => 320.,

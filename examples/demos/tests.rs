@@ -1964,15 +1964,16 @@ fn roving_toolbars_wrap_only_when_configured_and_leave_plain_actions_unpressed(
     assert!(focused(view)["toggled"].is_null());
 }
 
+fn next_frame(view: &mut VisualTestContext) {
+    view.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx);
+    });
+    view.run_until_parked();
+}
+
 #[gpui::test]
 fn roving_tags_focus_inserted_and_reused_tags_without_activating_them(cx: &mut TestAppContext) {
-    fn next_frame(view: &mut VisualTestContext) {
-        view.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.simulate_next_frame(cx);
-        });
-        view.run_until_parked();
-    }
     let view = mount("behaviors/roving-focus-items", cx);
     assert!(
         nodes("Group", view)
@@ -2075,6 +2076,152 @@ fn roving_keypad_moves_by_index_and_leaves_unhandled_keys_alone(cx: &mut TestApp
     assert_eq!(focused(view)["label"], "9");
     assert!(focused(view)["toggled"].is_null());
     assert!(nodes("Status", view).is_empty());
+}
+
+#[gpui::test]
+fn roving_issue_labels_toggle_and_follow_wrapped_rows(cx: &mut TestAppContext) {
+    const LABELS: [&str; 10] = [
+        "Bug",
+        "Feature",
+        "Design",
+        "Docs",
+        "Accessibility",
+        "Performance",
+        "Question",
+        "Help Wanted",
+        "Good First Issue",
+        "Blocked",
+    ];
+
+    fn applied(view: &mut VisualTestContext) -> Vec<String> {
+        let mut labels: Vec<_> = nodes("Button", view)
+            .into_iter()
+            .filter(|node| node["toggled"] == "True")
+            .map(|node| node["label"].as_str().unwrap().to_owned())
+            .collect();
+        labels.sort();
+        labels
+    }
+
+    let view = mount("behaviors/roving-focus-labels", cx);
+    assert!(
+        nodes("Group", view)
+            .iter()
+            .any(|node| node["label"] == "Labels")
+    );
+    assert_eq!(nodes("Button", view).len(), LABELS.len());
+    assert_eq!(applied(view), ["Bug", "Design"]);
+    press("tab right", view);
+    assert_eq!(focused(view)["label"], "Feature");
+    click("Feature", view);
+    assert_eq!(applied(view), ["Bug", "Design", "Feature"]);
+    press("space", view);
+    view.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    view.run_until_parked();
+    assert_eq!(focused(view)["label"], "Feature");
+    assert_eq!(applied(view), ["Bug", "Design"]);
+
+    let positions = LABELS.map(|label| (label, view.debug_bounds(label).unwrap().center()));
+    let nearest = |origin: &str, direction: f32| {
+        let center = positions
+            .iter()
+            .find(|(label, _)| *label == origin)
+            .unwrap()
+            .1;
+        positions
+            .iter()
+            .filter_map(|(label, point)| {
+                let forward = f32::from(point.y - center.y) * direction;
+                (forward > 0.5).then_some(((forward, f32::from(point.x - center.x).abs()), *label))
+            })
+            .min_by(|(a, _), (b, _)| a.partial_cmp(b).unwrap())
+            .expect("the labels wrap onto an adjacent row")
+            .1
+    };
+    let below = nearest("Feature", 1.);
+    press("down", view);
+    assert_eq!(focused(view)["label"], below);
+    press("up", view);
+    assert_eq!(focused(view)["label"], nearest(below, -1.));
+    press("end down right", view);
+    assert_eq!(focused(view)["label"], "Blocked");
+    press("home up left", view);
+    assert_eq!(focused(view)["label"], "Bug");
+    assert_eq!(applied(view), ["Bug", "Design"]);
+}
+
+#[gpui::test]
+fn roving_reactions_add_remove_and_dismiss_from_the_same_focus_group(cx: &mut TestAppContext) {
+    fn picker_is_open(view: &mut VisualTestContext) -> bool {
+        nodes("Group", view)
+            .iter()
+            .any(|node| node["label"] == "Pick a reaction")
+    }
+
+    let view = mount("behaviors/roving-focus-reactions", cx);
+    assert_eq!(nodes("Toolbar", view)[0]["label"], "Reactions");
+    assert_eq!(nodes("Button", view).len(), 3);
+    press("tab", view);
+    assert_eq!(focused(view)["label"], "Party, 4 reactions");
+    assert_eq!(focused(view)["toggled"], "False");
+    press("left", view);
+    assert_eq!(focused(view)["label"], "Add Reaction");
+    press("right right", view);
+    assert_eq!(focused(view)["label"], "Heart, 2 reactions");
+    assert_eq!(focused(view)["toggled"], "True");
+    press("enter", view);
+    assert_eq!(focused(view)["label"], "Heart, 1 reaction");
+    assert_eq!(focused(view)["toggled"], "False");
+    press("enter", view);
+    assert_eq!(focused(view)["label"], "Heart, 2 reactions");
+    assert_eq!(focused(view)["toggled"], "True");
+
+    click("Add Reaction", view);
+    next_frame(view);
+    assert!(picker_is_open(view));
+    assert_eq!(focused(view)["label"], "Thumbs Up");
+    press("right", view);
+    assert_eq!(focused(view)["label"], "Laugh");
+    press("escape", view);
+    next_frame(view);
+    assert!(!picker_is_open(view));
+    assert_eq!(focused(view)["label"], "Add Reaction");
+
+    press("enter", view);
+    next_frame(view);
+    assert!(picker_is_open(view));
+    click("Thumbs Up", view);
+    next_frame(view);
+    assert!(!picker_is_open(view));
+    assert_eq!(nodes("Button", view).len(), 4);
+    assert_eq!(focused(view)["label"], "Thumbs Up, 1 reaction");
+    assert_eq!(focused(view)["toggled"], "True");
+    press("enter", view);
+    next_frame(view);
+    assert_eq!(nodes("Button", view).len(), 3);
+    assert_eq!(focused(view)["label"], "Add Reaction");
+    // Once all reactions are shown, the final chip has no Add neighbor.
+    for name in ["Thumbs Up", "Laugh", "Eyes", "Rocket"] {
+        click("Add Reaction", view);
+        next_frame(view);
+        assert_eq!(focused(view)["label"], name);
+        press("enter", view);
+        next_frame(view);
+        assert_eq!(focused(view)["label"], format!("{name}, 1 reaction"));
+    }
+    assert_eq!(nodes("Button", view).len(), 6);
+    assert!(view.debug_bounds("Add Reaction").is_none());
+    press("enter", view);
+    next_frame(view);
+    assert_eq!(focused(view)["label"], "Eyes, 1 reaction");
+    click("Add Reaction", view);
+    next_frame(view);
+    assert!(picker_is_open(view));
+    view.update(|window, cx| window.blur(cx));
+    next_frame(view);
+    assert!(!picker_is_open(view));
 }
 
 #[gpui::test]

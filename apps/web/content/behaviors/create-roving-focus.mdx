@@ -162,10 +162,10 @@ The examples use the same roving group with different item data and rules.
 
 Use a focus group for label actions and keep label selection in the component. With wrapped rows, a custom movement rule can keep Left and Right in reading order and use measured position for Up and Down.
 
+<Snippet file="examples/demos/behaviors/roving_focus_labels.rs" item="fn in_row" />
+
 <Demo
   name="behaviors/roving-focus-labels"
-  file="examples/demos/behaviors/roving_examples.rs"
-  item="fn open"
   height={300}
   caption="Click a label to add it to the issue or take it off. Focus one, then use Left and Right to go through the labels in order and Up and Down to change rows. Space adds or removes the focused label."
 />
@@ -174,10 +174,10 @@ Use a focus group for label actions and keep label selection in the component. W
 
 Keep reactions and the Add Reaction control reachable as choices change. When a new reaction should receive focus, request its key before rendering it. If taking back a reaction removes the focused button, choose its neighbor before removing it.
 
+<Snippet file="examples/demos/behaviors/roving_focus_reactions.rs" item="fn press" />
+
 <Demo
   name="behaviors/roving-focus-reactions"
-  file="examples/demos/behaviors/roving_examples.rs"
-  item="fn open"
   height={300}
   caption="Press the smiley and pick a reaction: focus follows it into the bar. Press a reaction to add yours or take it back. Left and Right move along the bar and wrap around, and Escape closes the picker."
 />

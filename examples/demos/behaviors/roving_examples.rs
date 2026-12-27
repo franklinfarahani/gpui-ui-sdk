@@ -16,27 +16,11 @@ pub(crate) enum Example {
     Disabled,
     Ring,
     Remember,
-    Labels,
-    Reactions,
 }
 
 const BASIC: &[&str] = &["Bold", "Italic", "Underline", "Strike"];
 const DISABLED: &[&str] = &["Undo", "Redo", "Cut", "Copy", "Paste"];
 const RING: &[&str] = &["Reply", "Forward", "Archive", "Snooze", "Delete", "Label"];
-const LABELS: &[&str] = &[
-    "Bug",
-    "Feature",
-    "Design",
-    "Docs",
-    "Accessibility",
-    "Performance",
-    "Question",
-    "Help Wanted",
-    "Good First Issue",
-    "Blocked",
-];
-const REACTIONS: &[&str] = &["Thumbs Up", "Heart", "Laugh", "Party", "Eyes", "Rocket"];
-
 #[derive(Clone)]
 struct Tool {
     index: usize,
@@ -48,7 +32,6 @@ struct RovingDemo {
     group: RovingFocus<Tool>,
     parts: Parts,
     bound: HashMap<SharedString, Subscription>,
-    marks: Vec<SharedString>,
 }
 
 impl RovingDemo {
@@ -58,24 +41,8 @@ impl RovingDemo {
             Example::Disabled => DISABLED,
             Example::Ring => RING,
             Example::Remember => &BASIC[..3],
-            Example::Labels => LABELS,
-            Example::Reactions => REACTIONS,
         };
         names.iter().map(|name| SharedString::from(*name)).collect()
-    }
-
-    fn click(&mut self, name: &SharedString, cx: &mut Context<Self>) {
-        match self.example {
-            Example::Basic | Example::Disabled | Example::Ring | Example::Remember => return,
-            _ => {
-                if let Some(index) = self.marks.iter().position(|item| item == name) {
-                    self.marks.remove(index);
-                } else {
-                    self.marks.push(name.clone());
-                }
-            }
-        }
-        cx.notify();
     }
 }
 
@@ -87,21 +54,10 @@ impl Render for RovingDemo {
         let palette = styles::colors();
         let mut tools = div()
             .id("roving-tools")
-            .role(
-                if matches!(
-                    kind,
-                    Example::Basic | Example::Disabled | Example::Remember | Example::Ring
-                ) {
-                    gpui::Role::Toolbar
-                } else {
-                    gpui::Role::Group
-                },
-            )
+            .role(gpui::Role::Toolbar)
             .aria_label(match kind {
                 Example::Disabled => "Edit",
                 Example::Ring => "Message",
-                Example::Labels => "Issue labels",
-                Example::Reactions => "Reactions",
                 Example::Remember => "Format",
                 Example::Basic => "Formatting",
             })
@@ -145,8 +101,6 @@ impl Render for RovingDemo {
             }) == 0;
             let stop = part.focus().clone();
             let keyboard = stop.clone();
-            let press = name.clone();
-            let selected = self.marks.contains(&name);
             let offset = props.index as f32 / list.len().max(1) as f32 * std::f32::consts::TAU;
             let disabled = props.disabled;
             tools = tools.child(
@@ -156,13 +110,6 @@ impl Render for RovingDemo {
                     .tab_stop(tab)
                     .role(gpui::Role::Button)
                     .aria_label(name.clone())
-                    .when(
-                        !matches!(
-                            kind,
-                            Example::Basic | Example::Disabled | Example::Ring | Example::Remember
-                        ),
-                        |item| item.aria_toggled(gpui::Toggled::from(selected)),
-                    )
                     .focus_visible(move |style| style.bg(palette.tint).border_color(palette.ink))
                     .p_1()
                     .rounded_md()
@@ -181,7 +128,6 @@ impl Render for RovingDemo {
                         item.opacity(0.52)
                             .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
                     })
-                    .when(selected, |item| item.bg(palette.surface_2))
                     .child(name)
                     .on_key_down(cx.listener(move |this, event, window, cx| {
                         if this
@@ -192,19 +138,11 @@ impl Render for RovingDemo {
                             cx.stop_propagation();
                             cx.notify();
                         }
-                    }))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !disabled {
-                            this.click(&press, cx);
-                        }
                     })),
             );
         }
 
         styles::stack()
-            .when(kind == Example::Labels, |host| {
-                host.child("Checkout button overlaps the footer")
-            })
             .child(tools)
             .when(kind == Example::Remember, |host| {
                 host.child(
@@ -268,7 +206,6 @@ pub(crate) fn open(example: Example, window: &mut Window, cx: &mut App) -> Entit
             group: create_roving_focus(options),
             parts: Parts::default(),
             bound: HashMap::new(),
-            marks: Vec::new(),
         }
     })
 }
