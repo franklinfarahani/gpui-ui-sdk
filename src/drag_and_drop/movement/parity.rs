@@ -1379,7 +1379,7 @@ fn tree_recovers_a_missed_release_before_testing_its_draft(cx: &mut gpui::TestAp
         },
         &writes,
     );
-    assert!(model.borrow_mut().grab(&"c".into(), false));
+    assert!(model.borrow_mut().grab(&"c".into()));
     assert!(
         TreeReorder::pointerdown(&model, &MouseDownEvent::default(), &"b".into(), false).is_none()
     );
