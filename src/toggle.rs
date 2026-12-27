@@ -663,6 +663,104 @@ mod tests {
     use gpui::{ParentElement, TestAppContext};
 
     #[gpui::test]
+    fn toggle_root_and_fieldset_disable_pointer_and_agent_actions(app: &mut TestAppContext) {
+        use crate::{
+            agent::{Access, Agent, Step},
+            field::FieldSet,
+        };
+        use gpui::{AppContext, Context, IntoElement, Modifiers, Render, Styled};
+        use serde_json::json;
+
+        struct Fixture {
+            controller: ToggleController,
+            root_disabled: bool,
+            fieldset_disabled: bool,
+        }
+
+        impl Render for Fixture {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let disabled = self.root_disabled || self.fieldset_disabled;
+                FieldSet::new().disabled(self.fieldset_disabled).child(
+                    Toggle::with_options(ToggleOptions {
+                        controller: Some(self.controller.clone()),
+                        disabled: self.root_disabled,
+                        ..Default::default()
+                    })
+                    .aria_label("Bold")
+                    .render(move |mut props, state, _, _| {
+                        assert_eq!(state.disabled, disabled);
+                        assert_eq!(props.attrs_mut().disabled, disabled);
+                        props.apply(gpui::div().size(gpui::px(32.)).child("B"))
+                    }),
+                )
+            }
+        }
+
+        let controller = create_toggle_controller();
+        let (view, cx) = app.add_window_view(|_, _| Fixture {
+            controller: controller.clone(),
+            root_disabled: false,
+            fieldset_disabled: false,
+        });
+        cx.update(|window, _| window.activate_window());
+        crate::testing::settle(cx);
+        let binding = cx.new(|_| ToggleAgentBinding::new("Bold", controller.clone()));
+        let agent = cx.new(|cx| {
+            let mut agent = Agent::new(8);
+            agent.track(&binding, Access::Interactive, cx);
+            agent
+        });
+
+        for (root_disabled, fieldset_disabled) in [
+            (false, false),
+            (true, false),
+            (false, false),
+            (false, true),
+            (false, false),
+        ] {
+            let disabled = root_disabled || fieldset_disabled;
+            view.update(cx, |view, cx| {
+                view.root_disabled = root_disabled;
+                view.fieldset_disabled = fieldset_disabled;
+                cx.notify();
+            });
+            crate::testing::settle(cx);
+            let bounds = controller
+                .0
+                .instance()
+                .unwrap()
+                .context
+                .element("root", None)
+                .unwrap()
+                .bounds()
+                .unwrap();
+            cx.simulate_click(bounds.center(), Modifiers::none());
+            crate::testing::settle(cx);
+            assert_eq!(controller.state().unwrap().pressed, !disabled);
+            agent.update(cx, |agent, cx| {
+                let snapshot = agent.snapshot(cx);
+                assert_eq!(snapshot.len(), 1);
+                let state = &snapshot[0].state;
+                assert_eq!(state.properties["disabled"], disabled);
+                assert_eq!(state.properties["pressed"], !disabled);
+                let set_pressed = |pressed: bool| Step {
+                    target: "Bold".into(),
+                    action: "setPressed".into(),
+                    args: vec![json!(pressed)],
+                };
+                if disabled {
+                    assert!(state.actions.is_empty());
+                    assert!(agent.act(&[set_pressed(true)], cx).is_err());
+                } else {
+                    assert!(state.actions.contains(&"setPressed"));
+                    agent.act(&[set_pressed(false)], cx).unwrap();
+                }
+            });
+            assert!(!controller.state().unwrap().pressed);
+        }
+    }
+
+    #[gpui::test]
     fn toolbar_focus_moves_to_the_target_toggle_and_disabling_reaches_each_member(
         cx: &mut TestAppContext,
     ) {

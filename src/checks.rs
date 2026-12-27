@@ -55,6 +55,7 @@ pub struct Toggle<T> {
     current: T,
     initial: T,
     form_disabled: bool,
+    fieldset_disabled: bool,
     on_checked_change: Option<ChangeFilter<T>>,
 }
 
@@ -90,6 +91,7 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
             current,
             initial: current,
             form_disabled: false,
+            fieldset_disabled: false,
             on_checked_change: None,
         }
     }
@@ -133,7 +135,7 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
 
     /// Returns whether the control is effectively disabled.
     pub fn disabled(&self) -> bool {
-        self.options.disabled || self.form_disabled
+        self.options.disabled || self.form_disabled || self.fieldset_disabled
     }
 
     /// Requests a value as a user would and reports whether it was accepted.
@@ -241,20 +243,22 @@ impl<T: Copy + Default + Eq + 'static> Toggle<T> {
     }
 
     fn root(
-        &self,
+        &mut self,
         id: &'static str,
         role: Role,
         state: Toggled,
         next: fn(T) -> T,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        self.fieldset_disabled = crate::field::set_disables(&crate::kernel::Scope::current());
         let disabled = self.disabled();
         div()
             .id(id)
             .role(role)
             .aria_label(self.label.clone())
             .aria_toggled(state)
-            .when(disabled, |d| d.aria_description("Disabled"))
+            .when(disabled, |d| d.aria_description("Disabled")
+                .a11y_synthetic_children(|tree| tree.parent_node().set_disabled()))
             .when(!disabled, |d| d.track_focus(&self.focus).tab_stop(true))
             .when(!disabled && self.options.read_only, |d| {
                 d.aria_description("Read only")

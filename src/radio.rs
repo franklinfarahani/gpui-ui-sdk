@@ -947,7 +947,9 @@ impl crate::agent::Control for RadioGroupBinding {
             value: serde_json::json!(group.get_value().as_deref()),
             ..Default::default()
         };
-        if !group.is_disabled() && !group.context.options().read_only {
+        let disabled = group.is_disabled();
+        state.properties.insert("disabled".into(), disabled.into());
+        if !disabled && !group.context.options().read_only {
             state.actions.push("setValue");
         }
         let mut disabled = Vec::new();
@@ -1091,6 +1093,104 @@ mod tests {
         });
         crate::testing::settle(cx);
         (controller, view, cx)
+    }
+
+    #[gpui::test]
+    fn mounted_radio_group_disabling_guards_both_radios_and_agent(app: &mut TestAppContext) {
+        use crate::{
+            agent::{Access, Agent, Step},
+            field::FieldSet,
+        };
+        use gpui::{Modifiers, px};
+        use serde_json::json;
+
+        struct Sizes {
+            controller: RadioGroupController,
+            disabled: bool,
+            inherited: bool,
+        }
+
+        impl gpui::Render for Sizes {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let disabled = self.disabled;
+                FieldSet::new().disabled(disabled && self.inherited).child(
+                    RadioGroup::with_options(RadioGroupOptions {
+                        controller: Some(self.controller.clone()),
+                        default_value: Some("s".into()),
+                        disabled: disabled && !self.inherited,
+                        ..Default::default()
+                    })
+                    .children([("s", "Small"), ("m", "Medium")].map(
+                        |(key, label)| {
+                            Radio::new(key).render(move |mut props, state, _, _| {
+                                assert_eq!(state.disabled, disabled, "{label}");
+                                assert_eq!(props.attrs_mut().disabled, disabled, "{label}");
+                                props.apply(gpui::div().w(px(60.)).h(px(24.)).child(label))
+                            })
+                        },
+                    )),
+                )
+            }
+        }
+
+        for inherited in [false, true] {
+            let controller = create_radio_group_controller();
+            let (view, cx) = app.add_window_view(|_, _| Sizes {
+                controller: controller.clone(),
+                disabled: true,
+                inherited,
+            });
+            cx.update(|window, _| window.activate_window());
+            crate::testing::settle(cx);
+            let binding = cx.new(|_| RadioGroupBinding::new("Size", &controller));
+            let agent = cx.new(|cx| {
+                let mut agent = Agent::default();
+                agent.track(&binding, Access::Interactive, cx);
+                agent
+            });
+            let select = |key: &str| Step {
+                target: "Size".into(),
+                action: "setValue".into(),
+                args: vec![json!(key)],
+            };
+
+            for disabled in [true, false, true] {
+                view.update(cx, |view, cx| {
+                    view.disabled = disabled;
+                    cx.notify();
+                });
+                crate::testing::settle(cx);
+                let group = controller.0.instance().unwrap();
+                for key in ["m", "s"] {
+                    let part = group.context.parts().get("root", key).unwrap();
+                    cx.simulate_click(part.bounds().unwrap().center(), Modifiers::none());
+                    crate::testing::settle(cx);
+                    assert_eq!(
+                        controller.get_value().as_deref(),
+                        Some(if disabled { "s" } else { key })
+                    );
+                }
+
+                agent.update(cx, |agent, cx| {
+                    let snapshot = agent.snapshot(cx);
+                    assert_eq!(snapshot.len(), 1);
+                    let state = &snapshot[0].state;
+                    assert_eq!(state.properties.get("disabled"), Some(&json!(disabled)));
+                    assert_eq!(state.value, json!("s"));
+                    if disabled {
+                        assert!(state.actions.is_empty());
+                        assert!(agent.act(&[select("m")], cx).is_err());
+                        assert_eq!(controller.get_value().as_deref(), Some("s"));
+                    } else {
+                        assert_eq!(state.actions, ["setValue"]);
+                        agent.act(&[select("m")], cx).unwrap();
+                        assert_eq!(controller.get_value().as_deref(), Some("m"));
+                        agent.act(&[select("s")], cx).unwrap();
+                        assert_eq!(controller.get_value().as_deref(), Some("s"));
+                    }
+                });
+            }
+        }
     }
 
     #[gpui::test]

@@ -89,6 +89,7 @@ pub struct AgentButton {
     content: Option<Panel>,
     focus: FocusHandle,
     disabled: bool,
+    fieldset_disabled: bool,
     focusable_when_disabled: bool,
     pending: bool,
     running: bool,
@@ -128,6 +129,7 @@ impl AgentButton {
             content: None,
             focus: cx.focus_handle().tab_stop(true),
             disabled: false,
+            fieldset_disabled: false,
             focusable_when_disabled: false,
             pending: false,
             running: false,
@@ -238,8 +240,12 @@ impl AgentButton {
         self.error.as_ref()
     }
 
+    fn is_disabled(&self) -> bool {
+        self.disabled || self.fieldset_disabled
+    }
+
     fn activate(&mut self, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled || self.is_pending() {
+        if self.is_disabled() || self.is_pending() {
             window.prevent_default();
             cx.stop_propagation();
             return;
@@ -348,6 +354,7 @@ impl Focusable for AgentButton {
 
 impl Render for AgentButton {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fieldset_disabled = crate::field::set_disables(&crate::kernel::Scope::current());
         let content = match &self.content {
             Some(content) => content(window, cx),
             None => self.label.clone().into_any_element(),
@@ -357,10 +364,10 @@ impl Render for AgentButton {
             .role(Role::Button)
             .aria_label(self.label.clone())
             .child(content);
-        if !self.disabled || self.focusable_when_disabled {
+        if !self.is_disabled() || self.focusable_when_disabled {
             element = element.track_focus(&self.focus);
         }
-        if self.disabled || self.is_pending() {
+        if self.is_disabled() || self.is_pending() {
             element = element
                 .a11y_synthetic_children(|tree| mark_disabled(tree.parent_node()))
                 .aria_description("Unavailable");
@@ -402,10 +409,10 @@ impl Control for AgentButton {
         let mut state = State::default();
         state
             .properties
-            .insert("disabled".into(), self.disabled.into());
+            .insert("disabled".into(), self.is_disabled().into());
         let pending = self.is_pending();
         state.properties.insert("pending".into(), pending.into());
-        if !pending && !self.disabled {
+        if !pending && !self.is_disabled() {
             state.actions.push("press");
         }
         state
@@ -442,7 +449,7 @@ impl Control for AgentButton {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Option<gpui::Task<Result<(), String>>>, String> {
-        if action != "press" || !args.is_empty() || self.disabled || self.is_pending() {
+        if action != "press" || !args.is_empty() || self.is_disabled() || self.is_pending() {
             return Err("Button cannot be pressed".into());
         }
         let event = ClickEvent::Keyboard(gpui::KeyboardClickEvent {
