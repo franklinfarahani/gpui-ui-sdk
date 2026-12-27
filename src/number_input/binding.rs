@@ -251,23 +251,24 @@ impl NumberInputBinding {
                     on_end: Some(Rc::new(move |details, window, cx| {
                         let _ = end.update(cx, |this, cx| {
                             if std::mem::take(&mut this.pressing) {
-                                if details.canceled {
-                                    this.pending = None;
-                                    cx.notify();
-                                } else {
-                                    let immediate = matches!(
-                                        details.input,
-                                        HoldInput::Touch | HoldInput::Click | HoldInput::Keyboard
-                                    );
-                                    if let Some(pending) = &mut this.pending_details
-                                        && let Some(event) = press_end(details.event)
-                                    {
-                                        pending.event = Some(event);
-                                    }
-                                    this.finish_pending(immediate, cx);
-                                    if matches!(details.input, HoldInput::Mouse) {
-                                        this.focus.focus(window, cx);
-                                    }
+                                // Canceling a repeat stops future steps. Steps already
+                                // accepted still commit, without reclaiming lost focus.
+                                // GPUI sends a tap as a mouse pair at touch release.
+                                // A long press gave the owner time to accept the step.
+                                let immediate = matches!(
+                                    (details.input, details.event),
+                                    (HoldInput::Touch, HoldEnd::MouseUp(_))
+                                        | (HoldInput::Click, HoldEnd::Click)
+                                        | (HoldInput::Keyboard, HoldEnd::KeyUp(_))
+                                );
+                                if let Some(pending) = &mut this.pending_details
+                                    && let Some(event) = press_end(details.event)
+                                {
+                                    pending.event = Some(event);
+                                }
+                                this.finish_pending(immediate, cx);
+                                if !details.canceled && matches!(details.input, HoldInput::Mouse) {
+                                    this.focus.focus(window, cx);
                                 }
                             }
                         });
@@ -1757,6 +1758,52 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn controlled_stepper_hold_commits_only_a_value_the_owner_accepted(app: &mut TestAppContext) {
+        use gpui::{TouchEvent, TouchId};
+
+        for end in [TouchPhase::Cancelled, TouchPhase::Ended] {
+            for accept in [false, true] {
+                let clock = app.executor();
+                let (view, cx) = app.add_window_view(|window, cx| {
+                    NumberInputBinding::new("Quantity", Some(4.), Settings::default(), window, cx)
+                        .with_controlled_value()
+                });
+                let events = Rc::new(std::cell::RefCell::new(Vec::new()));
+                let seen = events.clone();
+                let _observe = cx.update(|_, cx| {
+                    cx.subscribe(&view, move |_, update: &NumberInputUpdate, _| {
+                        seen.borrow_mut().push((update.value, update.committed));
+                    })
+                });
+                let position = cx.debug_bounds("Increase").unwrap().center();
+                let touch = |phase| TouchEvent {
+                    id: TouchId(1),
+                    phase,
+                    position,
+                    ..Default::default()
+                };
+                cx.simulate_event(touch(TouchPhase::Started));
+                cx.run_until_parked();
+                clock.advance_clock(Duration::from_millis(500));
+                cx.run_until_parked();
+                assert_eq!(*events.borrow(), [(Some(5.), false)]);
+                if accept {
+                    view.update(cx, |view, cx| view.set_controlled_value(Some(5.), cx));
+                }
+                cx.simulate_event(touch(end));
+                clock.advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+                if accept {
+                    assert_eq!(*events.borrow(), [(Some(5.), false), (Some(5.), true)]);
+                } else {
+                    assert_eq!(*events.borrow(), [(Some(5.), false)], "{end:?}");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
     fn formatted_numbers_submit_as_raw_values_and_can_change_format(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
             NumberInputBinding::new(
@@ -2826,6 +2873,9 @@ fn press_event(event: &PressEvent) -> Option<NumberInputEvent> {
 
 fn press_end(event: &HoldEnd) -> Option<NumberInputEvent> {
     match event {
+        HoldEnd::MouseMove(event) => Some(NumberInputEvent::Input(InputEvent::MouseMove(
+            event.clone(),
+        ))),
         HoldEnd::MouseUp(event) => {
             Some(NumberInputEvent::Input(InputEvent::MouseUp(event.clone())))
         }

@@ -975,6 +975,100 @@ mod tests {
 
     #[gpui::test]
     #[cfg(debug_assertions)]
+    fn repeated_stepper_down_waits_for_the_original_press_to_commit(app: &mut TestAppContext) {
+        use crate::field::FieldSet;
+        use gpui::{MouseButton, div, prelude::*, px};
+        use std::time::Duration;
+
+        struct Quantity {
+            controller: NumberInputController,
+            commits: Rc<RefCell<Vec<&'static str>>>,
+        }
+        impl Render for Quantity {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                let commits = self.commits.clone();
+                let disabled = !commits.borrow().is_empty();
+                FieldSet::new().disabled(disabled).child(
+                    NumberInput::new()
+                        .controller(self.controller.clone())
+                        .default_value(0.)
+                        .on_value_commit(move |value, details| {
+                            assert_eq!(value, Some(1.));
+                            assert_eq!(
+                                details.reason,
+                                NumberInputValueChangeReason::IncrementPress
+                            );
+                            assert_eq!(details.source, ChangeSource::Mouse);
+                            commits.borrow_mut().push(match &details.event {
+                                Some(NumberInputEvent::Input(InputEvent::MouseUp(_))) => "up",
+                                Some(NumberInputEvent::Input(InputEvent::MouseDown(_))) => "down",
+                                Some(NumberInputEvent::Input(InputEvent::MouseMove(_))) => "move",
+                                _ => "other",
+                            });
+                        })
+                        .child(NumberInputControl::new().aria_label("Quantity"))
+                        .child(
+                            NumberInputIncrement::new()
+                                .w(px(40.))
+                                .h(px(28.))
+                                .child(div().debug_selector(|| "more".into()).child("More")),
+                        ),
+                )
+            }
+        }
+
+        for (end, event) in [
+            ("release", "up"),
+            ("escape", "down"),
+            ("blur", "down"),
+            ("move", "move"),
+        ] {
+            let controller = create_number_input_controller();
+            let commits = Rc::new(RefCell::new(Vec::new()));
+            let clock = app.executor();
+            let (view, cx) = app.add_window_view(|_, _| Quantity {
+                controller: controller.clone(),
+                commits: commits.clone(),
+            });
+            cx.update(|window, _| window.activate_window());
+            crate::testing::settle(cx);
+            let hit = cx.debug_bounds("more").unwrap().center();
+            cx.simulate_mouse_move(hit, None, Default::default());
+            for _ in 0..2 {
+                cx.simulate_mouse_down(hit, MouseButton::Left, Default::default());
+                assert_eq!(controller.get_value(), Some(1.));
+                assert!(commits.borrow().is_empty());
+            }
+            // GPUI observes focus changes between painted frames.
+            crate::testing::settle(cx);
+            match end {
+                "release" => cx.simulate_mouse_up(hit, MouseButton::Left, Default::default()),
+                "escape" => cx.simulate_keystrokes("escape"),
+                "blur" => cx.update(|window, cx| window.blur(cx)),
+                _ => cx.simulate_mouse_move(hit, None, Default::default()),
+            }
+            crate::testing::settle(cx);
+            assert_eq!(&*commits.borrow(), &[event], "{end}");
+            view.update(cx, |_, cx| cx.notify());
+            crate::testing::settle(cx);
+            assert!(
+                controller
+                    .binding()
+                    .unwrap()
+                    .read_with(cx, |binding, _| binding.is_disabled())
+            );
+            cx.simulate_mouse_up(hit, MouseButton::Left, Default::default());
+            cx.simulate_mouse_down(hit, MouseButton::Left, Default::default());
+            clock.advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            cx.simulate_mouse_up(hit, MouseButton::Left, Default::default());
+            assert_eq!(controller.get_value(), Some(1.));
+            assert_eq!(&*commits.borrow(), &[event], "{end}");
+        }
+    }
+
+    #[gpui::test]
+    #[cfg(debug_assertions)]
     fn number_input_held_stepper_stops_on_unmount_without_commit(cx: &mut TestAppContext) {
         use gpui::{MouseButton, div, prelude::*, px};
         use std::time::Duration;
